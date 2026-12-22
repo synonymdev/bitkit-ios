@@ -8,9 +8,11 @@ struct PaykitSentReceipt: Codable, Hashable {
 
     let msgId: String
     var state: State = .sending
+    /// What the credited payment is known by: its Lightning payment hash, on-chain transaction IDs or USDT transfer ID.
+    var payments: [String]?
 }
 
-/// The received payments whose receipt was sent before a restore, by payment hash or on-chain address in lower case: the
+/// The received payments whose receipt was sent before a restore, by payment hash or transaction ID in lower case: the
 /// orders that carry their receipts don't come back with it.
 struct PaykitRestoredReceipts: @unchecked Sendable {
     var defaults: UserDefaults = .standard
@@ -40,7 +42,7 @@ struct PaykitRestoredReceipts: @unchecked Sendable {
 final class PaykitReceipts {
     static let shared = PaykitReceipts()
 
-    /// By payment hash or on-chain address, in lower case.
+    /// By payment hash or transaction ID, in lower case.
     private(set) var states: [String: PaykitSentReceipt.State] = [:]
 
     private let restored: PaykitRestoredReceipts
@@ -77,7 +79,7 @@ final class PaykitReceipts {
         var states: [String: PaykitSentReceipt.State] = [:]
         for order in orders {
             guard let state = order.receiptState else { continue }
-            for payment in [order.paymentHash, order.address].compactMap(\.self) {
+            for payment in order.receipt?.payments ?? [] {
                 states[payment.lowercased()] = state
             }
         }

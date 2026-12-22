@@ -24,6 +24,25 @@ final class ComponentSizingTests: XCTestCase {
         }
     }
 
+    func testRequestButtonsStackOnlyWhenALabelDoesNotFitOnOneLine() {
+        for size in [CustomButton.Size.small, .large] {
+            let dismiss = CustomButton(
+                title: "Dismiss", variant: .secondary, size: size, icon: Color.clear.frame(width: 16, height: 16), shouldExpand: true
+            )
+            let pay = CustomButton(title: "Pay", size: size, icon: Color.clear.frame(width: 16, height: 16), shouldExpand: true)
+            let both = PaymentRequestActions {
+                dismiss
+                pay
+            }
+            XCTAssertEqual(height(of: both, width: 288, size: .large), size.height, accuracy: 1)
+
+            // On a line of its own, a label is as high as with all the room it wants.
+            let oneLine = height(of: dismiss, width: 1000, size: .accessibility5) + height(of: pay, width: 1000, size: .accessibility5)
+            XCTAssertEqual(height(of: both, width: 288, size: .accessibility5), oneLine + 16, accuracy: 1)
+            XCTAssertEqual(height(of: PaymentRequestActions { pay }, width: 288, size: .large), size.height, accuracy: 1)
+        }
+    }
+
     func testTitlesAndCameraPermissionGrowForLargeText() {
         let header = NavigationBar(title: "Cross-Network Deposits")
             .environmentObject(AppViewModel()).environmentObject(NavigationViewModel())

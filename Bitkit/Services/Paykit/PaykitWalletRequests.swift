@@ -139,6 +139,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var reviewedRequests: [RequestId: () -> PaykitReviewedRequest?] = [:]
     /// Attempts that failed: the feed can learn it before `pay` returns the same attempt as still open.
     private var failedAttempts: Set<String> = []
+    /// What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept.
+    private var verifiedPayments: [String: [String]] = [:]
     /// The deny list as last read, and the wallet it was read from, so the request lists never wait for a read. It is
     /// that wallet's alone: after a sign-out, a wipe or a change of identity nothing is known until it is read again.
     private var denyList: DenyList?
@@ -767,13 +769,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await wallet.payeeActivity().filter { $0.label == nil }
     }
 
+    /// Keeps what the payment Paykit is about to credit for `attemptId` is known by, for the receipt it sends.
+    func paymentVerified(attemptId: String, payments: [String]) {
+        lock.withLock { verifiedPayments[attemptId] = payments }
+    }
+
+    /// For the receipt of that payment alone: another one to the same address was not credited.
+    private func takeVerifiedPayments(of record: PayeeRequest) -> [String]? {
+        guard let attemptId = record.attemptId else { return nil }
+        return lock.withLock { verifiedPayments.removeValue(forKey: attemptId) }
+    }
+
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         let records = try await ownActivity(wallet)
         var changed = false
-        var receipts: [Data: String] = [:]
+        var receipts: [Data: PaykitSentReceipt] = [:]
         for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil {
             do {
-                receipts[record.record] = try await wallet.confirmPayment(record: record.record, details: nil)
+                if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
+                    receipts[record.record] = PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record))
+                }
                 changed = true
             } catch {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -793,8 +808,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
                     orders[index].record = record.record
                     orders[index].status = Self.status(record.status, current: orders[index].status)
-                    if let msgId = receipts[record.record] {
-                        orders[index].receipt = PaykitSentReceipt(msgId: msgId)
+                    if let receipt = receipts[record.record] {
+                        orders[index].receipt = receipt
                     }
                 }
                 // The payee's own record reads requested before the payer's inbox has the request: only its delivery says.

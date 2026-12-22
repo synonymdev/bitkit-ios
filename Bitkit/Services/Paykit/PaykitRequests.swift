@@ -59,7 +59,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var msgId: String?
     /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
     var paidAtMs: UInt64?
-    /// The receipt sent for its payment. A paid order without one had its receipt sent before a restore.
+    /// The receipt sent for its payment.
     var receipt: PaykitSentReceipt?
 
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
@@ -75,7 +75,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 
     /// nil until Paykit credited its payment: one without a proof gets no receipt.
     var receiptState: PaykitSentReceipt.State? {
-        status == .paid ? receipt?.state ?? .sent : nil
+        status == .paid ? receipt?.state : nil
     }
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.

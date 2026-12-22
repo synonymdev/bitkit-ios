@@ -208,12 +208,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         private var receiptMsgId: String?
 
-        func set(receiptMsgId: String) {
+        /// Runs while Paykit credits a payment, as its check of the proof would.
+        private var duringConfirm: (@Sendable () -> Void)?
+
+        func set(receiptMsgId: String, duringConfirm: (@Sendable () -> Void)? = nil) {
             self.receiptMsgId = receiptMsgId
+            self.duringConfirm = duringConfirm
         }
 
         func confirmPayment(record: Data, details _: ReceiptDetails?) async throws -> String? {
             confirmedRecords.append(record)
+            duringConfirm?()
             return receiptMsgId
         }
 
@@ -359,9 +364,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
-    private func payee(_ record: UInt8, hash: Data?, status: PayeeStatus, recurring: Bool = false) -> PayeeRequest {
+    private func payee(
+        _ record: UInt8, hash: Data?, status: PayeeStatus, recurring: Bool = false, attemptId: String? = nil
+    ) -> PayeeRequest {
         PayeeRequest(
-            record: Data([record]), payer: Data(repeating: 4, count: 32), requestHash: hash, amount: nil, label: nil, attemptId: nil,
+            record: Data([record]), payer: Data(repeating: 4, count: 32), requestHash: hash, amount: nil, label: nil, attemptId: attemptId,
             status: status, divergent: false, recurring: recurring, periods: []
         )
     }
@@ -1741,25 +1748,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(reads.count, 1)
     }
 
-    func testAReceiptsLineFollowsItsDelivery() async {
+    func testAReceiptsLineIsThatOfTheCreditedPaymentAndFollowsItsDelivery() async {
         await start(sentOrder(), .proofReceived)
         await wallet.set(activity: [
-            [payee(1, hash: sentOrder().requestHash, status: .proofReceived)], [payee(1, hash: sentOrder().requestHash, status: .receipted)],
+            [payee(1, hash: sentOrder().requestHash, status: .proofReceived, attemptId: "a1")],
+            [payee(1, hash: sentOrder().requestHash, status: .receipted, attemptId: "a1")],
         ])
-        await wallet.set(receiptMsgId: "receipt")
-        await wallet.set(delivery: .queued(tries: 1, lastError: nil), for: "receipt")
         let host = host()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
+        await wallet.set(delivery: .queued(tries: 1, lastError: nil), for: "receipt")
 
         await host.afterReceive(wallet)
-        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["bcrt1qrequest": .sending])
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sending])
 
         await wallet.set(delivery: .failed(reason: "gone", failedAtMs: 1), for: "receipt")
         await host.afterReceive(wallet)
-        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["bcrt1qrequest": .failed])
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .failed])
 
         await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
         await host.afterReceive(wallet)
-        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["bcrt1qrequest": .sent])
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
     }
 
     /// The feed carries what every app of the identity sold, and a shop credits its own payments.

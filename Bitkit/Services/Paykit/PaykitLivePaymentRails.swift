@@ -684,12 +684,13 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    func receivedOnchain(address: String, sats: UInt64) async throws -> UInt64? {
+    func receivedOnchain(address: String, sats: UInt64) async throws -> PaykitOnchainReceived? {
         // The node's reads ignore cancellation, so it is checked after each.
         let payments = await onchainReads.history()
         try Task.checkCancellation()
         guard let payments else { throw PaykitRailUnavailable() }
         var received: UInt64 = 0
+        var txids: [String] = []
         var hasUnreadable = false
         for transaction in Self.confirmedTransactions(payments) {
             let outputs = await onchainReads.outputs(transaction.txid)
@@ -699,9 +700,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 continue
             }
             let paid = Self.paidSats(outputs, to: address)
+            guard paid > 0 else { continue }
             received = received.saturatingAdd(paid)
-            if paid > 0, received >= sats {
-                return transaction.confirmedAt * 1000
+            txids.append(transaction.txid)
+            if received >= sats {
+                return PaykitOnchainReceived(confirmedAtMs: transaction.confirmedAt * 1000, txids: txids)
             }
         }
         guard !hasUnreadable else { throw PaykitRailUnavailable() }

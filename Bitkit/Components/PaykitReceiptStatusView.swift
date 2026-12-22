@@ -19,7 +19,7 @@ struct PaykitReceiptStatusView: View {
     }
 }
 
-/// Shows the receipt line for a received payment, keyed by its hash or on-chain address, once there is one.
+/// Shows the receipt line for a received payment, keyed by its hash or transaction ID, once there is one.
 struct PaykitReceiptStatusLine: View {
     let payment: String
 
