@@ -122,14 +122,18 @@ actor PaykitRingSignIn {
         repeat {
             await pause()
         } while run != nil
-        guard visit.isCurrent else { return .cancelled }
+        guard visit.isCurrent else {
+            return .cancelled
+        }
         if let state = openState(for: pubky) {
             return await start { attempt in try await self.reopen(state, attempt: attempt) }
         }
         repeat {
             await stop()
         } while run != nil
-        guard visit.isCurrent else { return .cancelled }
+        guard visit.isCurrent else {
+            return .cancelled
+        }
         return await start { attempt in try await self.request(pubky: pubky, attempt: attempt) }
     }
 
