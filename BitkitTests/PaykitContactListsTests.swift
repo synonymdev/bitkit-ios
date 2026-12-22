@@ -613,6 +613,34 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
+    // MARK: - Closing
+
+    func testAWalletThatOnlyClosesLeavesTheListsWithTheContacts() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        let sending = expectation(description: "Sending")
+        await wallet.holdNextPublish { sending.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [sending], timeout: 5)
+
+        await lists.walletClosed()
+        await lists.contactSaved(alice.publicKey)
+        await wallet.releasePublish()
+        await lists.passEnded()
+
+        let (withdrawn, tries) = await (wallet.withdrawn, wallet.tries)
+        XCTAssertEqual(withdrawn, [])
+        XCTAssertEqual(tries.count, 1, "Nothing goes out through a closed wallet")
+
+        let reopened = try makeWallet([alice, bob])
+        await receive(lists, reopened)
+        await receive(lists, reopened)
+        let published = await reopened.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"], "The same lists, not new ones")
+        XCTAssertEqual(source.update { $0.addresses.count }, 2)
+    }
+
     // MARK: - Leaving
 
     func testLeavingTakesEveryListBackAndNothingGoesOutUntilTheNextWallet() async throws {

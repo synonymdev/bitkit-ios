@@ -1821,7 +1821,7 @@ class PubkyProfileManager: ObservableObject {
     static var stopPaykitWallet: @MainActor () async -> Void = {
         await Task.detached {
             await PubkySessionService.shared.invalidatePendingWork()
-            await PaykitWalletService.shared.shutdown()
+            await PaykitWalletService.shared.shutdown(identityLeaves: true)
             await PubkySwapsRouteService.stopBackgroundWork()
         }.value
     }

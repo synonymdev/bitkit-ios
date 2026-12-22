@@ -8,6 +8,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         /// Opens the wallet, or returns nil when there is nothing to open; its keychain and file writes go through the attempt.
         var open: @Sendable (PaykitOpenAttempt) async throws -> Wallet?
         var close: @Sendable (Wallet) async -> Void
+        /// Called before `close` when the wallet's identity leaves this device: at a sign-out, a profile deletion or a wipe.
+        var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
         var feed: @Sendable (Wallet) async -> Void
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
@@ -22,7 +24,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close, wipe
+        case open(PaykitOpenAttempt), close(identityLeaves: Bool), wipe
     }
 
     private let operations: Operations
@@ -47,14 +49,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it.
-    func shutdown() async {
-        endAttempt()
-        try? await run(.close)
+    func shutdown(identityLeaves: Bool = false) async {
+        endAttempt(identityLeaves: identityLeaves)
+        try? await run(.close(identityLeaves: identityLeaves))
     }
 
     /// Shuts down, then deletes the store once nothing uses it; throws when the store could not be deleted.
     func wipe() async throws {
-        endAttempt()
+        endAttempt(identityLeaves: true)
         try await run(.wipe)
     }
 
@@ -77,8 +79,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         wallet == nil
     }
 
-    private func endAttempt() {
-        attempt?.end()
+    private func endAttempt(identityLeaves: Bool) {
+        attempt?.end(identityLeaves: identityLeaves)
         attempt = nil
     }
 
@@ -96,10 +98,10 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             await open(attempt)
-        case .close:
-            await close()
+        case let .close(identityLeaves):
+            await close(identityLeaves: identityLeaves)
         case .wipe:
-            await close()
+            await close(identityLeaves: true)
             try operations.removeStore()
         }
     }
@@ -109,6 +111,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         do {
             guard let opened = try await operations.open(attempt) else { return }
             guard attempt.isCurrent else {
+                if attempt.identityLeft {
+                    await operations.identityLeaves(opened)
+                }
                 await operations.close(opened)
                 return
             }
@@ -124,12 +129,15 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// The wallet shuts down before the feed is awaited: Paykit's calls ignore task cancellation, and a closed wallet ends
     /// a feed call in progress sooner than its wait would.
-    private func close() async {
+    private func close(identityLeaves: Bool) async {
         let feed = feedTask
         feed?.cancel()
         feedTask = nil
         if let wallet {
             self.wallet = nil
+            if identityLeaves {
+                await operations.identityLeaves(wallet)
+            }
             await operations.close(wallet)
         }
         // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.
@@ -145,14 +153,23 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 final class PaykitOpenAttempt: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
+    private var endedByLeaving = false
     private var mayRestoreSigner = true
 
     var isCurrent: Bool {
         lock.withLock { !ended }
     }
 
-    func end() {
-        lock.withLock { ended = true }
+    /// Whether it ended because the wallet's identity leaves this device.
+    var identityLeft: Bool {
+        lock.withLock { endedByLeaving }
+    }
+
+    func end(identityLeaves: Bool = false) {
+        lock.withLock {
+            ended = true
+            endedByLeaving = identityLeaves
+        }
     }
 
     func check() throws {

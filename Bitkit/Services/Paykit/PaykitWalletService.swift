@@ -78,8 +78,8 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.publisher(for: feedReadNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
     }
 
-    /// How long a close waits for the contacts' payment lists to be taken back.
-    private static let listWithdrawalLimit: Duration = .seconds(5)
+    /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back.
+    private static let listWithdrawalLimit: Duration = .seconds(3)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     private static let feedReads = PaykitFeedReads()
 
@@ -137,8 +137,10 @@ final class PaykitWalletService: Sendable {
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
-    func shutdown() async {
-        await lifecycle.shutdown()
+    /// `identityLeaves` is true for those two and a wipe, which take the contacts' payment lists back; after any other close
+    /// the contacts keep them.
+    func shutdown(identityLeaves: Bool) async {
+        await lifecycle.shutdown(identityLeaves: identityLeaves)
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
@@ -153,13 +155,15 @@ final class PaykitWalletService: Sendable {
         close: { wallet in
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
-            // Only a sign-out, a profile deletion or a wipe closes the wallet, so its identity leaves this device.
-            _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
+            await PaykitContactLists.shared.walletClosed()
             do {
                 try await wallet.shutdown()
             } catch {
                 Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
             }
+        },
+        identityLeaves: { wallet in
+            _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
         },
         feed: { await PaykitWalletService.runFeed($0) },
         removeStore: { try PaykitWalletService.removeStore() },

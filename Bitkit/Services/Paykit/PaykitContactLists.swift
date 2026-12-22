@@ -301,15 +301,19 @@ actor PaykitContactLists {
         await withdrawList(of: contact, wallet)
     }
 
-    /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires.
-    /// Nothing is given out until another wallet reads its feed.
-    func withdrawAll(_ wallet: PaykitContactsWallet) async {
+    /// Nothing is given out until a wallet read its feed again. The contacts keep their lists.
+    func walletClosed() {
         attempt.end()
-        self.wallet = nil
+        wallet = nil
         isPassOwed = false
         retries = [:]
         isUnreachable = false
         contactsChanged()
+    }
+
+    /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires.
+    func withdrawAll(_ wallet: PaykitContactsWallet) async {
+        walletClosed()
         let contacts = (try? file.load().lists.keys.sorted()) ?? []
         try? file.update { $0.lists = [:] }
         await passEnded()
