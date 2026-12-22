@@ -204,13 +204,40 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertTrue(PaykitBackedUpRecords.isChanged(from: [sending], to: [sent]))
     }
 
-    func testRecordsThatCantBeReadFailTheBackupInsteadOfLeavingItEmpty() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).json")
-        try Data("not json".utf8).write(to: url)
+    func testRecordsThatCantBeReadNowFailTheBackupInsteadOfLeavingItEmpty() throws {
+        // A folder in its place is there and can't be read.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: url) }
         var records = records
         records.receipts.orders = PaykitSentRequestFile(url: url)
 
         XCTAssertThrowsError(try records.snapshot())
+        XCTAssertThrowsError(try records.keep())
+        records.receipts.orders = orders
+        records.identity = { throw KeychainError.failedToLoad }
+        XCTAssertThrowsError(try records.snapshot())
+        XCTAssertThrowsError(try records.keep())
+        XCTAssertTrue(try saved.current().isEmpty)
+    }
+
+    func testADamagedFileLeavesOutItsOwnPartAloneAndTheSavedCopyStillGoesIn() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).json")
+        try Data("not json".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var records = records
+        records.receipts.orders = PaykitSentRequestFile(url: url)
+        records.usdtContacts.set("contact", forTransfer: "transfer")
+        records.receipts.restore(["hash"])
+        let earlier = try sample()
+        try saved.update { $0.add(earlier) }
+
+        let snapshot = try records.snapshot()
+
+        XCTAssertEqual(snapshot.usdtContacts, earlier.usdtContacts.merging(["transfer": "contact"]) { own, _ in own })
+        XCTAssertEqual(Set(snapshot.receipts), Set(earlier.receipts + ["hash"]))
+        XCTAssertEqual(snapshot.sentRequests(of: identity), earlier.sentRequests(of: identity))
+        try records.keep()
+        XCTAssertEqual(try saved.current(), snapshot)
     }
 }

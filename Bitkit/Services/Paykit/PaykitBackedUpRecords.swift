@@ -54,6 +54,8 @@ struct PaykitBackedUpRequest: Codable, Equatable {
 /// The records this device keeps beside Paykit that the wallet backup carries: whom USDT transfers went to, the payments
 /// whose receipt was sent, and the sent requests. Paykit's own restore brings none of them back.
 struct PaykitBackedUpRecords {
+    private static let context = "PaykitBackedUpRecords"
+
     var saved: PaykitWalletBackupStore = .keychain
     var usdtContacts: PaykitUsdtContacts = .live
     var receipts = PaykitRestoredReceipts()
@@ -62,7 +64,7 @@ struct PaykitBackedUpRecords {
     var restoreRequests: ([PaykitSentRequest]) throws -> Void = { try PaykitWalletRequests.shared.restore($0) }
 
     /// What the next wallet backup carries: the records as they are now, with what an earlier or another device's backup has
-    /// beyond them. Throws when they can't be read, so an upload never takes that for none.
+    /// beyond them. Throws when they can't be read now, so an upload never takes that for none.
     func snapshot() throws -> PaykitWalletBackup {
         var backup = try own()
         try backup.add(saved.current())
@@ -72,7 +74,7 @@ struct PaykitBackedUpRecords {
     /// Keeps the records for the wallet backup before the store they are next to is removed. Without an enrollment nothing
     /// says whose they are.
     func keep() throws {
-        guard try identity() != nil else { return }
+        guard try enrolled() != nil else { return }
         let own = try own()
         try saved.update { backup in
             var all = own
@@ -86,7 +88,7 @@ struct PaykitBackedUpRecords {
         let backup = try saved.current()
         usdtContacts.restore(backup.usdtContacts)
         receipts.restore(backup.receipts)
-        guard let identity = try identity() else { return }
+        guard let identity = try enrolled() else { return }
         try restoreRequests(backup.sentRequests(of: identity).compactMap { Self.order(id: $0.key, request: $0.value) })
     }
 
@@ -97,11 +99,26 @@ struct PaykitBackedUpRecords {
     }
 
     private func own() throws -> PaykitWalletBackup {
-        let requests = try Self.requests(receipts.orders.load())
+        let requests = try Self.requests(Self.decoded("sent requests") { try receipts.orders.load() } ?? [])
         return try PaykitWalletBackup(
-            usdtContacts: usdtContacts.all(), receipts: receipts.all(),
-            sentRequests: JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(requests)), identity: identity()
+            usdtContacts: usdtContacts.all(), receipts: Self.decoded("receipts") { try receipts.all() } ?? receipts.load(),
+            sentRequests: JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(requests)), identity: enrolled()
         )
+    }
+
+    private func enrolled() throws -> Data? {
+        try Self.decoded("enrollment", identity) ?? nil
+    }
+
+    /// Nil when what `read` found can't be decoded, which no later try changes: the wallet backup goes without that part
+    /// alone. Any other error is thrown, as the next try may read it.
+    private static func decoded<T>(_ part: String, _ read: () throws -> T) throws -> T? {
+        do {
+            return try read()
+        } catch is DecodingError {
+            Logger.warn("The wallet backup leaves out the Paykit \(part), which can't be decoded", context: context)
+            return nil
+        }
     }
 
     /// By ID, in lower case as bitkit-android writes it.
@@ -115,7 +132,7 @@ struct PaykitBackedUpRecords {
                 try JSONDecoder().decode(PaykitBackedUpRequest.self, from: JSONEncoder().encode(request)).order(id: $0)
             }
         } catch {
-            Logger.warn("A backed up Paykit request can't be read: \(error)", context: "PaykitBackedUpRecords")
+            Logger.warn("A backed up Paykit request can't be read: \(PaykitWalletService.describe(error))", context: context)
             return nil
         }
     }

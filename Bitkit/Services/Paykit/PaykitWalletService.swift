@@ -292,7 +292,7 @@ final class PaykitWalletService: Sendable {
         do {
             try PaykitBackedUpRecords().keep()
         } catch {
-            Logger.warn("The records of a replaced Paykit store not kept: \(error)", context: context)
+            Logger.warn("The records of a replaced Paykit store not kept: \(describe(error))", context: context)
         }
     }
 
@@ -300,7 +300,7 @@ final class PaykitWalletService: Sendable {
         do {
             try PaykitBackedUpRecords().restore()
         } catch {
-            Logger.warn("The backed up Paykit records not restored: \(error)", context: context)
+            Logger.warn("The backed up Paykit records not restored: \(describe(error))", context: context)
         }
         var hasResumedPayments = false
         var listingPauses = ListingPauses()
