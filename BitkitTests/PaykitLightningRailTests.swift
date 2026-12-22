@@ -456,7 +456,7 @@ final class PaykitLightningRailTests: XCTestCase {
     }
 }
 
-private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
+final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var isReady = true
     var balanceSats: UInt64 = 100_000
     var payments: [Bitkit.ChannelFreeRailPayment] = []

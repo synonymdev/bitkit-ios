@@ -356,22 +356,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             && !allowance.resumeNeeded && allowance.terms.flatMap(PaykitAllowance.bitkitLimits) != nil
     }
 
-    /// Everything pays while the node can; otherwise Spark pays what it covers, and the rest waits for the next read.
-    static func canPay(_ sats: UInt64, nodeCanPay: Bool, sparkSendableSats: UInt64?) -> Bool {
-        nodeCanPay || sparkSendableSats.map { sats <= $0 } == true
-    }
-
+    /// Whether a payment sent now can go out: a channel that reconnected, or Spark once it is connected, covers it. A stopped
+    /// node leaves its last channels listed, so it has to run.
     @MainActor
-    private static func canPayNow(_ sats: UInt64) -> Bool {
-        let rail = LightningService.shared.channelFreeRail
-        return canPay(sats, nodeCanPay: nodeCanPay, sparkSendableSats: rail?.isReady == true ? rail?.sendableSats : nil)
-    }
-
-    /// A node that just started lists its channels before they reconnect, and a payment sent then finds no route.
-    @MainActor
-    private static var nodeCanPay: Bool {
-        guard LightningService.shared.status?.isRunning == true, let channels = LightningService.shared.channels else { return false }
-        return channels.isEmpty || channels.contains(where: \.isUsable)
+    static func canPayNow(_ sats: UInt64) -> Bool {
+        LightningService.shared.status?.isRunning == true && LightningService.shared.canSend(amountSats: sats)
     }
 
     private func handBack(_ candidate: Candidate, forGood: Bool) {

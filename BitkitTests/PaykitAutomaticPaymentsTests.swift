@@ -2,6 +2,7 @@
 import BitkitCore
 import Combine
 import Foundation
+import LDKNode
 import os
 import Paykit
 import XCTest
@@ -158,14 +159,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     /// A new one on the same files is the app after a restart.
-    private func service() -> PaykitAutomaticPayments {
+    private func service(canPay ready: (@Sendable (UInt64) async -> Bool)? = nil) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, date) = (wallet!, payer!, told, canPay, isEnabled, date)
         return PaykitAutomaticPayments(
             wallet: { wallet },
             file: file,
             journal: PaykitMethodJournal(store: store),
             isEnabled: { isEnabled.withLock { $0 } },
-            canPay: { _ in canPay.withLock { $0 } },
+            canPay: ready ?? { _ in canPay.withLock { $0 } },
             pay: { try await payer.pay($0, $1, $2) },
             tell: { event in told.withLock { $0.append(event) } },
             now: { date.withLock { $0 } }
@@ -547,11 +548,49 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         subscription.cancel()
     }
 
-    func testTheNodePaysAnythingOnceItCanAndSparkOnlyWhatItCovers() {
-        XCTAssertTrue(PaykitAutomaticPayments.canPay(5000, nodeCanPay: true, sparkSendableSats: nil))
-        XCTAssertTrue(PaykitAutomaticPayments.canPay(5000, nodeCanPay: false, sparkSendableSats: 5000))
-        XCTAssertFalse(PaykitAutomaticPayments.canPay(5000, nodeCanPay: false, sparkSendableSats: 4999))
-        XCTAssertFalse(PaykitAutomaticPayments.canPay(5000, nodeCanPay: false, sparkSendableSats: nil))
+    @MainActor
+    func testAWalletWithoutChannelsPaysOnceTheNodeRunsAndSparkIsReadyAndCoversIt() async throws {
+        let lightning = Bitkit.LightningService.shared
+        let (rail, status) = (lightning.channelFreeRail, lightning.status)
+        let spark = FakeSpark()
+        lightning.channelFreeRail = spark
+        defer {
+            lightning.channelFreeRail = rail
+            lightning.setCachedStatusForTesting(status)
+        }
+        try await wallet.set(allowances: [allowance()])
+        let service = service(canPay: { @MainActor in PaykitAutomaticPayments.canPayNow($0) })
+        await service.afterReceive(wallet).value
+        let request = try request()
+
+        for (isRunning, isReady, balanceSats) in [(false, true, 100_000), (true, false, 100_000), (true, true, 1500)] as [(Bool, Bool, UInt64)] {
+            lightning.setCachedStatusForTesting(nodeStatus(isRunning: isRunning))
+            (spark.isReady, spark.balanceSats) = (isReady, balanceSats)
+            await read([request], by: service)
+
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(payer.payments, [], "running \(isRunning), ready \(isReady), \(balanceSats) sats")
+            XCTAssertEqual(covered, .init(waiting: [request.id]), "It waits, and the user can pay it from the list")
+        }
+
+        spark.balanceSats = 1504
+        await read([request], by: service)
+        await read([request], by: service)
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+    }
+
+    private func nodeStatus(isRunning: Bool) -> NodeStatus {
+        NodeStatus(
+            isRunning: isRunning,
+            currentBestBlock: BestBlock(blockHash: String(repeating: "0", count: 64), height: 0),
+            latestLightningWalletSyncTimestamp: nil,
+            latestOnchainWalletSyncTimestamp: nil,
+            latestFeeRateCacheUpdateTimestamp: nil,
+            latestRgsSnapshotTimestamp: nil,
+            latestPathfindingScoresSyncTimestamp: nil,
+            latestNodeAnnouncementBroadcastTimestamp: nil,
+            latestChannelMonitorArchivalHeight: nil
+        )
     }
 
     // MARK: Never twice
