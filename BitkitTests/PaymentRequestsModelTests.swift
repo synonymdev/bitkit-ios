@@ -8,6 +8,7 @@ final class PaymentRequestsModelTests: XCTestCase {
     private final class FakeHost: PaykitRequestsHost, @unchecked Sendable {
         var incoming: [PaykitIncomingRequest] = []
         var sent: [PaykitSentRequest] = []
+        var legacy: [LegacyPaykitPayment] = []
         var beingPaid: Set<RequestId> = []
         private(set) var declined: [RequestId] = []
         /// Runs after the received requests were read and before the load ends.
@@ -24,6 +25,10 @@ final class PaymentRequestsModelTests: XCTestCase {
         func sentRequests() async throws -> [PaykitSentRequest] {
             await whileReading?()
             return sent
+        }
+
+        func legacyPayments() async -> [LegacyPaykitPayment] {
+            legacy
         }
 
         func decline(_ id: RequestId) async throws {
@@ -118,6 +123,31 @@ final class PaymentRequestsModelTests: XCTestCase {
         for date in [received(at: 0, nil).createdAt, received(at: .max, nil).createdAt] {
             XCTAssertFalse(DateFormatterHelpers.getActivityGroupHeader(for: date ?? Date()).isEmpty)
         }
+    }
+
+    func testPaymentsOf32AreInTheHistoryByDateAndDoNotOpen() async {
+        func payment(_ id: String, age: TimeInterval, _ kind: LegacyPaykitPayment.Kind) -> LegacyPaykitPayment {
+            LegacyPaykitPayment(
+                id: id, contact: "pubkyold", amount: Amount(asset: "usd", value: "12.34"),
+                at: Int64(start.addingTimeInterval(-age).timeIntervalSince1970 * 1000), kind: kind
+            )
+        }
+        let ended = received(2, age: 60, status: .cancelled)
+        host.incoming = [ended]
+        host.legacy = [payment("received", age: 300, .received), payment("paid", age: 50, .paid), payment("pending", age: 100, .pending)]
+
+        await model.load()
+
+        XCTAssertEqual(model.history.map(\.id), [.legacy("paid"), .incoming(ended.id), .legacy("pending"), .legacy("received")])
+        XCTAssertTrue(model.active.isEmpty && model.pending.isEmpty, "Nothing of it waits on anyone")
+        let old = [model.history[0], model.history[2], model.history[3]]
+        XCTAssertEqual(old.map(\.paymentDirection), [.incoming, nil, .outgoing])
+        XCTAssertEqual(old.map(\.amountStatus), [nil, t("wallet__payment_request_status_pending"), nil])
+        XCTAssertEqual(old.map(\.hasDetails), [false, false, false])
+        XCTAssertEqual(old[0].counterparty, "pubkyold")
+        XCTAssertEqual(old[0].amount, Amount(asset: "usd", value: "12.34"))
+        XCTAssertEqual(old[0].createdAt, start.addingTimeInterval(-50))
+        XCTAssertEqual(old[0].note, "")
     }
 
     func testMovementShowsOnlyOnceAPaymentWasMade() {

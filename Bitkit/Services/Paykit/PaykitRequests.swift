@@ -174,6 +174,8 @@ protocol PaykitRequestsHost: Sendable {
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
+    /// The payments made and received on Bitkit 3.2, without those of a blocked contact; none while no wallet is open.
+    func legacyPayments() async -> [LegacyPaykitPayment]
     /// The ways a contact can be paid `amount` now without a request: from its private list, or at its public endpoints.
     /// Until the user entered the amount, `isEntered` is false and none is left out for the amounts it takes.
     func destinations(ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination]
@@ -188,6 +190,10 @@ extension PaykitRequestsHost {
 
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest {
         PaykitReviewedRequest(expiresAtMs: request.expiresAtMs)
+    }
+
+    func legacyPayments() async -> [LegacyPaykitPayment] {
+        []
     }
 
     func destinations(of _: RequestId, held _: PaymentRefusal?) async throws -> [PaykitDestination] {

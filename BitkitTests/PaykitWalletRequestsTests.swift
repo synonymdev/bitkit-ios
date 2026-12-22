@@ -405,6 +405,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         canPayWithoutRequest: Bool = false,
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
+        walletBackup: PaykitWalletBackup = PaykitWalletBackup(),
+        openIdentity: String? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> PaykitWalletRequests {
         let wallet = wallet
@@ -421,6 +423,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             canPayWithoutRequest: { canPayWithoutRequest },
             lnurl: lnurl,
             received: received,
+            walletBackup: PaykitWalletBackupStore(load: { try JSONEncoder().encode(walletBackup) }, save: { _ in }),
+            openIdentity: { openIdentity },
             now: now
         )
     }
@@ -571,6 +575,31 @@ final class PaykitWalletRequestsTests: XCTestCase {
         sent = try await host.sentRequests()
         XCTAssertEqual(incoming.count, 1)
         XCTAssertEqual(sent.count, 1)
+    }
+
+    func testPaymentsOf32AreThisIdentitysAndABlockedContactsAreHidden() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (contact, blocked, identity, other) = try (key(1), key(2), key(3), key(4))
+        func payment(_ id: String, _ contact: String) -> LegacyPaykitPayment {
+            LegacyPaykitPayment(id: id, contact: contact, amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)
+        }
+        var backup = PaykitWalletBackup()
+        backup.addLegacyPayments([payment("shown", contact.publicKey), payment("blocked", blocked.publicKey)], of: identity.bytes)
+        backup.addLegacyPayments([payment("other", contact.publicKey)], of: other.bytes)
+        let host = host(walletBackup: backup, openIdentity: identity.publicKey)
+        host.keepDenyList([blocked.bytes], of: wallet)
+
+        var shown = await host.legacyPayments()
+        XCTAssertEqual(shown.map(\.id), ["shown"])
+
+        host.keepDenyList([], of: wallet)
+        shown = await host.legacyPayments()
+        XCTAssertEqual(Set(shown.map(\.id)), ["shown", "blocked"], "Unblocked, they show again")
+
+        for host in [self.host(walletAvailable: false, walletBackup: backup, openIdentity: identity.publicKey), self.host(walletBackup: backup)] {
+            shown = await host.legacyPayments()
+            XCTAssertEqual(shown, [], "Without an open wallet there is no history")
+        }
     }
 
     func testTheListsShowWhenTheDenyListCannotBeRead() async throws {
