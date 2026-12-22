@@ -931,6 +931,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
             (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.cancelled, nil, false, false),
             (.refused, "pubky_auth__service_sign_in_again", false, false), (.failed, "other__try_again", false, false),
             (.timedOut, "pubky_auth__service_sign_in_again", true, false),
+            (.unusable, "pubky_auth__service_sign_in_again", true, false),
         ]
         for (ending, toast, closes, opens) in answers {
             for (isOpen, isLocked) in [(true, false), (true, true), (false, false)] {

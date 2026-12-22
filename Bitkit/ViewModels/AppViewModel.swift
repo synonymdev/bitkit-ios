@@ -1657,7 +1657,7 @@ extension AppViewModel {
             retainDeepLink(url, whileLocked: whileLocked)
         case .cancelled:
             return
-        case .refused, .failed, .timedOut:
+        case .refused, .failed, .timedOut, .unusable:
             toastShopApprovalFailure(ending)
             if let openSheet, pubkyAuthEndsShopLink(ending) {
                 sheetViewModel.hideSheetIfActive(presentationID: openSheet.presentationID, reason: "Shop link is used up")

@@ -81,6 +81,26 @@ final class PaykitShopConnectionTests: XCTestCase {
     }
 
     @MainActor
+    func testLinkRingWouldntReturnFromEndsWithNothingSavedOrSetUp() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        let shop = makeShop(manager, ring)
+        _ = try await shop.connect(shopTestAuthUrl(shop: 8))
+        let earlier = try XCTUnwrap(ring.state())
+
+        do {
+            _ = try await shop.connect(shopTestAuthUrl() + "&x-success=https%3A%2F%2Fshop.test")
+            XCTFail("Expected the link to be refused")
+        } catch {
+            XCTAssertTrue(pubkyAuthEndsShopLink(error))
+            XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("pubky_auth__service_sign_in_again"))
+        }
+
+        XCTAssertEqual(ring.opened.count, 1, "Only the earlier link opened Ring")
+        XCTAssertEqual(try ring.state(), earlier)
+        XCTAssertTrue(manager.accounts.isEmpty)
+    }
+
+    @MainActor
     func testNothingIsSharedWhenRingDoesntOpenOrTheUserLeft() async {
         for isMissing in [true, false] {
             let (manager, ring) = (makeManager(), FakeRing())

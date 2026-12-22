@@ -41,6 +41,8 @@ final class PaykitRingShopApproval {
         case failed
         /// The link can't be used anymore, so the user starts again from the shop.
         case timedOut
+        /// Ring can't be given the link, as it wouldn't return from it. Only another link from the shop can work.
+        case unusable
     }
 
     struct Calls {
@@ -96,8 +98,7 @@ final class PaykitRingShopApproval {
 
     /// Opens Ring with the shop's own link. Asking again for a link goes on with the time it has left.
     func ask(link: String, pubky: String, choice: PaykitShopConnection.Choice) async throws {
-        let state = try keep(link: link, pubky: pubky, choice: choice, step: .waiting)
-        guard let url = PaykitRingLink.request(authUrl: link, pubky: pubky, nonce: state.returnNonce), await calls.openRing(url) else {
+        guard try await calls.openRing(keep(link: link, pubky: pubky, choice: choice, step: .waiting)) else {
             Logger.warn("Pubky Ring did not open for a shop", context: Self.context)
             end()
             throw Ending.failed
@@ -164,17 +165,19 @@ final class PaykitRingShopApproval {
         calls.now() < state.expiresAt && calls.isLinked(state.pubky)
     }
 
+    /// Saves the link and returns the one that opens Ring for it. A link Ring can't be given is refused with nothing saved.
     private func keep(
         link: String, pubky: String, choice: PaykitShopConnection.Choice, step: PaykitRingShopState.Step
-    ) throws -> PaykitRingShopState {
+    ) throws -> URL {
         let saved = load().flatMap { $0.link == link && PubkyPublicKeyFormat.matches($0.pubky, pubky) ? $0 : nil }
-        let state = try PaykitRingShopState(
-            link: link, pubky: pubky, returnNonce: saved?.returnNonce ?? PaykitEnrollmentState.secureRandom(16).hex,
+        let nonce = try saved?.returnNonce ?? PaykitEnrollmentState.secureRandom(16).hex
+        guard let ringLink = PaykitRingLink.request(authUrl: link, pubky: pubky, nonce: nonce) else { throw Ending.unusable }
+        try save(PaykitRingShopState(
+            link: link, pubky: pubky, returnNonce: nonce,
             expiresAt: saved?.expiresAt ?? calls.now().addingTimeInterval(Self.lifetime), choice: choice, step: step
-        )
-        try save(state)
+        ))
         approvedLink = nil
-        return state
+        return ringLink
     }
 
     /// When this fails the user can try again, and Ring returns at once for a link it approved before.

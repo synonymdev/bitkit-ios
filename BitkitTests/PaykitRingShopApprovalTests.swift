@@ -167,6 +167,23 @@ final class PaykitRingShopApprovalTests: XCTestCase {
     }
 
     @MainActor
+    func testLinkRingWouldntReturnFromIsRefusedBeforeRingApprovesBitkitItself() async throws {
+        let ring = FakeRing()
+        for end in ["&x-success=https%3A%2F%2Fshop.test", "#shop"] {
+            var asksRing = false
+            do {
+                try await ring.approval().signIn(link: shopTestAuthUrl() + end, pubky: ring.pubky, choice: choice) { asksRing = true }
+                XCTFail("Expected \(end) to be refused")
+            } catch {
+                XCTAssertTrue(pubkyAuthEndsShopLink(error), end)
+                XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("pubky_auth__service_sign_in_again"), end)
+            }
+            XCTAssertFalse(asksRing, end)
+            XCTAssertNil(try ring.state(), end)
+        }
+    }
+
+    @MainActor
     private func assertEnding(_ ending: PaykitRingShopApproval.Ending, _ body: () async throws -> Void, line: UInt = #line) async {
         do {
             try await body()

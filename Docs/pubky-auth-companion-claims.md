@@ -54,7 +54,7 @@ The request hash binds a statement to one sign-in link, so it can't be moved to 
 
 Paykit answers `NotSigner` then, and Ring approves the shop instead. The seller chooses what to share and taps Authorize as always.
 
-1. Bitkit checks the link and the USDT address. If Ring hasn't approved Bitkit itself yet, it does so first, since a server takes the message only from an app of the seller. Leaving the sheet ends that wait.
+1. Bitkit checks the link and the USDT address. A link that already carries `x-source`, `x-success`, `x-cancel` or `x-error`, or a fragment, is refused, because Ring wouldn't return to Bitkit. If Ring hasn't approved Bitkit itself yet, it does so first, since a server takes the message only from an app of the seller. Leaving the sheet ends that wait.
 2. Bitkit saves the link and the seller's choice in the keychain and opens Ring with the shop's own link. The sheet goes back to Authorize. No account has been set up and nothing has been shared.
 3. Ring's return goes on by itself, in the open sheet or in a new one: Bitkit sends the message and finishes the account's setup.
 

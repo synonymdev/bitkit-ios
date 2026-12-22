@@ -48,6 +48,16 @@ final class PaykitRingLinkTests: XCTestCase {
         }
     }
 
+    /// Ring would return somewhere else, or read nothing of what Bitkit adds.
+    func testALinkRingWouldntReturnToBitkitFromIsRefused() {
+        let authUrl = "pubkyauth://signin_grant?secret=a"
+        let names = ["x-source", "x-success", "x-cancel", "x-error", "X-Success", "x%2Dsuccess", "%78-cancel"]
+        for link in names.map({ "\(authUrl)&\($0)=https%3A%2F%2Fshop.test" }) + ["\(authUrl)#", "\(authUrl)#shop"] {
+            XCTAssertNil(PaykitRingLink.request(authUrl: link, pubky: Self.pubky, nonce: "n1"), link)
+        }
+        XCTAssertNotNil(PaykitRingLink.request(authUrl: "\(authUrl)&callback=x-success", pubky: Self.pubky, nonce: "n1"))
+    }
+
     func testEachErrorCodeHasOneMeaning() throws {
         let url = try XCTUnwrap(PaykitRingLink.request(authUrl: "pubkyauth://signin_grant?secret=a", pubky: Self.pubky, nonce: "n1"))
         let refused = [

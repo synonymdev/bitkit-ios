@@ -8,10 +8,12 @@ enum PaykitRingLink {
 
     /// Ring's link for `authUrl`, for `pubky` only. A link may name that pubky already, once: Ring refuses one named twice.
     /// All three return links are always there: without the one for errors Ring answers a refusal as if the user had cancelled.
+    /// Nil for a link after which Ring wouldn't return to Bitkit: one with a return link of its own, or with a fragment, behind
+    /// which Ring reads nothing.
     static func request(authUrl: String, pubky: String, nonce: String) -> URL? {
         guard authUrl.hasPrefix(authPrefix),
               let key = PubkyPublicKeyFormat.normalized(pubky)?.dropFirst("pubky".count),
-              let items = URLComponents(string: authUrl)?.queryItems
+              let link = URLComponents(string: authUrl), link.fragment == nil, let items = link.queryItems
         else { return nil }
         let signer = URLQueryItem(name: "spk", value: String(key))
         let taken = items.filter { [signer.name, "x-source"].contains($0.name.lowercased()) || returnPaths.keys.contains($0.name.lowercased()) }
