@@ -196,15 +196,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return await addingPaidEndpoints(listed, wallet: wallet)
     }
 
-    /// Gives each paid request the endpoint it was paid to. Only its icon needs that, so payments that can't be read
-    /// leave the list as it is.
+    /// Gives each paid request the endpoint it was paid to, and whether spending paid it. Only its icon needs that, so
+    /// payments that can't be read leave the list as it is.
     private func addingPaidEndpoints(
         _ requests: [PaykitIncomingRequest], wallet: PaykitRequestsWallet
     ) async -> [PaykitIncomingRequest] {
         guard requests.contains(where: { $0.status == .paid }) else { return requests }
         let payments: [PaymentEntry]
+        let viaSpending: Set<String>
         do {
             payments = try await wallet.payments()
+            viaSpending = try Set(journal.attempts().filter(\.viaSpending).map(\.attemptId))
         } catch {
             Logger.warn("Paykit can't tell how requests were paid: \(PaykitWalletService.describe(error))", context: Self.context)
             return requests
@@ -215,6 +217,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }) else { return request }
             var paid = request
             paid.paidEndpoint = payment.endpoint
+            paid.paidViaSpending = viaSpending.contains(payment.attemptId)
             return paid
         }
     }

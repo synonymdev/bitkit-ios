@@ -33,6 +33,8 @@ struct PaykitIncomingRequest: Identifiable {
     private(set) var status: Status
     /// The endpoint it was paid to, nil unless it is paid and this wallet's payments say.
     var paidEndpoint: String?
+    /// Whether this wallet paid an on-chain endpoint from its spending balance.
+    var paidViaSpending = false
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 

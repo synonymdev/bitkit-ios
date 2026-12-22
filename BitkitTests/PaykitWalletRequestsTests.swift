@@ -573,6 +573,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(option, .savings)
     }
 
+    func testAnOnchainPaymentFromSpendingShowsTheSpendingBalanceAlsoAfterARestart() async throws {
+        let endpoint = try XCTUnwrap(PaykitBitcoin.onchainIdentifiers().first)
+        for (viaSpending, expected) in [(true, PaykitPaymentOption.spending), (false, .savings)] {
+            // The host knows the attempt from the journal alone, as after a restart.
+            journalStore = PaykitMemoryJournalStore([PaykitMethodAttempt(
+                attemptId: "paid", endpoint: endpoint, payload: "address", amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
+                state: .paid, viaSpending: viaSpending
+            )])
+            let option = try await paymentOption(ofAPaidRequestPaidTo: endpoint)
+            XCTAssertEqual(option, expected)
+        }
+    }
+
     func testAPaymentListThatCannotBeReadOnlyLeavesTheBalanceUnnamed() async throws {
         let contact = try key(1)
         await wallet.set(requests: [oneTime(payee: contact.bytes, status: .paid)])
