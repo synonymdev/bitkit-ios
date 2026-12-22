@@ -1415,6 +1415,8 @@ extension ChannelFreeRailTests {
         service.channelFreeRailSupported = { true }
         var isUnread = await service.isSparkHistoryUnread()
         XCTAssertFalse(isUnread, "A wallet that was never restored")
+        var mayLackPayments = await service.mayLackSparkPayments()
+        XCTAssertFalse(mayLackPayments)
 
         try restore(secondsAfterTheInvoice: 60)
         rail.syncedAfter = { _ in false }
@@ -1424,12 +1426,16 @@ extension ChannelFreeRailTests {
         service.channelFreeRailSupported = { false }
         isUnread = await service.isSparkHistoryUnread()
         XCTAssertFalse(isUnread, "A wallet without Spark")
+        mayLackPayments = await service.mayLackSparkPayments()
+        XCTAssertFalse(mayLackPayments)
 
         service.channelFreeRailSupported = { true }
         rail.syncedAfter = { _ in true }
         await service.listRailSendsIfUnseeded()
         isUnread = await service.isSparkHistoryUnread()
         XCTAssertFalse(isUnread)
+        mayLackPayments = await service.mayLackSparkPayments()
+        XCTAssertTrue(mayLackPayments, "Spark also reports a sync whose payment history failed")
     }
 
     func testAPreRestoreInvoiceSparksSyncedListLacksIsRefusedOverTheNodeUntilItExpires() async throws {

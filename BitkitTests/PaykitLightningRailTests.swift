@@ -200,20 +200,27 @@ final class PaykitLightningRailTests: XCTestCase {
             ) {}
         }
 
-        spark.whilePreparing = { XCTAssertEqual(tags.saved, [self.invoiceHash: ["Rent"]], "Kept before the payment goes out") }
+        spark.whilePreparing = { XCTAssertEqual(tags.saved, [:], "It isn't admitted yet") }
+        spark.whileSubmitting = { XCTAssertEqual(tags.saved, [self.invoiceHash: ["Rent"]], "Kept before the payment goes out") }
         spark.refusal = Bitkit.ChannelFreeRailSendRefused(reason: "")
-        do {
-            try await pay()
-            XCTFail("Refused before it went out")
-        } catch {
-            XCTAssertEqual(tags.saved, [:])
+        spark.errorAfterSubmission = spark.refusal
+        for name in ["Refused before it was admitted", "Refused once admitted"] {
+            do {
+                try await pay()
+                XCTFail(name)
+            } catch {
+                XCTAssertEqual(tags.saved, [:], name)
+            }
+            spark.refusal = nil
         }
 
-        spark.refusal = nil
+        spark.errorAfterSubmission = nil
         try await pay()
         XCTAssertEqual(tags.saved, [invoiceHash: ["Rent"]])
 
         spark.whilePreparing = nil
+        // The earlier payment may settle at any moment, and its activity then takes the tags kept for the invoice.
+        spark.whileListing = { XCTAssertEqual(tags.saved, [self.invoiceHash: ["Rent"]], "Those of a payment that isn't made") }
         spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: invoiceHash, direction: .outbound, status: .pending, preimage: nil)]
         do {
             try await pay(tags: [])
@@ -239,7 +246,7 @@ final class PaykitLightningRailTests: XCTestCase {
                     bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: []
                 ) {}
             }),
-            ("swap hold invoice", { try await PaykitSwaps.live(.shared).payHoldInvoice(Self.invoice, nil) }),
+            ("swap hold invoice", { try await PaykitSwaps.live(.shared).payHoldInvoice(Self.invoice, nil) {} }),
         ]
 
         for (name, send) in sends {
@@ -366,6 +373,10 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var sentFeeLimitSats: UInt64?
     /// Runs as a send is prepared, before its last check.
     var whilePreparing: (() -> Void)?
+    /// Runs once a send passed its last check.
+    var whileSubmitting: (() -> Void)?
+    /// Runs as the payments are listed.
+    var whileListing: (() -> Void)?
 
     func receive(amountSats _: UInt64?, description _: String, expirySecs _: UInt32) async throws -> String {
         "lnbcrt1fake"
@@ -384,6 +395,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
             throw refusal
         }
         try beforeSubmission()
+        whileSubmitting?()
         if let errorAfterSubmission {
             throw errorAfterSubmission
         }
@@ -397,7 +409,8 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     }
 
     func lightningPayments() async throws -> [Bitkit.ChannelFreeRailPayment] {
-        payments
+        whileListing?()
+        return payments
     }
 
     func hasSynced(after _: UInt64?) async -> Bool {
