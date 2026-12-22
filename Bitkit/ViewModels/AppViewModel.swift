@@ -1609,12 +1609,11 @@ extension AppViewModel {
             toast(type: .warning, title: t("pubky_auth__no_identity"), description: t("pubky_auth__no_identity_desc"))
             return
         }
-        let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+        // A shop is approved with the key the Paykit wallet opens with.
+        let secretKeyHex = request.shop == nil ? PubkyProfileManager.activeSecretKeyHex() : PaykitWalletService.heldSecretKeyHex()
         let signerPublicKey = secretKeyHex.flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
             ?? AdoptedPubkyReference.current?.pubky
-        // Bitkit approves a shop only for a pubky it holds itself; one linked from Pubky Ring is Ring's to sign for.
-        let hasSecretKey = request.shop == nil ? secretKeyHex != nil : PaykitWalletService.heldSecretKeyHex() != nil
-        presentPubkyAuthApproval(request, signerPublicKey: signerPublicKey, hasSecretKey: hasSecretKey)
+        presentPubkyAuthApproval(request, signerPublicKey: signerPublicKey, hasSecretKey: secretKeyHex != nil)
     }
 
     /// Opens the approval sheet for a sign-in, unless it names a pubky other than this wallet's or the key is out of reach.

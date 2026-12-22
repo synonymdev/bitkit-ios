@@ -1938,4 +1938,3 @@
 "wallet__balance_updating" = "Ενημέρωση υπολοίπου…";
 "other__error_keychain" = "Πρόβλημα Σύνδεσης Δεδομένων";
 "other__error_keychain_msg" = "Δεν ήταν δυνατή η φόρτωση του κύριου κλειδιού από την κλειδοθήκη.";
-"contacts__unavailable_ring" = "Οι επαφές δεν είναι ακόμη διαθέσιμες για ένα pubky που συνδέθηκε από το Pubky Ring.";

@@ -1863,4 +1863,3 @@
 "wallet__balance_updating" = "A atualizar o saldo…";
 "other__error_keychain" = "Problema de Ligação de Dados";
 "other__error_keychain_msg" = "Não foi possível carregar a chave principal do porta-chaves.";
-"contacts__unavailable_ring" = "Os contactos ainda não estão disponíveis para um pubky ligado a partir do Pubky Ring.";
