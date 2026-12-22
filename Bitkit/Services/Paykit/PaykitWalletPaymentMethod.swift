@@ -281,7 +281,9 @@ enum PaykitPaymentWaits {
 
 final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Lightning is idempotent under the attempt's key through the journal, and the journal is the history; it lives on
-    /// this device only.
+    /// this device only. With a history kept for good, Paykit asks `payment` about an attempt a restart interrupted and
+    /// never calls `pay` for it again. The user's choice of balance and fees relies on that: it is held in memory until
+    /// `pay` writes it into the attempt, so other values here would let a payment go out without it.
     static let declaration = MethodDeclaration(
         idempotent: true,
         idempotencyRetentionMs: nil,

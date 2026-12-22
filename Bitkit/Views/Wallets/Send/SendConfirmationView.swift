@@ -25,6 +25,7 @@ struct SendConfirmationView: View {
     var isSetupPending = false
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
+    var onRunChange: (Bool) -> Void = { _ in }
 
     @State private var showDetails = false
     @State private var showingBiometricError = false
@@ -427,6 +428,22 @@ struct SendConfirmationView: View {
                 await calculateTransactionFee()
                 await calculateRoutingFee()
             }
+            .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
+                // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
+                if hasHistory, !wallet.hasSyncedOnchainSinceStart {
+                    refreshAfterSavingsSync()
+                }
+            }
+            .onChange(of: wallet.hasSyncedOnchainSinceStart) { _, hasSynced in
+                if hasSynced {
+                    refreshAfterSavingsSync()
+                }
+            }
+            .onChange(of: swipeLock.isRunning) { _, isRunning in
+                if !isRunning, reselectsStoredCoins {
+                    refreshAfterSavingsSync()
+                }
+            }
             .onChange(of: wallet.selectedFeeRateSatsPerVByte) {
                 Task {
                     await selectCoinsForDirectOnchainSendIfNeeded()
@@ -460,7 +477,7 @@ struct SendConfirmationView: View {
                     screenVisit = ConfirmScreenVisit()
                 }
             }
-            .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange)
+            .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange, onRunChange: onRunChange)
             .onDisappear {
                 screenVisit.leave()
                 startWalletSwitch(context: nil)
@@ -977,9 +994,10 @@ struct SendConfirmationView: View {
         feeRate: UInt32?,
         isPreparingWallet: Bool = false,
         isAmountReviewRequired: Bool = false,
-        isPreparingOnchainSend: Bool = false
+        isPreparingOnchainSend: Bool = false,
+        isAwaitingSavingsSync: Bool = false
     ) -> Bool {
-        isAmountReviewRequired || isPreparingWallet || isPreparingOnchainSend
+        isAwaitingSavingsSync || isAmountReviewRequired || isPreparingWallet || isPreparingOnchainSend
             || isHardwareConfirmationUnavailable
             || isFeeRateMissing(walletType: walletType, isHardwarePayment: isHardwarePayment, feeRate: feeRate)
     }
@@ -1000,13 +1018,60 @@ struct SendConfirmationView: View {
             feeRate: wallet.selectedFeeRateSatsPerVByte,
             isPreparingWallet: walletSwitchContext != nil,
             isAmountReviewRequired: requiresAmountReview,
-            isPreparingOnchainSend: isPreparingOnchainSend
+            isPreparingOnchainSend: isPreparingOnchainSend,
+            isAwaitingSavingsSync: app.selectedWalletToPayFrom == .onchain
+                && Self.awaitsSavingsSync(
+                    isHardwarePayment: hwSend.isActive,
+                    hasSavingsHistory: wallet.hasSavingsHistory,
+                    hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
+                    transactionFee: transactionFee
+                )
         )
     }
 
     private var isPreparingOnchainSend: Bool {
         isPreparingDirectOnchainSend
             || Self.isCalculatingOnchainFee(calculationId: onchainFeeCalculationId, latestCalculationId: feeCalculationId)
+    }
+
+    /// A software Savings fee fails before the first on-chain sync because the wallet has no coins yet; the sync
+    /// recalculates it, so the failure is not shown.
+    static func defersFeeFailureUntilSync(isHardwarePayment: Bool, hasSyncedSavings: Bool) -> Bool {
+        !isHardwarePayment && !hasSyncedSavings
+    }
+
+    /// A Savings send has nothing to approve until its fee is known: before the wallet's first sync ever, or while a fee
+    /// from stored coins failed and waits for this run's sync.
+    static func awaitsSavingsSync(isHardwarePayment: Bool, hasSavingsHistory: Bool, hasSyncedOnchain: Bool, transactionFee: Int) -> Bool {
+        defersFeeFailureUntilSync(isHardwarePayment: isHardwarePayment, hasSyncedSavings: hasSavingsHistory)
+            || (defersFeeFailureUntilSync(isHardwarePayment: isHardwarePayment, hasSyncedSavings: hasSyncedOnchain) && transactionFee <= 0)
+    }
+
+    /// Coins picked from stored coins before this run's sync are picked again once it lands, unless the send was approved
+    /// with them or is paying, or the service asked to approve a higher fee for them.
+    static func reselectsStoredCoins(
+        selectionPredatesSync: Bool,
+        hasSyncedOnchain: Bool,
+        isSendApproved: Bool,
+        isSubmittingPayment: Bool,
+        hasFeeReapproval: Bool
+    ) -> Bool {
+        selectionPredatesSync && hasSyncedOnchain && !isSendApproved && !isSubmittingPayment && !hasFeeReapproval
+    }
+
+    private var reselectsStoredCoins: Bool {
+        Self.reselectsStoredCoins(
+            selectionPredatesSync: wallet.selectionPredatesSync,
+            hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
+            isSendApproved: Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last),
+            isSubmittingPayment: isSubmittingPayment,
+            hasFeeReapproval: feeReapproval != nil
+        )
+    }
+
+    /// A send whose swipe runs, or that went past Confirm, was approved with the fee shown then.
+    static func isSendApproved(isSwipeRunning: Bool, route: SendRoute?) -> Bool {
+        isSwipeRunning || route.map(SendSheet.isPastReview) == true
     }
 
     /// A hardware preview that fails leaves no fee to send with, so Confirm is left with the reason. After a funding switch
@@ -1401,7 +1466,12 @@ struct SendConfirmationView: View {
         app.manualEntryInput = value
         app.validateManualEntryInput(
             value,
-            savingsBalanceSats: wallet.spendableOnchainBalanceSats,
+            savingsBalanceSats: AppViewModel.manualEntrySavingsSats(
+                storedSats: wallet.spendableOnchainBalanceSats,
+                hardwareSats: 0,
+                hasSyncedSavings: wallet.hasSyncedOnchainSinceStart,
+                isHardwareSend: hwSend.isActive
+            ),
             spendingBalanceSats: wallet.maxSendLightningSats,
             scope: hwSend.isActive ? .onchainPayments : .unrestricted
         )
@@ -1538,13 +1608,27 @@ struct SendConfirmationView: View {
     /// A BIP21 request with an amount opens here without Amount, which normally runs automatic coin selection.
     /// Manual selection is left to the swipe, which opens UTXO selection when no coins are chosen.
     /// The swipe stays disabled until the coins are chosen; the fee calculation that follows keeps it disabled.
+    /// Recalculates the fee once the wallet's coins are known and once this run's sync lands, picking coins chosen from
+    /// stored coins again. A swiped send keeps the fee it was approved with, since the service syncs before it sends, and
+    /// so does a fee the service asked to approve again. Coins still from stored coins are picked again when Confirm shows
+    /// again, or when a swipe ends without paying.
     @MainActor
+    private func refreshAfterSavingsSync() {
+        guard feeReapproval == nil, !Self.isSendApproved(isSwipeRunning: swipeLock.isRunning, route: navigationPath.last) else { return }
+        Task {
+            await selectCoinsForDirectOnchainSendIfNeeded()
+            await calculateTransactionFee()
+        }
+    }
+
     private func selectCoinsForDirectOnchainSendIfNeeded() async {
         guard walletSwitchContext == nil, walletSwitchRun == nil,
               app.scannedLightningInvoice == nil,
               app.selectedWalletToPayFrom == .onchain, !hwSend.isActive,
-              settings.coinSelectionMethod == .autopilot, wallet.selectedUtxos == nil,
+              settings.coinSelectionMethod == .autopilot, wallet.selectedUtxos == nil || reselectsStoredCoins,
               wallet.selectedFeeRateSatsPerVByte != nil,
+              // Coins exist once the node runs and its on-chain wallet has synced, on this run or an earlier one
+              wallet.hasSavingsHistory,
               let context = confirmationContext
         else { return }
 
@@ -1559,6 +1643,8 @@ struct SendConfirmationView: View {
         } catch {
             guard isCurrentSend(), !(error is CancellationError) else { return }
             Logger.error("Failed to select UTXOs for on-chain request: \(error)", context: "SendConfirmationView")
+            // Stored coins can miss a deposit until this run's on-chain sync, which selects again when it lands.
+            guard wallet.hasSyncedOnchainSinceStart else { return }
             // Savings cannot pay the fixed amount, but a hardware wallet can, so Confirm switches to it instead of leaving.
             if let amount = wallet.sendAmountSats,
                let walletId = Self.hardwareWalletCovering(
@@ -1730,6 +1816,9 @@ struct SendConfirmationView: View {
                 }
                 return
             }
+            // Stored coins can miss a deposit until this run's on-chain sync, which calculates the fee again when it lands.
+            guard !Self.defersFeeFailureUntilSync(isHardwarePayment: hwSend.isActive, hasSyncedSavings: wallet.hasSyncedOnchainSinceStart)
+            else { return }
             app.toast(type: .error, title: t("other__try_again"))
         }
     }
@@ -1794,10 +1883,18 @@ final class ConfirmSwipeLock {
     /// the swipe as it ended.
     private(set) var idleReturns = 0
     @ObservationIgnored var onLockChange: (Bool) -> Void = { _ in }
+    /// Reports a running swipe whether or not Confirm shows, such as while the sync overlay replaces it during the
+    /// payment's authentication. The sheet keeps the payment's source while it runs.
+    @ObservationIgnored var onRunChange: (Bool) -> Void = { _ in }
     @ObservationIgnored private var isHolding = false
+    @ObservationIgnored private var isReportingRun = false
 
     var isLocked: Bool {
-        (runs > 0 || isSubmittingPayment) && isVisible
+        isRunning && isVisible
+    }
+
+    var isRunning: Bool {
+        runs > 0 || isSubmittingPayment
     }
 
     func begin() {
@@ -1824,6 +1921,10 @@ final class ConfirmSwipeLock {
     }
 
     private func report() {
+        if isRunning != isReportingRun {
+            isReportingRun = isRunning
+            onRunChange(isRunning)
+        }
         guard isLocked != isHolding else { return }
         isHolding = isLocked
         SwipeBackState.confirmSwipeHolds += isLocked ? 1 : -1
@@ -1836,10 +1937,12 @@ extension View {
     func confirmSwipeLock(
         _ lock: ConfirmSwipeLock,
         isSubmittingPayment: Bool,
-        onLockChange: @escaping (Bool) -> Void
+        onLockChange: @escaping (Bool) -> Void,
+        onRunChange: @escaping (Bool) -> Void = { _ in }
     ) -> some View {
         onAppear {
             lock.onLockChange = onLockChange
+            lock.onRunChange = onRunChange
             lock.setSubmittingPayment(isSubmittingPayment)
             lock.setVisible(true)
         }

@@ -240,12 +240,45 @@ final class ClipboardPromptValidatorTests: XCTestCase {
             "bitcoin:?=bc=x&lightning=\(lnurl)"
         )
         XCTAssertTrue(emptyKey)
-        // Two invoices are refused by the scanner, so nothing is offered.
-        let refused = await ClipboardPromptValidator.isSupportedURI(
+        // bitkit-core reads the first of two Lightning values, so the request is offered too.
+        let twoLnurls = await ClipboardPromptValidator.isSupportedURI(
             "bitcoin:?lightning=\(lnurl)&lightning=\(lnurl)"
         )
-        XCTAssertFalse(refused)
+        XCTAssertTrue(twoLnurls)
         XCTAssertEqual(probe.connections, 0, "An address-less LNURL request must not be resolved before consent")
+    }
+
+    func testAddresslessLnurlIsOfferedOnlyWithFieldsTheDecoderAccepts() async throws {
+        let probe = try ClipboardConnectionProbe()
+        defer { probe.stop() }
+        let ready = expectation(description: "loopback listener ready")
+        probe.start(ready: ready)
+        await fulfillment(of: [ready], timeout: 5)
+        let port = try XCTUnwrap(probe.port)
+        let lnurl = ClipboardLnurlEncoder.encode("http://127.0.0.1:\(port)/lnurlp")
+        let address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+
+        for fields in [
+            "req-pop=callback", "REQ-other", "label=a&label=b", "message=a&MESSAGE=b", "pop=a&pop=b", "label&label=b",
+            "amount=0.00002&amount=0.00002", "amount=&amount=1", "amount=0", "amount=0.000", "amount=.", "amount=1e3",
+            "amount=-1", "amount=0,5", "amount=0.000000000001", "amount=0.00002&message=bitcoin:?amount=1",
+            "label=bitcoin:\(address)?amount=1", "bitcoin:?amount=1",
+        ] {
+            for uri in ["bitcoin:?lightning=\(lnurl)&\(fields)", "bitcoin:?\(fields)&lightning=\(lnurl)"] {
+                let isSupported = await ClipboardPromptValidator.isSupportedURI(uri)
+                XCTAssertFalse(isSupported, uri)
+            }
+        }
+        for fields in [
+            "amount=0.00002", "amount=.5", "amount=5.", "amount=0000000001.5", "amount=0.000020000000000",
+            "amount=0.00000000001", "amount=", "amount", "label=a&message=b&pop=c", "message=bitcoin:coffee",
+            "other=a&other=b",
+        ] {
+            let uri = "bitcoin:?\(fields)&lightning=\(lnurl)"
+            let isSupported = await ClipboardPromptValidator.isSupportedURI(uri)
+            XCTAssertTrue(isSupported, uri)
+        }
+        XCTAssertEqual(probe.connections, 0, "An LNURL must not be resolved before consent")
     }
 
     func testNestedWrapperRequestsTheDecoderReadsDifferentlyAreNotOffered() async throws {
@@ -263,6 +296,8 @@ final class ClipboardPromptValidatorTests: XCTestCase {
             "lightning:lightning: bitcoin:\(address)?lightning=\(lnurl)",
             "lightning:lightning: bitcoin:?bcrt=\(address)&lightning=\(lnurl)",
             "lightning:lightning: bitcoin:\(address)?lightning=\(lnurl)&req-pop=callback",
+            // The decoder refuses a required parameter, so OK could not open it.
+            "bitcoin:?req-pop=callback&lightning=\(lnurl)",
             // The decoder strips fewer schemes than this request nests, so OK could not open it.
             "lightning:lightning:lightning:bitcoin:?lightning=\(lnurl)",
             "lightning:lightning:lightning:\(lnurl)",

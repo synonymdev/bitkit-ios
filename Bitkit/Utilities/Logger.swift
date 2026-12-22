@@ -1,5 +1,6 @@
 import Foundation
 import LDKNode
+import os
 
 // MARK: - Logger
 
@@ -7,7 +8,20 @@ class Logger {
     private init() {}
     static let queue = DispatchQueue(label: "bitkit.log", qos: .utility)
     static let maxLogSizeBytes: UInt64 = 5 * 1024 * 1024 // 5 MB
-    static let sessionLogFile: String = {
+    static let consoleSubsystem = "to.bitkit"
+    static let ldkCategory = "ldk"
+
+    /// The file this session writes to. A new one starts once it passes `maxLogSizeBytes`. Only used on `queue`.
+    private static var logFile = startLogFile()
+    private static var logFileBytes: UInt64 = 0
+    private static var logFileCount = 1
+    private static let consoleLoggers = OSAllocatedUnfairLock(initialState: [String: os.Logger]())
+
+    static var sessionLogFile: String {
+        queue.sync { logFile }
+    }
+
+    private static func startLogFile() -> String {
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
         dateFormatter.timeZone = TimeZone(abbreviation: "UTC")
@@ -15,7 +29,8 @@ class Logger {
 
         let baseDir = Env.logDirectory
         let contextPrefix = Env.currentExecutionContext.filenamePrefix
-        let sessionLogPath = "\(baseDir)/bitkit_\(contextPrefix)_\(timestamp).log"
+        let part = logFileCount > 1 ? ".\(logFileCount)" : ""
+        let sessionLogPath = "\(baseDir)/bitkit_\(contextPrefix)_\(timestamp)\(part).log"
 
         // Create directory if it doesn't exist
         let directory = URL(fileURLWithPath: baseDir)
@@ -27,7 +42,7 @@ class Logger {
             }
         }
 
-        // Run cleanup in background, pretty much when the app starts
+        // Run cleanup in background, when the app starts and each time a new log file starts
         DispatchQueue.global(qos: .background).async {
             Logger.cleanUpOldLogFiles()
         }
@@ -35,22 +50,30 @@ class Logger {
         print("Bitkit logger initialized with session log: \(sessionLogPath)")
 
         return sessionLogPath
-    }()
-
-    static func info(_ message: Any, context: String = "", file: String = #file, function: String = #function, line: Int = #line) {
-        handle("INFOℹ️: \(message)", context: context, file: file, function: function, line: line)
     }
 
-    static func debug(_ message: Any, context: String = "", file: String = #file, function: String = #function, line: Int = #line) {
-        handle("DEBUG: \(message)", context: context, file: file, function: function, line: line)
+    static func info(
+        _ message: Any, context: String = "", category: String? = nil, file: String = #file, function: String = #function, line: Int = #line
+    ) {
+        handle("INFOℹ️: \(message)", context: context, category: category, file: file, function: function, line: line)
     }
 
-    static func warn(_ message: Any, context: String = "", file: String = #file, function: String = #function, line: Int = #line) {
-        handle("WARN⚠️: \(message)", context: context, file: file, function: function, line: line)
+    static func debug(
+        _ message: Any, context: String = "", category: String? = nil, file: String = #file, function: String = #function, line: Int = #line
+    ) {
+        handle("DEBUG: \(message)", context: context, category: category, file: file, function: function, line: line)
     }
 
-    static func error(_ message: Any, context: String = "", file: String = #file, function: String = #function, line: Int = #line) {
-        handle("ERROR❌: \(message)", context: context, file: file, function: function, line: line)
+    static func warn(
+        _ message: Any, context: String = "", category: String? = nil, file: String = #file, function: String = #function, line: Int = #line
+    ) {
+        handle("WARN⚠️: \(message)", context: context, category: category, file: file, function: function, line: line)
+    }
+
+    static func error(
+        _ message: Any, context: String = "", category: String? = nil, file: String = #file, function: String = #function, line: Int = #line
+    ) {
+        handle("ERROR❌: \(message)", context: context, category: category, level: .error, file: file, function: function, line: line)
     }
 
     static func test(_ message: Any, context: String = "", file: String = #file, function: String = #function, line: Int = #line) {
@@ -61,14 +84,45 @@ class Logger {
         handle("PERF: \(message)", context: context, file: file, function: function, line: line)
     }
 
-    private static func handle(_ message: Any, context: String = "", file: String = #file, function: String = #function, line: Int = #line) {
+    /// Prints the line, writes it to the session log file and, when `Env.isConsoleLogEnabled`, to the device console.
+    /// Console lines go out at default level or above, which the console shows without extra flags.
+    private static func handle(
+        _ message: Any,
+        context: String = "",
+        category: String? = nil,
+        level: OSLogType = .default,
+        file: String = #file,
+        function: String = #function,
+        line: Int = #line
+    ) {
         let fileName = URL(fileURLWithPath: file).lastPathComponent
         let line = "\(message) \(context == "" ? "" : "- \(context) ")[\(fileName): \(function) line: \(line)]"
 
         print(line)
+        if Env.isConsoleLogEnabled {
+            consoleLogger(category ?? URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent)
+                .log(level: level, "\(line, privacy: .public)")
+        }
 
         queue.async {
-            writeToFile(line, logFilePath: sessionLogFile)
+            writeToFile(line, logFilePath: logFile)
+            logFileBytes += UInt64(line.utf8.count + 30) // the timestamp prefix and newline
+            if logFileBytes >= maxLogSizeBytes {
+                logFileCount += 1
+                logFile = startLogFile()
+                logFileBytes = 0
+            }
+        }
+    }
+
+    private static func consoleLogger(_ category: String) -> os.Logger {
+        consoleLoggers.withLock { loggers in
+            if let logger = loggers[category] {
+                return logger
+            }
+            let logger = os.Logger(subsystem: consoleSubsystem, category: category)
+            loggers[category] = logger
+            return logger
         }
     }
 
@@ -177,13 +231,13 @@ final class LdkLogWriter: LogWriter {
 
         switch record.level {
         case .gossip, .trace, .debug:
-            Logger.debug(record.args, context: context)
+            Logger.debug(record.args, context: context, category: Logger.ldkCategory)
         case .info:
-            Logger.info(record.args, context: context)
+            Logger.info(record.args, context: context, category: Logger.ldkCategory)
         case .warn:
-            Logger.warn(record.args, context: context)
+            Logger.warn(record.args, context: context, category: Logger.ldkCategory)
         case .error:
-            Logger.error(record.args, context: context)
+            Logger.error(record.args, context: context, category: Logger.ldkCategory)
         }
     }
 

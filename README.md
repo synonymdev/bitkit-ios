@@ -161,6 +161,9 @@ Day-to-day commands live in the `Justfile`:
 # Build, install and launch on a connected device (wraps ./run.sh)
 just run [release] [logs]
 
+# Follow the running app's log lines (Debug, or `just run release logs`) without relaunching it
+just logs [udid]
+
 # Clear caches, cheapest first
 just clean [build|derived-data|modules|spm|all]...
 ```

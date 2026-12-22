@@ -15,6 +15,7 @@ struct LnurlPayConfirm: View {
     let routingCacheResetAttempted: Bool
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
+    var onRunChange: (Bool) -> Void = { _ in }
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -52,7 +53,7 @@ struct LnurlPayConfirm: View {
         } message: {
             Text(biometricErrorMessage)
         }
-        .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange)
+        .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange, onRunChange: onRunChange)
     }
 
     private func confirmationContent(lnurlPayData: LnurlPayData) -> some View {
@@ -225,6 +226,8 @@ struct LnurlPayConfirm: View {
         guard lnurlPayData.accepts(amountSats: reviewedAmount) else {
             throw AppError(message: t("other__try_again"), debugMessage: "LNURL amount outside the accepted range")
         }
+        // Pending and Sent read the amount from here; a fixed request reaches this review without setting it
+        wallet.sendAmountSats = reviewedAmount
         let amountMsats = lnurlPayData.callbackAmountMsats(userSats: reviewedAmount)
         var bolt11Invoice: String?
 
