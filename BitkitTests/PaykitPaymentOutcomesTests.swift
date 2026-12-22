@@ -203,7 +203,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.needsCheck, .failed])
     }
 
-    func testAPaymentOfAnInvoiceAlreadyPaidSaysSo() async throws {
+    func testAFailedPaymentSaysWhyWhereTheUserCanTell() async throws {
         let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
         let notices = NoticeRecorder()
         let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
@@ -215,8 +215,11 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(failed, payment: nil, attempt: attempt)
         attempt.failureReason = "no route"
         try await effects.apply(failed, payment: nil, attempt: attempt)
+        attempt.failureReason = PaykitPaymentRefusal.belowMinimum.rawValue
+        attempt.minimumSats = 2001
+        try await effects.apply(failed, payment: nil, attempt: attempt)
 
-        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed])
+        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed, .refused(.belowMinimum, minimumSats: 2001)])
         XCTAssertEqual(PaykitPaymentRefusal.invoiceAlreadyPaid.messageKey, "wallet__send_quickpay__already_paid")
     }
 

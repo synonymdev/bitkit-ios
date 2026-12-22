@@ -37,6 +37,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _plan: PaykitPaymentPlan? = PaykitPaymentPlan(rail: .lightning, amountSats: 1500)
         private var _hashes: [String: String] = [:]
         private var _lnurlInvoice: String?
+        private var _invoiceRefusals: [String: PaykitPaymentRefusal] = [:]
+        private var _lnurlLimits: [String: PaykitLnurlLimits] = [:]
         private var _invoiceError: Error?
         private var _lightningSendError: Error?
         private var _lightningPayment: PaykitRailPayment?
@@ -75,6 +77,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var plan: PaykitPaymentPlan? {
             get { locked { _plan } }
             set { locked { _plan = newValue } }
+        }
+
+        /// Why each BOLT11 invoice can't be paid.
+        var invoiceRefusals: [String: PaykitPaymentRefusal] {
+            get { locked { _invoiceRefusals } }
+            set { locked { _invoiceRefusals = newValue } }
+        }
+
+        /// The limits known so far, by LNURL.
+        var lnurlLimits: [String: PaykitLnurlLimits] {
+            get { locked { _lnurlLimits } }
+            set { locked { _lnurlLimits = newValue } }
+        }
+
+        func invoiceRefusal(bolt11: String, amountMsats _: UInt64?) -> PaykitPaymentRefusal? {
+            invoiceRefusals[bolt11]
+        }
+
+        func lnurlLimits(_ lnurl: String) -> PaykitLnurlLimits? {
+            lnurlLimits[lnurl]
         }
 
         var lnurlInvoice: String? {
@@ -1084,6 +1106,54 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
         XCTAssertTrue(usdt.sent.isEmpty)
         XCTAssertEqual(try journal.attempt("attempt-2")?.state, .failed)
+    }
+
+    func testAnEndpointThatCantTakeThePaymentIsRefusedBeforeItIsChosen() throws {
+        let lnurl = PaykitBitcoin.lightningLnurl
+        let bolt11 = PaykitBitcoin.lightningBolt11
+        rails.invoiceRefusals = ["old": .invoiceExpired, "other-chain": .invoiceInvalid]
+        rails.lnurlLimits = [
+            "small": PaykitLnurlLimits(minMsats: 1, maxMsats: 1_499_999),
+            "large": PaykitLnurlLimits(minMsats: 1_500_001, maxMsats: 9_000_000),
+        ]
+        func transfer(_ endpoint: String, _ payload: String) -> MethodError? {
+            do {
+                _ = try method().transfer(endpoint: endpoint, payload: payload, amount: PaykitBitcoin.amount(sats: 1500))
+                return nil
+            } catch {
+                return error as? MethodError
+            }
+        }
+
+        XCTAssertEqual(transfer(bolt11, "old"), .NotSubmitted(reason: "invoice expired"))
+        XCTAssertEqual(transfer(bolt11, "other-chain"), .NotSubmitted(reason: "invalid invoice"))
+        XCTAssertEqual(transfer(lnurl, "small"), .NotSubmitted(reason: "above the LNURL maximum"))
+        XCTAssertEqual(transfer(lnurl, "large"), .NotSubmitted(reason: "below the LNURL minimum"))
+        XCTAssertNil(transfer(bolt11, "good"))
+        XCTAssertNil(transfer(lnurl, "not asked yet"))
+
+        rails.plan = nil
+        rails.isPreview = true
+        let offered = try method().selectEndpoints(
+            candidates: [
+                EndpointCandidate(id: 0, identifier: bolt11, payload: "old"), EndpointCandidate(id: 1, identifier: lnurl, payload: "small"),
+                candidate(2, p2wpkh), EndpointCandidate(id: 3, identifier: lnurl, payload: "not asked yet"),
+            ],
+            amount: PaykitBitcoin.amount(sats: 1500)
+        )
+        XCTAssertEqual(offered.payable, [2, 3], "The review shows the next endpoint instead")
+    }
+
+    func testAnAmountOutsideTheLnurlLimitsEndsThePaymentWithItsReason() async throws {
+        rails.invoiceError = PaykitRailError.notSent(PaykitPaymentRefusal.belowMinimum.rawValue)
+        rails.lnurlLimits = ["lnurl1xyz": PaykitLnurlLimits(minMsats: 2_000_001, maxMsats: 9_000_000)]
+
+        let outcome = try await method().pay(payment: payment(PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz"))
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertEqual(store.saved.first?.refusal, .belowMinimum)
+        XCTAssertEqual(store.saved.first?.minimumSats, 2001)
     }
 
     func testAnLnurlWithoutAnInvoiceFailsWithoutSending() async throws {

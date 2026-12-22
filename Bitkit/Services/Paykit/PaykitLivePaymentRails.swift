@@ -1,6 +1,7 @@
 import BitkitCore
 import Foundation
 import LDKNode
+import os
 import struct Paykit.Amount
 
 /// The wallet's real rails under the Paykit payment method: Lightning through `LightningService` (channels, else Spark),
@@ -23,9 +24,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let sends: PaykitRailOnchainSends
     private let onchainReads: PaykitOnchainReads
     private let signedSends: PaykitSignedSends
+    private let lnurlPay: PaykitLnurlPay
     /// The savings wallet's journal of sends, and the node that makes them.
     private let savingsSends: OnchainSendAttemptService
     private let savingsNode: any OnchainSending
+    /// What each LNURL-pay endpoint asked since launch takes, so an amount it refused isn't tried on it again.
+    private let knownLnurlLimits = OSAllocatedUnfairLock<[String: PaykitLnurlLimits]>(initialState: [:])
 
     init(
         lightning: LightningService = .shared,
@@ -34,6 +38,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         sends: PaykitRailOnchainSends = .shared,
         onchainReads: PaykitOnchainReads? = nil,
         signedSends: PaykitSignedSends = .live,
+        lnurlPay: PaykitLnurlPay = .live,
         savingsSends: OnchainSendAttemptService = .shared,
         savingsNode: (any OnchainSending)? = nil
     ) {
@@ -43,6 +48,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         self.sends = sends
         self.onchainReads = onchainReads ?? .live(lightning)
         self.signedSends = signedSends
+        self.lnurlPay = lnurlPay
         self.savingsSends = savingsSends
         self.savingsNode = savingsNode ?? lightning
     }
@@ -79,13 +85,38 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     // MARK: Lightning
 
+    func invoiceRefusal(bolt11: String, amountMsats: UInt64?) -> PaykitPaymentRefusal? {
+        Self.invoiceRefusal(bolt11: bolt11, amountMsats: amountMsats)
+    }
+
+    static func invoiceRefusal(
+        bolt11: String, amountMsats: UInt64?, network: LDKNode.Network = Env.network, now: Date = Date()
+    ) -> PaykitPaymentRefusal? {
+        guard let invoice = try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11), invoice.network() == network else { return .invoiceInvalid }
+        if let amountMsats, let asked = invoice.amountMilliSatoshis(), asked != amountMsats {
+            return .invoiceAmountDiffers
+        }
+        let expiresAt = invoice.secondsSinceEpoch().saturatingAdd(invoice.expiryTimeSeconds())
+        return Double(expiresAt) <= now.timeIntervalSince1970 ? .invoiceExpired : nil
+    }
+
+    func lnurlLimits(_ lnurl: String) -> PaykitLnurlLimits? {
+        knownLnurlLimits.withLock { $0[lnurl] }
+    }
+
     func invoice(lnurl: String, amountMsats: UInt64) async throws -> String {
-        guard case let .lnurlPay(data) = try await BitkitCore.decode(invoice: lnurl) else {
+        guard case let .lnurlPay(data) = try await lnurlPay.decode(lnurl) else {
             throw PaykitRailError.notSent("not an LNURL-pay endpoint")
         }
-        guard Self.lnurl(data, accepts: amountMsats) else { throw PaykitRailError.notSent("amount outside the LNURL limits") }
-        let bolt11 = try await getLnurlInvoiceForPayData(data: data, amountMsats: amountMsats, comment: nil)
-        guard Self.invoiceMsats(bolt11) == amountMsats else { throw PaykitRailError.notSent("LNURL invoice amount differs") }
+        let limits = PaykitLnurlLimits(minMsats: data.minSendable, maxMsats: data.maxSendable)
+        knownLnurlLimits.withLock { $0[lnurl] = limits }
+        if let refusal = limits.refusal(amountMsats: amountMsats) {
+            throw PaykitRailError.notSent(refusal.rawValue)
+        }
+        let bolt11 = try await lnurlPay.invoice(data, amountMsats)
+        guard Self.invoiceMsats(bolt11) == amountMsats else {
+            throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAmountDiffers.rawValue)
+        }
         return bolt11
     }
 
@@ -97,10 +128,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         attemptId _: String,
         onAdmitted: @escaping @Sendable () throws -> Void
     ) async throws -> PaykitLightningRail? {
-        guard let invoice = try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11) else { throw PaykitRailError.notSent("invalid invoice") }
+        guard let invoice = try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11) else {
+            throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceInvalid.rawValue)
+        }
         let sats: UInt64?
         if let invoiceMsats = invoice.amountMilliSatoshis() {
-            guard invoiceMsats == amountMsats else { throw PaykitRailError.notSent("invoice amount differs") }
+            guard invoiceMsats == amountMsats else {
+                throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAmountDiffers.rawValue)
+            }
             sats = nil
         } else {
             guard amountMsats % 1000 == 0 else { throw PaykitRailError.notSent("fraction of a sat") }
@@ -696,11 +731,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return true
     }
 
-    /// Whether an LNURL-pay endpoint takes exactly `amountMsats`, checked in millisats so no rounding widens its limits.
-    static func lnurl(_ data: LnurlPayData, accepts amountMsats: UInt64) -> Bool {
-        amountMsats > 0 && amountMsats >= data.minSendable && amountMsats <= data.maxSendable
-    }
-
     /// The sats the outputs pay to `address`.
     static func paidSats(_ outputs: [LDKNode.TxOutput], to address: String) -> UInt64 {
         outputs.reduce(0) { total, output in
@@ -982,6 +1012,17 @@ struct PaykitOnchainReads: Sendable {
             }
         )
     }
+}
+
+/// How `PaykitLivePaymentRails.invoice` asks an LNURL-pay endpoint.
+struct PaykitLnurlPay: Sendable {
+    var decode: @Sendable (_ lnurl: String) async throws -> BitkitCore.Scanner
+    var invoice: @Sendable (_ data: LnurlPayData, _ amountMsats: UInt64) async throws -> String
+
+    static let live = Self(
+        decode: { try await BitkitCore.decode(invoice: $0) },
+        invoice: { try await getLnurlInvoiceForPayData(data: $0, amountMsats: $1, comment: nil) }
+    )
 }
 
 /// How `PaykitLivePaymentRails.sendSigned` broadcasts a hardware wallet's transaction and finds it again.
