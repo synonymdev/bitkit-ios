@@ -84,6 +84,21 @@ final class PaykitRingWalletTests: XCTestCase {
 
         let url = try XCTUnwrap(PaykitRingLink.request(authUrl: link, pubky: Self.pubky, nonce: "n"))
         XCTAssertTrue(url.absoluteString.hasPrefix("pubkyring://pubkyauth://signin_grant?"))
+
+        // What Ring's link adds to a shop's would land in its fragment, the pubky included, so Paykit's refusal has to hold.
+        func parseAsShop(_ url: String) throws -> PubkyAuthRequest {
+            try PubkyAuthRequest.parse(url: url) { read in
+                var request = try readAppRequest(link: read)
+                request.scopes = [.requestLabel(label: "shop-1"), .settlements, .contacts]
+                return request
+            }
+        }
+        XCTAssertNotNil(try parseAsShop(link).shop)
+        for fragment in ["#", "#a", "#&spk=b"] {
+            XCTAssertThrowsError(try parseAsShop(link + fragment), fragment) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .unsupportedAppRequest, fragment)
+            }
+        }
     }
 
     func testTheApprovedStoreReplacesTheOldOneOnce() throws {
