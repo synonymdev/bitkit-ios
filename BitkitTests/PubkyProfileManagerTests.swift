@@ -1702,6 +1702,57 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testRingStaysClosedOnceTheUserLeftTheScreen() async {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        for isOpen in [false, true] {
+            let visit = PaykitOpenAttempt()
+            do {
+                _ = try await PubkyProfileManager().signInWithRingIdentity(
+                    pubky: profile.publicKey, visit: visit,
+                    isRequestOpen: { _ in
+                        if isOpen {
+                            visit.end()
+                        }
+                        return isOpen
+                    },
+                    askRing: { _ in
+                        XCTFail("Ring would open over the next screen")
+                        return .signedIn
+                    },
+                    adopt: { _ in
+                        visit.end()
+                        throw PubkyProfileManager.RingManagesIdentity()
+                    }
+                )
+                XCTFail("Bitkit may not sign in by itself")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "Nothing to show")
+            }
+        }
+    }
+
+    @MainActor
+    func testAPubkyBitkitManagesIsSignedInAlsoAfterTheUserLeftTheScreen() async throws {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        let visit = PaykitOpenAttempt()
+
+        let adopted = try await PubkyProfileManager().signInWithRingIdentity(
+            pubky: profile.publicKey, visit: visit,
+            isRequestOpen: { _ in false },
+            askRing: { _ in
+                XCTFail("Ring has no say over it")
+                return .failed
+            },
+            adopt: { _ in
+                visit.end()
+                return profile
+            }
+        )
+
+        XCTAssertEqual(adopted?.publicKey, profile.publicKey)
+    }
+
+    @MainActor
     func testARetryAsksRingOnlyWhileAnotherInstallationSignsForItsPubky() async {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
@@ -1748,6 +1799,35 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
         let failed = await retry(WalletError.NotSigner, ending: .failed)
         XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+    }
+
+    @MainActor
+    func testARetryLeavesRingClosedOnceTheUserLeftTheContacts() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        let key = String(repeating: "y", count: 52)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, key)
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky\(key)"
+        let visit = PaykitOpenAttempt()
+
+        do {
+            try await manager.retryPaykitWallet(
+                visit: visit,
+                start: {
+                    visit.end()
+                    return WalletError.NotSigner
+                },
+                isRequestOpen: { _ in false },
+                askRing: { _ in
+                    XCTFail("Ring would open over the next screen")
+                    return .signedIn
+                }
+            )
+            XCTFail("Another installation signs for the pubky")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "Nothing to show")
+        }
     }
 
     /// Ring answered after a retry whose wait had ended: Bitkit was closed, or the user left Contacts.
