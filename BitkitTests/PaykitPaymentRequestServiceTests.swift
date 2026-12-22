@@ -135,6 +135,10 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         try await waitUntil { manager.paymentRequestTargets.isEmpty }
     }
 
+    func testAnUncheckedContactIsOfferedAfterFiveSeconds() {
+        XCTAssertEqual(ContactsManager.paymentRequestReachTimeout, .seconds(5))
+    }
+
     @MainActor
     func testACheckThatEndsAfterAResetTellsNothing() async throws {
         let gate = AsyncStream<Void>.makeStream()

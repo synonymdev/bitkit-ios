@@ -25,7 +25,7 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
 - A request can be sent to a saved contact that uses a Paykit app: its public Dispatch identity document
   (`/pub/pubky-dispatch/v1/identity.json`) lists one. A contact without the document, or whose list is empty, isn't in the
   recipient picker and its Request is disabled. One whose document can't be read, or doesn't answer within
-  10 seconds, is offered, and sending finds out. While contacts are checked, the picker shows a spinner.
+  5 seconds, is offered, and sending finds out. While contacts are checked, the picker shows a spinner.
 - A payable incoming request opens in Send by itself, once per request, after unlock, when the app
   comes to the foreground, when another sheet closes, and on every feed read once the Paykit wallet
   has read its feed, so one that arrives while the app is in use opens too; never over another sheet,
