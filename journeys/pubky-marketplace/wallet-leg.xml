@@ -10,7 +10,7 @@
     button and Create path to create a Pubky identity in each wallet; a pubky linked from Pubky Ring
     cannot use contacts on Paykit v0.2. Start with the seller wallet open and the fixture's fresh
     setup auth URL available. On Paykit v0.2 Bitkit refuses the fixture's setup claim (it accepts only
-    watch-only-account-v1 with capabilities exactly /pub/paykit/:rw) and does not receive Payment
+    a watch-only account claim with the server's Pubky Dispatch app request) and does not receive Payment
     Requests from its Paykit v0.1 server (see README), so a run stops at the first step until the
     fixture moves to v0.2.
   </description>

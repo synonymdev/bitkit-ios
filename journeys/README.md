@@ -256,8 +256,8 @@ imported-contacts runs of `profile/delete-profile.xml`. They come back with the 
 contacts PR restores. The rest of `pubky-auth`, `profile` and `pubky-profile` keeps running.
 
 **`pubky-marketplace/paykit-only-approval.xml` and `paykit-reconnect.xml`.** They cover consent and
-cancellation for the Paykit-only `paykit-access-v1` claim. On Paykit v0.2 iOS accepts only the
-watch-only account claim and refuses `paykit-access-v1`, alone or combined, with the "Invalid auth
+cancellation for the Paykit-only `paykit-access-v1` claim. On Paykit v0.2 iOS accepts only a shop's
+watch-only account claim, alone or with its USDT address, and refuses `paykit-access-v1`, alone or combined, with the "Invalid auth
 request" toast (`PubkyAuthInvalidRequestToast`), so neither flow exists here. Android v0.2 still shows
 Paykit access for that claim.
 

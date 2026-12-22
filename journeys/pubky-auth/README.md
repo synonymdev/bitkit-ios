@@ -2,6 +2,7 @@
 
 This suite covers the uniquely targetable `bitkit://pubky-auth/setup` and `bitkit://pubky-auth/signin` OS handoffs into Bitkit. Both carry the grant-auth requester fields and normalize to `pubkyauth://signin_grant`; `/setup` is Paykit setup and requires a Bitkit claim, `/signin` is a plain grant sign-in (`open-signin-link.xml`). They are the only Pubky requests accepted from an OS link. `lightning:`/`lnurl*:`-prefixed raw Pubky auth and signup requests are rejected before authorization.
 It stops at explicit watch-only consent and never authorizes or exports account material.
+`share-receiving-details.xml` checks the consent to share a watch-only account and, optionally, the USDT address with a Paykit Server. It cancels before Authorize.
 Bitkit retains links delivered during startup, restoration, or PIN entry and presents consent only after the main wallet UI is available.
 A sign-in link keeps its place when another link arrives: `signin-with-second-link.xml` checks that a payment link opened on the PIN screen in either order, or over the open authorization sheet, opens only after that sheet closes.
 `signin-expected-pubky.xml` checks a sign-in link that names the pubky it must be approved with (`spk`): this wallet's pubky opens the authorization sheet, another pubky is refused with a message naming it, and a repeated or malformed `spk` is an invalid request. Nothing is authorized.
@@ -13,7 +14,7 @@ A sign-in link keeps its place when another link arrives: `signin-with-second-li
 - Complete wallet onboarding.
 - Create a Pubky profile in Bitkit so the wallet has a local identity secret.
 
-The journey uses a syntactically valid dummy request and does not contact its relay unless the authorization flow is completed.
+The journeys use syntactically valid dummy requests and don't contact their relay unless the authorization flow is completed. A link with a Bitkit claim is only accepted with a shop's own request, so `open-watch-only-link.xml` and `share-receiving-details.xml` need sign-in links from a Paykit Server on Paykit v0.2.
 
 ## Grant signup
 

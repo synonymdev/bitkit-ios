@@ -6,9 +6,9 @@ Payment Request, and the buyer pays the request on regtest through confirmation.
 marketplace browsing, Locks content delivery, fiat payment, or Hypercolor.
 
 On Paykit v0.2 this suite cannot run against the fixture below. Bitkit accepts a setup claim only as
-`x-bitkit-claim=watch-only-account-v1` with capabilities exactly `/pub/paykit/:rw`. It refuses a
-watch-only claim asking for other capabilities, as the bitkit-docker fixture's Paykit Server does
-(its Paykit v0 server paths), and the `paykit-access-v1` claim, alone or combined, with the "Invalid
+`x-bitkit-claim=watch-only-account-v1`, alone or followed by `.usdt-address-v1`, and only in a link that carries
+the server's Pubky Dispatch app request. It refuses a claim without that request, as the bitkit-docker
+fixture's Paykit Server sends it, and the `paykit-access-v1` claim, alone or combined, with the "Invalid
 auth request" toast (`PubkyAuthInvalidRequestToast`) and no approval screen. The fixture's Paykit
 Server also runs Paykit v0.1, and a v0.2 wallet does not receive its Payment Requests. The journeys
 are kept for when the fixture moves to Paykit v0.2; until then a run records the refusal at the
@@ -29,9 +29,8 @@ the fixture state and must provide:
 - A fresh Pubky testnet or isolated staging namespace reachable by both simulator wallets.
 - A Paykit Server using the same shared-runtime SDK and the
   [companion-claim contract](../../Docs/pubky-auth-companion-claims.md), including a `/setup` auth
-  URL whose payload requests `x-bitkit-claim=watch-only-account-v1` with capabilities exactly
-  `/pub/paykit/:rw`. Bitkit refuses other capabilities and the earlier fixture's `paykit-access-v1` claim,
-  alone or combined; see above.
+  URL with the server's app request and `x-bitkit-claim=watch-only-account-v1`. Bitkit refuses a claim without
+  the request and the earlier fixture's `paykit-access-v1` claim, alone or combined; see above.
 - A regtest bitcoind and Electrum/Fulcrum endpoint on the same chain. Before launching either
   wallet, publish the fixture's Fulcrum endpoint to the simulator host at
   `tcp://127.0.0.1:60001`; this is Bitkit's local-E2E default and prevents either wallet from
@@ -95,9 +94,8 @@ Paykit v0.2 has no Paykit-only claim: `paykit-access-v1` is refused as above, so
 Paykit-only consent or reconnect to check. Open the fixture's `bitkit://pubky-auth/setup` URLs with
 `xcrun simctl openurl <simulator-id> "<url>"`.
 
-`reapprove-server-account.xml` checks that re-approving a server offers its existing account with "New account"
-selected, keeps one account when the existing one is picked and adds one when "New account" is kept. Every server's
-request has the same default account name, so no account is preselected.
+`reapprove-server-account.xml` checks that re-approving a server preselects the account it has, keeps one account
+when that one is kept and adds one when "New account" is picked. Another server's account is never preselected.
 
 `approval-before-node-starts.xml` checks that a Bitcoin watch-only setup approved on a cold start, before the
 node has started, completes on the first Authorize and is tracked once the node starts.
