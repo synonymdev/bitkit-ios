@@ -33,6 +33,8 @@ struct PaykitIncomingRequest: Identifiable {
     private(set) var status: Status
     /// Whether a shop sent it, which Bitkit's own requests say by carrying no label.
     let isMerchantRequest: Bool
+    /// The endpoint it was paid to, nil unless it is paid and this wallet's payments say.
+    var paidEndpoint: String?
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 

@@ -109,7 +109,9 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
 
         manager.refreshPaymentRequestReach()
         for _ in 0 ..< 300 {
-            if await calls.counts[key("y")] == 2 { break }
+            if await calls.counts[key("y")] == 2 {
+                break
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         try await Task.sleep(for: .milliseconds(50))
