@@ -227,6 +227,8 @@ class AppViewModel: ObservableObject {
     // LNURL
     @Published var lnurlPayData: LnurlPayData?
     @Published var lnurlWithdrawData: LnurlWithdrawData?
+    /// What the contact lists for `lnurlPayData`, nil until one of its LNURLs was picked among others.
+    var contactLnurlPayload: String?
     @Published private(set) var sendStateGeneration = UUID()
     // Only a scan started inside this presentation may transfer cleanup ownership to it.
     private(set) var sendStateOwnerID: UUID?
@@ -1027,7 +1029,10 @@ extension AppViewModel {
                 switch data {
                 case let .onChain(invoice): scannedOnchainInvoice = invoice
                 case let .lightning(invoice): scannedLightningInvoice = invoice
-                case let .lnurlPay(data): lnurlPayData = data
+                // The first one listed, which is also the one paid. An address or invoice is paid by the value shown.
+                case let .lnurlPay(data) where lnurlPayData == nil:
+                    lnurlPayData = data
+                    contactLnurlPayload = destination.payload
                 default: break
                 }
             }
@@ -1717,6 +1722,7 @@ extension AppViewModel {
         scannedOnchainInvoice = nil
         selectedWalletToPayFrom = .onchain // Reset to default
         lnurlPayData = nil
+        contactLnurlPayload = nil
         lnurlWithdrawData = nil
         if !preservingContactPaymentContext {
             contactPaymentPreparation = nil
