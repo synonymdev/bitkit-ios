@@ -168,6 +168,9 @@ class ContactsManager: ObservableObject {
     /// Sent whenever a load completes, the loader stops or a reset comes, so each waiting caller checks its turn again.
     private let loadSignal = CurrentValueSubject<Void, Never>(())
     private let shopContactImporter: ShopContactImporter
+    private let legacyPaykitImport: LegacyPaykitImport
+    /// The names Bitkit 3.2 had for the owner's contacts, shown for those without an edit or a public name.
+    private var legacyNames: [String: String] = [:]
     private var isApplyingProfileRefresh = false
     private var profileRefresh: ContactProfileRefresh?
     private var profileRefreshCount = 0
@@ -210,6 +213,7 @@ class ContactsManager: ObservableObject {
         currentIdentity: @escaping @Sendable () async -> String? = { await PubkyService.currentPublicKey() },
         currentDate: @escaping @Sendable () -> Date = { Date() },
         shopContactImporter: ShopContactImporter? = nil,
+        legacyPaykitImport: LegacyPaykitImport? = nil,
         walletStarts: PaykitWalletStarts? = nil,
         currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" },
         isPaykitUIEnabled: Bool = PaykitFeatureFlags.isUIEnabled
@@ -226,6 +230,7 @@ class ContactsManager: ObservableObject {
         self.currentDate = currentDate
         self.shopContactImporter = shopContactImporter
             ?? ShopContactImporter(saveContacts: ShopContactImporter.saveContacts(to: contactsHost, deleted: deletedContacts))
+        self.legacyPaykitImport = legacyPaykitImport ?? LegacyPaykitImport(deleted: deletedContacts)
     }
 
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
@@ -309,6 +314,7 @@ class ContactsManager: ObservableObject {
 
     func reset() {
         shopContactImporter.reset()
+        legacyPaykitImport.reset()
         loaderEpoch += 1
         loader?.cancel()
         loader = nil
@@ -362,7 +368,12 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Load Contacts
 
-    func importShopContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+    /// Saves the contacts the user didn't pick here: those from Bitkit 3.2, then the Shop's sellers. The Shop waits, or it
+    /// would bring back a seller the user deleted on 3.2 before that block is in.
+    func importSavedContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard try await legacyPaykitImport.run(for: publicKey, contactsSaved: {
+            try? await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
+        }, isStillCurrent: isSessionCurrent) else { return }
         _ = try await shopContactImporter.importPage(publicKey: publicKey, refreshContacts: {
             try await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
         }, isStillCurrent: isSessionCurrent)
@@ -481,6 +492,7 @@ class ContactsManager: ObservableObject {
                 var seen = Set<String>()
                 let keys = entries.compactMap { PubkyPublicKeyFormat.normalized($0.publicKey) }.filter { seen.insert($0).inserted }
                 let overrides = Self.loadContactProfileOverrides()
+                legacyNames = legacyPaykitImport.contactNames(of: publicKey)
                 contacts = keys.map { savedContact(publicKey: $0, overrides: overrides) }.sorted(by: Self.isOrderedByName)
                 // A contact removed here and saved again, as from another device, is listed again and takes edits; an edit
                 // started before its removal is still refused by its removal count.
@@ -579,7 +591,11 @@ class ContactsManager: ObservableObject {
         if let override = overrides[publicKey] {
             return PubkyContact(publicKey: publicKey, profile: override.toProfile(publicKey: publicKey))
         }
-        return PubkyContact(publicKey: publicKey, profile: resolvedProfiles[publicKey]?.profile ?? .placeholder(publicKey: publicKey))
+        let name = legacyNames[publicKey]
+        return PubkyContact(
+            publicKey: publicKey,
+            profile: resolvedProfiles[publicKey]?.profile.withNameFallback(name) ?? .forDisplay(publicKey: publicKey, name: name, imageUrl: nil)
+        )
     }
 
     /// Keeps a running refresh that already looks up every one of `keys`, so reopening Contacts does not start the same
@@ -619,7 +635,9 @@ class ContactsManager: ObservableObject {
     /// Drops the result for a contact whose lookup a screen took over; the refresh leaves its own read of that contact
     /// running. Any other profile found joins the next batch.
     private func finishRefreshLookup(of publicKey: String, profile: PubkyProfile?, refreshID: Int) {
-        guard profileRefresh?.id == refreshID, profileRefresh?.pendingKeys.remove(publicKey) != nil, let profile else { return }
+        guard profileRefresh?.id == refreshID, profileRefresh?.pendingKeys.remove(publicKey) != nil,
+              let profile = profile?.withNameFallback(legacyNames[publicKey])
+        else { return }
         rememberResolvedProfile(profile, for: publicKey)
         profileRefresh?.batchedProfiles[publicKey] = profile
         guard profileRefresh?.batchFlush == nil else { return }
@@ -704,7 +722,7 @@ class ContactsManager: ObservableObject {
     private func finishPendingProfileLookup(_ lookupID: UUID, of publicKey: String, profile: PubkyProfile?) {
         guard pendingProfileLookups[publicKey]?.id == lookupID else { return }
         pendingProfileLookups[publicKey] = nil
-        if let profile {
+        if let profile = profile?.withNameFallback(legacyNames[publicKey]) {
             rememberResolvedProfile(profile, for: publicKey)
             applyResolvedProfiles([publicKey: profile])
         }
@@ -756,6 +774,7 @@ class ContactsManager: ObservableObject {
         removedContactKeys = []
         contactRemovals = [:]
         resolvedProfiles = [:]
+        legacyNames = [:]
         resolvedProfilesOwner = owner
     }
 

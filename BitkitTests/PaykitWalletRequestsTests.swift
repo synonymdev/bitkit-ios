@@ -345,6 +345,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func removeReply(peer _: Data) async throws {}
 
+        func block(peer: Data) async throws {
+            blocked.insert(peer)
+        }
+
         func unblock(peer: Data) async throws {
             blocked.remove(peer)
         }
@@ -624,7 +628,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(incoming.isEmpty && sent.isEmpty)
 
         let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
-        let contacts = PaykitWalletContacts(wallet: { wallet }, unblocked: { host.notifyChanged() })
+        let contacts = PaykitWalletContacts(wallet: { wallet }, blocksChanged: { host.notifyChanged() })
         try await contacts.saveContact(publicKey: contact.publicKey)
         await fulfillment(of: [told], timeout: 1)
 

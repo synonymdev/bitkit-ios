@@ -1,11 +1,12 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import XCTest
 
 final class PaykitWalletContactsTests: XCTestCase {
     private enum Call: Equatable {
-        case allowList, keep(Data), removeKept(Data), removeReply(Data), unblock(Data)
+        case allowList, keep(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data)
     }
 
     private actor FakeWallet: PaykitContactsWallet {
@@ -31,6 +32,10 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         func removeReply(peer: Data) async throws {
             calls.append(.removeReply(peer))
+        }
+
+        func block(peer: Data) async throws {
+            calls.append(.block(peer))
         }
 
         func unblock(peer: Data) async throws {
@@ -163,6 +168,10 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         func removeReply(peer: Data) async throws {
             granted.remove(peer)
+        }
+
+        func block(peer: Data) async throws {
+            denied.insert(peer)
         }
 
         func unblock(peer: Data) async throws {
@@ -313,6 +322,25 @@ final class PaykitWalletContactsTests: XCTestCase {
         XCTAssertEqual(calls, [.allowList, .removeKept(kept.bytes), .allowList])
     }
 
+    func testOnlyAPersonNeitherBlockedNorSavedByTheUserIsBlocked() async throws {
+        let (blocked, saved, replyOnly, unknown) = try (key(1), key(2), key(3), key(4))
+        let wallet = FakeWallet(
+            peers: [AllowedPeer(pubky: saved.bytes, kept: true, reply: nil), AllowedPeer(pubky: replyOnly.bytes, kept: false, reply: reply)],
+            deny: [blocked.bytes]
+        )
+        let changes = OSAllocatedUnfairLock(initialState: 0)
+        let host = PaykitWalletContacts(wallet: { wallet }, blocksChanged: { changes.withLock { $0 += 1 } })
+
+        for person in [blocked, saved, replyOnly, unknown] {
+            try await host.blockContact(publicKey: person.publicKey, evenIfSaved: false)
+        }
+        try await host.blockContact(publicKey: saved.publicKey, evenIfSaved: true)
+
+        let calls = await wallet.calls
+        XCTAssertEqual(calls.filter { $0 != .allowList }, [.block(replyOnly.bytes), .block(unknown.bytes), .block(saved.bytes)])
+        XCTAssertEqual(changes.withLock { $0 }, 3, "The request lists follow each block at once")
+    }
+
     /// Fails `removeReply`, as a dropped connection would.
     private actor FailingReplyRemovalWallet: PaykitContactsWallet {
         struct Failed: Error {}
@@ -327,6 +355,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         }
 
         func keepPeer(peer _: Data) async throws {}
+        func block(peer _: Data) async throws {}
         func unblock(peer _: Data) async throws {}
 
         func removeKeptPeer(peer: Data) async throws {

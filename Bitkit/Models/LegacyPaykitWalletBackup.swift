@@ -289,8 +289,14 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             },
             paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState.map(withoutSend))
         )
-        try retained.save(to: storage)
-        return retained
+        // The wallet backup and the import from 3.2 can both be here: whoever comes second takes what the first one kept.
+        return try updateLock.withLock {
+            if let data = try storage.load() {
+                return try JSONDecoder().decode(Self.self, from: data)
+            }
+            try retained.save(to: storage)
+            return retained
+        }
     }
 
     /// The `paykitPaymentState` of an uploaded copy without its on-chain attempt and that one's proof: the attempt isn't

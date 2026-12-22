@@ -10,13 +10,13 @@ struct PubkyForegroundUpkeep {
     let publicKey: () -> String?
     /// Called every round; the republisher itself decides when a publication is due.
     var republish: (String) -> Void = { PubkyIdentityRepublisher.shared.startRepublish(publicKey: $0) }
-    let importShopContacts: () -> Void
+    let importContacts: () -> Void
 
     func run(every interval: Duration = Self.interval) async {
         while !Task.isCancelled {
             if let publicKey = publicKey() {
                 republish(publicKey)
-                importShopContacts()
+                importContacts()
             }
             do {
                 try await Task.sleep(for: interval)

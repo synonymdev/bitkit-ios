@@ -8,26 +8,27 @@ protocol PaykitContactsWallet: Sendable {
     func keepPeer(peer: Data) async throws
     func removeKeptPeer(peer: Data) async throws
     func removeReply(peer: Data) async throws
+    func block(peer: Data) async throws
     func unblock(peer: Data) async throws
 }
 
 extension NativeWallet: PaykitContactsWallet {}
 
 /// `PaykitContactsHost` on the open Paykit wallet's Dispatch allow and deny lists.
-struct PaykitWalletContacts: PaykitContactsHost {
+struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     static let shared = PaykitWalletContacts()
 
     private let wallet: @Sendable () async -> PaykitContactsWallet?
-    /// Runs after each unblock, so the request lists follow it at once.
-    private let unblocked: @Sendable () -> Void
+    /// Runs after each block and unblock, so the request lists follow it at once.
+    private let blocksChanged: @Sendable () -> Void
     private let turns = Turns()
 
     init(
         wallet: @escaping @Sendable () async -> PaykitContactsWallet? = { await PaykitWalletService.shared.nativeWallet },
-        unblocked: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() }
+        blocksChanged: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() }
     ) {
         self.wallet = wallet
-        self.unblocked = unblocked
+        self.blocksChanged = blocksChanged
     }
 
     func contacts() async throws -> [PaykitContactEntry] {
@@ -41,11 +42,13 @@ struct PaykitWalletContacts: PaykitContactsHost {
     func saveContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        if try await wallet.allowList().deny.contains(peer) {
-            try await wallet.unblock(peer: peer)
-            unblocked()
+        try await turns.run {
+            if try await wallet.allowList().deny.contains(peer) {
+                try await wallet.unblock(peer: peer)
+                blocksChanged()
+            }
+            try await wallet.keepPeer(peer: peer)
         }
-        try await wallet.keepPeer(peer: peer)
     }
 
     func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
@@ -55,6 +58,25 @@ struct PaykitWalletContacts: PaykitContactsHost {
             guard !isDeleted(), try await !wallet.allowList().deny.contains(peer) else { return false }
             try await wallet.keepPeer(peer: peer)
             return true
+        }
+    }
+
+    func savedAndBlocked() async throws -> (saved: Set<String>, blocked: Set<String>) {
+        let list = try await openWallet().allowList()
+        let denied = Set(list.deny)
+        let saved = try list.peers.filter { $0.kept && !denied.contains($0.pubky) }.map { try Self.publicKey($0.pubky) }
+        return (Set(saved), Set(denied.compactMap { try? Self.publicKey($0) }))
+    }
+
+    func blockContact(publicKey: String, evenIfSaved: Bool) async throws {
+        let peer = try Self.peer(publicKey)
+        let wallet = try await openWallet()
+        try await turns.run {
+            let list = try await wallet.allowList()
+            let isSaved = list.peers.contains { $0.pubky == peer && $0.kept }
+            guard !list.deny.contains(peer), evenIfSaved || !isSaved else { return }
+            try await wallet.block(peer: peer)
+            blocksChanged()
         }
     }
 

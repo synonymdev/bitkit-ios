@@ -124,6 +124,36 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(try additions(both).isEmpty)
     }
 
+    func testWhatEitherPhoneTookOverFrom32StaysTakenOver() throws {
+        func backup(_ json: String) throws -> PaykitWalletBackup {
+            try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(json.utf8))
+        }
+        let done = try backup(#"{"legacyImport":{"\#(identity.hex)":{"names":{"a":"Alice"},"done":true,"later":1}}}"#)
+        let cutShort = try backup(#"{"legacyImport":{"\#(identity.hex)":{"names":{"a":"Al","b":""}},"\#(other.hex)":{"names":{"c":"Cleo"}}}}"#)
+
+        for (own, stored, alice) in [(done, cutShort, "Alice"), (cutShort, done, "Al")] {
+            var merged = own
+            merged.add(stored)
+            XCTAssertTrue(merged.isLegacyImportDone(of: identity))
+            XCTAssertFalse(merged.isLegacyImportDone(of: other))
+            XCTAssertEqual(merged.legacyContactNames(of: identity), ["a": alice, "b": ""])
+            XCTAssertEqual(merged.legacyContactNames(of: other), ["c": "Cleo"])
+            XCTAssertEqual(merged.parts["legacyImport"]?.object?[identity.hex]?.object?["later"], .int(1))
+        }
+    }
+
+    func testTakenOverContactsKeepTheirNameAndABlockedOneIsNoLongerTakenOver() {
+        var backup = PaykitWalletBackup()
+
+        backup.addLegacyContacts(["a": "Alice", "b": "", "c": "Cleo"], blocked: [], of: identity)
+        backup.addLegacyContacts(["a": "Al", "b": "Bob"], blocked: ["c"], of: identity)
+        XCTAssertEqual(backup.legacyContactNames(of: identity), ["a": "Alice", "b": "Bob"])
+        XCTAssertEqual(backup.legacyContactNames(of: other), [:])
+
+        backup.addLegacyContacts([:], blocked: ["a", "b"], of: identity)
+        XCTAssertTrue(backup.isEmpty, "Nothing left to say writes no part")
+    }
+
     /// Two phones, one wallet: the new phone took signing over, then the old one writes the shared backup again.
     func testTheOldPhonesBackupKeepsTheSignerIdOfThePhoneThatSignsNow() async throws {
         func phone() -> PaykitWalletBackupStore {

@@ -10,6 +10,7 @@ struct PaykitWalletBackup: Codable, Equatable {
         static let usdtContacts = "usdtContacts"
         static let receipts = "receipts"
         static let sentRequests = "sentRequests"
+        static let legacyImport = "legacyImport"
     }
 
     private(set) var parts: [String: JSONValue]
@@ -81,6 +82,41 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.sentRequests]?.object?[identity.hex]?.object ?? [:]
     }
 
+    /// What was taken over from Bitkit 3.2, for each identity by its public key in lowercase hex.
+    private func legacyImport(of identity: Data) -> [String: JSONValue] {
+        parts[Part.legacyImport]?.object?[identity.hex]?.object ?? [:]
+    }
+
+    /// The contacts taken over from Bitkit 3.2 with the names they had there, empty for one without a name.
+    func legacyContactNames(of identity: Data) -> [String: String] {
+        (legacyImport(of: identity)["names"]?.object ?? [:]).compactMapValues(\.string)
+    }
+
+    /// Everything Bitkit 3.2 left was taken over, which happens once.
+    func isLegacyImportDone(of identity: Data) -> Bool {
+        legacyImport(of: identity)["done"] == .bool(true)
+    }
+
+    /// Adds contacts taken over, keeping the names already here, and drops the blocked ones: whoever of those the user adds
+    /// back is no longer one the import saved.
+    mutating func addLegacyContacts(_ names: [String: String], blocked: Set<String>, of identity: Data) {
+        let kept = legacyContactNames(of: identity).merging(names) { here, new in here.isEmpty ? new : here }
+            .filter { !blocked.contains($0.key) }
+        setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
+    }
+
+    mutating func setLegacyImportDone(of identity: Data) {
+        setLegacyImport("done", to: .bool(true), of: identity)
+    }
+
+    private mutating func setLegacyImport(_ field: String, to value: JSONValue?, of identity: Data) {
+        var imports = parts[Part.legacyImport]?.object ?? [:]
+        var fields = legacyImport(of: identity)
+        fields[field] = value
+        imports[identity.hex] = fields.isEmpty ? nil : .object(fields)
+        parts[Part.legacyImport] = imports.isEmpty ? nil : .object(imports)
+    }
+
     /// When a signer ID was saved, in Unix milliseconds; 0 for one saved without its time.
     private static func savedAt(_ signerId: JSONValue) -> Int64 {
         if signerId == .null {
@@ -91,8 +127,8 @@ struct PaykitWalletBackup: Codable, Equatable {
     }
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
-    /// one saved later stays. USDT contacts and sent requests are added entry by entry and field by field, and a part this
-    /// version doesn't know as a whole.
+    /// one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added entry by entry
+    /// and field by field, and a part this version doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -101,7 +137,7 @@ struct PaykitWalletBackup: Codable, Equatable {
                 .object(own.merging(theirs) { Self.savedAt($1) > Self.savedAt($0) ? $1 : $0 })
             case let (Part.receipts, .array(own), .array(theirs)):
                 .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
-            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _):
+            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _), (Part.legacyImport, _, _):
                 own.addingMissing(from: theirs)
             default:
                 own == .null ? theirs : own
