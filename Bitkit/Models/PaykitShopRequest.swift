@@ -3,6 +3,8 @@ import Foundation
 /// A shop's server asking to join this identity, the one kind of app Bitkit approves.
 struct PaykitShopRequest: Equatable {
     let appId: Data
+    /// Names this one request in what is signed for it.
+    let requestHash: Data
     /// The label the shop asks for payments under.
     let label: String
 
@@ -16,6 +18,7 @@ struct PaykitShopRequest: Equatable {
               request.scopes.contains(.settlements), request.scopes.contains(.contacts)
         else { return nil }
         appId = request.appId
+        requestHash = request.requestHash
         self.label = label
     }
 }

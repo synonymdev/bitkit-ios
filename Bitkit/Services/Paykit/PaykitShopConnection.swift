@@ -1,0 +1,187 @@
+import BitkitCore
+import CryptoKit
+import Foundation
+import Paykit
+
+/// The answer made for one sign-in link. Delivery can fail after the shop got it, so a retry sends the same bytes again.
+struct PaykitShopAnswer {
+    let accountId: UUID
+    let sharesUsdt: Bool
+    let message: Data
+    var isDelivered = false
+}
+
+/// The answers made since the app started, by the hash of their request; a link lives for a few minutes.
+@MainActor
+final class PaykitShopAnswers {
+    static let shared = PaykitShopAnswers()
+
+    var byRequest: [Data: PaykitShopAnswer] = [:]
+}
+
+/// Connects the shop whose sign-in link the user accepted: shares the account it watches and, if the user agreed, their USDT
+/// address, each signed by this app, and then approves the shop.
+@MainActor
+struct PaykitShopConnection {
+    typealias Sign = @Sendable (_ label: String, _ fields: [Data]) async throws -> SignedStatement
+    typealias Deliver = @Sendable (_ link: String, _ claim: PubkyAuthClaim, _ message: Data) async throws -> Void
+
+    /// What the user chose to share.
+    struct Choice {
+        var accountName: String
+        /// An active account to share again; nil makes a new one.
+        var accountId: UUID?
+        /// The address the user saw as available when they agreed to share it; nil shares none.
+        var usdtAddress: String?
+    }
+
+    static let accountLabel = "paykit-server/v1/watch-only-account"
+    static let usdtLabel = "paykit-server/v1/usdt-address"
+    private static let messageVersion: UInt8 = 2
+
+    var accountManager = WatchOnlyAccountManager.shared
+    var answers = PaykitShopAnswers.shared
+    var approval = PaykitAppApproval()
+    var sign: Sign = { label, fields in
+        guard let wallet = await PaykitWalletService.shared.nativeWallet else { throw PaykitAppApprovalError.walletUnavailable }
+        return try await wallet.signStatement(label: label, fields: fields)
+    }
+
+    var deliver: Deliver = { link, claim, message in
+        try await pubkyDeliverCompanionMessage(
+            authUrl: link, queryParameter: PubkyAuthClaim.queryParameter, claimType: claim.rawValue, message: message
+        )
+    }
+
+    /// The answer already made for a shop's link. One whose account is gone was another wallet's.
+    func answer(for shop: PaykitShopRequest) -> PaykitShopAnswer? {
+        guard let answer = answers.byRequest[shop.requestHash], accountManager.accounts.contains(where: { $0.id == answer.accountId })
+        else { return nil }
+        return answer
+    }
+
+    func connect(
+        _ request: PubkyAuthRequest,
+        choice: Choice,
+        usdtAddress: () async throws -> String,
+        isUsdtEnabled: () -> Bool
+    ) async throws -> AppApprovalOutcome {
+        guard let shop = request.shop else { throw PubkyAuthRequestError.unsupportedAppRequest }
+        guard let claim = request.bitkitClaim else { return try await approval.approve(shop, link: request.rawUrl) }
+        let secretKeyHex = try await approval.open(link: request.rawUrl)
+        // Before anything is shared, so a link Paykit refuses gets nothing.
+        let app = try await approval.review(link: request.rawUrl, secretKeyHex: secretKeyHex)
+        let seller = try Seller(secretKeyHex: secretKeyHex)
+        let owner = seller.shop(appId: shop.appId)
+        let made = answer(for: shop)
+
+        var sharedAddress: String?
+        if made == nil, claim.sharesUsdt, isUsdtEnabled(), let approvedAddress = choice.usdtAddress {
+            sharedAddress = try await usdtAddress()
+            guard sharedAddress == approvedAddress else { throw PubkyAuthRequestError.invalidPaymentDetails }
+        }
+
+        let account = try await account(for: request, owner: owner, made: made, choice: choice)
+        let attempt = try accountManager.acquireSetupAuthorizationAttempt(id: account.id)
+        defer { accountManager.finishSetupAuthorizationAttempt(attempt) }
+        try await accountManager.setShop(owner, id: account.id)
+        // The shop can use the account as soon as it has it, so the account is tracked before it is sent.
+        let isNew = account.setupState != .active
+        do {
+            if isNew {
+                try await accountManager.beginSetupAuthorization(attempt: attempt)
+            } else {
+                try await accountManager.trackReusedAccount(id: account.id)
+            }
+            if made?.isDelivered != true {
+                let answer = if let made {
+                    made
+                } else {
+                    try await makeAnswer(account: account, shop: shop, seller: seller, usdtAddress: isUsdtEnabled() ? sharedAddress : nil)
+                }
+                answers.byRequest[shop.requestHash] = answer
+                try await deliver(request.rawUrl, claim, answer.message)
+                answers.byRequest[shop.requestHash]?.isDelivered = true
+            }
+        } catch {
+            if Self.isBeforeSending(error) {
+                answers.byRequest[shop.requestHash] = nil
+            }
+            if isNew {
+                await cancelSetup(attempt)
+            }
+            throw error
+        }
+
+        let outcome = try await approval.approve(app, of: shop, secretKeyHex: secretKeyHex)
+        if isNew, outcome == .completed {
+            try await accountManager.markSetupActive(attempt: attempt)
+        }
+        return outcome
+    }
+
+    /// An answer keeps its account; otherwise an unfinished setup goes on before the user's choice counts.
+    private func account(
+        for request: PubkyAuthRequest, owner: WatchOnlyAccountShop, made: PaykitShopAnswer?, choice: Choice
+    ) async throws -> WatchOnlyAccountRecord {
+        if let made, let account = accountManager.accounts.first(where: { $0.id == made.accountId }) {
+            return account
+        }
+        if let unfinished = accountManager.unfinishedAccount(authUrl: request.rawUrl, shop: owner) {
+            return unfinished
+        }
+        if let accountId = choice.accountId {
+            return try await accountManager.reusableAccount(id: accountId)
+        }
+        return try await accountManager.prepareUnsignedClaim(authUrl: request.rawUrl, name: choice.accountName).0
+    }
+
+    private func makeAnswer(
+        account: WatchOnlyAccountRecord, shop: PaykitShopRequest, seller: Seller, usdtAddress: String?
+    ) async throws -> PaykitShopAnswer {
+        let payload = try WatchOnlyAccountClaimCodec.encode(record: account)
+        let accountStatement = try await sign(Self.accountLabel, [shop.requestHash, seller.key, payload])
+        var message = Data([Self.messageVersion]) + payload + accountStatement.signature + accountStatement.certificate
+        if let usdtAddress {
+            let address = usdtAddress.dropFirst("0x".count).hexaData
+            guard address.count == 20 else { throw PubkyAuthRequestError.invalidPaymentDetails }
+            message += try await address + sign(Self.usdtLabel, [shop.requestHash, seller.key, address]).signature
+        }
+        return PaykitShopAnswer(accountId: account.id, sharesUsdt: usdtAddress != nil, message: message)
+    }
+
+    private func cancelSetup(_ attempt: WatchOnlyAccountAuthorizationAttempt) async {
+        do {
+            try await accountManager.cancelSetupAuthorization(attempt: attempt)
+        } catch {
+            Logger.error("Failed to unload incomplete watch-only account: \(error)", context: "PaykitShopConnection")
+        }
+    }
+
+    /// Whether bitkit-core gave up before it sent anything, so that sending the same bytes again can't help either.
+    nonisolated static func isBeforeSending(_ error: Error) -> Bool {
+        switch error {
+        case PubkyCompanionClaimError.InvalidAuthUrl, PubkyCompanionClaimError.InvalidClaim, PubkyCompanionClaimError.EncryptionFailure: true
+        default: false
+        }
+    }
+}
+
+extension PaykitShopConnection {
+    /// The identity the shop signs in with.
+    struct Seller {
+        /// The 32 bytes of its public key.
+        let key: Data
+        /// The same key in z-base-32, without the `pubky` prefix.
+        let pubky: String
+
+        init(secretKeyHex: String) throws {
+            key = try Curve25519.Signing.PrivateKey(rawRepresentation: secretKeyHex.hexaData).publicKey.rawRepresentation
+            pubky = try String(PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex).dropFirst("pubky".count))
+        }
+
+        func shop(appId: Data) -> WatchOnlyAccountShop {
+            WatchOnlyAccountShop(appId: appId.hex, sellerPubky: pubky)
+        }
+    }
+}

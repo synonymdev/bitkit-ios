@@ -11,6 +11,14 @@ enum WatchOnlyAccountSetupState: String, Codable {
     case active
 }
 
+/// The shop an account is shared with: its app, and the seller it sells for.
+struct WatchOnlyAccountShop: Equatable {
+    /// Lowercase hex.
+    let appId: String
+    /// z-base-32, without the `pubky` prefix.
+    let sellerPubky: String
+}
+
 struct WatchOnlyAccountRecord: Codable, Equatable, Identifiable {
     let id: UUID
     let walletIndex: Int
@@ -22,6 +30,14 @@ struct WatchOnlyAccountRecord: Codable, Equatable, Identifiable {
     var name: String
     var isTrackingEnabled: Bool
     var setupState: WatchOnlyAccountSetupState
+    /// Nil for an account last shared with a server before Paykit v0.2.
+    var appId: String?
+    var sellerPubky: String?
+
+    var shop: WatchOnlyAccountShop? {
+        guard let appId, let sellerPubky else { return nil }
+        return WatchOnlyAccountShop(appId: appId, sellerPubky: sellerPubky)
+    }
 
     var derivationPath: String {
         let coinType = Env.network == .bitcoin ? "0" : "1"
@@ -629,12 +645,50 @@ final class WatchOnlyAccountManager {
         }
     }
 
-    /// Whether this request already has an account whose setup has not finished; approving it resumes that account.
-    func hasIncompleteSetup(authUrl: String) -> Bool {
+    /// The account whose setup for this request, or for this shop with an earlier link, has not finished. Approving the shop
+    /// goes on with that account.
+    func unfinishedAccount(authUrl: String, shop: WatchOnlyAccountShop) -> WatchOnlyAccountRecord? {
         let fingerprint = Self.requestFingerprint(authUrl)
-        let walletIndex = node.currentWalletIndex
-        return accounts.contains {
-            $0.walletIndex == walletIndex && $0.requestFingerprint == fingerprint && $0.setupState != .active
+        let unfinished = accounts(for: node.currentWalletIndex).filter { $0.setupState != .active }
+        return unfinished.first { $0.requestFingerprint == fingerprint } ?? unfinished.first { $0.shop == shop }
+    }
+
+    /// The accounts of the current wallet that a shop can be given again.
+    var reusableAccounts: [WatchOnlyAccountRecord] {
+        accounts(for: node.currentWalletIndex).filter { $0.setupState == .active }
+    }
+
+    /// The account to share with a shop again, unless the user picks another.
+    func reusableAccount(of shop: WatchOnlyAccountShop) -> WatchOnlyAccountRecord? {
+        reusableAccounts.first { $0.shop == shop }
+    }
+
+    /// Saves which shop an account is shared with, so that shop's next link finds it. No other account keeps the shop.
+    func setShop(_ shop: WatchOnlyAccountShop, id: UUID) async throws {
+        try await lifecycleCoordinator.withLock {
+            let walletIndex = node.currentWalletIndex
+            let previous = accounts
+            for index in accounts.indices where accounts[index].walletIndex == walletIndex {
+                guard accounts[index].id == id || accounts[index].shop == shop else { continue }
+                accounts[index].appId = accounts[index].id == id ? shop.appId : nil
+                accounts[index].sellerPubky = accounts[index].id == id ? shop.sellerPubky : nil
+            }
+            guard accounts != previous else { return }
+            do {
+                try persist()
+            } catch {
+                accounts = previous
+                throw error
+            }
+        }
+    }
+
+    /// Finishes the setup of the account given to a shop whose approval completed after the user left it.
+    func finishSetup(shop: WatchOnlyAccountShop) async throws {
+        try await lifecycleCoordinator.withLock {
+            for account in accounts where account.shop == shop && account.setupState == .authorizing {
+                accounts = try WatchOnlyAccountStore.markSetupActive(id: account.id, defaults: defaults)
+            }
         }
     }
 

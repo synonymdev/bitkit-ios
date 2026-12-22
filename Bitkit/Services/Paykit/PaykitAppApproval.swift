@@ -78,6 +78,8 @@ struct PaykitAppApproval: Sendable {
     }
 
     var approveGrant: PaykitGrantApprover.Approval = PaykitGrantApprover.approveWithCore
+    /// Told of a shop whose approval completed after a stop.
+    var onResumed: @Sendable (WatchOnlyAccountShop) async throws -> Void = { try await WatchOnlyAccountManager.shared.finishSetup(shop: $0) }
     var progress = PaykitAppApprovalProgress.shared
     var now: @Sendable () -> Date = { Date() }
 
@@ -171,12 +173,24 @@ struct PaykitAppApproval: Sendable {
         }
         for approval in resumed.approvals {
             Logger.info("Resumed an app's approval: \(approval.outcome)", context: Self.context)
+            if approval.outcome == .completed {
+                await finishSetup(appId: approval.appId, secretKeyHex: secretKeyHex)
+            }
         }
         return resumed.approvals
     }
 
     private func grants(_ secretKeyHex: String) -> PaykitGrantApprover {
         PaykitGrantApprover(secretKeyHex: secretKeyHex, approve: approveGrant)
+    }
+
+    /// The shop has joined either way, and its next link goes on with an account whose setup didn't finish.
+    private func finishSetup(appId: Data, secretKeyHex: String) async {
+        do {
+            try await onResumed(PaykitShopConnection.Seller(secretKeyHex: secretKeyHex).shop(appId: appId))
+        } catch {
+            Logger.error("Failed to finish the setup of a shop's account: \(error)", context: Self.context)
+        }
     }
 
     /// The signer does one call at a time. Paykit waits a few seconds for the one before to end and then answers `InUse`, so

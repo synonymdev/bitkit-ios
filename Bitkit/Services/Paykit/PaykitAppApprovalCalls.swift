@@ -1,9 +1,10 @@
+import BitkitCore
 import Foundation
 import os
 import Paykit
 
-// Paykit's calls that approve another app's sign-in link, with the names and types of the release that adds them. Until this
-// app uses that release they only throw. This file goes with it.
+// Paykit's and bitkit-core's calls that approve another app's sign-in link, with the names and types of the releases that add
+// them. Until this app uses those releases they only throw. This file goes with them.
 
 enum AppScope: Equatable, Hashable {
     case pay
@@ -87,4 +88,8 @@ extension WalletHost {
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals {
         throw unavailable
     }
+}
+
+func pubkyDeliverCompanionMessage(authUrl: String, queryParameter: String, claimType: String, message: Data) async throws {
+    throw PubkyCompanionClaimError.InvalidClaim(reason: "unavailable")
 }
