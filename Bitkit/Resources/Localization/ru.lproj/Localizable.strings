@@ -988,7 +988,7 @@
 "settings__about_title" = "О программе";
 "settings__support_title" = "Поддержка";
 "settings__about__title" = "О Bitkit";
-"settings__about__text" = "Спасибо за то, что вы ответственный биткойнер.\nИзмените свой кошелёк, измените мир.\n\nBitkit предоставляет вам ключи к вашим деньгам, профилю, контактам и веб-аккаунтам.\n\nBitkit был создан компанией Synonym Software Ltd.";
+"settings__about__text" = "Спасибо за то, что вы ответственный биткойнер.\nИзмените свой кошелёк, измените мир.\n\nBitkit предоставляет вам ключи к вашим деньгам, профилю, контактам и веб-аккаунтам.\n\nBitkit был создан компанией Synonym Software, S.A. de C.V.";
 "settings__about__legal" = "Документы";
 "settings__about__share" = "Поделиться";
 "settings__about__version" = "Версия";
