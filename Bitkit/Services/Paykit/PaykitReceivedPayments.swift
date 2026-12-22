@@ -26,8 +26,8 @@ struct PaykitReceivedPayments: Sendable {
             } catch {
                 unanswered = error
             }
-            if let address = order.address, let at = try await rails.receivedOnchain(address: address, sats: order.sats) {
-                return at
+            if let address = order.address, let payment = try await rails.receivedOnchain(address: address, sats: order.sats) {
+                return payment.confirmedAtMs
             }
             if let unanswered {
                 throw unanswered
