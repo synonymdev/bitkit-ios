@@ -276,8 +276,14 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             paykitSdkBackupState: fields?.paykitSdkBackupState,
             paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState?.filter { $0.key != "activeOnchainAttempt" })
         )
-        try retained.save(to: storage)
-        return retained
+        // The wallet backup and the import from 3.2 can both be here: whoever comes second takes what the first one kept.
+        return try updateLock.withLock {
+            if let data = try storage.load() {
+                return try JSONDecoder().decode(Self.self, from: data)
+            }
+            try retained.save(to: storage)
+            return retained
+        }
     }
 
     /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.

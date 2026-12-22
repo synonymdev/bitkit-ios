@@ -1731,10 +1731,7 @@ class BackupService {
 
         case .wallet:
             let changes = WalletBackupChangeTracker()
-            try walletRestoreGate.requireReplacementBackupAllowed()
-            let legacyPaykit = try await LegacyPaykitWalletBackup.retained {
-                try await self.fetchBackup(BackupCategory.wallet.rawValue)
-            }
+            let legacyPaykit = try await legacyPaykitWalletBackup()
             let attemptWallet = try await OnchainSendAttemptBackup.Wallet.backupNamespace(index: 0)
             return try await changes.capture {
                 try walletRestoreGate.requireReplacementBackupAllowed()
@@ -2043,6 +2040,19 @@ class BackupService {
             return try await BackupMerge.mergeActivities(payload, activity: CoreService.shared.activity)
         default:
             return false
+        }
+    }
+
+    /// The Paykit v0.1 fields every wallet backup carries on, taken from the stored backup the first time. Throws while a wallet
+    /// restore still has to finish.
+    func legacyPaykitWalletBackup() async throws -> LegacyPaykitWalletBackup {
+        try walletRestoreGate.requireReplacementBackupAllowed()
+        let wipeGeneration = try captureWipeGeneration()
+        return try await LegacyPaykitWalletBackup.retained {
+            let stored = try await self.fetchBackup(BackupCategory.wallet.rawValue)
+            // A wiped wallet's fields are never kept for the next one.
+            try self.requireWipeGeneration(wipeGeneration)
+            return stored
         }
     }
 
