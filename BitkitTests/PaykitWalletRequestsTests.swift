@@ -886,10 +886,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testAPaymentPaykitCantTellTheOutcomeOfIsNeverRefusedOrOfferedAgain() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
-        // Paykit answers `Recovery` also when the payment went out and only the record of its outcome failed.
+        // Paykit answers the last three also when the payment went out and only the record of its outcome failed.
         let errors: [WalletError] = [
             .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")),
             .Recovery(failure: PaykitFakeFailure(code: "recovery")),
+            .Storage(failure: .Unknown),
+            .RestoreQuestionOpen,
         ]
         for error in errors {
             for throwsIt in [false, true] {
@@ -1142,6 +1144,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.status, .accepted, "The status the feed moved on stays")
         XCTAssertEqual(orders.saved.first?.requestHash, hash)
         XCTAssertEqual(order.status, .accepted)
+    }
+
+    func testARequestThatWentOutIsSentEvenWhenRecordingItFails() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: hash)
+        )))
+        let orders = try XCTUnwrap(orders)
+        await wallet.set(duringSend: { orders.set(saveError: CocoaError(.fileWriteOutOfSpace)) })
+
+        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: nil, endpoints: [])
+
+        XCTAssertEqual(order.requestHash, hash)
+        XCTAssertEqual(order.status, .requested)
+        XCTAssertEqual(orders.saved.map(\.id), [order.id], "The order kept before the send is there for the feed to match")
     }
 
     func testARequestWithoutANoteCarriesAReferenceBothAppsReadAsNoNote() async throws {
