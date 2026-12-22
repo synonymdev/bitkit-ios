@@ -723,13 +723,6 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(resumed, [Data([1]), Data([1])], "Skipped once after not_resumed, then tried after the reset")
     }
 
-    func testAPaymentLimitNeverExceedsTheMonth() {
-        XCTAssertEqual(SetAllowanceView.perPaymentIndex(4, withinMonthly: 0), 2, "A $10 month caps a single payment at $10")
-        XCTAssertEqual(SetAllowanceView.perPaymentIndex(1, withinMonthly: 0), 1)
-        XCTAssertEqual(SetAllowanceView.monthlyIndex(0, covering: 4), 1, "A $50 payment raises the month to $50")
-        XCTAssertEqual(SetAllowanceView.monthlyIndex(3, covering: 4), 3)
-    }
-
     @MainActor
     func testAnAllowancesLoadThatEndsAfterANewerOneKeepsItsResultToItself() async throws {
         try await wallet.set(views: [view(1)])

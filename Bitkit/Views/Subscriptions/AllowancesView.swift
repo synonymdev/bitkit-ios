@@ -571,25 +571,6 @@ struct SetAllowanceView: View {
         .paymentAuthorization(authorization)
         .onAppear { isShown = true }
         .onDisappear { isShown = false }
-        .onChange(of: monthlyIndex) { _, index in
-            perPaymentIndex = Self.perPaymentIndex(perPaymentIndex, withinMonthly: index)
-        }
-        .onChange(of: perPaymentIndex) { _, index in
-            monthlyIndex = Self.monthlyIndex(monthlyIndex, covering: index)
-        }
-    }
-
-    /// A single payment never exceeds the month: lowering the monthly limit lowers the per-payment one with it.
-    static func perPaymentIndex(_ index: Int, withinMonthly monthlyIndex: Int) -> Int {
-        let monthly = PaykitAllowanceLimits.monthlyStopsUsd[monthlyIndex]
-        return min(index, PaykitAllowanceLimits.perPaymentStopsUsd.lastIndex { $0 <= monthly } ?? 0)
-    }
-
-    /// Raising the per-payment limit past the month raises the monthly one with it.
-    static func monthlyIndex(_ index: Int, covering perPaymentIndex: Int) -> Int {
-        let perPayment = PaykitAllowanceLimits.perPaymentStopsUsd[perPaymentIndex]
-        let stops = PaykitAllowanceLimits.monthlyStopsUsd
-        return max(index, stops.firstIndex { $0 >= perPayment } ?? stops.count - 1)
     }
 
     private func save() async {
