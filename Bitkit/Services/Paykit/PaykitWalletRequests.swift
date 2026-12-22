@@ -172,6 +172,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
+    /// Recovery codes after which nothing was written: Dispatch no longer takes this app as current, doesn't know the identity,
+    /// or this app left it.
+    private static let nothingSentCodes: Set<String> = ["dispatch_not_current", "gone", "left"]
 
     private static let context = "PaykitWalletRequests"
 
@@ -242,7 +245,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         canPayWithoutRequest: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.canPayWithoutRequest },
         lnurl: PaykitLnurlPay = .live,
         received: PaykitReceivedPayments = .live,
-        isRemoved: @escaping @Sendable (Error) -> Bool = { PaykitWalletService.isRemoved(.error($0)) },
+        isRemoved: @escaping @Sendable (Error) -> Bool = { PaykitWalletService.isRemoved($0) },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
@@ -544,7 +547,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let decision: PaymentDecision
         do {
             decision = try await pay().decision
-        } catch let error as WalletError where Self.leavesOutcomeOpen(error) {
+        } catch let error as WalletError where Self.isRecovery(error) || Self.leavesPaymentOpen(error) {
             decision = .error(error: error)
         }
         notifyChanged()
@@ -580,12 +583,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether a request may have gone out despite `error`. Besides an unknown outcome, Paykit answers the other three also
-    /// when it did and only the record of that couldn't be written.
+    /// when it did and only the record of that couldn't be written. A recovery with one of `nothingSentCodes` let nothing out.
     private static func leavesOutcomeOpen(_ error: WalletError) -> Bool {
+        if case let .Recovery(failure) = error {
+            return !nothingSentCodes.contains(failure.code())
+        }
+        return leavesPaymentOpen(error)
+    }
+
+    private static func isRecovery(_ error: WalletError) -> Bool {
         if case .Recovery = error {
             return true
         }
-        return leavesPaymentOpen(error)
+        return false
     }
 
     /// Whether a payment may have gone out despite `error`. Paykit answers one that may have with its outcome, also when the

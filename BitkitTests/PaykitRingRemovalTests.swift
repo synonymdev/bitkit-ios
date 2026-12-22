@@ -38,8 +38,9 @@ final class PaykitRingRemovalTests: XCTestCase {
             PaykitFakeFailure(code: code)
         }
         let errors: [Error] = [
-            // The app isn't current, which a renewal under way says too.
-            WalletError.Recovery(failure: failure("dispatch_not_current")),
+            // Also from a Dispatch set back to an older state, or one that lost the identity, and after the app's own leave.
+            WalletError.Recovery(failure: failure("dispatch_not_current")), WalletError.Recovery(failure: failure("gone")),
+            WalletError.Recovery(failure: failure("left")),
             WalletError.OutcomeUnknown(failure: failure("dispatch_not_current")),
             // Dispatch lost data, or stopped the wallet for a recovery.
             WalletError.Recovery(failure: failure("recovery_required")), WalletError.Recovery(failure: failure("own_recovery_required")),
@@ -51,10 +52,7 @@ final class PaykitRingRemovalTests: XCTestCase {
             WalletError.NotSigner, WalletError.SignerRestoreRequired, WalletError.Closed, WalletError.Storage(failure: .Unknown),
         ]
         for error in errors {
-            XCTAssertFalse(PaykitWalletService.isRemoved(.error(error)), "\(error)")
-        }
-        for event in [AccountEvent.identityUpdated, .left, .accountGone, .accountBack] {
-            XCTAssertFalse(PaykitWalletService.isRemoved(.event(.account(event: event))), "\(event)")
+            XCTAssertFalse(PaykitWalletService.isRemoved(error), "\(error)")
         }
     }
 
@@ -127,5 +125,37 @@ final class PaykitRingRemovalTests: XCTestCase {
         try write("later")
         try PaykitRingRemoval.setStoreAside(of: marker(removed: true), storage: storage, ended: ended)
         XCTAssertEqual(try Data(contentsOf: kept), Data("old".utf8))
+    }
+
+    func testANewApprovalStillKnowsThePaymentsMadeBeforeTheRemoval() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-removed-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (storage, next, ended) = (
+            root.appendingPathComponent("paykit"), root.appendingPathComponent("paykit-ring"), root.appendingPathComponent("ended")
+        )
+        try fileManager.createDirectory(at: next, withIntermediateDirectories: true)
+        func journal(_ directory: URL) -> PaykitMethodJournalFile {
+            PaykitMethodJournalFile(url: directory.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent))
+        }
+        func checks(_ directory: URL) -> PaykitPaymentChecks {
+            PaykitPaymentChecks(url: directory.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent))
+        }
+        let paid = PaykitMethodAttempt(
+            attemptId: "paid", endpoint: "bolt11", payload: "invoice", amountValue: "1500", rail: .lightning, createdAtMs: 1, state: .paid
+        )
+        let open = PaykitPaymentCheck(attemptId: "open", requestHash: Data([1]), activity: nil)
+        try journal(storage).save([paid])
+        try checks(storage).save(open)
+        try Data("sdk".utf8).write(to: PaykitWalletStore.databaseUrl(in: storage))
+
+        try PaykitRingRemoval.setStoreAside(of: marker(removed: true), for: next, storage: storage, ended: ended)
+
+        XCTAssertEqual(try journal(next).load(), [paid])
+        XCTAssertEqual(checks(next).all(), [open])
+        XCTAssertFalse(fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: next).path), "The removed app's own store stays")
+        let old = ended.appendingPathComponent("04")
+        XCTAssertEqual(try journal(old).load(), [paid])
+        XCTAssertTrue(fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: old).path))
     }
 }

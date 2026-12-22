@@ -156,12 +156,11 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// Whether Paykit's `answer` proves that the identity removed this app: the one place that decides it. An outage, a Dispatch
-    /// that lost data and `dispatch_not_current` prove nothing. No answer of this Paykit version counts as proof yet.
-    static func isRemoved(_ answer: PaykitRingRemoval.Answer) -> Bool {
-        switch answer {
-        case .error, .event: false
-        }
+    /// Whether `error` proves that the identity removed this app: the one place that decides it. No answer of this Paykit
+    /// version does. `dispatch_not_current` also comes from a Dispatch set back to an older state, `gone`, a stopped report and
+    /// the event `Removed` from one that lost the identity, and `left` is this app's own leave.
+    static func isRemoved(_: Error) -> Bool {
+        false
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
@@ -380,11 +379,7 @@ final class PaykitWalletService: Sendable {
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
-                let unacknowledged = try await wallet.unacknowledgedEvents()
-                if (report.events + unacknowledged).contains(where: { isRemoved(.event($0.data)) }), try await keepRemoval(of: wallet) {
-                    return
-                }
-                try await acknowledgeHandled(unacknowledged, wallet: wallet)
+                try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
                 if step != .readAgain {
                     if !hasResumedPayments {
@@ -422,7 +417,7 @@ final class PaykitWalletService: Sendable {
             } catch {
                 guard !Task.isCancelled else { return }
                 Logger.warn("Paykit feed failed: \(describe(error))", context: context)
-                if isRemoved(.error(error)), await (try? keepRemoval(of: wallet)) == true {
+                if isRemoved(error), await (try? keepRemoval(of: wallet)) == true {
                     return
                 }
                 try? await Task.sleep(for: retryDelay)
@@ -432,7 +427,9 @@ final class PaykitWalletService: Sendable {
 
     /// Keeps that Pubky Ring removed this app and closes the wallet, whose feed ends with this.
     private static func keepRemoval(of wallet: NativeWallet) async throws -> Bool {
-        guard try await PaykitRingRemoval.keep(appId: wallet.appId()) else { return false }
+        let appId = try await wallet.appId()
+        await shared.ringSignIn.end(appId: appId)
+        guard try PaykitRingRemoval.keep(appId: appId) else { return false }
         Logger.warn("Pubky Ring removed this app, wallet closed", context: context)
         NotificationCenter.default.post(name: PaykitRingRemoval.removedNotification, object: nil)
         // Not awaited: the close waits for the feed. Only the wallet, since a sign-in through Ring may be under way.

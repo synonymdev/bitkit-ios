@@ -1046,6 +1046,15 @@ final class PubkyProfileManagerTests: XCTestCase {
     private func withRingIdentity(_ body: @MainActor (_ manager: PubkyProfileManager, _ publicKey: String) async throws -> Void) async throws {
         try await withEmptyIdentityStorage {
             let key = String(repeating: "y", count: 52)
+            // Ring still shares the pubky: without its record, a start drops the identity.
+            let record: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: SharedPubkyKeychain.service,
+                kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
+                kSecAttrAccount as String: "\(SharedPubkyKeychain.ringSourceApp):\(key)",
+            ]
+            SecItemDelete(record as CFDictionary)
+            XCTAssertEqual(SecItemAdd(record.merging([kSecValueData as String: Data([1])]) { $1 } as CFDictionary, nil), errSecSuccess)
+            defer { SecItemDelete(record as CFDictionary) }
             AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, key)
             let manager = PubkyProfileManager()
             manager.publicKey = "pubky\(key)"

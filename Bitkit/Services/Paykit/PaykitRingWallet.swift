@@ -95,7 +95,7 @@ extension PaykitRingSignInCalls {
                     .completeEnrollment(reference: state.reference)
                 try await wallet.shutdown()
                 await closeWallet()
-                try PaykitRingRemoval.setStoreAside(of: KeychainPaykitEnrollmentStateStore().load())
+                try PaykitRingRemoval.setStoreAside(of: KeychainPaykitEnrollmentStateStore().load(), for: pending)
             },
             adoptStore: { try PaykitRingWallet.adoptStore(from: PaykitRingWallet.pendingStorage, to: Env.paykitStorage) },
             discardStore: { try? FileManager.default.removeItem(at: PaykitRingWallet.pendingStorage) },

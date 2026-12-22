@@ -1,18 +1,11 @@
 import Combine
 import Foundation
-import Paykit
 
 /// That Pubky Ring removed this app from a pubky it manages. The enrollment marker keeps it beside the App ID that ended, so it
 /// outlives a restart and a sign-out, and goes once a new approval replaces the marker.
 enum PaykitRingRemoval {
     /// What kept the wallet closed while a removal stands: only a new approval opens it again.
     struct RemovedByRing: Error {}
-
-    /// What Paykit said, for `PaykitWalletService.isRemoved`.
-    enum Answer {
-        case error(Error)
-        case event(WalletEventData)
-    }
 
     /// Posted when a removal is kept, and when a start finds the wallet closed by one.
     static let removedNotification = Notification.Name("PaykitRemovedByRing")
@@ -47,14 +40,32 @@ enum PaykitRingRemoval {
         Env.paykitStorage.deletingLastPathComponent().appendingPathComponent("paykit-removed")
     }
 
-    /// Moves the store of a removed approval out of the way of the next one. Does nothing for any other marker.
+    /// What Bitkit itself keeps beside the store: its payments by attempt ID, the requests it sent and those it dismissed. The
+    /// next approval goes on with them, so a payment made before the removal is still known.
+    private static var ownFiles: [String] {
+        [
+            PaykitMethodJournalFile.live.url, PaykitOutcomeLedgerFile.live.url, PaykitPaymentChecks.live.url,
+            PaykitSentRequestFile.live.url, PaykitDismissedRequestFile.live.url,
+        ].map(\.lastPathComponent)
+    }
+
+    /// Moves the store of a removed approval out of the way of the one in `next`, which gets a copy of Bitkit's own files. Does
+    /// nothing for any other marker.
     static func setStoreAside(
-        of marker: PaykitEnrollmentState?, storage: URL = Env.paykitStorage, ended: URL = endedStorage, fileManager: FileManager = .default
+        of marker: PaykitEnrollmentState?, for next: URL? = nil, storage: URL = Env.paykitStorage, ended: URL = endedStorage,
+        fileManager: FileManager = .default
     ) throws {
         guard let marker, marker.isRemoved, let appId = marker.appId, fileManager.fileExists(atPath: storage.path) else { return }
         let target = ended.appendingPathComponent(appId.hex)
         // Set aside already: files written since belong to no approval.
         guard !fileManager.fileExists(atPath: target.path) else { return }
+        if let next {
+            for file in ownFiles {
+                let (source, copy) = (storage.appendingPathComponent(file), next.appendingPathComponent(file))
+                guard fileManager.fileExists(atPath: source.path), !fileManager.fileExists(atPath: copy.path) else { continue }
+                try fileManager.copyItem(at: source, to: copy)
+            }
+        }
         try fileManager.createDirectory(at: ended, withIntermediateDirectories: true)
         try fileManager.moveItem(at: storage, to: target)
     }
