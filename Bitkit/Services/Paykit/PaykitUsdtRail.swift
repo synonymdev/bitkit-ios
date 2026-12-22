@@ -122,8 +122,9 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
         let wallet = try await wallet()
         let reachedSubmission = SubmissionMark()
         do {
-            try await wallet.send(quote, recheckBeforeSubmission: {
-                try PaykitRailCancellation.check()
+            let checkRequest = PaykitRailCancellation.submissionCheck()
+            try await wallet.send(quote, recheckBeforeSubmission: { try PaykitRailCancellation.check() }, beforeSubmission: {
+                try checkRequest()
                 reachedSubmission.set()
             })
         } catch let sendError {

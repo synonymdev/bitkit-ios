@@ -99,6 +99,25 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(attempts, 2)
     }
 
+    func testAPaykitPaymentWhoseRequestExpiresWhileItIsQueuedIsNotSent() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = RecoveryUsdtWallet(noPointer: .init())
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet, loadCredentials: {
+            ("test test test test test test test test test test test junk", nil)
+        })
+        let quote = UsdtQuote(bridgeProvider: nil, id: "quote", recipient: "recipient", destination: .arbitrum,
+                              amount: 1_000_000, receivedAmount: 1_000_000, maximumFee: 20, expiresAt: UInt64.max)
+
+        do {
+            try await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) {
+                try await PaykitUsdtLiveRail(manager: { manager }).send(quote)
+            }
+            XCTFail("It was sent")
+        } catch {
+            XCTAssertEqual(error as? PaykitRailError, .notSent("cancelled"))
+        }
+    }
+
     func testRetryRecoversTheRecordedTransferAfterBackupFailureWithoutCreatingAPayment() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let wallet = RecoveryUsdtWallet(noPointer: .init())

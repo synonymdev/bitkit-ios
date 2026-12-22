@@ -383,7 +383,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let blocked = try await readDenyList(wallet)
         for request in try await wallet.requests() {
             guard let reviewed = beingPrepared[request.id] else { continue }
-            if blocked.contains(request.id.payee) || [.cancelled, .rejected].contains(request.status) {
+            // A payment under way here shows as being paid until it ended, so a paid request was paid another way.
+            let status = PaykitIncomingRequest.status(request.status, receipted: request.receipt != nil)
+            if blocked.contains(request.id.payee) || [.cancelled, .declined, .paid].contains(status) {
                 reviewed.close()
             }
         }
