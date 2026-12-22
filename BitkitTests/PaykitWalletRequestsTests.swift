@@ -1829,20 +1829,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    func testAPaymentRefusedAsTheWalletHadStoppedPaidNothing() async throws {
+    func testAPaymentRefusedByAStoppedOrRecoveringWalletPaidNothing() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
-        for throwsIt in [false, true] {
-            let stopped = WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))
-            await wallet.set(payError: throwsIt ? stopped : nil)
-            await wallet.set(payResult: PaymentResult(decision: .error(error: stopped), publicFailures: []))
+        for (code, throwsIt) in [("stopped", false), ("stopped", true), ("recovery_required", false), ("recovery_required", true)] {
+            let refusal = WalletError.Recovery(failure: PaykitFakeFailure(code: code))
+            await wallet.set(payError: throwsIt ? refusal : nil)
+            await wallet.set(payResult: PaymentResult(decision: .error(error: refusal), publicFailures: []))
             let host = host()
 
             let result = try await host.pay(request.id, plan: lightningPlan).result
 
-            XCTAssertEqual(result, .refused(code: "stopped"), "thrown: \(throwsIt)")
+            XCTAssertEqual(result, .refused(code: code), "thrown: \(throwsIt)")
             let requests = try await host.incomingRequests()
-            XCTAssertEqual(requests.map(\.status), [.payable], "thrown: \(throwsIt)")
+            XCTAssertEqual(requests.map(\.status), [.payable], "\(code), thrown: \(throwsIt)")
         }
     }
 
@@ -2290,6 +2290,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let calls = await wallet.calls
         XCTAssertFalse(calls.contains("receive"), "Nothing went out, so there is nothing to look up")
+    }
+
+    func testARequestHeldBackByARecoveryIsNotKeptWhileAnyOtherRecoveryIsLookedUp() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(recordsOfSent: { [Self.record(of: $0, hash: hash)] })
+        func send(refusedWith code: String) async throws -> PaykitSentRequest {
+            await wallet.set(sendResult: .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: code))))
+            return try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        }
+
+        for code in ["recovery_required", "own_recovery_required", "dispatch_recovery_required"] {
+            do {
+                _ = try await send(refusedWith: code)
+                XCTFail("The user sees that it wasn't sent: \(code)")
+            } catch is WalletError {}
+            XCTAssertEqual(orders.saved, [], code)
+        }
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains("receive"), "Nothing went out, so there is nothing to look up")
+
+        let sent = try await send(refusedWith: "stopped")
+        XCTAssertEqual(sent.requestHash, hash)
+        XCTAssertEqual(orders.saved, [sent])
     }
 
     func testAnUnansweredSendWhoseRequestTheFeedLacksWasNotSent() async throws {

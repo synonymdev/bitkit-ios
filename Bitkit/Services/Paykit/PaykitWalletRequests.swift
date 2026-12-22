@@ -172,6 +172,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
+    /// A recovery notice held the wallet's writes, so nothing was written.
+    private static let writesHeldCodes: Set<String> = ["recovery_required", "own_recovery_required", "dispatch_recovery_required"]
 
     private static let context = "PaykitWalletRequests"
 
@@ -541,7 +543,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let decision: PaymentDecision
         do {
             decision = try await pay().decision
-        } catch let error as WalletError where Self.leavesOutcomeOpen(error) {
+        } catch let error as WalletError where Self.isRecovery(error) || Self.leavesPaymentOpen(error) {
             decision = .error(error: error)
         }
         notifyChanged()
@@ -577,12 +579,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether a request may have gone out despite `error`. Besides an unknown outcome, Paykit answers the other three also
-    /// when it did and only the record of that couldn't be written.
+    /// when it did and only the record of that couldn't be written. A recovery that holds writes let nothing out.
     private static func leavesOutcomeOpen(_ error: WalletError) -> Bool {
+        if case let .Recovery(failure) = error {
+            return !writesHeldCodes.contains(failure.code())
+        }
+        return leavesPaymentOpen(error)
+    }
+
+    private static func isRecovery(_ error: WalletError) -> Bool {
         if case .Recovery = error {
             return true
         }
-        return leavesPaymentOpen(error)
+        return false
     }
 
     /// Whether a payment may have gone out despite `error`. Paykit answers one that may have with its outcome, also when the
