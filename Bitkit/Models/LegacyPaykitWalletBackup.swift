@@ -47,15 +47,27 @@ enum JSONValue: Codable, Equatable {
     }
 
     var object: [String: JSONValue]? {
-        if case let .object(value) = self { value } else { nil }
+        if case let .object(value) = self {
+            value
+        } else {
+            nil
+        }
     }
 
     var array: [JSONValue]? {
-        if case let .array(value) = self { value } else { nil }
+        if case let .array(value) = self {
+            value
+        } else {
+            nil
+        }
     }
 
     var string: String? {
-        if case let .string(value) = self { value } else { nil }
+        if case let .string(value) = self {
+            value
+        } else {
+            nil
+        }
     }
 }
 

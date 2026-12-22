@@ -972,6 +972,19 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(next, 5, "Only once")
     }
 
+    func testAListingThatKeepsFailingIsReadLessOften() {
+        var pauses = PaykitWalletService.ListingPauses()
+
+        XCTAssertEqual(
+            (0 ..< 7).map { _ in pauses.next() },
+            [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30), .seconds(30)]
+        )
+
+        pauses.recordsListed()
+
+        XCTAssertEqual(pauses.next(), .seconds(1))
+    }
+
     func testOpeningClearsAStoreThatIsNotThisIdentitysLiveWallet() {
         let marker = PaykitEnrollmentState(
             reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA",

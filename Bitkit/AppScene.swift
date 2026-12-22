@@ -245,6 +245,10 @@ struct AppScene: View {
                 }
             }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
+            .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) {
+                guard scenePhase == .active, network.isConnected, !wipeCoordinator.isGateUp else { return }
+                await PubkyForegroundUpkeep(publicKey: pubkyForUpkeep, importShopContacts: startShopContactImport).run()
+            }
             // The allow list is local, so contacts load offline too; going online again reads pubky.app.
             .task(id: [localContactSession, foregroundContactSession]) {
                 shopContactImport?.task.cancel()
@@ -1171,6 +1175,11 @@ struct AppScene: View {
         } catch {
             Logger.warn("Failed to refresh contacts: \(error)", context: "AppScene")
         }
+    }
+
+    private func pubkyForUpkeep() -> String? {
+        guard !isWalletBackupRestoreRunning, !BackupService.shared.hasPendingWalletRestore() else { return nil }
+        return pubkyProfile.automaticPaykitSession?.publicKey
     }
 
     private func startShopContactImport() {
