@@ -424,6 +424,8 @@ actor PubkySessionService {
         var startRepublish: @Sendable (_ publicKey: String?) -> Void
         var activateCachedIdentity: @Sendable (_ publicKey: String, _ previousPublicKey: String?) async -> Void
         var startPaykitWalletIfNodeRunning: @Sendable () async -> Void
+        /// Stores the identity's secret key; a test seam.
+        var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
         var joinedClientSetup: @Sendable () -> Void = {}
         /// Called when a sign-in change waits for an earlier one to end; a test seam.
@@ -827,9 +829,20 @@ actor PubkySessionService {
     ) async throws {
         try check(epoch)
         let previousPublicKey = publicKey
+        let previousSession = try Keychain.load(key: .paykitSession)
         try Keychain.upsert(key: .paykitSession, data: Data(newSession.sessionSecret.utf8))
         if AdoptedPubkyReference.current == nil, let secretKeyHex {
-            try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
+            do {
+                try backend.saveSecretKey(Data(secretKeyHex.utf8))
+            } catch {
+                // A stored session counts as signed in, so one whose key isn't stored must not stay.
+                if let previousSession {
+                    try Keychain.upsert(key: .paykitSession, data: previousSession)
+                } else {
+                    try Keychain.delete(key: .paykitSession)
+                }
+                throw error
+            }
         }
         session = newSession
         lastActivatedSecret = newSession.sessionSecret
