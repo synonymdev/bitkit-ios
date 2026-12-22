@@ -902,7 +902,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
         let host = host()
-        _ = try await host.pay(request.id, plan: lightningPlan, held: nil)
+        _ = try await host.pay(request.id, plan: lightningPlan)
         let paid = try await host.incomingRequests()
         XCTAssertEqual(paid.map(\.status), [.beingPaid])
 
