@@ -342,7 +342,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination] {
         let payer = try await openDestinations()
-        return try await destinations(confirming: held.map { [$0] } ?? []) {
+        return try await destinations(held: held) {
             try await payer.requestDestinationPreview(id: id, options: $0)
         }
     }
@@ -451,57 +451,34 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Every way to pay, the wallet's first choice first. Paykit shows one destination at a time, so the payment method then
-    /// answers each other endpoint it was offered alone. One Paykit refuses is left out.
+    /// Every way to pay, the wallet's first choice first, each with what the review shows before the user approves it. That
+    /// it goes to a blocked payee is never approved, so such a payment has none.
     private func destinations(
-        judgesAmount: Bool = true, isPublic: Bool = false, confirming shown: [PaymentRefusal] = [],
-        _ ask: (PaymentOptions) async throws -> ShownDestination
+        judgesAmount: Bool = true, isPublic: Bool = false, held: PaymentRefusal? = nil,
+        _ ask: (PaymentOptions) async throws -> [ShownDestination]
     ) async throws -> [PaykitDestination] {
-        var preview = PaykitPreview(judgesAmount: judgesAmount)
-        let (first, offered) = try await destination(preview, isPublic: isPublic, confirming: shown, ask)
-        var destinations: [PaykitDestination] = []
-        for endpoint in offered {
-            guard endpoint != PaykitPreview.Endpoint(identifier: first.endpoint, payload: first.payload) else {
-                destinations.append(first)
-                continue
-            }
-            preview.only = endpoint
-            do {
-                try await destinations.append(destination(preview, isPublic: isPublic, confirming: shown, ask).0)
-            } catch let error as WalletError {
-                guard let failure = Self.failure(of: error) else { throw error }
-                Logger.info("Paykit left out \(endpoint.identifier): code=\(failure.code())", context: Self.context)
+        let confirmed = held.map { [$0] } ?? []
+        let shown = try await plans.previewing(PaykitPreview(judgesAmount: judgesAmount)) {
+            try await ask(PaymentOptions(
+                endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false,
+                confirmedRefusals: confirmed
+            ))
+        }
+        let isBlocked = shown.flatMap(\.confirmations).contains {
+            if case .blocked = $0.kind() {
+                true
+            } else {
+                false
             }
         }
-        // An amount in another currency than the endpoint takes has no rate, so nothing says what to pay there.
-        return await withoutRefusingLnurls(destinations.filter { $0.units != nil }, judgesAmount: judgesAmount)
-    }
-
-    /// One destination, and the endpoints the wallet pays of those it was picked from. A price a rate made comes back as a
-    /// refusal first, which the review answers by showing the exact amount, so it is asked again with that refusal confirmed.
-    private func destination(
-        _ preview: PaykitPreview, isPublic: Bool, confirming shown: [PaymentRefusal],
-        _ ask: (PaymentOptions) async throws -> ShownDestination
-    ) async throws -> (PaykitDestination, offered: [PaykitPreview.Endpoint]) {
-        func answer(_ confirmations: [PaymentRefusal]) async throws -> (PaykitDestination, offered: [PaykitPreview.Endpoint]) {
-            try await plans.previewing(preview) {
-                let shown = try await ask(PaymentOptions(
-                    endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false,
-                    confirmedRefusals: confirmations
-                ))
-                let destination = PaykitDestination(
-                    appId: shown.appId, endpoint: shown.identifier, payload: shown.payload, payloadHash: shown.payloadHash,
-                    amount: shown.amount, isPublic: isPublic, confirmations: confirmations
-                )
-                return (destination, plans.offeredEndpoints)
-            }
+        guard !isBlocked else { throw PaykitSendRefused(reason: "blocked", message: t("wallet__contact_pay_refused")) }
+        let destinations = shown.map {
+            PaykitDestination(
+                appId: $0.appId, endpoint: $0.identifier, payload: $0.payload, payloadHash: $0.payloadHash, amount: $0.amount,
+                isPublic: isPublic, confirmations: confirmed + $0.confirmations
+            )
         }
-        do {
-            return try await answer(shown)
-        } catch let error as WalletError {
-            guard let failure = Self.failure(of: error), failure.code() == "priced_by_rate", let price = failure.refusal() else { throw error }
-            return try await answer(shown + [price])
-        }
+        return await withoutRefusingLnurls(destinations, judgesAmount: judgesAmount)
     }
 
     /// Leaves out an LNURL that can't be read or doesn't take the amount, while there is another way to pay.

@@ -14,8 +14,6 @@ protocol PaykitPaymentRails: Sendable {
     func began(attemptId: String)
     /// Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then.
     func preview() -> PaykitPreview?
-    /// Told of the endpoints the wallet pays of those a preview offers, its first choice first.
-    func offers(_ endpoints: [PaykitPreview.Endpoint])
     /// About what `amount` in another currency is in sats at this wallet's own cached rate; nil when unknown. Never paid.
     func estimatedSats(_ amount: Amount) -> UInt64?
     /// The payment hash of a BOLT11 invoice, read locally; nil for a malformed one.
@@ -511,11 +509,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             default: 2
             }
         }
-        let payable = candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
+        return candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
             .sorted { (order($0), Self.rank($0.identifier)) < (order($1), Self.rank($1.identifier)) }
-            .map { (id: $0.id, endpoint: PaykitPreview.Endpoint(identifier: $0.identifier, payload: $0.payload)) }
-        rails.offers(payable.map(\.endpoint))
-        return payable.filter { preview.only == nil || preview.only == $0.endpoint }.map(\.id)
+            .map(\.id)
     }
 
     /// Whether this wallet pays `amount` to the endpoint, whatever its balances. One priced in another currency is
