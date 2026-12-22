@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bitkit no longer checks Blocktank for channel orders or backs them up, and the Connection Receipts backup row is gone; past orders still show in connection details. #1605
 
 ### Fixed
+- Unnamed contacts now show a shortened public key without the pubky prefix. #912
 - Fixed the Send sheet waiting for the Lightning node before you can pick a recipient, and before you can enter the amount of an invoice your spending balance can pay. #1578
 - Matched the Found hardware wallet step copy to the design. #1590
 - Matched the side padding of the hardware wallet connect sheets to the design. #1591
