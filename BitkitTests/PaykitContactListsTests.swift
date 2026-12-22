@@ -439,14 +439,14 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.addresses.count }, 2)
     }
 
-    func testAListThatDidNotArriveIsReplacedOnceAnHour() async throws {
+    func testAListThatDidNotArriveIsReplacedOnceADay() async throws {
         let alice = try key(1)
         let wallet = try makeWallet([alice])
         let lists = makeLists()
         await receive(lists, wallet)
         await wallet.set(waiting: [ListWaitingForEndpoints(recipient: alice.bytes, reason: .notDelivered)])
 
-        source.update { $0.now += PaykitContactLists.undeliveredPauseSecs - 1 }
+        source.update { $0.now += 24 * 60 * 60 - 1 }
         await receive(lists, wallet)
         XCTAssertEqual(source.update { $0.addresses.count }, 1)
 

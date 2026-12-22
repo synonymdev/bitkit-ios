@@ -124,8 +124,9 @@ actor PaykitContactLists {
 
     /// As long as Paykit keeps a list, which it asks to replace once half of that is over.
     static let invoiceExpirySecs: UInt32 = 30 * 24 * 60 * 60
-    /// How long a list that didn't arrive stays before a new one uses up another address.
-    static let undeliveredPauseSecs: UInt64 = 60 * 60
+    /// How long a list that didn't arrive stays before a new one uses up another address. It may never arrive, as when the
+    /// contact doesn't add this user back, and a contact who wants to pay asks for one.
+    static let undeliveredPauseSecs: UInt64 = 24 * 60 * 60
     /// How long the contacts as last read are used, which another app of the identity may have changed since.
     static let contactsReadPauseSecs: UInt64 = 15 * 60
 
