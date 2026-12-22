@@ -432,6 +432,11 @@ struct AppScene: View {
                     check.isCurrent() && pubkyProfile.automaticPaykitSession == session
                 }
             }
+            // In the background nothing shows them, and the return to the foreground reads them again.
+            .onReceive(PaykitLocksReaders.savedPublisher) {
+                guard let session = localContactSession else { return }
+                Task { try? await contactsManager.refreshContacts(for: session.publicKey) }
+            }
             .discardsPendingImportOnLeaving(route: navigation.currentRoute, contactsManager: contactsManager)
             .onChange(of: pubkyProfile.adoptedSourceLost) { _, lost in
                 if lost {

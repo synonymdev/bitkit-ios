@@ -169,6 +169,7 @@ class ContactsManager: ObservableObject {
     private let loadSignal = CurrentValueSubject<Void, Never>(())
     private let shopContactImporter: ShopContactImporter
     let legacyPaykitImport: LegacyPaykitImport
+    private let legacyContactsTakenOver: (String) async -> Void
     /// The names Bitkit 3.2 had for the owner's contacts, shown for those without an edit or a public name.
     private var legacyNames: [String: String] = [:]
     private var isApplyingProfileRefresh = false
@@ -214,6 +215,7 @@ class ContactsManager: ObservableObject {
         currentDate: @escaping @Sendable () -> Date = { Date() },
         shopContactImporter: ShopContactImporter? = nil,
         legacyPaykitImport: LegacyPaykitImport? = nil,
+        legacyContactsTakenOver: @escaping (String) async -> Void = { await PaykitWalletRequests.shared.legacyContactsTakenOver(for: $0) },
         walletStarts: PaykitWalletStarts? = nil,
         currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" },
         isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }
@@ -231,6 +233,7 @@ class ContactsManager: ObservableObject {
         self.shopContactImporter = shopContactImporter
             ?? ShopContactImporter(saveContacts: ShopContactImporter.saveContacts(to: contactsHost, deleted: deletedContacts))
         self.legacyPaykitImport = legacyPaykitImport ?? LegacyPaykitImport(deleted: deletedContacts)
+        self.legacyContactsTakenOver = legacyContactsTakenOver
     }
 
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
@@ -368,12 +371,13 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Load Contacts
 
-    /// Saves the contacts the user didn't pick here: those from Bitkit 3.2, then the Shop's sellers. The Shop waits, or it
-    /// would bring back a seller the user deleted on 3.2 before that block is in.
+    /// Saves the contacts the user didn't pick here: those from Bitkit 3.2, then the readers of locked posts and the Shop's
+    /// sellers. Those wait, or they would bring back someone the user deleted on 3.2 before that block is in.
     func importSavedContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard try await legacyPaykitImport.run(for: publicKey, contactsSaved: {
             try? await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
         }, isStillCurrent: isSessionCurrent) else { return }
+        await legacyContactsTakenOver(publicKey)
         _ = try await shopContactImporter.importPage(publicKey: publicKey, refreshContacts: {
             try await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
         }, isStillCurrent: isSessionCurrent)

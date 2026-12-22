@@ -850,7 +850,7 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     private func manager(
         _ profiles: [String: Bitkit.PubkyProfile] = [:], waitingFor held: (key: String, lookup: Task<Void, Never>)? = nil,
-        shop: ShopContactImporter? = nil
+        shop: ShopContactImporter? = nil, takenOver: @escaping (String) async -> Void = { _ in }
     ) -> ContactsManager {
         let owner = "pubky\(Self.owner)"
         return ContactsManager(
@@ -866,7 +866,7 @@ final class LegacyPaykitImportTests: XCTestCase {
                 fetchFile: { _, _ in Data() },
                 saveContacts: { _, _, _ in false }
             ),
-            legacyPaykitImport: start(), isPaykitUIEnabled: { false }
+            legacyPaykitImport: start(), legacyContactsTakenOver: takenOver, isPaykitUIEnabled: { false }
         )
     }
 
@@ -908,8 +908,9 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(manager.contacts.first { $0.displayName == "Robin" }?.profile.bio, "Bio")
     }
 
-    func testTheShopsSellersWaitForTheBlocks() async throws {
+    func testTheShopsSellersAndLocksReadersWaitForTheBlocks() async throws {
         var pages = 0
+        var takenOver: [String] = []
         let shop = ShopContactImporter(
             listPage: { _, _, _ in
                 pages += 1
@@ -918,7 +919,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         )
         state = .success(current)
         await wallet.fail([Self.blocked])
-        let manager = manager(shop: shop)
+        let manager = manager(shop: shop, takenOver: { takenOver.append($0) })
 
         do {
             try await manager.importSavedContacts(for: Self.owner) { true }
@@ -926,10 +927,12 @@ final class LegacyPaykitImportTests: XCTestCase {
         } catch {}
         try await manager.importSavedContacts(for: Self.owner) { true }
         XCTAssertEqual(pages, 0)
+        XCTAssertEqual(takenOver, [])
 
         await wallet.fail([])
         now += 61
         try await manager.importSavedContacts(for: Self.owner) { true }
         XCTAssertEqual(pages, 1)
+        XCTAssertEqual(takenOver, [Self.owner])
     }
 }

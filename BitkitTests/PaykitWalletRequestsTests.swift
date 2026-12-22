@@ -127,6 +127,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
             Array(blocked)
         }
 
+        private var ownIdentity = Data(repeating: 4, count: 32)
+        private(set) var identityReads = 0
+
+        func set(identity: Data) {
+            ownIdentity = identity
+        }
+
+        func identity() async throws -> Data {
+            identityReads += 1
+            return ownIdentity
+        }
+
         private var begins: String?
 
         /// The payment method begins `attemptId` for the next payments.
@@ -405,6 +417,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private func host(
         walletAvailable: Bool = true,
         received: PaykitReceivedPayments = PaykitReceivedPayments { _ in nil },
+        locksReaders: PaykitLocksReaders = .shared,
         namePayers: @escaping @Sendable () async -> Void = {},
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
@@ -430,6 +443,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             received: received,
             walletBackup: PaykitWalletBackupStore(load: { try JSONEncoder().encode(walletBackup) }, save: { _ in }),
             openIdentity: { openIdentity },
+            locksReaders: { locksReaders },
             namePayers: namePayers,
             now: now
         )
@@ -2958,7 +2972,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.status, .failed)
     }
 
-    private func serviceRequest(payer: Data, address: String, reference: String) -> PayeeRequest {
+    private func serviceRequest(payer: Data, address: String, reference: String = "locks-639767d3e38fe93aa1a384814d92aa2d") -> PayeeRequest {
         PayeeRequest(
             record: Data(address.utf8), payer: payer, requestHash: Data(address.utf8), paymentReference: reference,
             destination: .endpoints(endpoints: [ListEndpoint(identifier: "btc-regtest-p2wpkh", payload: address)]),
@@ -2975,7 +2989,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         wallet = FakeWallet(plans: plans, orders: orders)
         await wallet.set(activity: [[
             serviceRequest(payer: buyer.bytes, address: "bcrt1qshop", reference: "order-1"),
-            serviceRequest(payer: reader.bytes, address: "bcrt1qlocks", reference: "locks-1"),
+            serviceRequest(payer: reader.bytes, address: "bcrt1qlocks"),
         ]])
         let named = expectation(description: "The payments already in the activity list are looked up")
         let host = host(namePayers: { named.fulfill() })
@@ -2993,6 +3007,92 @@ final class PaykitWalletRequestsTests: XCTestCase {
         host.storeRemoved()
         XCTAssertNil(payer("bcrt1qlocks"))
         XCTAssertEqual(payer("bcrt1qown"), own.publicKey)
+    }
+
+    func testAPayingLocksReaderIsSavedAfterAWholeFeedReadAndOnlyInTheOpenWallet() async throws {
+        let (seller, reader) = try (key(1), key(3))
+        await wallet.set(identity: seller.bytes)
+        await wallet.set(activity: [[serviceRequest(payer: reader.bytes, address: "bcrt1qlocks")]])
+        let backup = OSAllocatedUnfairLock<Data?>(initialState: nil)
+        let open = OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil)
+        let saved = OSAllocatedUnfairLock(initialState: [String]())
+        let locksReaders = try locksReaders(saving: saved, backup: backup, open: open)
+        _ = locksReaders.allowSaving(for: seller.publicKey)
+        // Waits for the check that the receive may have started.
+        func receive(_ host: PaykitWalletRequests, end: PaykitFeedReadEnd) async {
+            open.withLock { $0 = host }
+            await host.afterReceive(wallet, end: end, returnedAt: Date())
+            await locksReaders.check([], wallet: wallet)?.value
+        }
+
+        await receive(host(locksReaders: locksReaders), end: .more)
+        await receive(host(locksReaders: locksReaders), end: .incomplete)
+        let reads = await wallet.identityReads
+        XCTAssertEqual(reads, 0)
+
+        await receive(host(walletAvailable: false, locksReaders: locksReaders), end: .complete)
+        let readsWhenClosed = await wallet.identityReads
+        XCTAssertEqual(readsWhenClosed, 1)
+        XCTAssertEqual(saved.withLock { $0 }, [])
+        XCTAssertNil(backup.withLock { $0 })
+
+        await receive(host(locksReaders: locksReaders), end: .complete)
+        XCTAssertEqual(saved.withLock { $0 }, [reader.publicKey])
+    }
+
+    func testAReaderReadBeforeThePeopleOf32WereInIsSavedOnceTheyAreInAndAWholeFeedIsRead() async throws {
+        let (seller, reader) = try (key(1), key(3))
+        await wallet.set(identity: seller.bytes)
+        await wallet.set(activity: [[serviceRequest(payer: reader.bytes, address: "bcrt1qlocks")]])
+        for end in [PaykitFeedReadEnd.complete, .incomplete] {
+            let open = OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil)
+            let saved = OSAllocatedUnfairLock(initialState: [String]())
+            let locksReaders = try locksReaders(saving: saved, backup: OSAllocatedUnfairLock(initialState: nil), open: open)
+            let host = host(locksReaders: locksReaders)
+            open.withLock { $0 = host }
+            await host.afterReceive(wallet, end: end, returnedAt: Date())
+            await locksReaders.check([], wallet: wallet)?.value
+            XCTAssertEqual(saved.withLock { $0 }, [])
+
+            await host.legacyContactsTakenOver(for: seller.publicKey)
+            await locksReaders.check([], wallet: wallet)?.value
+
+            XCTAssertEqual(saved.withLock { $0 }, end == .complete ? [reader.publicKey] : [])
+        }
+    }
+
+    /// Everyone's payment arrived in time. `open` holds the host whose wallet the readers are saved in.
+    private func locksReaders(
+        saving saved: OSAllocatedUnfairLock<[String]>, backup: OSAllocatedUnfairLock<Data?>, open: OSAllocatedUnfairLock<PaykitWalletRequests?>
+    ) throws -> PaykitLocksReaders {
+        try PaykitLocksReaders(
+            contacts: SavingContacts { publicKey in saved.withLock { $0.append(publicKey) } }, received: PaykitReceivedPayments { _ in 1 },
+            backup: PaykitWalletBackupStore(load: { backup.withLock { $0 } }, save: { data in backup.withLock { $0 = data } }),
+            deleted: DeletedContacts(defaults: makeIsolatedDefaults()), readDeletions: {},
+            profile: { PubkyProfile(publicKey: $0, name: "Reader", bio: "", imageUrl: nil, links: [], status: nil) },
+            isRestorePending: { false }, whileOpen: { try await open.withLock { $0 }!.whileOpen($0, $1) }
+        )
+    }
+
+    private struct SavingContacts: PaykitContactsHost {
+        let save: @Sendable (String) -> Void
+
+        func contacts() async throws -> [PaykitContactEntry] {
+            []
+        }
+
+        func saveContact(publicKey: String) async throws {
+            save(publicKey)
+        }
+
+        func saveContactUnlessBlocked(
+            publicKey: String, isDeleted _: @escaping @Sendable () -> Bool, isStillCurrent _: @escaping @Sendable () async -> Bool
+        ) async throws -> Bool {
+            save(publicKey)
+            return true
+        }
+
+        func removeContact(publicKey _: String) async throws {}
     }
 
     @MainActor

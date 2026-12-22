@@ -1,8 +1,16 @@
 import Foundation
 import Paykit
 
+/// Whose wallet this is and whom that identity blocks.
+protocol PaykitIdentityWallet: Sendable {
+    /// The identity's public key.
+    func identity() async throws -> Data
+    /// The peers the user blocked, in this or another app, from the wallet's own copy: nothing asks the server.
+    func blockedCounterparties() async throws -> [Data]
+}
+
 /// The `NativeWallet` calls the request flows make, so the mapping can run against a fake.
-protocol PaykitRequestsWallet: Sendable {
+protocol PaykitRequestsWallet: PaykitIdentityWallet {
     func requests() async throws -> [OneTimeRequest]
     func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult
     func rejectRequest(id: RequestId, reason: String?) async throws -> String
@@ -18,8 +26,6 @@ protocol PaykitRequestsWallet: Sendable {
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
-    /// The peers the user blocked, in this or another app, from the wallet's own copy: nothing asks the server.
-    func blockedCounterparties() async throws -> [Data]
     /// Reads the feed once, so a `record_read_owed` edit can go again.
     @discardableResult
     func catchUp() async throws -> PaykitFeedReadEnd
@@ -191,6 +197,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let received: PaykitReceivedPayments
     private let walletBackup: PaykitWalletBackupStore
     private let openIdentity: @Sendable () -> String?
+    private let locksReaders: @Sendable () -> PaykitLocksReaders
     private let namePayers: @Sendable () async -> Void
     private let now: @Sendable () -> Date
     private let lock = NSLock()
@@ -245,12 +252,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         received: PaykitReceivedPayments = .live,
         walletBackup: PaykitWalletBackupStore = .keychain,
         openIdentity: @escaping @Sendable () -> String? = { PaykitWalletService.openWalletIdentity },
+        locksReaders: @escaping @Sendable () -> PaykitLocksReaders = { .shared },
         namePayers: @escaping @Sendable () async -> Void = { await PaykitWalletRequests.nameReceivedPayments() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
         self.walletBackup = walletBackup
         self.openIdentity = openIdentity
+        self.locksReaders = locksReaders
         self.namePayers = namePayers
         self.now = now
         self.destinationWallet = destinationWallet
@@ -888,6 +897,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             await checkReceivedPayments()
         }
         await cancelPaidOutsidePaykit(wallet)
+        if end == .complete {
+            locksReaders().check(lock.withLock { serviceRecords }, wallet: wallet)
+        }
     }
 
     /// Marks the sent requests whose money arrived, with or without a proof. Runs when this wallet's payments change, and
@@ -1015,6 +1027,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             if isIdle {
                 settled.resume()
             }
+        }
+    }
+
+    /// The people that Bitkit 3.2 left `seller` are in, which the readers of locked posts waited for.
+    func legacyContactsTakenOver(for seller: String) async {
+        guard locksReaders().allowSaving(for: seller), let wallet = await wallet() else { return }
+        let records = lock.withLock { lastRead?.wallet === wallet as AnyObject ? serviceRecords : [] }
+        locksReaders().check(records, wallet: wallet)
+    }
+
+    /// Runs `body` only while `wallet` is still the open one, whose close then waits for it.
+    func whileOpen(_ wallet: PaykitIdentityWallet, _ body: () async throws -> Void) async throws {
+        try await orderWork {
+            guard let open = await self.wallet(), open as AnyObject === wallet as AnyObject else { throw PaykitRequestsError.walletUnavailable }
+            try await body()
         }
     }
 
