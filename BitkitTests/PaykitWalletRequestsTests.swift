@@ -405,6 +405,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private func host(
         walletAvailable: Bool = true,
         received: PaykitReceivedPayments = PaykitReceivedPayments { _ in nil },
+        namePayers: @escaping @Sendable () async -> Void = {},
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
         lnurl: PaykitLnurlPay = .fake(limits: nil),
@@ -429,6 +430,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             received: received,
             walletBackup: PaykitWalletBackupStore(load: { try JSONEncoder().encode(walletBackup) }, save: { _ in }),
             openIdentity: { openIdentity },
+            namePayers: namePayers,
             now: now
         )
     }
@@ -2954,6 +2956,43 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(confirmed.isEmpty)
         XCTAssertNil(orders.saved.first?.requestHash)
         XCTAssertEqual(orders.saved.first?.status, .failed)
+    }
+
+    private func serviceRequest(payer: Data, address: String, reference: String) -> PayeeRequest {
+        PayeeRequest(
+            record: Data(address.utf8), payer: payer, requestHash: Data(address.utf8), paymentReference: reference,
+            destination: .endpoints(endpoints: [ListEndpoint(identifier: "btc-regtest-p2wpkh", payload: address)]),
+            amount: PaykitBitcoin.amount(sats: 1500), label: "service", attemptId: nil, status: .requested, divergent: false, recurring: false,
+            periods: []
+        )
+    }
+
+    func testAPaymentToAShopsOrLocksRequestNamesItsPayer() async throws {
+        let (own, buyer, reader) = try (key(1), key(2), key(3))
+        orders = PaykitMemorySentRequests([PaykitSentRequest(
+            id: UUID(), payer: own.publicKey, sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: "bcrt1qown"
+        )])
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(activity: [[
+            serviceRequest(payer: buyer.bytes, address: "bcrt1qshop", reference: "order-1"),
+            serviceRequest(payer: reader.bytes, address: "bcrt1qlocks", reference: "locks-1"),
+        ]])
+        let named = expectation(description: "The payments already in the activity list are looked up")
+        let host = host(namePayers: { named.fulfill() })
+
+        await host.afterReceive(wallet, end: .more, returnedAt: Date())
+        await host.afterReceive(wallet, end: .more, returnedAt: Date())
+
+        await fulfillment(of: [named], timeout: 1)
+        let payer = { PaykitSentRequest.payer(forAddresses: [$0], in: host.requestsWithPayers()) }
+        XCTAssertEqual(payer("bcrt1qown"), own.publicKey)
+        XCTAssertEqual(payer("bcrt1qshop"), buyer.publicKey)
+        XCTAssertEqual(payer("bcrt1qlocks"), reader.publicKey)
+        XCTAssertEqual(orders.saved.count, 1, "A service's request is none of this wallet's own")
+
+        host.storeRemoved()
+        XCTAssertNil(payer("bcrt1qlocks"))
+        XCTAssertEqual(payer("bcrt1qown"), own.publicKey)
     }
 
     @MainActor

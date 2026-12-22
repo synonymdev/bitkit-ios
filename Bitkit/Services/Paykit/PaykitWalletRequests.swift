@@ -191,6 +191,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let received: PaykitReceivedPayments
     private let walletBackup: PaykitWalletBackupStore
     private let openIdentity: @Sendable () -> String?
+    private let namePayers: @Sendable () async -> Void
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -226,6 +227,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var isReceivedCheckOwed = true
     /// Orders whose money was looked for since launch, so one long over isn't looked for again.
     private var receivedChecked: Set<UUID> = []
+    /// The requests that the identity's connected services sent, as last read, and what each asks for and where.
+    private var serviceRecords: [PayeeRequest] = []
+    private var serviceRequests: [PaykitSentRequest] = []
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -241,11 +245,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         received: PaykitReceivedPayments = .live,
         walletBackup: PaykitWalletBackupStore = .keychain,
         openIdentity: @escaping @Sendable () -> String? = { PaykitWalletService.openWalletIdentity },
+        namePayers: @escaping @Sendable () async -> Void = { await PaykitWalletRequests.nameReceivedPayments() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
         self.walletBackup = walletBackup
         self.openIdentity = openIdentity
+        self.namePayers = namePayers
         self.now = now
         self.destinationWallet = destinationWallet
         self.canPayWithoutRequest = canPayWithoutRequest
@@ -993,6 +999,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             paidRequests = []
             failedAttempts = []
             receiptsAskedAt = [:]
+            serviceRecords = []
+            serviceRequests = []
         }
     }
 
@@ -1055,9 +1063,41 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         notifyChanged()
     }
 
-    /// What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit their own payments.
+    /// What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit their own payments;
+    /// their requests are kept for the names of their payers.
     private func ownActivity(_ wallet: PaykitRequestsWallet) async throws -> [PayeeRequest] {
-        try await wallet.payeeActivity().filter { $0.label == nil }
+        let records = try await wallet.payeeActivity()
+        keepServiceRecords(records.filter { $0.label != nil })
+        return records.filter { $0.label == nil }
+    }
+
+    private func keepServiceRecords(_ records: [PayeeRequest]) {
+        guard records != lock.withLock({ serviceRecords }) else { return }
+        let requests = records.compactMap(PaykitSentRequest.init(service:))
+        let hasNew = lock.withLock {
+            let known = Set(serviceRequests.map(\.requestHash))
+            serviceRecords = records
+            serviceRequests = requests
+            return requests.contains { !known.contains($0.requestHash) }
+        }
+        guard hasNew else { return }
+        // A payment can be in the activity list before its request is read here, as after the app's launch.
+        Task { [namePayers] in await namePayers() }
+    }
+
+    /// Every request whose address or invoice tells who paid: those this wallet sent and those of the connected services.
+    func requestsWithPayers() -> [PaykitSentRequest] {
+        lock.withLock { ((try? orders.load()) ?? []) + serviceRequests }
+    }
+
+    /// Syncs the activity list, which looks up the payer of each received payment that shows none.
+    private static func nameReceivedPayments() async {
+        guard let payments = await LightningService.shared.listPayments() else { return }
+        do {
+            try await CoreService.shared.activity.syncLdkNodePayments(payments)
+        } catch {
+            Logger.warn("Received payments not looked up in the new requests: \(error)", context: context)
+        }
     }
 
     /// Decides the requests whose send ended without an answer, also when the app was closed during it: one with a record

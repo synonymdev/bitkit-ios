@@ -160,9 +160,9 @@ struct BitkitApp: App {
         ActivityService.swapHoldActivity = { PaykitSwapHold.live(paymentHash: $0.id)?.shown($0) }
         ActivityService.sentRequestNote = { PaykitSentRequest.note(forPaymentHash: $0, in: (try? PaykitSentRequestFile.live.load()) ?? []) }
         ActivityService.paidRequestNote = { PaykitMethodJournal.live.note(forPaymentHash: $0) }
-        ActivityService.sentRequestPayer = { PaykitSentRequest.payer(forPaymentHash: $0, in: (try? PaykitSentRequestFile.live.load()) ?? []) }
+        ActivityService.sentRequestPayer = { PaykitSentRequest.payer(forPaymentHash: $0, in: PaykitWalletRequests.shared.requestsWithPayers()) }
         ActivityService.sentRequestPayerForAddresses = {
-            PaykitSentRequest.payer(forAddresses: $0, in: (try? PaykitSentRequestFile.live.load()) ?? [])
+            PaykitSentRequest.payer(forAddresses: $0, in: PaykitWalletRequests.shared.requestsWithPayers())
         }
     }
 
