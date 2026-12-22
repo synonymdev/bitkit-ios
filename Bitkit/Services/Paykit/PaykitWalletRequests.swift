@@ -5,6 +5,7 @@ import Paykit
 protocol PaykitRequestsWallet: Sendable {
     func requests() async throws -> [OneTimeRequest]
     func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult
+    func rejectRequest(id: RequestId, reason: String?) async throws -> String
     func cancelRequest(id: RequestId, reason: String?) async throws -> String
     func sendRequest(to: Data, draft: RequestDraft) async throws -> SentRequest
     func payeeActivity() async throws -> [PayeeRequest]
@@ -86,10 +87,9 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
     }
 }
 
-/// The requests the user dismissed here, by payee and request hash.
+/// The requests the user dismissed here with a cancel, by payee and request hash. A rejected one says so itself.
 protocol PaykitDismissedRequestStoring: Sendable {
     func load() throws -> Set<String>
-    func save(_ keys: Set<String>) throws
 }
 
 struct PaykitDismissedRequestFile: PaykitDismissedRequestStoring {
@@ -102,11 +102,6 @@ struct PaykitDismissedRequestFile: PaykitDismissedRequestStoring {
     func load() throws -> Set<String> {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         return try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: url))
-    }
-
-    func save(_ keys: Set<String>) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(keys).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }
 
@@ -615,38 +610,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func decline(_ id: RequestId) async throws {
         try await orderWork {
             let wallet = try await openWallet()
-            // Before Paykit takes the decline, as the app or the wallet can close right after.
-            keepDismissed(id, true)
-            do {
-                _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                    try await wallet.cancelRequest(id: id, reason: nil)
+            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                do {
+                    return try await wallet.rejectRequest(id: id, reason: nil)
+                } catch let WalletError.NotSent(failure) where failure.code() == "usage" {
+                    // An earlier payment accepted the request and then failed, and Paykit ends an accepted one with a cancel.
+                    return try await wallet.cancelRequest(id: id, reason: nil)
                 }
-            } catch {
-                if (error as? WalletError).map(Self.leavesOutcomeOpen) != true {
-                    keepDismissed(id, false)
-                }
-                throw error
             }
             lock.withLock { reviewedRequests[id] }?()?.close()
         }
         notifyChanged()
     }
 
-    /// Only how a request that was cancelled reads depends on it, so a file that can't be written fails nothing.
-    private func keepDismissed(_ id: RequestId, _ isDismissed: Bool) {
-        do {
-            try lock.withLock {
-                let known = try dismissed.load()
-                try dismissed.save(isDismissed ? known.union([Self.key(id)]) : known.subtracting([Self.key(id)]))
-            }
-        } catch {
-            Logger.warn("Can't keep that a request was dismissed: \(error)", context: Self.context)
-        }
-    }
-
     private func dismissedRequests() -> Set<String> {
         do {
-            return try lock.withLock { try dismissed.load() }
+            return try dismissed.load()
         } catch {
             Logger.warn("Can't read which requests were dismissed: \(error)", context: Self.context)
             return []
@@ -1215,7 +1194,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case .requested: [.cancelled, .failed].contains(current) ? current : .requested
         case .accepted: .accepted
         case .rejected: .declined
-        // Paykit doesn't say who cancelled: the payer dismisses with a cancel, and this wallet marks its own as it makes one.
+        // Paykit doesn't say who cancelled: the payer ends a request it already tried to pay so, and this wallet marks its own
+        // as it makes one.
         case .cancelled: current == .cancelled ? .cancelled : .declined
         case .proofReceived: .proofReceived
         case .receipted: .paid

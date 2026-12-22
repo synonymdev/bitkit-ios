@@ -201,6 +201,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return "msg"
         }
 
+        private(set) var rejectedRequests: [RequestId] = []
+        private var rejectError: WalletError?
+
+        func set(rejectError: WalletError?) {
+            self.rejectError = rejectError
+        }
+
+        /// Marks the request rejected, as its record then says on every device.
+        func rejectRequest(id: RequestId, reason _: String?) async throws -> String {
+            if let rejectError {
+                throw rejectError
+            }
+            rejectedRequests.append(id)
+            for index in oneTimeRequests.indices where oneTimeRequests[index].id == id {
+                oneTimeRequests[index].status = .rejected
+            }
+            return "msg"
+        }
+
         var sendDelay: Duration?
 
         func set(sendDelay: Duration) {
@@ -1866,30 +1885,62 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertNil(plans.current)
     }
 
-    func testDeclineCancelsTheRequest() async throws {
+    func testDismissingARequestRejectsItWhichItsRecordSaysOnEveryDevice() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+
+        try await host().decline(request.id)
+
+        let (rejected, cancelled) = await (wallet.rejectedRequests, wallet.cancelledRequests)
+        XCTAssertEqual(rejected, [request.id])
+        XCTAssertEqual(cancelled, [])
+        dismissed = PaykitMemoryDismissedRequests()
+        let restored = try await host().incomingRequests()
+        XCTAssertEqual(restored.map(\.status), [.declined])
+        let text = LocalizationHelper.inEnglish { restored.map { t(PaymentRequestDisplay.statusKey($0.status)) } }
+        XCTAssertEqual(text, ["Rejected"])
+    }
+
+    func testARequestWhosePaymentFailedIsCancelledAsPaykitRejectsNoAcceptedOne() async throws {
+        await wallet.set(rejectError: .NotSent(failure: PaykitFakeFailure(code: "usage")))
+
         try await host().decline(requestId)
 
         let cancelled = await wallet.cancelledRequests
         XCTAssertEqual(cancelled, [requestId])
     }
 
-    func testARequestDismissedHereReadsRejectedAndOneItsSenderCancelledCanceledAlsoAfterARestart() async throws {
-        let wallet = try XCTUnwrap(wallet)
-        let requests = try (1 ... 3).map { try oneTime(payee: key($0).bytes, status: .cancelled) }
-        await wallet.set(requests: requests)
-        try await host().decline(requests[0].id)
-        await wallet.set(cancelError: .Closed)
-        do {
-            try await host().decline(requests[2].id)
-            XCTFail("A dismissal Paykit didn't take is told")
-        } catch {}
+    func testARequestWhosePaymentIsOpenOrUnclearCantBeDismissed() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        let refusals: [WalletError] = [
+            .RetryLater(failure: PaykitFakeFailure(code: "payment_in_progress")),
+            .NeedsUser(failure: PaykitFakeFailure(code: "may_be_paid_reconcile")),
+        ]
+        for refusal in refusals {
+            await wallet.set(rejectError: refusal)
+            do {
+                try await host().decline(request.id)
+                XCTFail("A dismissal Paykit didn't take is told")
+            } catch is WalletError {}
 
-        // Another host reads the dismissals from their file alone, as after a restart.
+            let shown = try await host().incomingRequests()
+            XCTAssertEqual(shown.map(\.status), [.payable])
+        }
+        let cancelled = await wallet.cancelledRequests
+        XCTAssertEqual(cancelled, [], "It isn't cancelled instead")
+    }
+
+    func testARequestDismissedBeforeRejectionsReadsRejectedAndOneItsSenderCancelledCanceled() async throws {
+        let requests = try (1 ... 2).map { try oneTime(payee: key($0).bytes, status: .cancelled) }
+        await wallet.set(requests: requests)
+        dismissed = PaykitMemoryDismissedRequests(["\(requests[0].id.payee.hex):\(requests[0].id.requestHash.hex)"])
+
         let shown = try await host().incomingRequests()
 
-        XCTAssertEqual(shown.map(\.status), [.declined, .cancelled, .cancelled])
+        XCTAssertEqual(shown.map(\.status), [.declined, .cancelled])
         let texts = LocalizationHelper.inEnglish { shown.map { t(PaymentRequestDisplay.statusKey($0.status)) } }
-        XCTAssertEqual(texts, ["Rejected", "Canceled", "Canceled"])
+        XCTAssertEqual(texts, ["Rejected", "Canceled"])
     }
 
     // MARK: Record read owed
