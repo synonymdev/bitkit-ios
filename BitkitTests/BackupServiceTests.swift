@@ -2355,6 +2355,51 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(try readByThreeTwo(kept.paymentState(activeOnchainAttempt: nil)).requestIdsPaidOnchain(by: payer), ["r"])
     }
 
+    func testARequestAnotherPhonePaidCountsAsPaidOnceThisPhoneHasNoSendForItUnderWay() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        for isTaken in [true, false] {
+            let kept = try await proofsOfARequestAnotherPhonePaid(payer: payer, isTaken: isTaken, sending: nil)
+            XCTAssertEqual(try readByThreeTwo(kept.paymentState(activeOnchainAttempt: nil)).requestIdsPaidOnchain(by: payer), ["r"])
+        }
+    }
+
+    func testTheProofOfThisPhonesSendUnderWayStaysBesideAnotherPhonesPaidOne() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let sending = try requestAttempt(payer: payer)
+        for isTaken in [true, false] {
+            let kept = try await proofsOfARequestAnotherPhonePaid(payer: payer, isTaken: isTaken, sending: sending.restored(wallet: wallet))
+            let read = try readByThreeTwo(kept.paymentState(activeOnchainAttempt: sending))
+            XCTAssertEqual(read.requestIdsPaidOnchain(by: payer), [])
+            XCTAssertTrue(try read.restoresItsAttempt())
+        }
+    }
+
+    /// What this phone keeps with its own started proof of a request, once it finds the paid one of another phone in an
+    /// upload: its first, or a later one after the fields were taken.
+    private func proofsOfARequestAnotherPhonePaid(
+        payer: String, isTaken: Bool, sending: OnchainSendAttempt?
+    ) async throws -> LegacyPaykitWalletBackup {
+        let started = localProof(payer: payer)
+        let txid = JSONValue.string(String(repeating: "12", count: 32))
+        let paid = started.merging([
+            "paymentIdentifier": txid, "proofData": txid, "onchainAcceptanceVerified": .bool(true),
+            "onchainMatchingTransactionIdsBeforeAttempt": .array([]),
+        ]) { $1 }
+        let theirs: [String: JSONValue] = ["pendingProofs": .array([.object(paid)])]
+        let storage = MemoryLegacyStorage()
+        storage.proofs = try JSONEncoder().encode(["proofs": [started]])
+        let remote = try JSONEncoder().encode(["paykitPaymentState": theirs])
+        if isTaken {
+            _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+            var additions = BackupMerge.WalletAdditions()
+            additions.legacyPaykitState = theirs
+            let attempts = OnchainSendAttemptService(store: MemoryAttemptStore(), legacyPaykit: storage.storage)
+            try await attempts.restoreBackup(sending)
+            try await BackupService.applyMergedWallet(additions, attempts: attempts, legacyPaykit: storage.storage)
+        }
+        return try await LegacyPaykitWalletBackup.retained(storage: storage.storage, sending: sending) { remote }
+    }
+
     func testAReleasedRequestSendLeavesNoProofInTheBackupOrOnThePhone() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         let storage = MemoryLegacyStorage()

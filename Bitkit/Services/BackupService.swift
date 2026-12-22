@@ -922,6 +922,7 @@ class BackupService {
         _ additions: BackupMerge.WalletAdditions,
         transfers: TransferStorage = .shared,
         reservations: ReceiveAddressReservationStore = .shared,
+        attempts: OnchainSendAttemptService = .shared,
         legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
         defaults: UserDefaults = .standard
     ) async throws {
@@ -939,7 +940,9 @@ class BackupService {
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
-            try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, to: legacyPaykit)
+            try await LegacyPaykitWalletBackup.add(
+                additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, sending: attempts.blockingAttempt(), to: legacyPaykit
+            )
         }
         let accountIndexes = additions.highestWatchOnlyAccountIndexes
         if !accountIndexes.isEmpty {
@@ -1713,7 +1716,9 @@ class BackupService {
         case .wallet:
             let changes = WalletBackupChangeTracker()
             try walletRestoreGate.requireReplacementBackupAllowed()
-            let legacyPaykit = try await LegacyPaykitWalletBackup.retained {
+            let legacyPaykit = try await LegacyPaykitWalletBackup.retained(
+                sending: OnchainSendAttemptService.shared.blockingAttempt()
+            ) {
                 try await self.fetchBackup(BackupCategory.wallet.rawValue)
             }
             let attemptWallet = try await OnchainSendAttemptBackup.Wallet.backupNamespace(index: 0)
