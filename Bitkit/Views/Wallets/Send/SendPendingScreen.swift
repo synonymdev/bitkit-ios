@@ -390,8 +390,9 @@ struct SendPendingScreen: View {
                 app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
                 return
             }
+            let beforeSubmission = try await paykitRetry.submissionCheck(original)
             _ = try await attemptService.retrySamePayment(
-                using: LightningService.shared, context: context, satsPerVbyte: feeRate,
+                using: LightningService.shared, context: context, satsPerVbyte: feeRate, beforeSubmission: beforeSubmission,
                 approvePrepared: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
                     let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +

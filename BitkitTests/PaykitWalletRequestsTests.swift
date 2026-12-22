@@ -868,6 +868,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testARequestThatEndsBeforeItsPaymentIsSentAgainStopsThat() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let seller = try key(5)
+        await wallet.set(requests: [request(from: seller.bytes)])
+        let host = host()
+        let incoming = try await host.incomingRequests()
+        let reviewed = try host.review(XCTUnwrap(incoming.first))
+        XCTAssertNil(reviewed.refusal)
+
+        await wallet.set(requests: [request(from: seller.bytes, status: .cancelled)])
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(reviewed.refusal, .requestClosed)
+    }
+
     func testAnotherRequestsEndLeavesThePaymentAlone() async throws {
         let wallet = try XCTUnwrap(wallet)
         let (seller, other) = try (key(5), key(6))

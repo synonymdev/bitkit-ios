@@ -133,6 +133,9 @@ protocol PaykitRequestsHost: Sendable {
     func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination]
     /// Pays the request exactly as the user approved it.
     func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment
+    /// What a payment of `request` asks right before it goes out: whether it can still be paid, for as long as the payment
+    /// keeps it.
+    func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
     func decline(_ id: RequestId) async throws
     /// Sends a request to `payer` for `sats`, payable to `endpoints`, and keeps the order.
     func sendRequest(
@@ -154,6 +157,10 @@ protocol PaykitRequestsHost: Sendable {
 extension PaykitRequestsHost {
     var requestsBeingPaid: Set<RequestId> {
         []
+    }
+
+    func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest {
+        PaykitReviewedRequest(expiresAtMs: request.expiresAtMs)
     }
 
     func destinations(of _: RequestId, held _: PaymentRefusal?) async throws -> [PaykitDestination] {

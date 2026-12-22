@@ -312,16 +312,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func payNow(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         let wallet = try await openWallet()
         let request = try await wallet.requests().first { $0.id == id }
-        let reviewed = PaykitReviewedRequest(expiresAtMs: request?.proposalExpiresAtMs)
+        var plan = plan
+        plan.reviewedReference = request?.paymentReference
+        plan.paysFor = id.requestHash.hex
+        plan.request = review(id, expiresAtMs: request?.proposalExpiresAtMs)
+        return try await paying(plan, wallet: wallet) { try await wallet.payRequest(id: id, options: Self.options(paying: plan.destination)) }
+    }
+
+    func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest {
+        review(request.id, expiresAtMs: request.expiresAtMs)
+    }
+
+    private func review(_ id: RequestId, expiresAtMs: UInt64?) -> PaykitReviewedRequest {
+        let reviewed = PaykitReviewedRequest(expiresAtMs: expiresAtMs)
         lock.withLock {
             reviewedRequests = reviewedRequests.filter { $0.value() != nil }
             reviewedRequests[id] = { [weak reviewed] in reviewed }
         }
-        var plan = plan
-        plan.reviewedReference = request?.paymentReference
-        plan.paysFor = id.requestHash.hex
-        plan.request = reviewed
-        return try await paying(plan, wallet: wallet) { try await wallet.payRequest(id: id, options: Self.options(paying: plan.destination)) }
+        return reviewed
     }
 
     func destinations(ofContact publicKey: String, amount: Amount, isPublic: Bool) async throws -> [PaykitDestination] {

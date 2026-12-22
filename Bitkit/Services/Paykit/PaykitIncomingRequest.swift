@@ -77,6 +77,10 @@ struct PaykitIncomingRequest: Identifiable {
         return request
     }
 
+    var expiresAtMs: UInt64? {
+        expiresAt.map { UInt64(($0.timeIntervalSince1970 * 1000).rounded()) }
+    }
+
     func isExpired(at date: Date) -> Bool {
         expiresAt.map { $0 <= date } ?? false
     }
