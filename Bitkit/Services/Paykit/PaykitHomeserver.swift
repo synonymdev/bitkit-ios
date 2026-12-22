@@ -4,7 +4,8 @@ import Paykit
 
 /// Paykit v0.2's `WalletHomeserver` on the one Pubky grant session whose secret `sessionSecret` gives, read at each call
 /// and never restored here: the app passes `PubkySessionService`'s, the notification extension its own. The signed-in
-/// identity's files go through that session; other identities' `/pub/` files are read publicly by their `pubky://` address.
+/// identity's files go through that session; other identities' `/pub/` files are read publicly by their `pubky://` address,
+/// and so are its own once the homeserver refuses the session: Paykit learns from them that this app was removed.
 ///
 /// Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
 /// It starts another write to a path once the call for the earlier one returned, so no call returns before its request is
@@ -15,6 +16,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     private let sessionSecret: (String) async -> String?
     private let deleteOwnFile: (_ secret: String, _ path: String) async throws -> Void
     private let getOwnFile: (_ secret: String, _ path: String) async throws -> Data?
+    private let getPublicFile: (_ uri: String) async throws -> Data?
 
     init(
         sessionSecret: @escaping (String) async -> String?,
@@ -23,21 +25,30 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         },
         getOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Data? = {
             try await pubkySessionGet(sessionSecret: $0, path: $1, maxBytes: PaykitHomeserver.maxReadBytes)
+        },
+        getPublicFile: @escaping (_ uri: String) async throws -> Data? = {
+            try await fetchPubkyFileBounded(uri: $0, maxBytes: PaykitHomeserver.maxReadBytes)
         }
     ) {
         self.sessionSecret = sessionSecret
         self.deleteOwnFile = deleteOwnFile
         self.getOwnFile = getOwnFile
+        self.getPublicFile = getPublicFile
     }
 
     func get(identity: Data, path: String) async throws -> Data? {
         let publicKey = try Self.publicKey(identity)
+        let isPublic = path.hasPrefix("/pub/")
         do {
             if let secret = await sessionSecret(publicKey) {
-                return try await getOwnFile(secret, path)
+                do {
+                    return try await getOwnFile(secret, path)
+                } catch let error as PubkyError where isPublic && Self.isSessionRefused(error) {
+                    // Read publicly below.
+                }
             }
-            guard path.hasPrefix("/pub/") else { throw HomeserverError.Refused }
-            return try await fetchPubkyFileBounded(uri: "pubky://\(publicKey)\(path)", maxBytes: Self.maxReadBytes)
+            guard isPublic else { throw HomeserverError.Refused }
+            return try await getPublicFile("pubky://\(publicKey)\(path)")
         } catch let error as HomeserverError {
             throw error
         } catch {
@@ -83,6 +94,18 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
             return try pubkyPublicKeyFromBytes(bytes: identity)
         } catch {
             throw HomeserverError.Refused
+        }
+    }
+
+    /// bitkit-core answers `Identity` when the homeserver refuses the session, and `AuthFailed` when it also refuses to
+    /// restore it, as after its grant was revoked.
+    private static func isSessionRefused(_ error: PubkyError) -> Bool {
+        switch error {
+        case .Identity, .AuthFailed:
+            return true
+        case .Refused, .InvalidInput, .InvalidCapabilities, .NoActiveFlow, .ResolutionFailed, .FetchFailed, .ProfileNotFound,
+             .ProfileParseFailed, .KeyError, .WriteFailed, .SignupCodeRejected, .Transport, .ConcurrentUpdate:
+            return false
         }
     }
 
