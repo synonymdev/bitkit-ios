@@ -1,6 +1,7 @@
 import BitkitCore
 import Combine
 import Foundation
+import os
 import Paykit
 
 /// How many starts are opening the Paykit wallet; while any is, its contacts are not read yet.
@@ -62,6 +63,13 @@ final class PaykitWalletService: Sendable {
     /// The open wallet, for hosts that call it directly (paykit-wake).
     var nativeWallet: NativeWallet? {
         get async { await lifecycle.wallet }
+    }
+
+    private static let openHost = OSAllocatedUnfairLock<WalletHost?>(initialState: nil)
+
+    /// The host the open wallet came from, for the calls signed with the identity's key; nil while no wallet is open.
+    var host: WalletHost? {
+        get async { await lifecycle.wallet == nil ? nil : Self.openHost.withLock { $0 } }
     }
 
     /// Posted when a start opens the wallet, so screens that needed it load again.
@@ -149,6 +157,7 @@ final class PaykitWalletService: Sendable {
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in
+            openHost.withLock { $0 = nil }
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
             do {
@@ -280,6 +289,7 @@ final class PaykitWalletService: Sendable {
         let wallet = try await flow.open(
             identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: attempt.takeSignerRestore
         )
+        openHost.withLock { $0 = host }
         feedReads.opened(identity: identity)
         return wallet
     }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Paykit
 
 // Paykit's calls that approve another app's sign-in link, with the names and types of the release that adds them. Until this
@@ -64,10 +65,17 @@ func readAppRequest(link: String) throws -> AppRequestView {
 class ReviewedApp: @unchecked Sendable {
     struct NoPointer {}
 
+    private let isApproved = OSAllocatedUnfairLock(initialState: false)
+
     init(noPointer: NoPointer) {}
 
+    /// Works once for each review.
     func approve(identitySecret: Data, grants: GrantApprover) async throws -> AppApprovalOutcome {
-        throw unavailable
+        let isFirst = isApproved.withLock { isApproved in
+            defer { isApproved = true }
+            return !isApproved
+        }
+        throw isFirst ? unavailable : WalletError.InvalidInput(field: "reviewed app")
     }
 }
 
@@ -78,15 +86,5 @@ extension WalletHost {
 
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals {
         throw unavailable
-    }
-}
-
-extension WalletError {
-    /// An enum case in the release; matched below, as an extension can't add one.
-    static let NotSigner = WalletError.InvalidInput(field: "not signer")
-
-    static func ~= (pattern: WalletError, error: Error) -> Bool {
-        guard case let .InvalidInput(expected) = pattern, case let .InvalidInput(field) = error as? WalletError else { return false }
-        return field == expected
     }
 }
