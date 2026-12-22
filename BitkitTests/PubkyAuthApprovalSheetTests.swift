@@ -593,10 +593,11 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
 
         XCTAssertEqual(deliveryCount, 1)
         XCTAssertFalse(shop.host.calls.contains("approve"))
+        // The shop may have the account already, so it stays watched.
         XCTAssertEqual(manager.accounts.count, 1)
-        XCTAssertEqual(manager.accounts.first?.setupState, .pendingDelivery)
-        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, false)
-        XCTAssertEqual(node.trackingChanges, [true, false])
+        XCTAssertEqual(manager.accounts.first?.setupState, .authorizing)
+        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
+        XCTAssertEqual(node.trackingChanges, [true])
     }
 
     @MainActor
@@ -712,7 +713,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
 
         XCTAssertEqual(manager.accounts.first?.setupState, .authorizing)
         XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
-        XCTAssertEqual(node.trackingChanges, [true, true, true])
+        XCTAssertEqual(node.trackingChanges, [true, true])
     }
 
     @MainActor
@@ -773,35 +774,40 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
-    func testCancellationDuringCompanionDeliveryStillUnloadsAccount() async throws {
-        let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func testCancelledApprovalUnloadsOnlyAnAccountThatWasNotSent() async throws {
+        let cases: [(error: Error, state: Bitkit.WatchOnlyAccountSetupState, trackingChanges: [Bool])] = [
+            (PubkyCompanionClaimError.InvalidClaim(reason: ""), .pendingDelivery, [true, false]),
+            (CancellationError(), .authorizing, [true]),
+        ]
+        for (error, state, trackingChanges) in cases {
+            let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let authUrl = approvalTestAuthUrl()
-        let node = ApprovalFakeWatchOnlyAccountNode()
-        node.checkCancellationWhenDisabling = true
-        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
-        let companionApprovalGate = ApprovalCompanionGate()
+            let node = ApprovalFakeWatchOnlyAccountNode()
+            node.checkCancellationWhenDisabling = true
+            let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
+            let companionApprovalGate = ApprovalCompanionGate()
 
-        let approval = Task { @MainActor in
-            try await FakeShopApproval(manager: manager) { _ in
-                await companionApprovalGate.approve()
-                try Task.checkCancellation()
-            }.connect(authUrl)
+            let approval = Task { @MainActor in
+                try await FakeShopApproval(manager: manager) { _ in
+                    await companionApprovalGate.approve()
+                    throw error
+                }.connect(approvalTestAuthUrl())
+            }
+            try await companionApprovalGate.waitUntilFirstApprovalStarts()
+            approval.cancel()
+            await companionApprovalGate.releaseFirstApproval()
+
+            do {
+                _ = try await approval.value
+                XCTFail("Expected the approval to fail")
+            } catch {}
+
+            XCTAssertEqual(manager.accounts.map(\.setupState), [state])
+            XCTAssertEqual(manager.accounts.map(\.isTrackingEnabled), [trackingChanges.last])
+            XCTAssertEqual(node.trackingChanges, trackingChanges)
         }
-        try await companionApprovalGate.waitUntilFirstApprovalStarts()
-        approval.cancel()
-        await companionApprovalGate.releaseFirstApproval()
-
-        do {
-            _ = try await approval.value
-            XCTFail("Expected companion approval cancellation")
-        } catch is CancellationError {}
-
-        XCTAssertEqual(manager.accounts.first?.setupState, .pendingDelivery)
-        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, false)
-        XCTAssertEqual(node.trackingChanges, [true, false])
     }
 
     // MARK: - Shops
