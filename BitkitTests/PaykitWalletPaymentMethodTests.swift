@@ -992,12 +992,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testASignedTransactionIsOfferedAndBroadcastOnlyForTheAddressAndAmountItPays() async throws {
-        let signed = PaykitSignedTransaction.paying([(address, 1500), ("bcrt1qg7ns03apr9xn4w7r29l8dczgqrwmg27w8sq9fn", 700)])
+        let signed = PaykitSignedTransaction.paying([(address, UInt64(1500)), ("bcrt1qg7ns03apr9xn4w7r29l8dczgqrwmg27w8sq9fn", UInt64(700))])
         let anotherId = PaykitSignedTransaction(txid: txid, bytes: signed.bytes, feeSats: signed.feeSats, walletId: signed.walletId)
         let refused: [(String, PaykitSignedTransaction, UInt64)] = [
-            ("too little", .paying([(address, 1499)]), 1500), ("too much", .paying([(address, 1501)]), 1500),
-            ("split over the amount", .paying([(address, 1500), (address, 1)]), 1500),
-            ("another address", .paying([("bcrt1qg7ns03apr9xn4w7r29l8dczgqrwmg27w8sq9fn", 1500)]), 1500),
+            ("too little", .paying([(address, UInt64(1499))]), 1500), ("too much", .paying([(address, UInt64(1501))]), 1500),
+            ("split over the amount", .paying([(address, UInt64(1500)), (address, UInt64(1))]), 1500),
+            ("another address", .paying([("bcrt1qg7ns03apr9xn4w7r29l8dczgqrwmg27w8sq9fn", UInt64(1500))]), 1500),
             ("another ID", anotherId, 1500), (
                 "no transaction",
                 PaykitSignedTransaction(txid: txid, bytes: "00", feeSats: 1, walletId: "trezor:1"),
