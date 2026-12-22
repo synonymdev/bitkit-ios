@@ -361,7 +361,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         } catch OnchainSendAttemptError.preDispatch {
             throw notSent(attemptId, "on-chain send not prepared")
         } catch OnchainSendAttemptError.blocked {
-            throw notSent(attemptId, "another on-chain send is unresolved")
+            throw notSent(attemptId, PaykitPaymentRefusal.earlierSendOpen.rawValue)
         }
         switch result {
         case let .accepted(txid):

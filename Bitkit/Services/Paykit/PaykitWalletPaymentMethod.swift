@@ -132,6 +132,8 @@ enum PaykitPaymentRefusal: String {
     case requestClosed = "request closed"
     /// The address was paid for another request or period, so its payee could not tell this payment from that one.
     case addressAlreadyPaid = "address already paid"
+    /// An earlier payment from savings may still go through, and the wallet sends one at a time.
+    case earlierSendOpen = "another on-chain send is unresolved"
     /// An earlier withdrawal from spending may still settle, and Spark takes one at a time.
     case withdrawalSettling = "withdrawal settling"
     /// The invoice may have been paid by this wallet before it was restored.
@@ -167,7 +169,7 @@ enum PaykitPaymentRefusal: String {
         case .routeNotFound: .routeNotFound
         case .unknownRequiredFeatures: .unknownRequiredFeatures
         case .invoiceInvalid, .invoiceExpired, .invoiceAmountDiffers, .belowMinimum, .aboveMaximum, .invoiceAlreadyPaid,
-             .requestExpired, .requestClosed, .addressAlreadyPaid, .withdrawalSettling, .restoredInvoice: nil
+             .requestExpired, .requestClosed, .addressAlreadyPaid, .earlierSendOpen, .withdrawalSettling, .restoredInvoice: nil
         }
     }
 
@@ -183,6 +185,7 @@ enum PaykitPaymentRefusal: String {
         case .requestExpired: "wallet__payment_request_expired"
         case .requestClosed: "wallet__payment_request_unavailable"
         case .addressAlreadyPaid: "wallet__payment_request_refused"
+        case .earlierSendOpen: "wallet__onchain_send_unresolved"
         case .withdrawalSettling: "wallet__send_paykit_withdrawal_settling__description"
         case .restoredInvoice: "wallet__payment_restored_invoice"
         case .recipientRejected, .abandoned, .retriesExhausted, .paymentExpired, .routeNotFound, .unknownRequiredFeatures:
