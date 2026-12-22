@@ -469,7 +469,7 @@ extension PaymentRequestsModel {
         if let obstacle = obstacle(toPaying: request.id) {
             obstacle.toast(in: app)
         } else {
-            sheets.showSheet(.paymentRequest, data: request)
+            open(request)
         }
     }
 

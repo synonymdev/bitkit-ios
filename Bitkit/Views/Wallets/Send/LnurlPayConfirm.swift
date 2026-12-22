@@ -59,8 +59,9 @@ struct LnurlPayConfirm: View {
     private func confirmationContent(lnurlPayData: LnurlPayData) -> some View {
         VStack {
             SheetHeader(
-                title: t("wallet__lnurl_p_title"),
-                showBackButton: !swipeLock.isLocked
+                title: reviewTitle,
+                showBackButton: !swipeLock.isLocked,
+                action: AnyView(SendContactHeaderAvatar())
             )
 
             VStack(alignment: .leading) {
@@ -150,6 +151,10 @@ struct LnurlPayConfirm: View {
         .sheetBackground()
     }
 
+    private var reviewTitle: String {
+        t(app.contactPaymentContext?.incomingPaymentRequest == nil ? "wallet__lnurl_p_title" : "wallet__payment_request")
+    }
+
     @MainActor
     static func withSubmissionLock(isSubmitting: Binding<Bool>, operation: () async throws -> Void) async throws {
         guard !isSubmitting.wrappedValue else { return }
@@ -169,6 +174,8 @@ struct LnurlPayConfirm: View {
         if settings.warnWhenSendingOver100 {
             let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
                 wallet.sendAmountSats ?? invoice.amountSatoshis
+            } else if app.contactPaymentContext != nil {
+                wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat ?? 0
             } else {
                 0
             }
@@ -228,6 +235,10 @@ struct LnurlPayConfirm: View {
         }
         // Pending and Sent read the amount from here; a fixed request reaches this review without setting it
         wallet.sendAmountSats = reviewedAmount
+        if let context = app.contactPaymentContext {
+            await payContact(context, sats: reviewedAmount, uri: lnurlPayData.uri)
+            return
+        }
         let amountMsats = lnurlPayData.callbackAmountMsats(userSats: reviewedAmount)
         var bolt11Invoice: String?
 
@@ -269,6 +280,30 @@ struct LnurlPayConfirm: View {
                 retryRoute: .lnurlPayConfirm,
                 routingCacheResetAttempted: routingCacheResetAttempted,
                 paymentRequest: bolt11Invoice ?? "LNURL: \(lnurlPayData.uri)"
+            )))
+        }
+    }
+
+    /// Paykit's rail asks the LNURL for its invoice, with the comment, once the payment begins.
+    private func payContact(_ context: ContactPaymentContext, sats: UInt64, uri: String) async {
+        let send = PaykitSend(context: context)
+        do {
+            var plan = try send.plan(rail: .lightning, sats: sats, destination: context.destination(.lnurl))
+            plan.lnurlComment = comment.isEmpty ? nil : comment
+            guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else { return }
+            await navigationPath.append(send.route(
+                after: payment, retryRoute: .lnurlPayConfirm, routingCacheResetAttempted: routingCacheResetAttempted
+            ))
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.error("Paykit LNURL payment not sent: \(error)")
+            navigationPath.append(.failure(SendFailureContext(
+                error: error,
+                retryRoute: .lnurlPayConfirm,
+                routingCacheResetAttempted: routingCacheResetAttempted,
+                paymentRequest: "LNURL: \(uri)",
+                contactPaymentContext: context
             )))
         }
     }

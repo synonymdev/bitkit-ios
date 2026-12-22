@@ -31,6 +31,8 @@ struct PaykitIncomingRequest: Identifiable {
     let note: String
     let expiresAt: Date?
     private(set) var status: Status
+    /// Whether a shop sent it, which Bitkit's own requests say by carrying no label.
+    let isMerchantRequest: Bool
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 
@@ -65,10 +67,14 @@ struct PaykitIncomingRequest: Identifiable {
         var request = self
         if ids.contains(id) {
             request.status = .beingPaid
-        } else if isPayable, let expiresAt, expiresAt <= date {
+        } else if isPayable, isExpired(at: date) {
             request.status = .expired
         }
         return request
+    }
+
+    func isExpired(at date: Date) -> Bool {
+        expiresAt.map { $0 <= date } ?? false
     }
 
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.
@@ -88,6 +94,7 @@ struct PaykitIncomingRequest: Identifiable {
         usdtUnits = PaykitUsdt.units(request.amount)
         note = PaykitPaymentReference.note(request.paymentReference)
         expiresAt = request.proposalExpiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+        isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
         held = request.held
         status = Self.status(request.status, receipted: request.receipt != nil)

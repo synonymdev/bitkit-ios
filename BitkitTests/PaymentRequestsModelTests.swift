@@ -31,7 +31,11 @@ final class PaymentRequestsModelTests: XCTestCase {
             incoming.removeAll { $0.id == id }
         }
 
-        func pay(_: RequestId, plan _: PaykitPaymentPlan, held _: PaymentRefusal?) async throws -> PaykitPayResult {
+        func pay(_: RequestId, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
+            throw PaykitRequestsError.unknownRequest
+        }
+
+        func payContact(_: String, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
             throw PaykitRequestsError.unknownRequest
         }
 

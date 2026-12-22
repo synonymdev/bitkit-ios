@@ -1,0 +1,150 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// Why a payment Send made through Paykit sent nothing, as the user reads it.
+struct PaykitSendRefused: LocalizedError, Equatable {
+    /// Paykit's code or the rail's own reason, for the log and a support message.
+    let reason: String
+    let message: String
+
+    var errorDescription: String? {
+        message
+    }
+}
+
+/// Pays the request or the contact Send shows through Paykit, once per approval, and finds the screen that follows.
+@MainActor
+struct PaykitSend {
+    let context: ContactPaymentContext
+    var host: PaykitRequestsHost = PaykitWalletRequests.shared
+    var sends: PaykitRailOnchainSends = .shared
+    var attempts: OnchainSendAttemptService = .shared
+    var effects = PaykitAppOutcomeEffects.live
+
+    /// The reviewed `sats` at the endpoint the review showed. A request is paid at the price it named and at no other amount.
+    func plan(rail: PaykitMethodAttempt.Rail, sats: UInt64, destination: PaykitDestination?) throws -> PaykitPaymentPlan {
+        let isRequest = context.incomingPaymentRequest != nil
+        guard let destination else {
+            throw PaykitSendRefused(
+                reason: "no destination", message: t(isRequest ? "wallet__payment_request_unavailable" : "wallet__contact_pay_refused")
+            )
+        }
+        guard !isRequest || destination.units == sats else {
+            throw PaykitSendRefused(reason: "amount differs", message: t("wallet__payment_request_mismatch"))
+        }
+        return PaykitPaymentPlan(
+            rail: rail, amountSats: sats, destination: isRequest ? destination : destination.paying(PaykitBitcoin.amount(sats: sats))
+        )
+    }
+
+    /// Sends only the reviewed `quote`, within the most it may cost.
+    func plan(usdt quote: UsdtQuote) -> PaykitPaymentPlan {
+        var plan = PaykitPaymentPlan.usdt(units: quote.amount, feeCap: quote.maximumFee)
+        let destination = context.destination(.usdt)
+        plan.destination = context.incomingPaymentRequest == nil ? destination?.paying(PaykitUsdt.amount(units: quote.amount)) : destination
+        plan.usdtQuoteId = quote.id
+        return plan
+    }
+
+    /// `isShown` tells whether the screen that pays is still there to show the end; without it the app says it instead, and
+    /// the answer is nil. Throws only when nothing was sent.
+    func pay(_ plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment? {
+        let payment: PaykitPayment
+        do {
+            payment = if let request = context.incomingPaymentRequest {
+                try await host.pay(request.id, plan: plan)
+            } else {
+                try await host.payContact(context.publicKey, plan: plan)
+            }
+        } catch {
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown()) else { throw CancellationError() }
+            throw error
+        }
+        guard !isShown() else { return payment }
+        if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt) {
+            await effects.notify(notice)
+        }
+        return nil
+    }
+
+    /// The mining fee the payment takes, when it sent nothing because that is more than the user reviewed.
+    func feeAboveReviewed(_ payment: PaykitPayment) -> UInt64? {
+        guard let attempt = payment.attempt, attempt.state == .failed, attempt.failureReason == PaykitLivePaymentRails.feeAboveReviewed else {
+            return nil
+        }
+        return sends.send(attempt.attemptId)?.refusedFeeSats
+    }
+
+    /// Where Send goes after `payment`. Only a payment that sent nothing leads to a screen that offers to pay again.
+    func route(
+        after payment: PaykitPayment, retryRoute: SendRetryRoute = .confirm, routingCacheResetAttempted: Bool = false
+    ) async -> SendRoute {
+        if let error = failure(payment) {
+            if payment.attempt?.refusal == .earlierSendOpen {
+                return await SendConfirmationView.onchainPendingRoute(using: attempts)
+            }
+            return .failure(SendFailureContext(
+                error: error,
+                retryRoute: retryRoute,
+                routingCacheResetAttempted: routingCacheResetAttempted,
+                paymentRequest: payment.attempt?.bolt11,
+                contactPaymentContext: context
+            ))
+        }
+        guard case let .outcome(outcome) = payment.result else { return .unclearPending }
+        if case .paid = PaykitOutcomeRank(outcome) {
+            return successRoute(payment.attempt, attemptId: PaykitOutcomeRank.attemptId(outcome))
+        }
+        return await pendingRoute(payment.attempt, retryRoute: retryRoute)
+    }
+
+    /// Why `payment` sent nothing; nil once it paid, is on its way, or may have gone out.
+    func failure(_ payment: PaykitPayment) -> Error? {
+        switch payment.result {
+        case .unknown, .mayBePaid:
+            return nil
+        case let .refused(code):
+            let otherwise = context.incomingPaymentRequest == nil ? "wallet__contact_pay_refused" : "wallet__payment_request_refused"
+            return PaykitSendRefused(reason: code, message: t(PaymentRequestDisplay.refusalKey(code, otherwise: otherwise)))
+        case let .outcome(outcome):
+            guard case .failed = PaykitOutcomeRank(outcome) else { return nil }
+            guard let refusal = payment.attempt?.refusal, refusal.nodeReason == nil else {
+                return AppError(paymentFailureReason: payment.attempt?.refusal?.nodeReason)
+            }
+            let minimum = CurrencyFormatter.formatSats(payment.attempt?.minimumSats ?? 0)
+            return PaykitSendRefused(reason: refusal.rawValue, message: t(refusal.messageKey, variables: ["amount": minimum]))
+        }
+    }
+
+    private func successRoute(_ attempt: PaykitMethodAttempt?, attemptId: String) -> SendRoute {
+        guard let attempt, case let .wallet(id, _) = effects.activity(of: attempt) else { return .success(paymentId: attemptId) }
+        return .success(paymentId: id, walletId: attempt.signedTransaction?.walletId ?? WalletScope.default)
+    }
+
+    /// The pending screen that follows the payment on the rail that has it.
+    private func pendingRoute(_ attempt: PaykitMethodAttempt?, retryRoute: SendRetryRoute) async -> SendRoute {
+        guard let attempt else { return .unclearPending }
+        if attempt.rail == .lightning {
+            guard let hash = attempt.paymentHash else { return .unclearPending }
+            return .pending(paymentHash: hash, retryRoute: retryRoute, paymentRequest: attempt.bolt11)
+        }
+        guard let send = sends.send(attempt.attemptId) else { return .unclearPending }
+        switch send.route {
+        case .savings:
+            let requestId = PaykitLivePaymentRails.requestId(attempt.attemptId)
+            guard let context = try? await attempts.pendingContext(requestId: requestId, txid: send.txid ?? send.candidateTxid) else {
+                return .unclearPending
+            }
+            return .onchainOperationPending(context)
+        case .spark:
+            return .sparkWithdrawalPending(SparkWithdrawalAttempt(address: send.address, amountSats: send.sats))
+        case .swap:
+            guard let hash = send.holdHash else { return .unclearPending }
+            return .pending(paymentHash: hash, retryRoute: .amount, paymentRequest: nil)
+        case .signed:
+            guard let signed = attempt.signedTransaction else { return .unclearPending }
+            return .hardwarePending(attemptId: attempt.attemptId, walletId: signed.walletId, transactionId: signed.txid)
+        }
+    }
+}

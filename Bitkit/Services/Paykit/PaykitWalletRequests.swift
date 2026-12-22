@@ -58,7 +58,8 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
 /// What a payment outcome does in the app before Paykit is told it was handled: the payee's contact goes on the
 /// payment's activity, and request screens reload.
 protocol PaykitOutcomeEffects: Sendable {
-    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async throws
+    /// `isShown` when the screen that paid shows how it ended, so nothing else has to say it.
+    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws
 }
 
 enum PaykitRequestsError: LocalizedError {
@@ -294,11 +295,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         _ plan: PaykitPaymentPlan, wallet: PaykitRequestsWallet, _ body: () async throws -> PaymentResult
     ) async throws -> PaykitPayment {
         var attemptId: String?
-        let result = try await decide(wallet: wallet) {
-            try await plans.during(plan) {
-                defer { attemptId = plans.attemptId }
-                return try await body()
+        let result: PaykitPayResult
+        do {
+            result = try await decide(wallet: wallet) {
+                try await plans.during(plan) {
+                    defer { attemptId = plans.attemptId }
+                    return try await body()
+                }
             }
+        } catch where attemptId != nil {
+            // The method had begun to pay, so an error that decides nothing, as when the wallet closes, may hide a payment.
+            Logger.warn("A Paykit payment ended without an answer: \(PaykitWalletService.describe(error))", context: Self.context)
+            result = .unknown
         }
         return PaykitPayment(result: result, attempt: (attemptId ?? result.attemptId).flatMap { try? journal.attempt($0) })
     }
@@ -315,7 +323,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case let .outcome(outcome):
             // The payment is decided; an outcome not handled now comes back from the feed and is handled there.
             do {
-                try await handleOutcomes([outcome], wallet: wallet)
+                try await handleOutcomes([outcome], wallet: wallet, isShown: true)
             } catch {
                 Logger.warn("Paykit payment outcome not handled yet: \(PaykitWalletService.describe(error))", context: Self.context)
             }
@@ -612,13 +620,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
-    func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
+    /// `isShown` for the outcome of a payment whose own screen shows how it ended.
+    func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, isShown: Bool = false) async throws {
         guard !outcomes.isEmpty else { return }
         let task = lock.withLock {
             let previous = outcomesTail
             let next = Task {
                 _ = await previous?.result
-                try await self.handleOutcomesInOrder(outcomes, wallet: wallet)
+                try await self.handleOutcomesInOrder(outcomes, wallet: wallet, isShown: isShown)
             }
             outcomesTail = next
             return next
@@ -664,7 +673,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    private func handleOutcomesInOrder(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
+    private func handleOutcomesInOrder(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, isShown: Bool) async throws {
         let payments = try await wallet.payments()
         let handler = PaykitPaymentOutcomes(
             ledger: ledger,
@@ -677,7 +686,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                         self.paidRequests.remove(RequestId(payee: payment.payee, requestHash: requestHash))
                     }
                 }
-                try await effects()?.apply(outcome, payment: payment, attempt: try? journal.attempt(attemptId))
+                try await effects()?.apply(outcome, payment: payment, attempt: try? journal.attempt(attemptId), isShown: isShown)
             },
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }
         )

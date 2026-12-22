@@ -43,7 +43,25 @@ final class PaymentRequestPresenterTests: XCTestCase {
             return answer
         }
 
-        func pay(_: RequestId, plan _: PaykitPaymentPlan, held _: PaymentRefusal?) async throws -> PaykitPayResult {
+        /// Requests that can't be paid yet, as before a release that shows where they go.
+        var unpayable: Set<RequestId> = []
+
+        func setUnpayable(_ ids: Set<RequestId>) {
+            unpayable = ids
+        }
+
+        func destinations(of id: RequestId, held _: PaymentRefusal?) async throws -> [PaykitDestination] {
+            guard !unpayable.contains(id) else { throw PaykitRequestsError.walletUnavailable }
+            return [PaykitDestination(
+                appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1q", payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 1500)
+            )]
+        }
+
+        func pay(_: RequestId, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
+            throw PaykitRequestsError.walletUnavailable
+        }
+
+        func payContact(_: String, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
             throw PaykitRequestsError.walletUnavailable
         }
 
@@ -94,7 +112,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
                 identity: { $0 },
                 lastFeedReadIdentity: { self.lastFeedReadIdentity },
                 isReady: { self.isActive && self.session != nil },
-                present: { request in
+                present: { request, _ in
                     self.shown.append(request.id)
                     if let session = self.session {
                         self.store.requests.markShown(request.id, identity: session)
@@ -201,13 +219,27 @@ final class PaymentRequestPresenterTests: XCTestCase {
             identity: { $0 },
             lastFeedReadIdentity: { scene.lastFeedReadIdentity },
             isReady: { true },
-            present: { scene.shown.append($0.id) }
+            present: { request, _ in scene.shown.append(request.id) }
         )
 
         await presenter.presentIfReady(live)?.value
         await presenter.presentIfReady(live)?.value
 
         XCTAssertEqual(scene.shown, [request.id, request.id], "Only a sheet that appeared marks its request shown")
+    }
+
+    func testARequestThatCantBePaidYetOpensOnceItCanAndHoldsUpNoOther() async {
+        let host = FakeHost(answers: [[request, otherRequest], [request, otherRequest]])
+        await host.setUnpayable([request.id])
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [otherRequest.id])
+
+        await host.setUnpayable([])
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [otherRequest.id, request.id])
     }
 
     func testAFeedReadDuringAForegroundCheckDropsNothing() async {

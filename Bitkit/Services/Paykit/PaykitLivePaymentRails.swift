@@ -380,7 +380,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 },
                 onPreDispatchFailure: { _ in }
             )
-        } catch let OnchainSendAttemptError.preDispatch(error) where error is SparkFundingChanged {
+        } catch let OnchainSendAttemptError.preDispatch(error as SparkFundingChanged) {
+            // Kept so the user can review the payment again at the fee it takes.
+            sends.update(attemptId) { $0.refusedFeeSats = error.preparedFeeSats }
             throw notSent(attemptId, Self.feeAboveReviewed)
         } catch let error where PaykitRailCancellation.stoppedBeforeDispatch(error) {
             throw notSent(attemptId, "cancelled")
@@ -879,6 +881,8 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var withdrawalKey: String?
     /// The rail refused the send before broadcasting anything: the record's proof that it never went out.
     var notSent: Bool?
+    /// The mining fee of a savings transaction refused for costing more than the user reviewed.
+    var refusedFeeSats: UInt64?
     /// The user released a savings send's inputs back to the wallet, through `releaseTxid` when one was broadcast.
     var released: Bool?
     var releaseTxid: String?

@@ -188,28 +188,6 @@ struct MainNavView: View {
             ) {
                 config in PaymentRequestsSheet(config: config)
             }
-            .sheet(
-                item: $sheets.paymentRequestSheetItem,
-                // By presentation, so a late dismissal never closes the next request shown in its place.
-                onDismiss: { sheets.hideDismissedSheet(reason: "Payment request sheet dismissed") },
-                content: paymentRequestSheet
-            )
-            .sheet(
-                item: $sheets.contactPaymentSheetItem,
-                // By presentation, so a late dismissal never closes the next contact payment shown in its place.
-                onDismiss: { sheets.hideDismissedSheet(reason: "Contact payment sheet dismissed") },
-                content: contactPaymentSheet
-            )
-    }
-
-    private func paymentRequestSheet(_ config: PaymentRequestSheetItem) -> some View {
-        PaymentRequestSheet(config: config)
-            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
-    }
-
-    private func contactPaymentSheet(_ config: ContactPaymentSheetItem) -> some View {
-        ContactPaymentSheet(config: config)
-            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
     }
 
     private var navigationWithReceiveSheets: some View {

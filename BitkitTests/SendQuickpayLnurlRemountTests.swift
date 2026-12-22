@@ -219,6 +219,7 @@ final class SendQuickpayLnurlRemountTests: XCTestCase {
         let mount = MountState()
         let root = RemountHarness(sheets: sheets, mount: mount)
             .environment(HwWalletManager())
+            .environment(PaymentRequestsModel())
             .environment(TrezorManager())
             .environment(camera)
             .environmentObject(app)

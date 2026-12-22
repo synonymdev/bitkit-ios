@@ -14,6 +14,8 @@ import Observation
 @Observable @MainActor
 final class SparkManager: ChannelFreeLightningRail {
     static let shared = SparkManager()
+    nonisolated static let routeService = "spark"
+    private nonisolated static let routeAtomicity = "trusted"
     private nonisolated(unsafe) static let exitStateChanged = PassthroughSubject<Void, Never>()
     private nonisolated static let exitStateLock = NSLock()
     private nonisolated(unsafe) static var exitStateGenerationValue = 0
@@ -1173,6 +1175,44 @@ final class SparkManager: ChannelFreeLightningRail {
             preparedWithdrawal = (quote, response)
         }
         return response
+    }
+
+    /// A Paykit route that withdraws exactly `amountSats` to the contact's on-chain `endpoint` at medium speed, with
+    /// Spark's fee on top, or nil while Spark cannot send it. bitkit-core's Paykit router weighs it against the contact's
+    /// other endpoints. Throws `SparkLegUnaffordable` when the balance can't cover the amount and its fee.
+    func withdrawalRouteLeg(endpoint: PaykitEndpoint, amountSats: UInt64) async throws -> ServiceRouteLeg? {
+        guard isReady else { return nil }
+        guard balanceSats >= amountSats else { throw SparkLegUnaffordable(debitSats: amountSats, balanceSats: balanceSats) }
+        let feeQuote = try await Self.withdrawalFeeQuote(prepareSend(paymentRequest: endpoint.value, amountSats: amountSats).paymentMethod)
+        guard !feeQuote.isEstimate else { return nil }
+        return try Self.withdrawalRouteLeg(
+            endpoint: endpoint,
+            amountSats: amountSats,
+            fee: feeQuote.speedMedium,
+            validUntilUnix: feeQuote.expiresAt,
+            balanceSats: balanceSats
+        )
+    }
+
+    /// The leg that withdraws `amountSats` to `endpoint` with `fee` on top. Throws `SparkLegUnaffordable` when
+    /// `balanceSats` can't cover both.
+    nonisolated static func withdrawalRouteLeg(
+        endpoint: PaykitEndpoint,
+        amountSats: UInt64,
+        fee: SendOnchainSpeedFeeQuote,
+        validUntilUnix: UInt64,
+        balanceSats: UInt64
+    ) throws -> ServiceRouteLeg {
+        let debitSats = withdrawalDebitSats(amountSats: amountSats, fee: fee)
+        guard balanceSats >= debitSats else { throw SparkLegUnaffordable(debitSats: debitSats, balanceSats: balanceSats) }
+        return ServiceRouteLeg(
+            service: routeService,
+            endpoint: endpoint,
+            delivered: .sats(amountSats),
+            debit: .sats(debitSats),
+            atomicity: routeAtomicity,
+            validUntilUnix: validUntilUnix
+        )
     }
 
     /// What a withdrawal of `amountSats` takes from the balance: the amount, Spark's fee and the L1 broadcast fee.
@@ -2933,6 +2973,12 @@ enum SparkWithdrawalSettlement: Equatable {
 
 struct SparkWithdrawalNotSent: Error {
     let underlying: Error
+}
+
+/// Spark's balance can't cover a contact withdrawal's amount and fee, so the route offers no Spark leg.
+struct SparkLegUnaffordable: Error {
+    let debitSats: UInt64
+    let balanceSats: UInt64
 }
 
 struct SparkContactWithdrawal: Codable, Equatable {

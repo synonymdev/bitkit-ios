@@ -213,6 +213,15 @@ enum PaymentRequestObstacle {
     case unavailable
     case waitingForDetails
 
+    /// What Paykit's refusal to say where a request can be paid means to the user.
+    init(refusal code: String?) {
+        switch code {
+        case "waiting_for_list", "waiting_for_list_clock_behind": self = .waitingForDetails
+        case "may_be_paid", "may_be_paid_reconcile": self = .beingPaid
+        default: self = .unavailable
+        }
+    }
+
     @MainActor
     func toast(in app: AppViewModel) {
         switch self {

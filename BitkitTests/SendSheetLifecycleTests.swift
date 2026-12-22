@@ -268,6 +268,24 @@ final class SendSheetLifecycleTests: XCTestCase {
         ), "An edit while the rate loads")
     }
 
+    func testImmediateOwnedResetDismissalReleasesContactContext() async throws {
+        let (app, sheets, _, window, _) = makeHost()
+        defer { sheets.hideSheet(reason: "Test cleanup"); app.resetSendState(); window.isHidden = true; window.rootViewController = nil }
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        try await Task.sleep(for: .seconds(1))
+        let presentationID = try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
+        XCTAssertTrue(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "first-contact")))
+        app.resetSendState(preservingContactPaymentContext: true, ownerID: presentationID)
+        app.lnurlPayData = makeLnurlData()
+        app.selectedWalletToPayFrom = .lightning
+        // Real dismissal can happen before SwiftUI delivers the generation onChange.
+        sheets.hideSheet(reason: "Close immediately after own scan reset")
+        XCTAssertNil(app.lnurlPayData)
+        XCTAssertNil(app.contactPaymentContext, "Closing must release this Send's contact operation")
+        XCTAssertTrue(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "next-contact")),
+                      "A later contact payment must not be blocked by the dismissed Send")
+    }
+
     func testOnlyATapOfAvailableTakesTheRecoveredMaximum() {
         XCTAssertTrue(SendAmountView.tookAvailable(tapSats: 32000, amountSats: 32000))
         XCTAssertFalse(SendAmountView.tookAvailable(tapSats: nil, amountSats: 32000), "The same number typed")
@@ -290,6 +308,7 @@ final class SendSheetLifecycleTests: XCTestCase {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             window.rootViewController = UIHostingController(rootView: NavigationStack { screen }
                 .environment(HwWalletManager())
+                .environment(PaymentRequestsModel())
                 .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
                 .environmentObject(app)
                 .environmentObject(wallet)
@@ -448,6 +467,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         let prompt = ScanPromptState()
         let root = SendPresentationHarness(sheets: sheets, prompt: prompt)
             .environment(HwWalletManager())
+            .environment(PaymentRequestsModel())
             .environment(TrezorManager())
             .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
             .environment(camera)

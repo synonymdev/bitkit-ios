@@ -2388,9 +2388,10 @@ extension ChannelFreeRailTests {
     }
 
     func testDeferredValidationChecksTheEnteredAmountOfAnAmountlessInvoice() {
-        XCTAssertEqual(SendSheet.deferredLightningAmount(invoiceSats: 0, enteredSats: 200_000), 200_000)
-        XCTAssertEqual(SendSheet.deferredLightningAmount(invoiceSats: 0, enteredSats: nil), 0)
-        XCTAssertEqual(SendSheet.deferredLightningAmount(invoiceSats: 1000, enteredSats: 200_000), 1000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 0, enteredSats: 200_000), 200_000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 0, enteredSats: nil), 0)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 1000, enteredSats: 200_000), 1000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: 5000, invoiceSats: 0, enteredSats: 200_000), 5000)
     }
 
     func testASyncMissedOnARecipientStepIsValidatedWhenItsTargetOpens() {
@@ -2421,12 +2422,45 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: true))
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: false, hasSavingsHistory: false))
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .amount, paysFromSavings: true, hasSavingsHistory: false))
+        // An incoming request's Confirm picks its source itself, and may move it to Spark
+        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false, isContactPayment: true))
         // A funded hardware wallet can be chosen on Confirm before the software sync
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false, hasHardwareFunding: true))
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 150_000))
         // A hardware balance short of the send is no way out, so the overlay and its timeout stay
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 500))
         XCTAssertFalse(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: nil, hardwareFundingSats: 500))
+    }
+
+    func testAContactPaymentWaitsForSavingsOnceConfirmHasRoutedIt() {
+        let generation = UUID()
+        let settled = SettledContactRoute(generation: generation, source: .onchain)
+        // Confirm still picks the source, and may move it to Spark
+        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: nil, generation: generation, source: .onchain))
+        XCTAssertTrue(SendSheet.contactRoutePending(
+            hasContactPayment: true, settled: SettledContactRoute(generation: UUID(), source: .onchain), generation: generation, source: .onchain
+        ))
+        // Routed and left on Savings: the overlay and its timeout apply
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: settled, generation: generation, source: .onchain))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settled: nil, generation: generation, source: .onchain))
+    }
+
+    func testASpendingSettlementDoesNotHoldASavingsSelection() {
+        let generation = UUID()
+        let spending = SettledContactRoute(generation: generation, source: .lightning)
+        // Savings picked after Spark or a direct Lightning route stays on Confirm until its own route settles: a stored
+        // balance can't vouch for Savings before the first sync, so From stays usable
+        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .onchain))
+        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .lightning))
+    }
+
+    func testOnlyAnIncomingRequestRoutedToAPayingSourceSettles() {
+        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .direct))
+        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .leg))
+        // A refusal must stay mounted on Confirm, where its state keeps the swipe off
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .refused))
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .stale))
+        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: false, outcome: .direct))
     }
 
     func testHardwareCoverReadsAFixedInvoiceBeforeConfirmSeedsTheAmount() {
@@ -2675,6 +2709,12 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendAmountView.keepsDraft(draftGeneration: send, sendGeneration: send))
         XCTAssertFalse(SendAmountView.keepsDraft(draftGeneration: send, sendGeneration: UUID()))
         XCTAssertFalse(SendAmountView.keepsDraft(draftGeneration: nil, sendGeneration: send))
+    }
+
+    func testAFundingSwitchKeepsTheTypedBitcoinAmount() {
+        XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: false), 12345)
+        XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 0, usesUsdt: false), 0)
+        XCTAssertNil(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: true))
     }
 
     func testResettingTheSendDropsItsSavedDraft() {
