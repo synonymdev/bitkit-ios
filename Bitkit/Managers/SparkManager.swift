@@ -1417,19 +1417,16 @@ final class SparkManager: ChannelFreeLightningRail {
         await settle(synced)
     }
 
-    /// Writes the attempt's journal before `beforeSend` starts the request's proof, so a kill between the two leaves a
-    /// journal that recovery closes as unsent once it expires, releasing the proof; a refusal in `beforeSend` closes it at
-    /// once, releasing what it started.
+    /// Writes the attempt's journal before `beforeSend`, so a kill after it leaves a journal that recovery closes as unsent
+    /// once it expires; a refusal in `beforeSend` closes it at once.
     static func startJournaledWithdrawal(
         writeJournal: () -> Void,
         beforeSend: () async throws -> Void,
-        closeUnsent: () async -> Void,
-        now: () -> Date = Date.init
+        closeUnsent: () async -> Void
     ) async throws {
         writeJournal()
         do {
             try await beforeSend()
-            // A quote can expire while the request and its allowance are checked, so it is checked last.
         } catch {
             await closeUnsent()
             throw SparkWithdrawalNotSent(underlying: error)
