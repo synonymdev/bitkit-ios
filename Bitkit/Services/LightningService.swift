@@ -261,6 +261,8 @@ class LightningService: NodeLifecycleService {
     /// The rail each payment hash's latest attempt went out on, so a stale failure from the other rail can't settle a
     /// retry of the same invoice.
     private var attemptRails: [String: LightningPaymentRail] = [:]
+    /// Why the node's latest attempt to pay a hash failed, from the node's own event.
+    private var nodeFailureReasons: [String: PaymentFailureReason] = [:]
     /// Payment hashes inside a rail send, which Spark lists only once it returns.
     private var railSendsInFlight: Set<String> = []
     /// How many rail sends of each invoice started, so a check can tell one started since it read.
@@ -3087,7 +3089,20 @@ extension LightningService {
     }
 
     func noteAttempt(on rail: LightningPaymentRail, paymentHash: String) {
-        eventCallbackLock.withLock { attemptRails[paymentHash.lowercased()] = rail }
+        eventCallbackLock.withLock {
+            attemptRails[paymentHash.lowercased()] = rail
+            nodeFailureReasons[paymentHash.lowercased()] = nil
+        }
+    }
+
+    func noteNodeFailure(_ event: Event) {
+        guard case let .paymentFailed(paymentId, paymentHash, reason) = event, let hash = paymentHash ?? paymentId else { return }
+        eventCallbackLock.withLock { nodeFailureReasons[hash.lowercased()] = reason }
+    }
+
+    /// Why the node's latest attempt to pay `paymentHash` failed, nil when it gave no reason since launch.
+    func nodeFailureReason(paymentHash: String) -> PaymentFailureReason? {
+        eventCallbackLock.withLock { nodeFailureReasons[paymentHash.lowercased()] }
     }
 
     private func noteAttempt(on rail: LightningPaymentRail, bolt11: String) {
@@ -3236,6 +3251,8 @@ extension LightningService {
                     Logger.info("Ignored an LDK failure for a payment retried over Spark: \(event)", context: "LightningService")
                     continue
                 }
+
+                self.noteNodeFailure(event)
 
                 // Recorded before the app handles the event, which reads it.
                 if case let .syncCompleted(syncType, syncedBlockHeight) = event, OnchainSyncTracker.isOnchain(syncType) {

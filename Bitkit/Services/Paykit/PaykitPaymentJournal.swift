@@ -70,6 +70,11 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var lightningSentOn: PaykitLightningRail?
     /// Why the attempt failed.
     var failureReason: String?
+
+    /// Why it failed, when the user is told more than that it did.
+    var refusal: PaykitPaymentRefusal? {
+        failureReason.flatMap(PaykitPaymentRefusal.init(rawValue:))
+    }
 }
 
 /// The Lightning rail a Paykit attempt's send went out on.

@@ -136,7 +136,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             if isDuplicate, await (try? lightningPayment(paymentHash: hash))?.status == .succeeded {
                 throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
             }
-            throw PaykitRailError.notSent("lightning send refused")
+            throw PaykitRailError.notSent(isRestoredInvoiceRefusal(error) ? PaykitPaymentRefusal.restoredInvoice.rawValue : "lightning send refused")
         }
         // The hash of an earlier payment of the invoice: this send never went out.
         guard admitted.isSet else { throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue) }
@@ -145,6 +145,17 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         case .channelFree: .spark
         case nil: nil
         }
+    }
+
+    /// The node lists a payment as failed a moment before its event with the reason is handled, so a payment made since
+    /// launch waits for it.
+    func lightningFailureReason(paymentHash: String) async -> PaymentFailureReason? {
+        for _ in 0 ..< 10
+            where lightning.nodeFailureReason(paymentHash: paymentHash) == nil && lightning.attemptRail(paymentHash: paymentHash) == .ldk
+        {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return lightning.nodeFailureReason(paymentHash: paymentHash)
     }
 
     func sparkAttempts(paymentHash: String) async -> Int? {

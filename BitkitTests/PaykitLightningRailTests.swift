@@ -74,6 +74,32 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertNotEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue, "It isn't paid yet")
     }
 
+    func testARefusedInvoiceARestoredWalletMayHavePaidSaysSo() async throws {
+        spark.refusal = ChannelFreeRailSendRefused.restoredInvoiceUnverified()
+
+        let method = method()
+        let outcome = try await plans.during(plan) { try await method.pay(payment: payment) }
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(store.saved.first?.refusal, .restoredInvoice)
+        XCTAssertEqual(PaykitPaymentRefusal.restoredInvoice.messageKey, "wallet__payment_restored_invoice")
+    }
+
+    func testTheNodesReasonIsThatOfItsLatestAttempt() async {
+        let service = Bitkit.LightningService.shared
+        let hash = String(repeating: "5c", count: 32)
+        let none = await rails.lightningFailureReason(paymentHash: hash)
+        XCTAssertNil(none)
+
+        service.noteNodeFailure(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .routeNotFound))
+        let failed = await rails.lightningFailureReason(paymentHash: hash.uppercased())
+        XCTAssertEqual(failed, .routeNotFound)
+
+        service.noteAttempt(on: .channelFree, paymentHash: hash)
+        let again = await rails.lightningFailureReason(paymentHash: hash)
+        XCTAssertNil(again, "A new attempt hasn't failed yet")
+    }
+
     func testASendThatFailsOnceSubmittedStaysInDoubt() async throws {
         spark.errorAfterSubmission = URLError(.networkConnectionLost)
 
@@ -193,6 +219,8 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var isReady = true
     var balanceSats: UInt64 = 100_000
     var payments: [Bitkit.ChannelFreeRailPayment] = []
+    /// Thrown before a send is submitted.
+    var refusal: Error?
     /// Thrown after a send was submitted, as when the connection drops.
     var errorAfterSubmission: Error?
     var sends = 0
@@ -214,6 +242,9 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     ) async throws -> PaymentHash {
         whilePreparing?()
         try await recheckBeforeSubmission()
+        if let refusal {
+            throw refusal
+        }
         try beforeSubmission()
         if let errorAfterSubmission {
             throw errorAfterSubmission

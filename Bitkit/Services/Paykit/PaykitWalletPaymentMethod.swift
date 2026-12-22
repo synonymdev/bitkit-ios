@@ -36,6 +36,8 @@ protocol PaykitPaymentRails: Sendable {
     /// send resets, and Spark lists one per attempt, so its failure is a send's only once it lists more attempts than
     /// before that send. False when that can't be told.
     func isOwnLightningFailure(paymentHash: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool
+    /// Why the node's own payment of `paymentHash` failed; nil when it gave no reason, as Spark never does.
+    func lightningFailureReason(paymentHash: String) async -> PaymentFailureReason?
     /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte` as `savings` says, or
     /// with `viaSpending` from the spending balance (a Spark withdrawal, else a Pubky Swaps route), for at most
     /// `maxFeeSats` in fees. Throws `PaykitRailError.notSent` only when nothing went out.
@@ -98,6 +100,41 @@ enum PaykitPaymentRefusal: String {
     case addressAlreadyPaid = "address already paid"
     /// An earlier withdrawal from spending may still settle, and Spark takes one at a time.
     case withdrawalSettling = "withdrawal settling"
+    /// The invoice may have been paid by this wallet before it was restored.
+    case restoredInvoice = "restored invoice"
+    /// What the node gave as the reason of a Lightning payment that failed.
+    case recipientRejected = "recipient rejected"
+    case abandoned
+    case retriesExhausted = "retries exhausted"
+    case paymentExpired = "payment expired"
+    case routeNotFound = "route not found"
+    case unknownRequiredFeatures = "unknown required features"
+
+    /// Nil for a reason the user isn't told more about than that the payment failed.
+    init?(_ reason: PaymentFailureReason?) {
+        switch reason {
+        case .recipientRejected: self = .recipientRejected
+        case .userAbandoned: self = .abandoned
+        case .retriesExhausted: self = .retriesExhausted
+        case .paymentExpired: self = .paymentExpired
+        case .routeNotFound: self = .routeNotFound
+        case .unknownRequiredFeatures: self = .unknownRequiredFeatures
+        default: return nil
+        }
+    }
+
+    /// The node's reason, which also tells whether trying again needs its routing caches reset.
+    var nodeReason: PaymentFailureReason? {
+        switch self {
+        case .recipientRejected: .recipientRejected
+        case .abandoned: .userAbandoned
+        case .retriesExhausted: .retriesExhausted
+        case .paymentExpired: .paymentExpired
+        case .routeNotFound: .routeNotFound
+        case .unknownRequiredFeatures: .unknownRequiredFeatures
+        case .invoiceAlreadyPaid, .requestExpired, .requestClosed, .addressAlreadyPaid, .withdrawalSettling, .restoredInvoice: nil
+        }
+    }
 
     var messageKey: String {
         switch self {
@@ -106,6 +143,9 @@ enum PaykitPaymentRefusal: String {
         case .requestClosed: "wallet__payment_request_unavailable"
         case .addressAlreadyPaid: "wallet__payment_request_refused"
         case .withdrawalSettling: "wallet__send_paykit_withdrawal_settling__description"
+        case .restoredInvoice: "wallet__payment_restored_invoice"
+        case .recipientRejected, .abandoned, .retriesExhausted, .paymentExpired, .routeNotFound, .unknownRequiredFeatures:
+            PaymentFailureReason.userMessageKey(for: nodeReason)
         }
     }
 }
@@ -839,7 +879,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                           paymentHash: paymentHash, on: sentOn, sparkAttemptsBefore: attempt.sparkAttemptsBefore
                       )
                 else { return .pending }
-                return try lookupFailed(attempt, reason: "lightning payment failed", since: mark)
+                let why = sentOn == .ldk ? await PaykitPaymentRefusal(rails.lightningFailureReason(paymentHash: paymentHash)) : nil
+                return try lookupFailed(attempt, reason: why?.rawValue ?? "lightning payment failed", since: mark)
             case .succeeded:
                 switch try? journal.payer(ofInvoiceSentBy: attempt) {
                 case .thisAttempt: break

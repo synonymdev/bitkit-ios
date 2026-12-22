@@ -40,6 +40,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _invoiceError: Error?
         private var _lightningSendError: Error?
         private var _lightningPayment: PaykitRailPayment?
+        private var _lightningFailureReason: PaymentFailureReason?
         private var _sentOn: PaykitLightningRail? = .ldk
         private var _sparkAttempts: Int? = 0
         private var _onchainResult: Result<String, Error> = .success("")
@@ -106,6 +107,11 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var lightningPaymentStatus: PaykitRailPayment? {
             get { locked { _lightningPayment } }
             set { locked { _lightningPayment = newValue } }
+        }
+
+        var lightningFailureReason: PaymentFailureReason? {
+            get { locked { _lightningFailureReason } }
+            set { locked { _lightningFailureReason = newValue } }
         }
 
         var onchainResult: Result<String, Error> {
@@ -271,6 +277,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 case .spark: sparkAttemptsBefore.flatMap { before in _sparkAttempts.map { $0 > before } } == true
                 }
             }
+        }
+
+        func lightningFailureReason(paymentHash _: String) async -> PaymentFailureReason? {
+            locked { _lightningFailureReason }
         }
 
         func lightningPayment(paymentHash _: String) async throws -> PaykitRailPayment? {
@@ -1280,6 +1290,34 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(outcome, .failed)
         XCTAssertEqual(store.saved.first?.state, .failed)
+    }
+
+    func testAFailedLightningPaymentKeepsTheReasonTheNodeGave() async throws {
+        let reasons: [(PaymentFailureReason?, PaykitPaymentRefusal?, String)] = [
+            (.routeNotFound, .routeNotFound, "wallet__payment_route_not_found"),
+            (.retriesExhausted, .retriesExhausted, "wallet__payment_retries_exhausted"),
+            (.recipientRejected, .recipientRejected, "wallet__payment_recipient_rejected"),
+            (.paymentExpired, .paymentExpired, "wallet__payment_expired"),
+            (.userAbandoned, .abandoned, "wallet__payment_abandoned"),
+            (.unknownRequiredFeatures, .unknownRequiredFeatures, "wallet__payment_unknown_required_features"),
+            (.unexpectedError, nil, ""), (nil, nil, ""),
+        ]
+        for (reason, refusal, message) in reasons {
+            setUpJournal()
+            rails.setHash(preimageHash, for: "lnbcrt1")
+            rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: nil)
+            rails.lightningFailureReason = reason
+
+            let outcome = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+            XCTAssertEqual(outcome, .failed)
+            let saved = try XCTUnwrap(journal.attempt("attempt-1"))
+            XCTAssertEqual(saved.refusal, refusal)
+            XCTAssertEqual(saved.refusal?.nodeReason, refusal == nil ? nil : reason)
+            if let refusal {
+                XCTAssertEqual(refusal.messageKey, message)
+            }
+        }
     }
 
     func testAFastFailureOfARetryIsTheRetrysWhateverTheRailsClocksSay() async throws {

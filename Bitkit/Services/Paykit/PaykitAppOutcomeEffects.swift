@@ -80,8 +80,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             await notify(.paid)
         case .failed:
             try checks.clear(attemptId: attemptId)
-            let refusal = attempt?.failureReason.flatMap(PaykitPaymentRefusal.init(rawValue:))
-            await notify(refusal.map(Notice.refused) ?? .failed)
+            await notify(attempt?.refusal.map(Notice.refused) ?? .failed)
         case .needsCheck:
             // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
             try checks.save(PaykitPaymentCheck(
