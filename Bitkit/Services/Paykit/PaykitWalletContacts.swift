@@ -15,7 +15,7 @@ protocol PaykitContactsWallet: Sendable {
 extension NativeWallet: PaykitContactsWallet {}
 
 /// `PaykitContactsHost` on the open Paykit wallet's Dispatch allow and deny lists.
-struct PaykitWalletContacts: PaykitContactsHost {
+struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     static let shared = PaykitWalletContacts()
 
     private let wallet: @Sendable () async -> PaykitContactsWallet?
