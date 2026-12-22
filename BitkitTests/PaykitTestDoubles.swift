@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import Foundation
+import os
 import Paykit
 
 /// In-memory stores and pointer-free FFI fakes shared by the Paykit request and payment tests.
@@ -249,16 +250,22 @@ enum PaykitTestHex {
 /// The tags kept for Lightning payments, by payment hash.
 final class MemoryPaymentTags: @unchecked Sendable {
     private let lock = NSLock()
-    private var _saved: [String: [String]] = [:]
+    private var _saved: [String: BitkitCore.PreActivityMetadata] = [:]
 
     var saved: [String: [String]] {
-        lock.withLock { _saved }
+        lock.withLock { _saved.mapValues(\.tags) }
     }
 
     var seam: PaykitPaymentTags {
         PaykitPaymentTags(
-            save: { [self] tags, hash in lock.withLock { _saved[hash] = tags } },
-            drop: { [self] hash in lock.withLock { _saved[hash] = nil } }
+            save: { [self] tags, hash in
+                let metadata = BitkitCore.PreActivityMetadata(
+                    walletId: WalletScope.default, paymentId: hash, tags: tags, paymentHash: hash, txId: nil, address: nil, isReceive: false,
+                    feeRate: 0, isTransfer: false, channelId: nil, createdAt: 1
+                )
+                return lock.withLock { _saved.updateValue(metadata, forKey: hash) }
+            },
+            restore: { [self] earlier, hash in lock.withLock { _saved[hash] = earlier } }
         )
     }
 }
@@ -319,5 +326,18 @@ extension PaykitLnurlPay {
             },
             invoice: { _, msats, comment in try invoice(msats, comment) }
         )
+    }
+}
+
+extension PaykitReviewedRequest {
+    /// A request that expires right after a payment first checked it, as while its send waits in a queue.
+    static func expiringAfterOneCheck() -> PaykitReviewedRequest {
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        return PaykitReviewedRequest(expiresAtMs: 2000, now: {
+            checks.withLock {
+                $0 += 1
+                return $0 == 1 ? 2000 : 2001
+            }
+        })
     }
 }

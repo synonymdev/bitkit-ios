@@ -205,6 +205,22 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testAnLnurlIsPaidWithTheCommentAndTheTagsTheUserGaveIt() throws {
+        let lnurl = PaykitDestination(
+            appId: Data([4]), endpoint: PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz", payloadHash: Data([5]),
+            amount: PaykitBitcoin.amount(sats: 1500)
+        )
+        let send = send(ContactPaymentContext(publicKey: "contact", destinations: [lnurl]))
+
+        let plan = try send.plan(lnurlSats: 4000, comment: "Thanks", tags: ["Rent"])
+        XCTAssertEqual(plan.rail, .lightning)
+        XCTAssertEqual(plan.destination?.payload, "lnurl1xyz")
+        XCTAssertEqual(plan.destination?.units, 4000)
+        XCTAssertEqual(plan.lnurlComment, "Thanks")
+        XCTAssertEqual(plan.tags, ["Rent"])
+        XCTAssertNil(try send.plan(lnurlSats: 4000, comment: "", tags: []).lnurlComment)
+    }
+
     func testTheAppSaysHowAPaymentEndedOnceItsScreenIsGone() async throws {
         host.answer = .success(PaykitPayment(result: .outcome(.paid(attemptId: "a1", proofMessageId: nil)), attempt: nil))
         let plan = try send(request).plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain))

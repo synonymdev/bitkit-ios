@@ -30,6 +30,10 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
     /// The hold invoice hash of a swap-routed on-chain attempt, nil for others.
     var swapHoldHash: @Sendable (_ attemptId: String) -> String? = { PaykitRailOnchainSends.shared.send($0)?.holdHash }
+    /// Whether the app itself tells how an attempt it follows ended, so a notice would tell it twice.
+    var isToldByApp: @Sendable (_ attemptId: String, _ isPaid: Bool) async -> Bool = { attemptId, isPaid in
+        await AppViewModel.followingPayments?.tellsEnd(ofAttempt: attemptId, isPaid: isPaid) ?? false
+    }
 
     static let live = PaykitAppOutcomeEffects(
         checks: .live,
@@ -115,9 +119,12 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         case .open:
             break
         }
-        if !isShown, let notice = Self.notice(for: outcome, attempt: attempt) {
-            await notify(notice)
+        guard !isShown, let notice = Self.notice(for: outcome, attempt: attempt) else { return }
+        // A payment that needs a check is always told, whatever the app told before.
+        if notice != .needsCheck, await isToldByApp(attemptId, notice == .paid) {
+            return
         }
+        await notify(notice)
     }
 
     /// The activity an attempt made, once its rail gave one.

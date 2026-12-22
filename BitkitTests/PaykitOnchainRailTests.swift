@@ -79,6 +79,15 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(node.broadcasts, 1)
     }
 
+    func testARequestThatExpiresWhileItsBroadcastIsQueuedIsNotPaid() async {
+        await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) {
+            await assertNotSent("cancelled") { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+        }
+
+        XCTAssertEqual(node.broadcasts, 0)
+        XCTAssertEqual(journal.snapshot().count, 0, "It holds back no later payment")
+    }
+
     func testNothingLeavesSavingsWhileAnEarlierPaymentIsOpen() async throws {
         let earlier = OnchainSendAttempt(
             id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil, address: "bcrt1qoriginal",
@@ -280,6 +289,12 @@ final class PaykitOnchainRailTests: XCTestCase {
         swaps.payError = nil
         await assertInDoubt { _ = try await self.swap(swaps, attemptId: "attempt-2") }
         XCTAssertEqual(tags.saved, [holdHash: ["Rent"]])
+
+        swaps.payError = Bitkit.ChannelFreeRailSendRefused(reason: "")
+        await assertNotSent("swap hold invoice refused", attemptId: "attempt-3") {
+            _ = try await self.swap(swaps, attemptId: "attempt-3", tags: ["Food"])
+        }
+        XCTAssertEqual(tags.saved, [holdHash: ["Rent"]], "The payment that has the hold invoice keeps its own")
     }
 
     /// An app that ends here never comes back to the payment, so only its record tells whether money moved.
@@ -426,10 +441,10 @@ final class PaykitOnchainRailTests: XCTestCase {
     }
 
     /// From spending without Spark, which isn't running here.
-    private func swap(_ swaps: FakeSwaps, attemptId: String = "attempt-1") async throws -> String {
+    private func swap(_ swaps: FakeSwaps, attemptId: String = "attempt-1", tags: [String] = ["Rent"]) async throws -> String {
         try await rails(swaps).sendOnchain(
             address: address, sats: 1500, satsPerVbyte: 2, viaSpending: true, maxFeeSats: 300, attemptId: attemptId,
-            savings: PaykitSavingsChoice(), tags: ["Rent"]
+            savings: PaykitSavingsChoice(), tags: tags
         )
     }
 

@@ -61,12 +61,13 @@ extension LightningService: OnchainSending {
         }
         return PreparedOnchainSendDispatch(
             txid: txid, inputs: inputs, recipientAmountSats: recipientAmountSats, miningFeeSats: miningFeeSats,
-            broadcast: {
+            broadcast: { beforeSubmission in
                 try await ServiceQueue.background(.ldk, wrapErrors: false) {
                     do {
                         guard self.currentWalletIndex == expectedWalletIndex, self.onchainDispatchNode === node, expectedNode === node else {
                             throw NodeError.NotRunning(message: "Wallet or node changed before on-chain dispatch")
                         }
+                        try beforeSubmission()
                     } catch {
                         throw PreparedOnchainSendNotSubmitted(underlying: error)
                     }
@@ -217,7 +218,8 @@ struct PreparedOnchainSendDispatch {
     let inputs: [OnchainSendInput]
     let recipientAmountSats: UInt64
     var miningFeeSats: UInt64?
-    let broadcast: () async throws -> OnchainSendResult
+    /// Runs `beforeSubmission` as its last step before the broadcast, which doesn't happen when that throws.
+    let broadcast: (_ beforeSubmission: @escaping () throws -> Void) async throws -> OnchainSendResult
 }
 
 struct OnchainSendRecoveryContext: Codable, Equatable {
@@ -706,6 +708,7 @@ actor OnchainSendAttemptService {
         reviewedMiningFeeSats: UInt64? = nil,
         reapprovedCandidateTxid: String? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
+        beforeSubmission: @escaping () throws -> Void = {},
         onPrepared: (_ candidateTxid: String) throws -> Void = { _ in },
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
     ) async throws -> OnchainSendResult {
@@ -837,7 +840,7 @@ actor OnchainSendAttemptService {
         }
         let result: OnchainSendResult
         // Once broadcast starts, any thrown error is ambiguous. Never release its receipt.
-        do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
+        do { result = try await normalized(prepared.broadcast(beforeSubmission), candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
             // Remove the exact durable proof before releasing its matching wallet guard.
             do {
@@ -961,7 +964,7 @@ actor OnchainSendAttemptService {
             throw error
         }
         let result: OnchainSendResult
-        do { result = try await normalized(prepared.broadcast(), candidate: prepared.txid) }
+        do { result = try await normalized(prepared.broadcast {}, candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)

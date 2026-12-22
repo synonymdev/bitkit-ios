@@ -30,6 +30,7 @@ struct PaykitSend {
     var sends: PaykitRailOnchainSends = .shared
     var attempts: OnchainSendAttemptService = .shared
     var effects = PaykitAppOutcomeEffects.live
+    var rails: PaykitPaymentRails = PaykitLivePaymentRails.shared
 
     /// The reviewed `sats` at the endpoint the review showed, which was asked for exactly that amount.
     func plan(rail: PaykitMethodAttempt.Rail, sats: UInt64, destination: PaykitDestination?) throws -> PaykitPaymentPlan {
@@ -41,6 +42,14 @@ struct PaykitSend {
         var plan = PaykitPaymentPlan.usdt(units: quote.amount, feeCap: quote.maximumFee)
         plan.destination = try reviewed(context.destination(.usdt), units: quote.amount)
         plan.usdtQuoteId = quote.id
+        return plan
+    }
+
+    /// Pays `sats` to the LNURL the review showed, with the comment and the tags the user gave it.
+    func plan(lnurlSats sats: UInt64, comment: String, tags: [String]) throws -> PaykitPaymentPlan {
+        var plan = try plan(rail: .lightning, sats: sats, destination: context.destination(.lnurl))
+        plan.lnurlComment = comment.isEmpty ? nil : comment
+        plan.tags = tags
         return plan
     }
 
@@ -119,6 +128,34 @@ struct PaykitSend {
             return successRoute(payment.attempt, attemptId: PaykitOutcomeRank.attemptId(outcome))
         }
         return await pendingRoute(payment.attempt, retryRoute: retryRoute)
+    }
+
+    /// Has `app` tell the pending screen of `route` how a Lightning payment ends, a swap's hold payment included. Called
+    /// before the screen opens, it also reads an end that came in before: no later event reports that one.
+    func follow(_ payment: PaykitPayment, to route: SendRoute, in app: AppViewModel) async {
+        guard case let .pending(paymentHash?, _, _) = route, let attemptId = payment.result.attemptId else { return }
+        await app.followPendingPayment(paymentHash, attemptId: attemptId, context: context) {
+            await end(of: payment, paymentHash: paymentHash)
+        }
+    }
+
+    /// How the Lightning payment ended, nil while it is open or can't be read.
+    private func end(of payment: PaykitPayment, paymentHash: String) async -> SendSheetPendingResolution? {
+        switch try? await rails.lightningPayment(paymentHash: paymentHash)?.status {
+        case .succeeded:
+            return SendSheetPendingResolution(paymentHash: paymentHash, success: true)
+        case .failed:
+            // An invoice may be tried twice, so only this attempt's own failure ends it. A swap's hold invoice is paid once.
+            if let attempt = payment.attempt, attempt.rail == .lightning {
+                guard let sentOn = attempt.lightningSentOn, await rails.isOwnLightningFailure(
+                    paymentHash: paymentHash, on: sentOn, sparkAttemptsBefore: attempt.sparkAttemptsBefore
+                ) else { return nil }
+            }
+            let reason = await rails.lightningFailureReason(paymentHash: paymentHash)
+            return SendSheetPendingResolution(paymentHash: paymentHash, success: false, failureReason: reason)
+        case .pending, nil:
+            return nil
+        }
     }
 
     /// Why `payment` sent nothing; nil once it paid, is on its way, or may have gone out.

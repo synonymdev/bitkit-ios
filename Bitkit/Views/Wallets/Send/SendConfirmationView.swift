@@ -1185,6 +1185,7 @@ struct SendConfirmationView: View {
             )
             // A provider takes a quote once, so another try asks for a new one from Amount.
             app.paykitSwapRoute?.quote = nil
+            await send.follow(payment, to: route, in: app)
             navigationPath.append(route)
         } catch let error as CancellationError {
             throw error

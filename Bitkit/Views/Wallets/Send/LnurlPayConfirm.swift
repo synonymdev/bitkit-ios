@@ -8,6 +8,7 @@ struct LnurlPayConfirm: View {
     @EnvironmentObject var wallet: WalletViewModel
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var settings: SettingsViewModel
+    @EnvironmentObject var tagManager: TagManager
 
     @Binding var navigationPath: [SendRoute]
     @Binding var isSubmittingPayment: Bool
@@ -313,12 +314,13 @@ struct LnurlPayConfirm: View {
     private func payContact(_ context: ContactPaymentContext, sats: UInt64, uri: String) async throws {
         let send = PaykitSend(context: context)
         do {
-            var plan = try send.plan(rail: .lightning, sats: sats, destination: context.destination(.lnurl))
-            plan.lnurlComment = comment.isEmpty ? nil : comment
+            let plan = try send.plan(lnurlSats: sats, comment: comment, tags: tagManager.selectedTagsArray)
             guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else { return }
-            await navigationPath.append(send.route(
+            let route = await send.route(
                 after: payment, retryRoute: .lnurlPayConfirm, routingCacheResetAttempted: routingCacheResetAttempted
-            ))
+            )
+            await send.follow(payment, to: route, in: app)
+            navigationPath.append(route)
         } catch is CancellationError {
             return
         } catch let error as PaykitDestinationChanged {
