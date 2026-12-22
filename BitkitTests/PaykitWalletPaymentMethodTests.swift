@@ -971,6 +971,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         // A send record saved, then a crash between the broadcast and its txid: still in doubt.
         try sends.save("attempt-1", PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1"))
+        try rails.beginSparkSend("attempt-1")
         let inDoubt = try await rails.onchainSend(attemptId: "attempt-1")
         XCTAssertEqual(inDoubt, .pending)
 
@@ -1007,6 +1008,25 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         ))
         let outcome = try await method.payment(attemptId: attemptId)
         XCTAssertEqual(outcome, .failed, "The live lookup fails the attempt as never sent, so it can be paid again")
+    }
+
+    func testASparkSendTheAppEndedWhilePreparingReadsAsNeverSent() async throws {
+        let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sends = PaykitRailOnchainSends(defaults: defaults)
+        let rails = PaykitLivePaymentRails(sends: sends)
+        let attemptId = "attempt-\(UUID().uuidString)"
+        try sends.save(attemptId, PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1"))
+
+        let method = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+        _ = try journal.begin(PaykitMethodAttempt(
+            attemptId: attemptId, endpoint: p2wpkh, payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 500
+        ))
+        let outcome = try await method.payment(attemptId: attemptId)
+        XCTAssertEqual(outcome, .failed, "It ends as never sent, so it can be paid again")
+
+        XCTAssertThrowsError(try rails.beginSparkSend("without a record"), "Nothing goes out that would read as never sent")
     }
 
     func testASavingsSendWhoseInputsWereReleasedEndsOnceTheReleaseConfirms() {
