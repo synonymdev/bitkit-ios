@@ -156,10 +156,15 @@ final class PaykitWalletBackupTests: XCTestCase {
     }
 
     func testAnotherPhonesRecordsAreAddedOneByOneAndOnlyWhenMissing() throws {
-        let own = #"{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"#
-        let stored =
-            #"{"usdtContacts":{"shared":"theirs","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"#
-        let both = #"{"usdtContacts":{"shared":"mine","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}"#
+        let own = #"{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}},"locksReaders":{"me":{"r1":true}}}"#
+        let stored = #"""
+        {"usdtContacts":{"shared":"theirs","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}},
+        "locksReaders":{"me":{"r2":true},"you":{"r1":true}}}
+        """#
+        let both = #"""
+        {"usdtContacts":{"shared":"mine","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}},
+        "locksReaders":{"me":{"r1":true,"r2":true},"you":{"r1":true}}}
+        """#
         func backup(_ json: String) throws -> PaykitWalletBackup {
             try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(json.utf8))
         }
@@ -252,6 +257,21 @@ final class PaykitWalletBackupTests: XCTestCase {
 
         XCTAssertTrue(try store.current().isLegacyImportDone(of: identity), "No later run here reads the homeserver")
         XCTAssertEqual(try shown(store.current()), settled)
+    }
+
+    func testAHandledLocksReaderIsKeptPerSellerAndAsksForABackupOnce() throws {
+        var changes = 0
+        let subscription = PaykitWalletBackupStore.walletBackupDataChangedPublisher.sink { changes += 1 }
+        defer { subscription.cancel() }
+
+        try store.update { $0.addLocksReader(Data([1]), of: identity) }
+        try store.update { $0.addLocksReader(Data([2]), of: identity) }
+        try store.update { $0.addLocksReader(Data([1]), of: identity) }
+
+        XCTAssertEqual(try store.current().locksReaders(of: identity), [Data([1]), Data([2])])
+        XCTAssertEqual(try store.current().locksReaders(of: other), [])
+        XCTAssertEqual(try store.current().parts, ["locksReaders": .object([identity.hex: .object(["01": .bool(true), "02": .bool(true)])])])
+        XCTAssertEqual(changes, 2)
     }
 
     /// Two phones, one wallet: the new phone took signing over, then the old one writes the shared backup again.
