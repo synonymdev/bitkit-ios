@@ -1,20 +1,13 @@
 <journey name="blocked manual request retry">
   <description>
-    Requires two incoming Bitcoin Payment Requests A and B in a funded disposable regtest wallet
-    built with Paykit UI enabled, normal payment PIN enabled, and a payment of A that Paykit reports
-    as possibly paid, so A needs a check. Creating that state is a manual fixture prerequisite; a
-    seeded check must be labelled as state injection, not evidence of a native failure. A and B must
-    have distinct request identities. On Paykit v0.2 Bitkit keeps no manual payment reservation: a
-    request that needs a check offers no Pay and is never paid again, and it does not block
-    another request. Backend confirmation and exactly-once payment verification remain manual
-    checks. Never use real BTC or USDT for this fixture.
+    Requires two incoming Bitcoin Payment Requests A and B in a funded disposable regtest wallet built with Paykit UI enabled, normal payment PIN enabled, and a payment of A that Paykit reports as possibly paid, so A needs a check. Creating that state is a manual fixture prerequisite; a seeded check must be labelled as state injection, not evidence of a native failure. A and B must have distinct request identities. On Paykit v0.2 Bitkit keeps no manual payment reservation: a request that needs a check offers no Pay and is never paid again, and it does not block another request. Backend confirmation and exactly-once payment verification remain manual checks. Never use real BTC or USDT for this fixture.
   </description>
   <actions>
     <action>Open the Payment Requests bell (id "PaymentRequestsBell") and verify A shows "This payment may already have been paid." with no Pay or Dismiss</action>
-    <action>Tap Pay on B (id "PaymentRequestPay-&lt;requestHash&gt;") and verify the Payment Request sheet (id "PaymentRequestSheet") shows its requested amount and the requester in From (id "PaymentRequestFrom")</action>
-    <action>Tap Pay (id "PaymentRequestConfirmPay") and cancel the payment PIN; verify the sheet stays open and B remains unpaid</action>
-    <action>Tap Pay again and complete a fresh payment PIN authorization without recording entered digits</action>
-    <action>Verify the sheet closes with the toast "Your payment went through." (id "PaymentRequestPaidToast") or "Your payment is on its way.", and that no payment of A was made</action>
+    <action>Tap Pay on B (id "PaymentRequestPay-&lt;requestHash&gt;") and verify its review (id "PaymentRequestConfirm") shows the requested amount and the requester in From (id "PaymentRequestFrom")</action>
+    <action>Swipe to pay (id "GRAB") and cancel the payment PIN; verify the review stays open and B remains unpaid</action>
+    <action>Swipe again and complete a fresh payment PIN authorization without recording entered digits</action>
+    <action>Verify the success screen (id "SendSuccess") appears and no payment of A was made, then tap Close (id "Close")</action>
     <action>Verify B completes once and is listed under EARLIER as Paid, while A still shows its check note</action>
   </actions>
 </journey>

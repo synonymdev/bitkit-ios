@@ -16,13 +16,14 @@ finding the contact once, without adding it again, and reaching Request. It requ
 identities.
 
 `contact-pay-private-link-pending.xml` checks that a saved contact is paid through its private list
-first: while the contact has not saved this wallet back, the contact payment sheet offers the
-contact's public endpoints and pays one only on the user's pick, and the private list is paid once
-both sides have saved each other. It requires two disposable identities.
+first: while the contact has not saved this wallet back, Send opens on the contact's public
+endpoints without asking, and the private list is paid once both sides have saved each other. A
+device clock that is behind shows an error and never pays a public endpoint. It requires two disposable identities.
 
 Paying a contact without a request needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to
 true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With the flag off, as
-in every build today, Contact Detail and Add Contact show no Pay, Send offers no contact to pay, and
+in every build today, Contact Detail's Pay opens Request or Pay
+with its Pay disabled, Add Contact shows no Pay, Send offers no contact to pay, and
 `contact-pay-private-link-pending.xml` does not apply. iOS has no counterpart of Android's
 `contact-pay-font-scale-recreation.xml`: a Dynamic Type change does not recreate the screen.
 

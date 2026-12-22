@@ -2,7 +2,7 @@
   <description>
     Verifies a Bitkit seller grants a watch-only account claim and a marketplace write grant, and a
     separate linked Bitkit buyer receives, approves, pays, and confirms the resulting marketplace Payment Request on regtest.
-    iOS closes the automatic Payment Request sheet by swiping it down instead of Android's
+    iOS closes the automatic Payment Request review by swiping the sheet down instead of Android's
     system back before opening Payment Requests from the header bell.
     Precondition: two clean simulator wallets and the integration fixture described in this suite's
     README. Publish fixture Fulcrum at tcp://127.0.0.1:60001 and build both wallets with the local
@@ -37,15 +37,16 @@
     <action>Return the buyer wallet to Home on the separate buyer device</action>
     <action>Have the fixture create one marketplace purchase for the buyer and record its Payment Request id</action>
     <action>Verify the request uses lowercase "btc", a regtest endpoint identifier, and a JSON endpoint value</action>
-    <action>Background and reopen the buyer wallet; verify the fresh request opens the Payment Request sheet (id "PaymentRequestSheet") automatically</action>
+    <action>Background and reopen the buyer wallet; verify the fresh request opens the Payment Request review (id "PaymentRequestConfirm") automatically</action>
     <action>Swipe down from the sheet drag indicator to close it without paying, verify the requests bell (id "PaymentRequestsBell") is visible, then tap it</action>
-    <action>Verify Payment Requests (id "PaymentRequestsScreen") is visible</action>
+    <action>Verify the incoming requests sheet (id "PaymentRequestsSheet") is visible</action>
     <action>Using the seller public key, verify the request row (id "PaymentRequestRow-&lt;requestHash&gt;", the request hash in hex as snapshot-ui lists it) shows the seller and expected amount, plus the fixture note when present</action>
     <action>Capture the incoming-request evidence, then tap Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
-    <action>Verify the sheet's amount (id "PaymentRequestAmount") matches the fixture amount and From (id "PaymentRequestFrom") is the seller contact</action>
-    <action>Select Savings (id "PaymentRequestPayFrom-savings"), capture the payment-approval evidence, then tap Pay (id "PaymentRequestConfirmPay") and complete any PIN check</action>
-    <action>Verify the sheet closes and the toast "Your payment went through." (id "PaymentRequestPaidToast") or "Your payment is on its way." appears</action>
-    <action>Stay on Home for 30 seconds and verify the Payment Request sheet does not reappear for the paid request</action>
+    <action>Verify the review amount (id "ReviewAmount") matches the fixture amount and From (id "PaymentRequestFrom") is the seller contact</action>
+    <action>Tap Show details (id "SendConfirmToggleDetails"), verify the recipient (id "ReviewContactRecipient") is the seller contact, and tap From (id "SendConfirmAssetButton") until it shows Savings</action>
+    <action>Capture the payment-approval evidence, then swipe to pay (id "GRAB") and complete any PIN check or sending warning</action>
+    <action>Verify the success screen (id "SendSuccess") appears after the backend accepts the transaction</action>
+    <action>Wait 30 seconds, then tap Close (id "Close") and verify the review does not reappear for the paid request within 10 seconds</action>
     <action>If the requests bell (id "PaymentRequestsBell") is visible, tap it and verify the paid request, if listed, offers no Pay</action>
     <action>Verify the fixture mempool contains exactly one transaction for this request, with an amount-matched output</action>
     <action>Mine one block with the fixture and wait for both Bitkit and the marketplace status to refresh</action>

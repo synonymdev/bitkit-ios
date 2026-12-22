@@ -4,12 +4,12 @@
   </description>
   <actions>
     <action>On the requester, send the payer a Payment Request for 1,000 sats that expires in an hour</action>
-    <action>On the payer, when the Payment Request sheet (id "PaymentRequestSheet") opens by itself, close it without paying and stay on the home screen</action>
+    <action>On the payer, when the Payment Request review (id "PaymentRequestConfirm") opens by itself, close it without paying and stay on the home screen</action>
     <action>Verify the pending Payment Requests bell (id "PaymentRequestsBell") is visible</action>
     <action>Keep the payer in the foreground until the expiry passes</action>
     <action>Verify a toast titled "Payment Request" with "The payment request has expired." (id "PaymentRequestExpiredToast") appears, and that the bell is gone</action>
     <action>Verify no second expired toast appears within the next 10 seconds</action>
-    <action>Send another request that expires in an hour, close its sheet, tap the bell and tap the request's row to open its details (id "PaymentRequestDetailScreen")</action>
+    <action>Send another request that expires in an hour, close its review, tap the bell and tap the request's row to open its details (id "PaymentRequestDetailScreen")</action>
     <action>Wait on Payment Request details until the expiry passes and verify at most one expired toast appears and the details no longer offer Pay (id "PaymentRequestDetailsPay")</action>
   </actions>
 </journey>

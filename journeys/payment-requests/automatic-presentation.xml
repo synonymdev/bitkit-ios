@@ -1,22 +1,26 @@
 <journey name="Automatic Payment Request Presentation">
   <description>
-    Verifies that a newly received request opens automatically while the app is in use and when it comes to the foreground, waits for another sheet to close, and is not presented again, even after a relaunch, once the payer has seen it. Requires two Bitkit instances with separate Pubky identities, saved as each other's contacts, built with Paykit UI enabled, with the payer funded for 21,000 sats; see README.md. Requests are presented after unlock, when the app comes to the foreground, when another sheet closes, and on every feed read once the Paykit wallet has read its feed, so a request that arrives while the app is in use opens by itself. A request whose sheet was shown, by itself or from the bell, never opens by itself again, after a relaunch or an identity switch too. An open drawer holds them back until it closes. Close a sheet with a downward swipe from its drag indicator.
+    Verifies that a newly received request opens in Send by itself while the app is in use and when it comes to the foreground, waits for another sheet or the drawer to close, and is not presented again, even after a relaunch, once the payer has seen it. Requires two Bitkit instances with separate Pubky identities, saved as each other's contacts, built with Paykit UI enabled, with the payer funded for 21,000 sats and no Spark balance; see README.md. Requests are presented after unlock, when the app comes to the foreground, when another sheet closes, and on every feed read once the Paykit wallet has read its feed. A request whose review was shown, by itself or from the bell, never opens by itself again, after a relaunch or an identity switch too. Close a sheet with a downward swipe from its drag indicator.
   </description>
   <actions>
     <action>On the payer, leave Bitkit unlocked and in the foreground on Home</action>
     <action>On the requester, send the payer contact a Payment Request for 21,000 sats with the note "First request"</action>
-    <action>On the payer, without leaving Home, verify the Payment Request sheet (id "PaymentRequestSheet") appears with From (id "PaymentRequestFrom") showing the requester's contact name, 21,000 sats and For (id "PaymentRequestFor") showing "First request"</action>
-    <action>Close the sheet without paying</action>
+    <action>On the payer, without leaving Home, verify the Payment Request review (id "PaymentRequestConfirm") appears with From (id "PaymentRequestFrom") showing the requester's contact name, 21,000 sats and For (id "PaymentRequestFor") showing "First request"</action>
+    <action>Close the review without paying</action>
     <action>Background and reopen the payer app; verify the request does not open again by itself</action>
     <action>Tap the Payment Requests bell (id "PaymentRequestsBell"), verify the Payment Requests sheet (id "PaymentRequestsSheet") lists "First request", and tap its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
-    <action>Verify the list closes and the same Payment Request sheet opens with the same sender, amount and note, then close it without paying</action>
+    <action>Verify the list closes and the review opens with the same sender, amount and note; its swipe (id "GRAB") may show progress while the request is prepared, then becomes available in the same sheet. Close it without paying</action>
     <action>On the payer, open Receive and leave its sheet open</action>
     <action>On the requester, send the payer contact another Payment Request for 5,000 sats with the note "Second request"</action>
-    <action>On the payer, verify Receive stays open and no Payment Request sheet replaces it</action>
-    <action>Close Receive; verify the Payment Request sheet appears by itself with 5,000 sats and For shows "Second request"; close it without paying</action>
+    <action>On the payer, verify Receive stays open and no review replaces it</action>
+    <action>Close Receive; verify the review appears by itself with 5,000 sats and For shows "Second request"; close it without paying</action>
     <action>Tap the bell and verify "First request" and "Second request" each appear once with their original amounts; tap See All (id "PaymentRequestsSeeAll") and verify the Payment Requests screen (id "PaymentRequestsScreen") lists both under PAYMENT REQUESTS, still unpaid</action>
+    <action>Return Home and open the menu (id "HeaderMenu")</action>
     <action>On the requester, send a Payment Request above the payer's available balance with the note "Unaffordable request"</action>
-    <action>On the payer, when its sheet appears, verify it cannot be paid: Pay (id "PaymentRequestConfirmPay") is disabled, or tapping it shows an error toast; record which, and verify no payment was made</action>
+    <action>On the payer, wait for the request to arrive and verify no review covers the open drawer</action>
+    <action>Close the drawer; verify an insufficient-balance toast appears once and no payable review stays open</action>
+    <action>Open Receive and close it; verify the unaffordable request does not open again or repeat its toast</action>
+    <action>Tap the bell and tap Pay on "Unaffordable request"; verify this explicit attempt shows the insufficient-balance toast again and no payment was made</action>
     <action>Terminate and relaunch the payer; verify none of the requests shown before opens by itself again after unlock</action>
   </actions>
 </journey>
