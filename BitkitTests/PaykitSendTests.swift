@@ -372,6 +372,30 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    /// A swap warns as a mining fee does, about the most it can cost: its own fee, 1% of the hold and 50 sats.
+    func testASwapsHighFeeIsWarnedAbout() throws {
+        let currency = try dollars()
+        let app = AppViewModel()
+        app.contactPaymentContext = contact
+        app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .lightning
+        let wallet = WalletViewModel()
+        wallet.totalLightningSats = 10_000_000
+
+        func warnings(sats: UInt64, swapFeeSats: UInt64) -> [SendConfirmationView.WarningType] {
+            app.paykitSwapRoute = swapRoute(sats: sats, swapFeeSats: swapFeeSats)
+            wallet.sendAmountSats = sats
+            return SendConfirmationView.amountWarnings(
+                app: app, wallet: wallet, currency: currency, hardwareBalanceSats: nil, transactionFee: 0, warnsOver100: true
+            )
+        }
+
+        XCTAssertEqual(warnings(sats: 1000, swapFeeSats: 436), [], "Half of the amount")
+        XCTAssertEqual(warnings(sats: 1000, swapFeeSats: 437), [.feePercentage])
+        XCTAssertEqual(warnings(sats: 90000, swapFeeSats: 8961), [], "$10")
+        XCTAssertEqual(warnings(sats: 90000, swapFeeSats: 8962), [.fee])
+    }
+
     func testAnLnurlOver100DollarsIsWarnedAboutForARequestAndAContact() throws {
         let currency = try dollars()
 

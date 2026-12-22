@@ -1886,7 +1886,13 @@ struct SendConfirmationView: View {
 
         // Check if fee > $10 (only for onchain)
         let leg = app.paykitRoute?.serviceLeg
-        if leg != nil || app.selectedWalletToPayFrom == .onchain {
+        if let swap = app.paykitSwapRoute {
+            let fee = swap.reviewedFeeSats ?? 0
+            let feeUsd = currency.convert(sats: fee, to: "USD")
+            warnings += feeWarnings(
+                feeSats: fee, amountSats: swap.quote?.deliveredSat ?? amount, isOverUsdLimit: feeUsd.map { $0.value > 10.0 } == true
+            )
+        } else if leg != nil || app.selectedWalletToPayFrom == .onchain {
             let fee = leg.map { $0.debitSat.saturatingSub($0.deliveredSat) } ?? UInt64(max(0, transactionFee))
             let feeUsd = currency.convert(sats: fee, to: "USD")
             warnings += feeWarnings(feeSats: fee, amountSats: amount, isOverUsdLimit: feeUsd.map { $0.value > 10.0 } == true)
