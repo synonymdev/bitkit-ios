@@ -14,6 +14,8 @@ protocol PaykitPaymentRails: Sendable {
     func isPreviewing() -> Bool
     /// About what `amount` in another currency is in sats at this wallet's own cached rate; nil when unknown. Never paid.
     func estimatedSats(_ amount: Amount) -> UInt64?
+    /// Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name.
+    func began(attemptId: String)
     /// The payment hash of a BOLT11 invoice, read locally; nil for a malformed one.
     func paymentHash(bolt11: String) -> String?
     /// Why this wallet can't pay `amountMsats` to a BOLT11 invoice, read from the invoice alone; nil when it can. Without
@@ -581,6 +583,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.tags = plan?.tags
         fresh.lnurlComment = plan?.lnurlComment
         fresh.signedTransaction = plan?.signedTransaction
+        if plan != nil {
+            rails.began(attemptId: payment.attemptId)
+        }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {
@@ -761,6 +766,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil,
             reviewedUsdtQuoteId: plan?.usdtQuoteId
         )
+        if plan?.usdtUnits == units {
+            rails.began(attemptId: payment.attemptId)
+        }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {

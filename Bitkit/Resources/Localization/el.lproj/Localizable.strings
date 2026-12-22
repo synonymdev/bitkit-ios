@@ -1520,7 +1520,6 @@
 "wallet__payment_request_date" = "Ημερομηνία";
 "wallet__payment_request_time" = "Ώρα";
 "wallet__payment_request_status_pending" = "Εκκρεμεί";
-"wallet__payment_request_status_pending_ask_new" = "Εκκρεμεί. Ζητήστε νέο αίτημα.";
 "wallet__payment_request_status_paid" = "Πληρώθηκε";
 "wallet__payment_request_contact" = "Επαφή";
 "wallet__payment_request_pay_from" = "Πληρωμή από";

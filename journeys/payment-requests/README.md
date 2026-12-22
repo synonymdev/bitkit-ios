@@ -38,7 +38,7 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
 - The Home bell (`PaymentRequestsBell`) shows whenever Paykit UI is on, so sent requests and history
   stay reachable; its count is only read out. It opens the Payment Requests list, which nothing else opens, with PAYMENT
   REQUESTS for active requests and EARLIER for finished ones. Only a payable card has Pay and
-  Dismiss. A request that may already be paid shows "Pending. Ask for a new request." without buttons,
+  Dismiss. A request that may already be paid shows "This payment may already have been paid." without buttons,
   and one from a blocked payee shows "Unavailable" with Dismiss only. Any other card shows its status. A sent card shows its status and has no Cancel. The bell counts only incoming requests,
   so a requester follows its request on the Sent screen.
 
