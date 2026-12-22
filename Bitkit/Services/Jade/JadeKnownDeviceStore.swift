@@ -17,9 +17,9 @@ protocol JadeKnownDeviceStoring {
     func taggedWalletIds() async -> Set<String>?
     /// Moves the tags kept under `fromWalletId` onto `toWalletId`.
     func moveKeptTags(fromWalletId: String, toWalletId: String) async
-    /// Ids that pending Paykit payment proofs are kept under.
+    /// Ids that Paykit payments are kept under.
     func paymentWalletIds() async -> Set<String>
-    /// Moves the pending Paykit payment proofs of `fromWalletId` onto `toWalletId`.
+    /// Moves the Paykit payments of `fromWalletId` onto `toWalletId`.
     func movePayments(fromWalletId: String, toWalletId: String) async
     /// Wallets removed without keeping their data; see `HwKnownDeviceStorage.droppedJadeWalletIds`.
     func droppedWalletIds() -> Set<String>
@@ -93,6 +93,18 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
             try await CoreService.shared.activity.movePreActivityMetadata(fromWalletId: fromWalletId, toWalletId: toWalletId)
         } catch {
             Logger.error("Failed to move kept tags to the Jade's wallet id: \(error)", context: "JadeKnownDeviceStore")
+        }
+    }
+
+    func paymentWalletIds() async -> Set<String> {
+        (try? PaykitMethodJournal.live.hardwareWalletIds()) ?? []
+    }
+
+    func movePayments(fromWalletId: String, toWalletId: String) async {
+        do {
+            try PaykitMethodJournal.live.moveHardwarePayments(fromWalletId: fromWalletId, toWalletId: toWalletId)
+        } catch {
+            Logger.error("Failed to move Paykit payments to the Jade's wallet id: \(error)", context: "JadeKnownDeviceStore")
         }
     }
 

@@ -69,6 +69,20 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
     }
 }
 
+extension PaykitSignedTransaction {
+    /// A signed transaction with one input that pays each address its sats.
+    static func paying(_ outputs: [(address: String, sats: UInt64)]) -> PaykitSignedTransaction {
+        let paid = outputs.map { address, sats in
+            let script = PaykitBitcoin.script(ofAddress: address) ?? ""
+            let amount = (0 ..< 8).map { String(format: "%02x", UInt8(truncatingIfNeeded: sats >> (8 * UInt64($0)))) }.joined()
+            return amount + String(format: "%02x", script.count / 2) + script
+        }.joined()
+        let input = String(repeating: "11", count: 32) + "00000000" + "00" + "ffffffff"
+        let bytes = "02000000" + "01" + input + String(format: "%02x", outputs.count) + paid + "00000000"
+        return PaykitSignedTransaction(txid: (try? SignedTransactionId.fromHex(bytes)) ?? "", bytes: bytes, feeSats: 200, walletId: "trezor:1")
+    }
+}
+
 final class PaykitMemoryLedger: PaykitOutcomeLedgerStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var ranks: [String: PaykitOutcomeRank]

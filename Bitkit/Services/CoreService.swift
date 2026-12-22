@@ -596,6 +596,23 @@ class ActivityService {
         }
     }
 
+    /// Whether the activity, a hardware wallet's too, shows a sent transaction that pays `address`.
+    func hasSentOnchain(to address: String) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            try getActivities(
+                walletId: nil, filter: .onchain, txType: .sent, tags: nil, search: nil, minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+            ).contains { activity in
+                guard case let .onchain(sent) = activity, sent.doesExist else { return false }
+                if sent.address == address {
+                    return true
+                }
+                // A restored or watched payment's row can lack the address, which its stored transaction holds.
+                let details = try BitkitCore.getTransactionDetails(walletId: sent.walletId, txId: sent.txId)
+                return details?.outputs.contains { $0.scriptpubkeyAddress == address } == true
+            }
+        }
+    }
+
     /// Delete every activity scoped to a watch-only hardware wallet, e.g. when the device is
     /// unpaired. Returns the number of rows removed.
     @discardableResult

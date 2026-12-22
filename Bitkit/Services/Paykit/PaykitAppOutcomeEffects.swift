@@ -8,6 +8,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     enum Notice: Equatable {
         case paid
         case failed
+        /// Failed for a reason the user is told, with the least amount the endpoint takes when the payment was below it.
+        case refused(PaykitPaymentRefusal, minimumSats: UInt64? = nil)
         case needsCheck
     }
 
@@ -23,6 +25,9 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     let checks: PaykitPaymentChecks
     let linkContact: @Sendable (_ publicKey: String, _ activity: Activity) async throws -> Void
     let notify: @Sendable (Notice) async -> Void
+    /// Shows a paid attempt that a hardware wallet signed in that wallet's activity, with its payee and tags: only its
+    /// watcher would show it otherwise, later and without them.
+    var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
     /// The hold invoice hash of a swap-routed on-chain attempt, nil for others.
     var swapHoldHash: @Sendable (_ attemptId: String) -> String? = { PaykitRailOnchainSends.shared.send($0)?.holdHash }
 
@@ -47,6 +52,19 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         },
         notify: { notice in
             await MainActor.run { show(notice) }
+        },
+        recordSigned: { attempt, publicKey in
+            guard let signed = attempt.signedTransaction,
+                  let msats = PaykitBitcoin.msats(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
+            else { return }
+            let sats = msats / 1000
+            await HwSendSignView.recordPaymentResult(
+                HwFundingBroadcastResult(
+                    txId: signed.txid, miningFeeSats: signed.feeSats, feeRate: UInt64(attempt.satsPerVbyte ?? 0),
+                    totalSpent: sats.saturatingAdd(signed.feeSats)
+                ),
+                walletId: signed.walletId, address: attempt.payload, amount: sats, contactPublicKey: publicKey, tags: attempt.tags ?? []
+            )
         }
     )
 
@@ -78,7 +96,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             await notify(.paid)
         case .failed:
             try checks.clear(attemptId: attemptId)
-            await notify(.failed)
+            await notify(attempt?.refusal.map { .refused($0, minimumSats: attempt?.minimumSats) } ?? .failed)
         case .needsCheck:
             // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
             try checks.save(PaykitPaymentCheck(
@@ -111,9 +129,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     private func link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async {
-        guard let payment, let attempt, let activity = activity(of: attempt),
-              let publicKey = try? PaykitWalletContacts.publicKey(payment.payee)
-        else { return }
+        let publicKey = payment.flatMap { try? PaykitWalletContacts.publicKey($0.payee) }
+        if let attempt, attempt.signedTransaction != nil {
+            return await recordSigned(attempt, publicKey)
+        }
+        guard let publicKey, let attempt, let activity = activity(of: attempt) else { return }
         // A missing activity must not hold back the outcome: it is acknowledged either way, and the link is only lost.
         do {
             try await linkContact(publicKey, activity)
@@ -135,13 +155,9 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 accessibilityIdentifier: "PaymentRequestPaidToast"
             ))
         case .failed:
-            Haptics.notify(.error)
-            ToastWindowManager.shared.showToast(Toast(
-                type: .error,
-                title: t("wallet__payment_request"),
-                description: t("wallet__payment_request_failed"),
-                accessibilityIdentifier: "PaymentRequestFailedToast"
-            ))
+            showFailure(t("wallet__payment_request_failed"))
+        case let .refused(refusal, minimumSats):
+            showFailure(t(refusal.messageKey, variables: ["amount": CurrencyFormatter.formatSats(minimumSats ?? 0)]))
         case .needsCheck:
             Haptics.notify(.warning)
             ToastWindowManager.shared.showToast(Toast(
@@ -151,6 +167,17 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 accessibilityIdentifier: "PaymentRequestNeedsCheckToast"
             ))
         }
+    }
+
+    @MainActor
+    private static func showFailure(_ description: String) {
+        Haptics.notify(.error)
+        ToastWindowManager.shared.showToast(Toast(
+            type: .error,
+            title: t("wallet__payment_request"),
+            description: description,
+            accessibilityIdentifier: "PaymentRequestFailedToast"
+        ))
     }
 }
 

@@ -261,6 +261,8 @@ class LightningService: NodeLifecycleService {
     /// The rail each payment hash's latest attempt went out on, so a stale failure from the other rail can't settle a
     /// retry of the same invoice.
     private var attemptRails: [String: LightningPaymentRail] = [:]
+    /// Why the node's latest attempt to pay a hash failed, from the node's own event.
+    private var nodeFailureReasons: [String: PaymentFailureReason] = [:]
     /// Payment hashes inside a rail send, which Spark lists only once it returns.
     private var railSendsInFlight: Set<String> = []
     /// How many rail sends of each invoice started, so a check can tell one started since it read.
@@ -1608,12 +1610,15 @@ class LightningService: NodeLifecycleService {
         }
     }
 
+    /// Returns the hash of an invoice an earlier send already paid without sending it again. `onAdmitted` runs only for a
+    /// send that goes out itself, right before it is submitted; one that throws there sends nothing.
     func send(
         bolt11: String,
         sats: UInt64? = nil,
         params: RouteParametersConfig? = nil,
         recheckBeforeSubmission: @escaping () async throws -> Void = {},
-        beforeSubmission: @escaping () throws -> Void = {}
+        beforeSubmission: @escaping () throws -> Void = {},
+        onAdmitted: @escaping () throws -> Void = {}
     ) async throws -> PaymentHash {
         let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         let paymentHash = invoice.map { String($0.paymentHash()) }
@@ -1678,6 +1683,7 @@ class LightningService: NodeLifecycleService {
                             isRefusedAtAdmission = true
                             throw error
                         }
+                        try onAdmitted()
                         // Noted once admitted, so a refused attempt never takes the place of the one that went out.
                         self?.noteAttempt(on: .channelFree, bolt11: bolt11)
                         self?.recordRailAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
@@ -1751,6 +1757,7 @@ class LightningService: NodeLifecycleService {
                 guard let self else { return }
                 try admitSend(paymentHash: sendKey, on: .ldk, since: mark)
                 isAdmitted = true
+                try onAdmitted()
                 noteAttempt(on: .ldk, bolt11: bolt11)
                 recordLdkAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
             }) {
@@ -1836,6 +1843,13 @@ class LightningService: NodeLifecycleService {
 
     var sparkHistoryUnseededSince: Int? {
         eventCallbackLock.withLock { railAttemptsStore.object(forKey: Self.sparkHistoryUnseededSinceKey) as? Int }
+    }
+
+    /// Whether this restored wallet hasn't read Spark's own list since, so nothing here shows what Spark paid before.
+    /// Never for a wallet that runs no Spark.
+    func isSparkHistoryUnread() async -> Bool {
+        guard sparkHistoryUnseededSince != nil else { return false }
+        return await channelFreeRailSupported()
     }
 
     /// Reads Spark's sends after its sync, which keeps the ones made before a restore in `railAttemptsKey`.
@@ -2873,6 +2887,14 @@ extension LightningService {
         }
     }
 
+    /// Whether the node ever synced its on-chain wallet. Until then, as right after a restore, it lists none of its
+    /// on-chain payments.
+    func hasSyncedOnchain() async -> Bool {
+        await (try? ServiceQueue.background(.ldk) { [self] in
+            node?.status().latestOnchainWalletSyncTimestamp != nil
+        }) ?? false
+    }
+
     /// Refresh all cached values asynchronously
     /// Fetches from LDK on background queue, updates cache on main actor
     func refreshCache() async {
@@ -3137,7 +3159,20 @@ extension LightningService {
     }
 
     func noteAttempt(on rail: LightningPaymentRail, paymentHash: String) {
-        eventCallbackLock.withLock { attemptRails[paymentHash.lowercased()] = rail }
+        eventCallbackLock.withLock {
+            attemptRails[paymentHash.lowercased()] = rail
+            nodeFailureReasons[paymentHash.lowercased()] = nil
+        }
+    }
+
+    func noteNodeFailure(_ event: Event) {
+        guard case let .paymentFailed(paymentId, paymentHash, reason) = event, let hash = paymentHash ?? paymentId else { return }
+        eventCallbackLock.withLock { nodeFailureReasons[hash.lowercased()] = reason }
+    }
+
+    /// Why the node's latest attempt to pay `paymentHash` failed, nil when it gave no reason since launch.
+    func nodeFailureReason(paymentHash: String) -> PaymentFailureReason? {
+        eventCallbackLock.withLock { nodeFailureReasons[paymentHash.lowercased()] }
     }
 
     private func noteAttempt(on rail: LightningPaymentRail, bolt11: String) {
@@ -3286,6 +3321,8 @@ extension LightningService {
                     Logger.info("Ignored an LDK failure for a payment retried over Spark: \(event)", context: "LightningService")
                     continue
                 }
+
+                self.noteNodeFailure(event)
 
                 // Recorded before the app handles the event, which reads it.
                 if case let .syncCompleted(syncType, syncedBlockHeight) = event, OnchainSyncTracker.isOnchain(syncType) {

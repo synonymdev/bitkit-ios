@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import LDKNode
 import os
 import Paykit
 
@@ -9,12 +10,29 @@ protocol PaykitPaymentRails: Sendable {
     func spendableSats() -> (lightning: UInt64, onchain: UInt64)
     /// The choice the user made for the payment Paykit is about to make, if one is staged.
     func stagedPlan() -> PaykitPaymentPlan?
+    /// Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then.
+    func isPreviewing() -> Bool
+    /// About what `amount` in another currency is in sats at this wallet's own cached rate; nil when unknown. Never paid.
+    func estimatedSats(_ amount: Amount) -> UInt64?
     /// The payment hash of a BOLT11 invoice, read locally; nil for a malformed one.
     func paymentHash(bolt11: String) -> String?
-    /// The invoice an LNURL-pay endpoint gives for `amountMsats`, after checking the amount fits its limits.
+    /// Why this wallet can't pay `amountMsats` to a BOLT11 invoice, read from the invoice alone; nil when it can. Without
+    /// an amount only the rest is checked.
+    func invoiceRefusal(bolt11: String, amountMsats: UInt64?) -> PaykitPaymentRefusal?
+    /// The amounts an LNURL-pay endpoint takes, once `invoice` asked it since the app started.
+    func lnurlLimits(_ lnurl: String) -> PaykitLnurlLimits?
+    /// The invoice an LNURL-pay endpoint gives for `amountMsats`. An amount outside its limits asks for none.
     func invoice(lnurl: String, amountMsats: UInt64) async throws -> String
-    /// Submits the invoice under the attempt's key. Throws `PaykitRailError.notSent` only when nothing went out.
-    func payLightning(bolt11: String, amountMsats: UInt64, attemptId: String) async throws -> PaykitLightningRail?
+    /// Submits the invoice under the attempt's key. Throws `PaykitRailError.notSent` only when nothing went out, also for
+    /// an invoice an earlier payment already paid. `onAdmitted` runs right before this send is submitted; when it throws,
+    /// nothing is.
+    func payLightning(
+        bolt11: String,
+        amountMsats: UInt64,
+        maxFeeMsats: UInt64?,
+        attemptId: String,
+        onAdmitted: @escaping @Sendable () throws -> Void
+    ) async throws -> PaykitLightningRail?
     /// The newest outbound attempt of `paymentHash` on any Lightning rail, nil when none is known.
     func lightningPayment(paymentHash: String) async throws -> PaykitRailPayment?
     /// How many outbound attempts of `paymentHash` Spark lists; nil when Spark can't be read now.
@@ -23,17 +41,25 @@ protocol PaykitPaymentRails: Sendable {
     /// send resets, and Spark lists one per attempt, so its failure is a send's only once it lists more attempts than
     /// before that send. False when that can't be told.
     func isOwnLightningFailure(paymentHash: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool
-    /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte`, or with `viaSpending`
-    /// from the spending balance (a Spark withdrawal, else a Pubky Swaps route), for at most `maxFeeSats` in fees. Throws
-    /// `PaykitRailError.notSent` only when nothing went out.
+    /// Why the node's own payment of `paymentHash` failed; nil when it gave no reason, as Spark never does.
+    func lightningFailureReason(paymentHash: String) async -> PaymentFailureReason?
+    /// Whether this wallet's own history shows a payment to `address`, also from before it was restored.
+    func hasPaid(address: String) async throws -> Bool
+    /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte` as `savings` says, or
+    /// with `viaSpending` from the spending balance (a Spark withdrawal, else a Pubky Swaps route), for at most
+    /// `maxFeeSats` in fees. Throws `PaykitRailError.notSent` only when nothing went out.
     func sendOnchain(
         address: String,
         sats: UInt64,
         satsPerVbyte: UInt32,
         viaSpending: Bool,
         maxFeeSats: UInt64?,
-        attemptId: String
+        attemptId: String,
+        savings: PaykitSavingsChoice
     ) async throws -> String
+    /// Broadcasts `transaction`, which pays `address` exactly `sats`, under the attempt's key and returns its txid. Throws
+    /// `PaykitRailError.notSent` only when it didn't go out.
+    func sendSigned(_ transaction: PaykitSignedTransaction, address: String, sats: UInt64, attemptId: String) async throws -> String
     /// Where an on-chain send made under the attempt's key stands.
     func onchainSend(attemptId: String) async throws -> PaykitRailOnchainStatus
 
@@ -70,6 +96,168 @@ enum PaykitRailError: Error, Equatable {
     case notSent(String)
 }
 
+/// A USDT transfer this wallet received for a Paykit attempt.
+struct PaykitUsdtReceived: Equatable {
+    /// Its ID in the activity: the transaction's hash and the transfer's log index in its block, in lower case.
+    let transfer: String
+    let units: UInt64
+    let receivedAtMs: UInt64
+}
+
+/// The amounts an LNURL-pay endpoint takes.
+struct PaykitLnurlLimits: Equatable {
+    let minMsats: UInt64
+    let maxMsats: UInt64
+
+    /// The least it takes, in whole sats.
+    var minimumSats: UInt64 {
+        PaykitBitcoin.satsRoundedUp(msats: max(1, minMsats))
+    }
+
+    /// Why it doesn't take exactly `amountMsats`, checked in millisats so no rounding widens its limits.
+    func refusal(amountMsats: UInt64) -> PaykitPaymentRefusal? {
+        if amountMsats < max(1, minMsats) {
+            return .belowMinimum
+        }
+        return amountMsats > maxMsats ? .aboveMaximum : nil
+    }
+}
+
+/// Why a payment sent nothing, where the user is told more than that it didn't go through.
+enum PaykitPaymentRefusal: String {
+    /// The endpoint holds no invoice this wallet can read, or one of another network.
+    case invoiceInvalid = "invalid invoice"
+    case invoiceExpired = "invoice expired"
+    /// The invoice asks for another amount than the one paid.
+    case invoiceAmountDiffers = "invoice amount differs"
+    /// The amount is outside what an LNURL-pay endpoint takes.
+    case belowMinimum = "below the LNURL minimum"
+    case aboveMaximum = "above the LNURL maximum"
+    case invoiceAlreadyPaid = "invoice already paid"
+    /// The request expired while its payment was prepared.
+    case requestExpired = "request expired"
+    /// The request was cancelled or declined, or its payee blocked, while its payment was prepared.
+    case requestClosed = "request closed"
+    /// The address was paid for another request or period, so its payee could not tell this payment from that one.
+    case addressAlreadyPaid = "address already paid"
+    /// An earlier payment from savings may still go through, and the wallet sends one at a time.
+    case earlierSendOpen = "another on-chain send is unresolved"
+    /// An earlier withdrawal from spending may still settle, and Spark takes one at a time.
+    case withdrawalSettling = "withdrawal settling"
+    /// The invoice may have been paid by this wallet before it was restored.
+    case restoredInvoice = "restored invoice"
+    /// What the node gave as the reason of a Lightning payment that failed.
+    case recipientRejected = "recipient rejected"
+    case abandoned
+    case retriesExhausted = "retries exhausted"
+    case paymentExpired = "payment expired"
+    case routeNotFound = "route not found"
+    case unknownRequiredFeatures = "unknown required features"
+
+    /// Nil for a reason the user isn't told more about than that the payment failed.
+    init?(_ reason: PaymentFailureReason?) {
+        switch reason {
+        case .recipientRejected: self = .recipientRejected
+        case .userAbandoned: self = .abandoned
+        case .retriesExhausted: self = .retriesExhausted
+        case .paymentExpired: self = .paymentExpired
+        case .routeNotFound: self = .routeNotFound
+        case .unknownRequiredFeatures: self = .unknownRequiredFeatures
+        default: return nil
+        }
+    }
+
+    /// The node's reason, which also tells whether trying again needs its routing caches reset.
+    var nodeReason: PaymentFailureReason? {
+        switch self {
+        case .recipientRejected: .recipientRejected
+        case .abandoned: .userAbandoned
+        case .retriesExhausted: .retriesExhausted
+        case .paymentExpired: .paymentExpired
+        case .routeNotFound: .routeNotFound
+        case .unknownRequiredFeatures: .unknownRequiredFeatures
+        case .invoiceInvalid, .invoiceExpired, .invoiceAmountDiffers, .belowMinimum, .aboveMaximum, .invoiceAlreadyPaid,
+             .requestExpired, .requestClosed, .addressAlreadyPaid, .earlierSendOpen, .withdrawalSettling, .restoredInvoice: nil
+        }
+    }
+
+    /// `belowMinimum`'s text also names the least amount, as `amount`.
+    var messageKey: String {
+        switch self {
+        case .invoiceInvalid: "wallet__send_paykit_no_route__description"
+        case .invoiceExpired: "other__scan__error__expired"
+        case .invoiceAmountDiffers: "wallet__payment_request_mismatch"
+        case .belowMinimum: "wallet__lnurl_pay__error_min__description"
+        case .aboveMaximum: "wallet__lnurl_pay__error_max__description"
+        case .invoiceAlreadyPaid: "wallet__send_quickpay__already_paid"
+        case .requestExpired: "wallet__payment_request_expired"
+        case .requestClosed: "wallet__payment_request_unavailable"
+        case .addressAlreadyPaid: "wallet__payment_request_refused"
+        case .earlierSendOpen: "wallet__onchain_send_unresolved"
+        case .withdrawalSettling: "wallet__send_paykit_withdrawal_settling__description"
+        case .restoredInvoice: "wallet__payment_restored_invoice"
+        case .recipientRejected, .abandoned, .retriesExhausted, .paymentExpired, .routeNotFound, .unknownRequiredFeatures:
+            PaymentFailureReason.userMessageKey(for: nodeReason)
+        }
+    }
+}
+
+/// The request a payment pays, as the wallet knows it while the payment is prepared. Every rail checks it right before
+/// anything goes out, as an invoice, a quote or a signature can take longer than the request stays payable.
+final class PaykitReviewedRequest: @unchecked Sendable, Equatable {
+    private let expiresAtMs: UInt64?
+    private let now: @Sendable () -> UInt64
+    private let isClosed = OSAllocatedUnfairLock(initialState: false)
+
+    init(expiresAtMs: UInt64?, now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }) {
+        self.expiresAtMs = expiresAtMs
+        self.now = now
+    }
+
+    /// Called once the wallet learns the request can't be paid any more.
+    func close() {
+        isClosed.withLock { $0 = true }
+    }
+
+    /// Why the request can't be paid now, nil while it can.
+    var refusal: PaykitPaymentRefusal? {
+        if isClosed.withLock({ $0 }) {
+            return .requestClosed
+        }
+        // Its own millisecond is the last one it can be paid at.
+        return expiresAtMs.map { now() > $0 } == true ? .requestExpired : nil
+    }
+
+    static func == (lhs: PaykitReviewedRequest, rhs: PaykitReviewedRequest) -> Bool {
+        lhs === rhs
+    }
+}
+
+/// What the user picked for a payment from savings beside its fee.
+struct PaykitSavingsChoice: Equatable {
+    /// The only coins the payment may spend; nil when the wallet picks them.
+    var coins: [OnchainSendInput]?
+    var sendMax = false
+    var tags: [String] = []
+}
+
+/// A transaction a hardware wallet signed, its consensus-encoded `bytes` in hex.
+struct PaykitSignedTransaction: Codable, Equatable {
+    let txid: String
+    let bytes: String
+    let feeSats: UInt64
+    /// The hardware wallet that signed it, whose activity shows the payment.
+    var walletId: String
+
+    /// Whether `bytes` are the transaction of `txid` and pay `address` exactly `sats`.
+    func pays(_ address: String, sats: UInt64) -> Bool {
+        guard let script = PaykitBitcoin.script(ofAddress: address), let transaction = try? SignedTransactionId.decode(bytes),
+              transaction.txid.caseInsensitiveCompare(txid) == .orderedSame
+        else { return false }
+        return transaction.outputs.filter { $0.script == script }.reduce(0) { $0.saturatingAdd($1.sats) } == sats
+    }
+}
+
 /// The user's choice for the next payment Paykit makes: which rail, for on-chain the fee rate, for USDT the fee cap.
 struct PaykitPaymentPlan: Equatable {
     let rail: PaykitMethodAttempt.Rail
@@ -86,17 +274,37 @@ struct PaykitPaymentPlan: Equatable {
     var usdtUnits: UInt64?
     /// The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee.
     var usdtFeeCap: UInt64?
+    /// The most a Lightning payment may pay in routing fees, in millisats; nil for no limit of its own.
+    var lightningFeeCapMsats: UInt64?
+    /// For a payment from savings, the only coins it may spend; nil when the wallet picks them.
+    var coins: [OutPoint]?
+    /// For a payment from savings of everything in it. Never for a request, whose amount is fixed.
+    var sendMax = false
+    /// For a payment from savings, the tags its activity gets.
+    var tags: [String] = []
+    /// The USDT quote the user reviewed, the only one sent; nil to quote the transfer as it is paid.
+    var usdtQuoteId: String?
+    /// The payment as the user's hardware wallet signed it: paying only broadcasts it.
+    var signedTransaction: PaykitSignedTransaction?
     /// The payment reference of the request the user reviewed, which Paykit copies into that request's payment: another
     /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request,
     /// or for a request that carries none.
     var reviewedReference: String?
-    /// The plan pays a request the user reviewed. With a request that carries no payment reference, any other amount on
-    /// the plan's rail with none may be its changed terms, so it is not paid either.
-    var isRequestReview = false
+    /// The request, or the Billing Period of one, the plan pays; nil when paying a contact without one. With a request
+    /// that carries no payment reference, any other amount on the plan's rail with none may be its changed terms, so it
+    /// is not paid either.
+    var paysFor: String?
+    /// That request, so its payment stops once it can't be paid any more.
+    var request: PaykitReviewedRequest?
 
     /// The spending balance as the source: any Lightning endpoint, or an on-chain one for at most `onchainFeeCapSats`.
     static func spending(sats: UInt64, onchainFeeCapSats: UInt64?) -> PaykitPaymentPlan {
         PaykitPaymentPlan(rail: .lightning, amountSats: sats, viaSpending: true, spendingFeeCapSats: onchainFeeCapSats)
+    }
+
+    /// Whether the user picked something that only a payment from savings or a hardware wallet can honor.
+    var isSavingsOnly: Bool {
+        coins != nil || sendMax || signedTransaction != nil
     }
 
     /// Whether the plan pays an endpoint on `rail`.
@@ -146,13 +354,16 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// How long `pay` waits for a Lightning payment to settle before answering `Pending`; Paykit records the answer
     /// that comes later by itself.
-    static let lightningWait: Duration = .seconds(60)
+    static let lightningWait: Duration = .seconds(10)
     static let lightningPoll: Duration = .seconds(1)
 
     private let rails: PaykitPaymentRails
     private let usdt: PaykitUsdtRail
     private let journal: PaykitMethodJournal
     private let now: @Sendable () -> UInt64
+    /// Told of each USDT transfer to this wallet that `verify` finds signed for an attempt, also one below the amount
+    /// asked for or at a time Paykit doesn't accept. It is told again each time Paykit asks again.
+    private let onUsdtReceived: @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void
     /// Runs after a lookup has read its attempt from the journal; a test seam.
     private let afterLookupRead: (@Sendable () async -> Void)?
     private let lock = NSLock()
@@ -172,20 +383,25 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     init(
         rails: PaykitPaymentRails,
         usdt: PaykitUsdtRail = PaykitUsdtLiveRail.shared,
-        journal: PaykitMethodJournal = PaykitMethodJournal(store: PaykitMethodJournalFile.live),
+        journal: PaykitMethodJournal = .live,
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
+        onUsdtReceived: @escaping @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void = { _, _ in },
         afterLookupRead: (@Sendable () async -> Void)? = nil
     ) {
         self.rails = rails
         self.usdt = usdt
         self.journal = journal
         self.now = now
+        self.onUsdtReceived = onUsdtReceived
         self.afterLookupRead = afterLookupRead
     }
 
     // MARK: Selection
 
     func selectEndpoints(candidates: [EndpointCandidate], amount: Amount?) throws -> SelectedEndpoints {
+        if rails.isPreviewing() {
+            return SelectedEndpoints(payable: preview(candidates, amount: amount), failures: [])
+        }
         let sats = amount.flatMap(PaykitBitcoin.satsRoundedUp)
         let balances = rails.spendableSats()
         let plan = rails.stagedPlan()
@@ -209,7 +425,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "fraction of a sat")))
                 continue
             }
-            if let plan, !plan.covers(rail) {
+            guard let plan else {
+                failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: Self.needsTheUser)))
+                continue
+            }
+            guard plan.covers(rail) else {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "not the rail chosen")))
                 continue
             }
@@ -217,16 +437,75 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "invalid address")))
                 continue
             }
-            let fromSpending = rail == .lightning || plan?.viaSpending == true
-            let fee = rail == .onchain ? (fromSpending ? plan?.spendingFeeCapSats : plan?.savingsFeeCapSats) ?? 0 : 0
-            let (needed, overflow) = sats.addingReportingOverflow(fee)
-            guard !overflow, (fromSpending ? balances.lightning : balances.onchain) >= needed else {
+            // A hardware wallet pays from its own coins, so this wallet's balances don't matter.
+            if let signed = plan.signedTransaction {
+                if signed.pays(candidate.payload, sats: sats) {
+                    payable.append((candidate.id, Self.rank(candidate.identifier)))
+                } else {
+                    failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: Self.signedForAnother)))
+                }
+                continue
+            }
+            // The quote the user reviewed weighed a payment from spending to an address against what can carry it, Spark's
+            // balance or a swap; the Lightning limit is neither.
+            if rail == .onchain, plan.viaSpending {
+                payable.append((candidate.id, Self.rank(candidate.identifier)))
+                continue
+            }
+            let (needed, overflow) = sats.addingReportingOverflow(rail == .onchain ? plan.savingsFeeCapSats ?? 0 : 0)
+            guard !overflow, (rail == .onchain ? balances.onchain : balances.lightning) >= needed else {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "balance too low")))
                 continue
             }
             payable.append((candidate.id, Self.rank(candidate.identifier)))
         }
         return SelectedEndpoints(payable: payable.sorted { $0.rank < $1.rank }.map(\.id), failures: failures)
+    }
+
+    /// Where a payment can go before the user chose how to pay: every endpoint this wallet pays, also one its balances
+    /// don't cover, as a hardware wallet may pay it. Lightning comes first while spending covers it, then on-chain. USDT
+    /// comes last, unless the payment is priced in it, or in dollars, and its balance covers that.
+    private func preview(_ candidates: [EndpointCandidate], amount: Amount?) -> [UInt32] {
+        let sats = amount.flatMap { PaykitBitcoin.satsRoundedUp($0) ?? rails.estimatedSats($0) }
+        let units = amount.flatMap { [PaykitUsdt.asset, PaykitUsdt.pegged].contains($0.asset) ? PaykitUsdt.units(ofValue: $0.value) : nil }
+        let isSpendingEnough = sats.map { $0 <= rails.spendableSats().lightning } ?? false
+        let isUsdtEnough = units.map { $0 <= usdt.spendableUnits() ?? 0 } ?? false
+        func order(_ candidate: EndpointCandidate) -> Int {
+            switch candidate.identifier {
+            case PaykitUsdt.identifier: isUsdtEnough ? 0 : 4
+            case let identifier where PaykitBitcoin.isLightning(identifier): isSpendingEnough ? 1 : 3
+            default: 2
+            }
+        }
+        return candidates.filter { isPayable($0, amount: amount) }
+            .sorted { (order($0), Self.rank($0.identifier)) < (order($1), Self.rank($1.identifier)) }
+            .map(\.id)
+    }
+
+    /// Whether this wallet pays `amount` to the endpoint, whatever its balances. One priced in another currency is
+    /// payable by the rate its request agreed, which Paykit applies; without a rate `transfer` refuses it.
+    private func isPayable(_ candidate: EndpointCandidate, amount: Amount?) -> Bool {
+        let isBitcoin = amount?.asset == PaykitBitcoin.asset
+        let isUsdt = amount?.asset == PaykitUsdt.asset
+        if candidate.identifier == PaykitUsdt.identifier {
+            return !isBitcoin && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
+                && usdt.isTurnedOn() && PaykitUsdt.address(payload: candidate.payload) != nil
+        }
+        guard let rail = Self.rail(of: candidate.identifier), !isUsdt else { return false }
+        if rail == .onchain {
+            return (!isBitcoin || amount.flatMap(PaykitBitcoin.sats) != nil) && PaykitBitcoin.isAddress(candidate.payload, of: candidate.identifier)
+        }
+        let msats = isBitcoin ? amount.flatMap(PaykitBitcoin.msats) : nil
+        return (!isBitcoin || msats != nil) && lightningRefusal(candidate.identifier, payload: candidate.payload, msats: msats) == nil
+    }
+
+    /// Why a Lightning endpoint can't be paid `msats`, as far as the wallet knows without asking anyone; nil also while
+    /// the amount in sats isn't known, for what depends on it.
+    private func lightningRefusal(_ identifier: String, payload: String, msats: UInt64?) -> PaykitPaymentRefusal? {
+        guard identifier == PaykitBitcoin.lightningLnurl else {
+            return rails.invoiceRefusal(bolt11: payload, amountMsats: msats)
+        }
+        return msats.flatMap { rails.lnurlLimits(payload)?.refusal(amountMsats: $0) }
     }
 
     private func usdtFailure(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> String? {
@@ -240,15 +519,19 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return nil
     }
 
-    func transfer(endpoint: String, payload _: String, amount: Amount) throws -> MethodTransfer {
+    /// Paykit takes the next endpoint when this refuses one.
+    func transfer(endpoint: String, payload: String, amount: Amount) throws -> MethodTransfer {
         if endpoint == PaykitUsdt.identifier {
             guard PaykitUsdt.units(amount) != nil else { throw MethodError.NotSubmitted(reason: "unsupported amount") }
             return try MethodTransfer(amount: amount)
         }
-        guard let rail = Self.rail(of: endpoint), PaykitBitcoin.msats(amount) != nil,
+        guard let rail = Self.rail(of: endpoint), let msats = PaykitBitcoin.msats(amount),
               rail != .onchain || PaykitBitcoin.sats(amount) != nil
         else {
             throw MethodError.NotSubmitted(reason: "unsupported amount")
+        }
+        if rail == .lightning, let refusal = lightningRefusal(endpoint, payload: payload, msats: msats) {
+            throw MethodError.NotSubmitted(reason: refusal.rawValue)
         }
         return try MethodTransfer(amount: amount)
     }
@@ -262,21 +545,32 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let rail = Self.rail(of: payment.endpoint), let msats = PaykitBitcoin.msats(payment.amount) else {
             throw MethodError.NotSubmitted(reason: "unsupported endpoint")
         }
-        // The reviewed fee rate holds only for the payment the user reviewed: its rail and amount. The reviewed request's
-        // payment at another amount, such as changed terms, sends nothing; another payment, such as an allowance's that
-        // runs while the plan is held, pays without the plan.
+        // The plan holds only for the payment it was made for: its rail and amount. Another payment, or the reviewed
+        // request's at another amount, such as changed terms, sends nothing.
         let staged = rails.stagedPlan().flatMap { $0.covers(rail) ? $0 : nil }
         let isReviewedAmount = staged?.amountSats == PaykitBitcoin.satsRoundedUp(msats: msats)
-        if let staged, !isReviewedAmount, staged.isRequestReview, staged.reviewedReference == payment.paymentReference {
+        if let staged, !isReviewedAmount, staged.paysFor != nil, staged.reviewedReference == payment.paymentReference {
             throw MethodError.NotSubmitted(reason: "amount differs from the review")
         }
         let plan = isReviewedAmount ? staged : nil
+        if let plan, plan.isSavingsOnly, rail != .onchain || plan.viaSpending {
+            throw MethodError.NotSubmitted(reason: "not a savings payment")
+        }
+        if let plan, plan.sendMax, plan.paysFor != nil {
+            throw MethodError.NotSubmitted(reason: "a request's amount is fixed")
+        }
         var fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
             spendingFeeCapSats: plan?.spendingFeeCapSats, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
         fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
+        fresh.paysFor = plan?.paysFor
+        fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
+        fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
+        fresh.sendMax = plan?.sendMax
+        fresh.tags = plan?.tags
+        fresh.signedTransaction = plan?.signedTransaction
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {
@@ -296,10 +590,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             isMarkedPaying = false
             return await lookUpAfterPay(payment.attemptId)
         }
-        switch rail {
-        case .lightning: return try await payLightning(begun.attempt, msats: msats)
-        case .onchain: return try await payOnchain(begun.attempt, msats: msats)
-        case .usdt: throw MethodError.NotSubmitted(reason: "unsupported endpoint")
+        // Only the user, or an allowance the user set, chooses a payment, so one nobody chose is not made.
+        guard plan != nil else { return try markFailed(begun.attempt, reason: Self.needsTheUser) }
+        return try await PaykitRailCancellation.$request.withValue(plan?.request) {
+            switch rail {
+            case .lightning: try await payLightning(begun.attempt, msats: msats)
+            case .onchain: try await payOnchain(begun.attempt, msats: msats)
+            case .usdt: throw MethodError.NotSubmitted(reason: "unsupported endpoint")
+            }
         }
     }
 
@@ -310,13 +608,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             bolt11 = attempt.endpoint == PaykitBitcoin.lightningLnurl
                 ? try await rails.invoice(lnurl: attempt.payload, amountMsats: msats)
                 : attempt.payload
+        } catch let PaykitRailError.notSent(reason) {
+            try failIfCancelled(attempt)
+            let minimumSats = rails.lnurlLimits(attempt.payload)?.minimumSats
+            return try markFailed(attempt, reason: reason) { $0.minimumSats = minimumSats }
         } catch {
             try failIfCancelled(attempt, error: error)
             return try markFailed(attempt, reason: "invoice unavailable")
         }
         try failIfCancelled(attempt)
         guard let paymentHash = rails.paymentHash(bolt11: bolt11) else {
-            return try markFailed(attempt, reason: "invalid invoice")
+            return try markFailed(attempt, reason: PaykitPaymentRefusal.invoiceInvalid.rawValue)
         }
         // Unreadable, the count leaves a Spark failure unattributed, so it never fails the attempt.
         let sparkAttemptsBefore = await rails.sparkAttempts(paymentHash: paymentHash)
@@ -333,13 +635,16 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard begun?.state == .submitting else { return .failed }
         let sentOn: PaykitLightningRail?
         do {
-            sentOn = try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId)
+            sentOn = try await rails.payLightning(
+                bolt11: bolt11, amountMsats: msats, maxFeeMsats: attempt.lightningFeeCapMsats, attemptId: attempt.attemptId
+            ) { [journal] in
+                try journal.admitLightningSend(attempt.attemptId)
+            }
         } catch let PaykitRailError.notSent(reason) {
             // Nothing went out, so this attempt gives up its place, in the same save that fails it, and an earlier
             // sender's failure stays its own.
-            let givesUpItsPlace: (inout PaykitMethodAttempt) -> Void = { $0.lightningSendOrder = nil }
-            try failIfCancelled(attempt, reason: reason, with: givesUpItsPlace)
-            return try markFailed(attempt, reason: reason, with: givesUpItsPlace)
+            try failIfCancelled(attempt, reason: reason, with: Self.giveUpLightningPlace)
+            return try markFailed(attempt, reason: reason, with: Self.giveUpLightningPlace)
         } catch {
             throw MethodError.Unknown(reason: "lightning send unanswered")
         }
@@ -368,18 +673,44 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         try failIfCancelled(attempt)
         guard msats % 1000 == 0 else { return try markFailed(attempt, reason: "fraction of a sat") }
         guard PaykitBitcoin.isAddress(attempt.payload, of: attempt.endpoint) else { return try markFailed(attempt, reason: "invalid address") }
-        // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
+        let sats = msats / 1000
+        if let signed = attempt.signedTransaction, !signed.pays(attempt.payload, sats: sats) {
+            return try markFailed(attempt, reason: Self.signedForAnother)
+        }
         // Each source needs the fee cap the user reviewed, so a send never goes out without one.
-        let isReviewed = attempt.viaSpending
+        let isReviewed = attempt.signedTransaction != nil || (attempt.viaSpending
             ? attempt.spendingFeeCapSats != nil
-            : attempt.satsPerVbyte != nil && attempt.savingsFeeCapSats != nil
-        guard isReviewed else { return try markFailed(attempt, reason: "needs the user") }
+            : attempt.satsPerVbyte != nil && attempt.savingsFeeCapSats != nil)
+        guard isReviewed else { return try markFailed(attempt, reason: Self.needsTheUser) }
+        // The proof of an on-chain payment names the address it paid, so a payee credits one request or period by it. An
+        // invoice needs no such check, as a rail never pays one twice.
+        if attempt.paysFor != nil {
+            do {
+                // The journal also knows a send still in doubt, the history also one from before a restore.
+                var isPaid = try journal.hasPaidAddress(of: attempt)
+                if !isPaid {
+                    isPaid = try await rails.hasPaid(address: attempt.payload)
+                }
+                guard !isPaid else { return try markFailed(attempt, reason: PaykitPaymentRefusal.addressAlreadyPaid.rawValue) }
+            } catch let error as MethodError {
+                throw error
+            } catch {
+                try failIfCancelled(attempt, error: error)
+                return try markFailed(attempt, reason: "payment history unavailable")
+            }
+        }
+        guard attempt.coins?.isEmpty != true else { return try markFailed(attempt, reason: "no coins picked") }
         let txid: String
         do {
-            txid = try await rails.sendOnchain(
-                address: attempt.payload, sats: msats / 1000, satsPerVbyte: attempt.satsPerVbyte ?? 0, viaSpending: attempt.viaSpending,
-                maxFeeSats: attempt.viaSpending ? attempt.spendingFeeCapSats : attempt.savingsFeeCapSats, attemptId: attempt.attemptId
-            )
+            if let signed = attempt.signedTransaction {
+                txid = try await rails.sendSigned(signed, address: attempt.payload, sats: sats, attemptId: attempt.attemptId)
+            } else {
+                txid = try await rails.sendOnchain(
+                    address: attempt.payload, sats: sats, satsPerVbyte: attempt.satsPerVbyte ?? 0, viaSpending: attempt.viaSpending,
+                    maxFeeSats: attempt.viaSpending ? attempt.spendingFeeCapSats : attempt.savingsFeeCapSats, attemptId: attempt.attemptId,
+                    savings: PaykitSavingsChoice(coins: attempt.coins, sendMax: attempt.sendMax == true, tags: attempt.tags ?? [])
+                )
+            }
         } catch let PaykitRailError.notSent(reason) {
             // Nothing went out, such as a swap quote the cancellation stopped.
             try failIfCancelled(attempt, reason: reason)
@@ -416,7 +747,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let plan = rails.stagedPlan()
         let fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
-            rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil
+            rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil,
+            reviewedUsdtQuoteId: plan?.usdtQuoteId
         )
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
@@ -437,16 +769,26 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             isMarkedPaying = false
             return await lookUpAfterPay(payment.attemptId)
         }
-        let attempt = begun.attempt
+        return try await PaykitRailCancellation.$request.withValue(plan?.usdtUnits == units ? plan?.request : nil) {
+            try await sendUsdt(begun.attempt, units: units, plan: plan)
+        }
+    }
+
+    private func sendUsdt(_ attempt: PaykitMethodAttempt, units: UInt64, plan: PaykitPaymentPlan?) async throws -> MethodOutcome {
         try failIfCancelled(attempt)
         guard let feeCap = attempt.usdtFeeCap, plan?.usdtUnits == units else {
             // Only the user approves a USDT fee, so a payment nobody reviewed is not made.
-            return try markFailed(attempt, reason: "needs the user")
+            return try markFailed(attempt, reason: Self.needsTheUser)
         }
         guard let address = PaykitUsdt.address(payload: attempt.payload) else { return try markFailed(attempt, reason: "invalid address") }
         let quote: UsdtQuote
         do {
-            quote = try await usdt.quote(recipient: address, units: units)
+            if let reviewed = attempt.reviewedUsdtQuoteId {
+                guard let known = await usdt.quoted(reviewed) else { return try markFailed(attempt, reason: "quote unavailable") }
+                quote = known
+            } else {
+                quote = try await usdt.quote(recipient: address, units: units)
+            }
         } catch {
             try failIfCancelled(attempt, error: error)
             return try markFailed(attempt, reason: "quote unavailable")
@@ -477,16 +819,23 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return .pending
     }
 
+    private static func giveUpLightningPlace(_ attempt: inout PaykitMethodAttempt) {
+        attempt.lightningSendOrder = nil
+    }
+
     /// Nothing went out yet, so a cancelled payment fails its attempt as every other abort before sending does, and says so.
     /// A step that ended in `CancellationError`, or a rail that sent nothing because it was cancelled, counts as cancelled,
-    /// as a wallet wipe stops one without cancelling the task.
+    /// as a wallet wipe stops one without cancelling the task. A request that can't be paid any more ends its payment the
+    /// same way.
     private func failIfCancelled(
         _ attempt: PaykitMethodAttempt, error: Error? = nil, reason: String? = nil,
         with change: (inout PaykitMethodAttempt) -> Void = { _ in }
     ) throws {
-        guard Task.isCancelled || error is CancellationError || reason == "cancelled" else { return }
-        _ = try markFailed(attempt, reason: "cancelled", with: change)
-        throw MethodError.NotSubmitted(reason: "cancelled")
+        let refusal = Task.isCancelled ? nil : PaykitRailCancellation.request?.refusal
+        guard Task.isCancelled || refusal != nil || error is CancellationError || reason == "cancelled" else { return }
+        let why = refusal?.rawValue ?? "cancelled"
+        _ = try markFailed(attempt, reason: why, with: change)
+        throw MethodError.NotSubmitted(reason: why)
     }
 
     private func usdtOutcome(of attempt: PaykitMethodAttempt, since mark: PayingMark?) async throws -> MethodOutcome? {
@@ -548,14 +897,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// Fails an attempt from a lookup, only when no other `pay` of it ran here from the lookup's start until now: one
     /// that did may have sent after the rail was read. Otherwise the attempt stays pending.
-    private func lookupFailed(_ attempt: PaykitMethodAttempt, reason: String, since mark: PayingMark?) throws -> MethodOutcome {
+    private func lookupFailed(
+        _ attempt: PaykitMethodAttempt, reason: String, since mark: PayingMark?,
+        with change: (inout PaykitMethodAttempt) -> Void = { _ in }
+    ) throws -> MethodOutcome {
         guard let mark, payingMark(attempt.attemptId, ownPays: mark.ownPays) == mark else { return .pending }
-        return try markFailed(attempt, reason: reason)
+        return try markFailed(attempt, reason: reason, with: change)
     }
 
     /// Fails an attempt that sent nothing, under the same rule as `lookupFailed`.
     private func neverSent(_ attempt: PaykitMethodAttempt, since mark: PayingMark?) throws -> MethodOutcome {
-        try lookupFailed(attempt, reason: "never sent", since: mark)
+        try lookupFailed(attempt, reason: "never sent", since: mark, with: Self.giveUpLightningPlace)
     }
 
     func payment(attemptId: String) async throws -> MethodOutcome? {
@@ -598,8 +950,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         case .usdt:
             return try await usdtOutcome(of: attempt, since: mark)
         case .lightning:
-            // The hash is saved before anything is submitted, so an attempt without one sent nothing.
-            guard let paymentHash = attempt.paymentHash else { return try neverSent(attempt, since: mark) }
+            // The hash is saved before anything is submitted, and the rail's admission right before that, so an attempt
+            // without either sent nothing, whatever the rail shows of an earlier payment of the invoice.
+            guard let paymentHash = attempt.paymentHash, attempt.awaitsLightningAdmission != true else {
+                return try neverSent(attempt, since: mark)
+            }
             guard let payment = try? await rails.lightningPayment(paymentHash: paymentHash) else { return .pending }
             switch payment.status {
             case .pending:
@@ -612,9 +967,21 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                           paymentHash: paymentHash, on: sentOn, sparkAttemptsBefore: attempt.sparkAttemptsBefore
                       )
                 else { return .pending }
-                return try lookupFailed(attempt, reason: "lightning payment failed", since: mark)
+                let why = sentOn == .ldk ? await PaykitPaymentRefusal(rails.lightningFailureReason(paymentHash: paymentHash)) : nil
+                return try lookupFailed(attempt, reason: why?.rawValue ?? "lightning payment failed", since: mark)
             case .succeeded:
+                switch try? journal.payer(ofInvoiceSentBy: attempt) {
+                case .thisAttempt: break
+                case .anotherAttempt:
+                    return try lookupFailed(attempt, reason: PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue, since: mark)
+                case .undecided, nil: return .pending
+                }
                 guard let preimage = payment.preimage else { return .pending }
+                // A preimage of another hash proves nothing to the payee, so it is neither kept nor sent.
+                guard PaykitMethodJournal.isSameHash(PaykitBitcoin.Proof.lightning(preimage: preimage).settlementId?.hex, paymentHash) else {
+                    Logger.warn("The preimage of '\(paymentHash)' doesn't match it, so the payment stays open", context: "PaykitPaymentMethod")
+                    return .pending
+                }
                 let paid = try save(attempt.attemptId) {
                     $0.preimage = preimage
                     $0.paidAtMs = payment.timestampMs
@@ -677,7 +1044,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     /// A read that fails is no answer, so it is thrown rather than read as a payment that isn't there. Paykit asks again.
-    private static func answered(_ body: () async throws -> UInt64?) async throws -> UInt64? {
+    private static func answered<T>(_ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch is CancellationError {
@@ -687,30 +1054,27 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
     }
 
-    /// A failed read leaves the proof unproven for this pass; cancellation is passed on.
     private func verifyUsdt(_ proof: MethodProof) async throws -> UInt64? {
-        guard let parsed = PaykitUsdt.Proof(json: proof.proofJson), let units = PaykitUsdt.units(proof.amount),
-              let own = try await Self.unlessCancelled({ try await usdt.ownAddress() })?.lowercased()
-        else { return nil }
+        guard let parsed = PaykitUsdt.Proof(json: proof.proofJson), let units = PaykitUsdt.units(proof.amount) else { return nil }
+        let own = try await Self.answered { try await self.usdt.ownAddress().lowercased() }
         if let payload = proof.payload, PaykitUsdt.address(payload: payload) != own {
             return nil
         }
         let binding = PaykitUsdt.binding(payeeAddress: own, attemptId: proof.attemptId)
-        guard let verified = try await Self.unlessCancelled({ try await usdt.verify(binding: binding, proof: parsed.core) }) ?? nil,
-              verified.recipient.lowercased() == own, verified.amount >= units
-        else { return nil }
-        return verified.timestamp * 1000
-    }
-
-    /// Nil on a failure other than cancellation, which is rethrown.
-    private static func unlessCancelled<T>(_ body: () async throws -> T) async throws -> T? {
-        do {
-            return try await body()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return nil
+        let verified: UsdtVerifiedPayment? = try await Self.answered {
+            do {
+                return try await self.usdt.verify(binding: binding, proof: parsed.core)
+            } catch UsdtError.InvalidPaymentProof {
+                return nil
+            }
         }
+        guard let verified, verified.recipient.lowercased() == own else { return nil }
+        let receivedAtMs = verified.timestamp * 1000
+        onUsdtReceived(
+            proof.attemptId,
+            PaykitUsdtReceived(transfer: verified.transferId.lowercased(), units: verified.amount, receivedAtMs: receivedAtMs)
+        )
+        return verified.amount >= units ? receivedAtMs : nil
     }
 
     func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {
@@ -718,6 +1082,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     // MARK: Helpers
+
+    private static let needsTheUser = "needs the user"
+    private static let signedForAnother = "signed transaction pays something else"
 
     static func rail(of identifier: String) -> PaykitMethodAttempt.Rail? {
         if PaykitBitcoin.isLightning(identifier) {
@@ -763,6 +1130,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         try save(attempt.attemptId) {
             change(&$0)
             $0.state = .failed
+            $0.failureReason = reason
         }
         Logger.info("Paykit method attempt failed before sending: \(reason)", context: "PaykitPaymentMethod")
         return .failed

@@ -1095,9 +1095,14 @@ final class SparkManager: ChannelFreeLightningRail {
         try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address))
     }
 
-    /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included.
+    /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included. Throws while Spark
+    /// only estimates it.
     func withdrawalFeeSats(to address: String, amountSats: UInt64) async throws -> UInt64 {
-        try await Self.withdrawalFeeSats(prepareSend(paymentRequest: address, amountSats: amountSats))
+        let prepared = try await prepareSend(paymentRequest: address, amountSats: amountSats)
+        guard try !Self.withdrawalFeeQuote(prepared.paymentMethod).isEstimate else {
+            throw AppError(message: "wallet__payment_failed_description", debugMessage: "Spark only estimates the withdrawal's fee")
+        }
+        return try Self.withdrawalFeeSats(prepared)
     }
 
     private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) throws -> UInt64 {
@@ -1278,10 +1283,30 @@ final class SparkManager: ChannelFreeLightningRail {
         return try Self.sentWithdrawalId(response.payment)
     }
 
+    /// Whether Spark lists a withdrawal to `address`; nil while it can't be asked.
+    func hasWithdrawn(to address: String) async -> Bool? {
+        guard isReady, let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest(sortAscending: false)).payments else {
+            return nil
+        }
+        return Self.hasWithdrawn(to: address, in: payments)
+    }
+
+    nonisolated static func hasWithdrawn(to address: String, in payments: [Payment]) -> Bool {
+        payments.contains { payment in
+            guard payment.status != .failed, case let .withdraw(_, _, destination) = payment.details else { return false }
+            return destination == address
+        }
+    }
+
+    /// Whether a withdrawal to a contact is being sent or may still settle.
+    var isContactWithdrawalSettling: Bool {
+        Self.pendingContactWithdrawal != nil || isWithdrawingToContact
+    }
+
     /// Claims the one contact withdrawal slot before anything awaits, so a second send started meanwhile is refused
     /// instead of overwriting the first one's journal.
     func claimContactWithdrawal() throws {
-        guard Self.pendingContactWithdrawal == nil, !isWithdrawingToContact else {
+        guard !isContactWithdrawalSettling else {
             throw AppError(message: "wallet__payment_failed_description", debugMessage: "A Spark withdrawal to a contact is still settling")
         }
         isWithdrawingToContact = true
@@ -1392,19 +1417,16 @@ final class SparkManager: ChannelFreeLightningRail {
         await settle(synced)
     }
 
-    /// Writes the attempt's journal before `beforeSend` starts the request's proof, so a kill between the two leaves a
-    /// journal that recovery closes as unsent once it expires, releasing the proof; a refusal in `beforeSend` closes it at
-    /// once, releasing what it started.
+    /// Writes the attempt's journal before `beforeSend`, so a kill after it leaves a journal that recovery closes as unsent
+    /// once it expires; a refusal in `beforeSend` closes it at once.
     static func startJournaledWithdrawal(
         writeJournal: () -> Void,
         beforeSend: () async throws -> Void,
-        closeUnsent: () async -> Void,
-        now: () -> Date = Date.init
+        closeUnsent: () async -> Void
     ) async throws {
         writeJournal()
         do {
             try await beforeSend()
-            // A quote can expire while the request and its allowance are checked, so it is checked last.
         } catch {
             await closeUnsent()
             throw SparkWithdrawalNotSent(underlying: error)

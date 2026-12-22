@@ -52,6 +52,45 @@ final class PaykitRailCancellationTests: XCTestCase {
         XCTAssertTrue(error is PaykitRailCancellation.Stopped)
     }
 
+    func testTheCheckRefusesAPaymentWhoseRequestEndedMeanwhile() throws {
+        let clock = LockedClock(1000)
+        let request = PaykitReviewedRequest(expiresAtMs: 2000, now: { clock.now })
+
+        try PaykitRailCancellation.$request.withValue(request) {
+            XCTAssertNoThrow(try PaykitRailCancellation.check())
+            clock.now = 2000
+            XCTAssertNoThrow(try PaykitRailCancellation.check(), "Its own millisecond is still in time")
+            clock.now = 2001
+            XCTAssertThrowsError(try PaykitRailCancellation.check()) { XCTAssertTrue($0 is PaykitRailCancellation.Stopped) }
+        }
+        XCTAssertEqual(request.refusal, .requestExpired)
+
+        let cancelled = PaykitReviewedRequest(expiresAtMs: nil)
+        cancelled.close()
+        try PaykitRailCancellation.$request.withValue(cancelled) {
+            XCTAssertThrowsError(try PaykitRailCancellation.check())
+        }
+        XCTAssertNoThrow(try PaykitRailCancellation.check(), "Another payment goes on")
+    }
+
+    func testASparkWithdrawalForARequestThatEndedClosesItsJournalAndSendsNothing() async {
+        let closed = LockedFlag()
+        let request = PaykitReviewedRequest(expiresAtMs: nil)
+        let result = await PaykitRailCancellation.$request.withValue(request) {
+            await outcome {
+                try await SparkManager.startJournaledWithdrawal(
+                    writeJournal: { request.close() },
+                    beforeSend: { try PaykitRailCancellation.check() },
+                    closeUnsent: { closed.set() }
+                )
+            }
+        }
+
+        guard case let .failure(error) = result else { return XCTFail("The withdrawal went on to send") }
+        XCTAssertTrue(PaykitRailCancellation.stoppedBeforeDispatch(error))
+        XCTAssertTrue(closed.isSet, "The journal closes as unsent")
+    }
+
     func testACancelledSparkWithdrawalClosesItsJournalAndSendsNothing() async {
         let closed = LockedFlag()
         let task = Task {
@@ -95,6 +134,20 @@ private final class LockedFlag: @unchecked Sendable {
 
     func set() {
         lock.withLock { value = true }
+    }
+}
+
+private final class LockedClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64
+
+    init(_ value: UInt64) {
+        self.value = value
+    }
+
+    var now: UInt64 {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
     }
 }
 

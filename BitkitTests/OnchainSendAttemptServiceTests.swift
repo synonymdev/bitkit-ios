@@ -2,6 +2,7 @@
 import BitkitCore
 import Combine
 import LDKNode
+import enum Paykit.PaymentOutcome
 import XCTest
 
 final class OnchainSendAttemptServiceTests: XCTestCase {
@@ -23,6 +24,36 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertEqual(context.walletId, retained.walletId)
         XCTAssertEqual(context.txid, retained.txid)
         XCTAssertEqual(store.snapshot(), [retained])
+    }
+
+    @MainActor
+    func testAPaykitPaymentAnEarlierSendHeldBackOpensThatSend() async throws {
+        let store = MemoryAttemptStore()
+        let earlier = OnchainSendAttempt(id: UUID(), walletId: walletId, requestId: nil, orderId: nil,
+                                         address: "bcrt1qoriginal", amountSats: 1000, isMaxAmount: false,
+                                         status: .unknown, txid: txid)
+        try store.save([earlier])
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore())
+        for (id, reason) in [("held", PaykitPaymentRefusal.earlierSendOpen.rawValue), ("other", "no route")] {
+            var attempt = PaykitMethodAttempt(
+                attemptId: id, endpoint: "btc-regtest-p2wpkh", payload: "bcrt1qnew", amountValue: "0.00001", rail: .onchain, createdAtMs: 1
+            )
+            attempt.state = .failed
+            attempt.failureReason = reason
+            _ = try journal.begin(attempt)
+        }
+        func route(after outcome: PaymentOutcome) async -> SendRoute? {
+            await SendConfirmationView.earlierSendRoute(after: outcome, journal: journal, using: OnchainSendAttemptService(store: store))
+        }
+
+        guard case let .onchainPending(context) = await route(after: .failed(attemptId: "held", reason: "earlier")) else {
+            return XCTFail("The user sees the payment that is in the way")
+        }
+        XCTAssertEqual(context.attemptId, earlier.id)
+        let other = await route(after: .failed(attemptId: "other", reason: "no route"))
+        XCTAssertNil(other)
+        let open = await route(after: .uncertain(attemptId: "held"))
+        XCTAssertNil(open, "Only a payment that sent nothing makes way for the older one")
     }
 
     @MainActor
