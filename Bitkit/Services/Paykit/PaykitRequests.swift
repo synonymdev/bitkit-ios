@@ -30,7 +30,7 @@ enum PaykitPayResult: Equatable {
 }
 
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
-struct PaykitSentRequest: Codable, Identifiable, Equatable {
+struct PaykitSentRequest: Codable, Identifiable, Hashable {
     enum Status: String, Codable {
         /// `expired` is only shown, never stored: see `shownStatus(at:)`.
         case sending, requested, accepted, declined, cancelled, proofReceived, paid, failed, expired
@@ -51,6 +51,26 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
     var usdtUnits: UInt64?
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
+    /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
+    var paidAtMs: UInt64?
+    /// The receipt sent for its payment. A paid order without one had its receipt sent before a restore.
+    var receipt: PaykitSentReceipt?
+
+    /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
+    /// whether the request was paid. Paykit doesn't tell yet.
+    var stopReason: String? {
+        nil
+    }
+
+    /// The payment hash of its invoice.
+    var paymentHash: String? {
+        invoice.flatMap { try? Bolt11Invoice.fromStr(invoiceStr: $0) }.map { String($0.paymentHash()) }
+    }
+
+    /// nil until Paykit credited its payment: one without a proof gets no receipt.
+    var receiptState: PaykitSentReceipt.State? {
+        status == .paid ? receipt?.state ?? .sent : nil
+    }
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.
     static func note(forPaymentHash paymentHash: String, in orders: [PaykitSentRequest]) -> String? {
@@ -71,13 +91,15 @@ struct PaykitSentRequest: Codable, Identifiable, Equatable {
     }
 
     private func hasInvoice(paymentHash: String) -> Bool {
-        guard let invoice, let parsed = try? Bolt11Invoice.fromStr(invoiceStr: invoice) else { return false }
-        return String(parsed.paymentHash()).caseInsensitiveCompare(paymentHash) == .orderedSame
+        self.paymentHash?.caseInsensitiveCompare(paymentHash) == .orderedSame
     }
 
     /// The status the user sees: a request the payer hasn't accepted reads expired once its expiry passed. One already
-    /// accepted, paid or ended keeps its own status.
+    /// accepted, paid or ended keeps its own status. One whose money arrived reads paid whatever became of the request.
     func shownStatus(at now: Date = Date()) -> Status {
+        if paidAtMs != nil {
+            return .paid
+        }
         guard [.sending, .requested].contains(status), let expiresAt, expiresAt <= now else { return status }
         return .expired
     }
@@ -99,6 +121,7 @@ protocol PaykitContactPayWallet: Sendable {
 
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
+    /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
     /// The requests a payment is under way for, from the user's tap until Paykit's own record shows how it ended.
     var requestsBeingPaid: Set<RequestId> { get }
@@ -115,6 +138,7 @@ protocol PaykitRequestsHost: Sendable {
     ) async throws -> PaykitSentRequest
     /// Sends a request to `payer` for `usdtUnits` of USDT, payable to this wallet's USDT address, and keeps the order.
     func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
+    /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
     /// Pays a contact the plan's amount without a request: to its private list, or to `publicEndpoint` when the user

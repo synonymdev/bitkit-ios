@@ -3,23 +3,9 @@ import LDKNode
 import Paykit
 import SwiftUI
 
-/// Which balance pays a Paykit payment.
-enum PaykitPaymentOption: String, CaseIterable {
-    case spending, savings
-
-    var title: String {
-        switch self {
-        case .spending: t("lightning__spending")
-        case .savings: t("lightning__savings")
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .spending: .purpleAccent
-        case .savings: .brandAccent
-        }
-    }
+extension PaykitPaymentOption {
+    /// The balances that pay a bitcoin payment, in the order they are offered.
+    static let bitcoinOptions: [PaykitPaymentOption] = [.spending, .savings]
 
     /// The balance an endpoint is paid from: Lightning from spending, on-chain from savings; nil for one the wallet
     /// can't pay.
@@ -162,6 +148,8 @@ enum PaykitPaymentChoice {
         case .savings:
             guard let satsPerVbyte, let savingsFeeSats else { return nil }
             return PaykitPaymentPlan(rail: .onchain, amountSats: sats, satsPerVbyte: satsPerVbyte, savingsFeeCapSats: savingsFeeSats)
+        case .usdt:
+            return nil
         }
     }
 }
@@ -292,7 +280,7 @@ struct PaykitPayFromPicker: View {
     var body: some View {
         SendSectionView(t("wallet__payment_request_pay_from")) {
             HStack(spacing: 8) {
-                ForEach(PaykitPaymentOption.allCases, id: \.self) { choice in
+                ForEach(PaykitPaymentOption.bitcoinOptions, id: \.self) { choice in
                     NumberPadActionButton(
                         text: choice.title,
                         color: choice.color,

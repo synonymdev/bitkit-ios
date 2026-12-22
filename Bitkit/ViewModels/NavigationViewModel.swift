@@ -37,7 +37,7 @@ enum Route: Hashable {
     case editProfile
     case payContacts
     case paymentRequests
-    case createPaymentRequest(publicKey: String)
+    case paymentRequestDetail(PaymentRequestEntry.ID)
     case transferIntro
     case fundingOptions
     case spendingIntro
@@ -143,7 +143,7 @@ extension Route {
         }
 
         switch self {
-        case .profile, .editProfile, .createProfile, .payContacts, .paymentRequests, .createPaymentRequest,
+        case .profile, .editProfile, .createProfile, .payContacts, .paymentRequests, .paymentRequestDetail,
              .contacts, .contactDetail, .contactSaved, .addContact, .editContact:
             return true
         default:
