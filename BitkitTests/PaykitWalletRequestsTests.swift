@@ -696,6 +696,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAnUnreadableJournalLeavesTheBalanceTheEndpointNames() async throws {
+        journalStore = PaykitMemoryJournalStore()
+        journalStore.makeLoads(.fail, after: 0)
+        let option = try await paymentOption(ofAPaidRequestPaidTo: PaykitBitcoin.lightningBolt11)
+        XCTAssertEqual(option, .spending)
+    }
+
     func testAPaymentListThatCannotBeReadOnlyLeavesTheBalanceUnnamed() async throws {
         let contact = try key(1)
         await wallet.set(requests: [oneTime(payee: contact.bytes, status: .paid)])
@@ -1764,7 +1771,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let shown = try await host().incomingRequests()
 
         XCTAssertEqual(shown.map(\.status), [.declined, .cancelled, .cancelled])
-        XCTAssertEqual(shown.map { t(PaymentRequestDisplay.statusKey($0.status)) }, ["Rejected", "Canceled", "Canceled"])
+        let texts = LocalizationHelper.inEnglish { shown.map { t(PaymentRequestDisplay.statusKey($0.status)) } }
+        XCTAssertEqual(texts, ["Rejected", "Canceled", "Canceled"])
     }
 
     // MARK: Record read owed

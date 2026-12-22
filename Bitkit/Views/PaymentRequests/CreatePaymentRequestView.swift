@@ -486,73 +486,76 @@ struct PaymentRequestAmountView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 0) {
-                    SheetHeader(
-                        title: t("wallet__payment_request_amount"),
-                        showBackButton: true,
-                        action: target == nil ? nil : AnyView(targetAvatar),
-                        onBack: onBack
-                    )
-
-                    ZStack(alignment: .bottomLeading) {
-                        NumberPadTextField(viewModel: amountViewModel, showEditButton: false, isFocused: true,
-                                           testIdentifier: "\(testIdentifierPrefix)AmountField")
-                            .opacity(asset == .btc ? 1 : 0)
-                            .accessibilityHidden(asset != .btc)
-                        if asset == .usd {
-                            NumberPadAmountText(value: dollarAmount.isEmpty ? "0" : dollarAmount, symbol: "$")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityIdentifier("\(testIdentifierPrefix)AmountField")
-                        }
-                    }
-
-                    Spacer(minLength: 12)
-
-                    amountControls(showUnit: allowedAssets.contains(.btc))
-                        .hidden()
-                        .overlay(alignment: .topTrailing) {
-                            amountControls(showUnit: asset == .btc)
-                        }
-                        .padding(.bottom, 12)
-
-                    if conversionError {
-                        BodySText(t("wallet__payment_request_rate_unavailable"), textColor: .white64)
-                    }
-                    CustomDivider()
-                        .accessibilityIdentifier("\(testIdentifierPrefix)AmountDivider")
-                    NumberPad(
-                        type: asset == .usd ? .decimal : amountViewModel.getNumberPadType(currency: currency),
-                        errorKey: amountViewModel.errorKey
-                    ) { key in
-                        entryConversion.reset()
-                        if asset == .usd {
-                            dollarAmount = NumberPadInputHandler.handleInput(
-                                key: key,
-                                current: dollarAmount,
-                                maxLength: 16,
-                                maxDecimals: 2
-                            )
-                        } else {
-                            amountViewModel.handleNumberPadInput(key, currency: currency)
-                        }
-                    }
-
-                    CustomButton(title: t("common__continue"), isDisabled: !allowedAssets.contains(asset) || (amount?.atomic ?? 0) == 0) {
-                        guard allowedAssets.contains(asset), let amount else { return }
-                        onContinue(
-                            PaykitPaymentRequestDraft(
-                                amount: amount, acceptedPaymentEndpointIdentifiers: initialDraft.acceptedPaymentEndpointIdentifiers,
-                                note: initialDraft.note,
-                                expiresAt: initialDraft.expiresAt
-                            )
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        SheetHeader(
+                            title: t("wallet__payment_request_amount"),
+                            showBackButton: true,
+                            action: target == nil ? nil : AnyView(targetAvatar),
+                            onBack: onBack
                         )
+
+                        ZStack(alignment: .bottomLeading) {
+                            NumberPadTextField(viewModel: amountViewModel, showEditButton: false, isFocused: true,
+                                               testIdentifier: "\(testIdentifierPrefix)AmountField")
+                                .opacity(asset == .btc ? 1 : 0)
+                                .accessibilityHidden(asset != .btc)
+                            if asset == .usd {
+                                NumberPadAmountText(value: dollarAmount.isEmpty ? "0" : dollarAmount, symbol: "$")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityIdentifier("\(testIdentifierPrefix)AmountField")
+                            }
+                        }
+
+                        Spacer(minLength: 12)
+
+                        amountControls(showUnit: allowedAssets.contains(.btc))
+                            .hidden()
+                            .overlay(alignment: .topTrailing) {
+                                amountControls(showUnit: asset == .btc)
+                            }
+                            .padding(.bottom, 12)
+
+                        if conversionError {
+                            BodySText(t("wallet__payment_request_rate_unavailable"), textColor: .white64)
+                        }
+                        CustomDivider()
+                            .accessibilityIdentifier("\(testIdentifierPrefix)AmountDivider")
+                        NumberPad(
+                            type: asset == .usd ? .decimal : amountViewModel.getNumberPadType(currency: currency),
+                            errorKey: amountViewModel.errorKey
+                        ) { key in
+                            entryConversion.reset()
+                            if asset == .usd {
+                                dollarAmount = NumberPadInputHandler.handleInput(
+                                    key: key,
+                                    current: dollarAmount,
+                                    maxLength: 16,
+                                    maxDecimals: 2
+                                )
+                            } else {
+                                amountViewModel.handleNumberPadInput(key, currency: currency)
+                            }
+                        }
                     }
-                    .accessibilityIdentifier("\(testIdentifierPrefix)AmountContinue")
+                    .frame(minHeight: geometry.size.height, alignment: .top)
                 }
-                .frame(minHeight: geometry.size.height, alignment: .top)
             }
+
+            // Outside the scrolled part, so large text never moves it below the screen.
+            CustomButton(title: t("common__continue"), isDisabled: !allowedAssets.contains(asset) || (amount?.atomic ?? 0) == 0) {
+                guard allowedAssets.contains(asset), let amount else { return }
+                onContinue(
+                    PaykitPaymentRequestDraft(
+                        amount: amount, acceptedPaymentEndpointIdentifiers: initialDraft.acceptedPaymentEndpointIdentifiers,
+                        note: initialDraft.note,
+                        expiresAt: initialDraft.expiresAt
+                    )
+                )
+            }
+            .accessibilityIdentifier("\(testIdentifierPrefix)AmountContinue")
         }
         .padding(.horizontal, 16)
         .sheetBackground()

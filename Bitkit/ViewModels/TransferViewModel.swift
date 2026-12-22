@@ -716,7 +716,7 @@ actor ChannelPendingCapture {
 }
 
 /// The first value any of several racing tasks resumes with; later ones are dropped.
-private final class FirstResult<T: Sendable>: @unchecked Sendable {
+final class FirstResult<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var result: T?
     private var isResolved = false

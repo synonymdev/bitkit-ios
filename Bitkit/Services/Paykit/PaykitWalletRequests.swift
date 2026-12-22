@@ -289,13 +289,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async -> [PaykitIncomingRequest] {
         guard requests.contains(where: { $0.status == .paid }) else { return requests }
         let payments: [PaymentEntry]
-        let viaSpending: Set<String>
         do {
             payments = try await wallet.payments()
-            viaSpending = try Set(journal.attempts().filter(\.viaSpending).map(\.attemptId))
         } catch {
             Logger.warn("Paykit can't tell how requests were paid: \(PaykitWalletService.describe(error))", context: Self.context)
             return requests
+        }
+        var viaSpending: Set<String> = []
+        do {
+            viaSpending = try Set(journal.attempts().filter(\.viaSpending).map(\.attemptId))
+        } catch {
+            // The endpoint still tells the balance, but for an on-chain payment from spending.
+            Logger.warn("The payments from spending not read: \(error)", context: Self.context)
         }
         return requests.map { request in
             guard request.status == .paid, let payment = payments.last(where: {
@@ -621,19 +626,30 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func decline(_ id: RequestId) async throws {
         try await orderWork {
             let wallet = try await openWallet()
-            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                try await wallet.cancelRequest(id: id, reason: nil)
+            // Before Paykit takes the decline, as the app or the wallet can close right after.
+            keepDismissed(id, true)
+            do {
+                _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                    try await wallet.cancelRequest(id: id, reason: nil)
+                }
+            } catch {
+                if (error as? WalletError).map(Self.leavesOutcomeOpen) != true {
+                    keepDismissed(id, false)
+                }
+                throw error
             }
             lock.withLock { reviewedRequests[id] }?()?.close()
-            keepDismissed(id)
         }
         notifyChanged()
     }
 
-    /// The request is dismissed already, so a file that can't be written loses only how it reads.
-    private func keepDismissed(_ id: RequestId) {
+    /// Only how a request that was cancelled reads depends on it, so a file that can't be written fails nothing.
+    private func keepDismissed(_ id: RequestId, _ isDismissed: Bool) {
         do {
-            try lock.withLock { try dismissed.save(dismissed.load().union([Self.key(id)])) }
+            try lock.withLock {
+                let known = try dismissed.load()
+                try dismissed.save(isDismissed ? known.union([Self.key(id)]) : known.subtracting([Self.key(id)]))
+            }
         } catch {
             Logger.warn("Can't keep that a request was dismissed: \(error)", context: Self.context)
         }

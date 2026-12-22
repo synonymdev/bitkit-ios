@@ -191,7 +191,7 @@ struct PaykitSend {
     }
 
     private func successRoute(_ attempt: PaykitMethodAttempt?, attemptId: String) -> SendRoute {
-        guard let attempt, case let .wallet(id, _) = effects.activity(of: attempt) else { return .success(paymentId: attemptId) }
+        guard let attempt, case let .wallet(id) = effects.activity(of: attempt) else { return .success(paymentId: attemptId) }
         return .success(paymentId: id, walletId: attempt.signedTransaction?.walletId ?? WalletScope.default)
     }
 
