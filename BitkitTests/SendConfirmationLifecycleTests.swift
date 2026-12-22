@@ -2,6 +2,7 @@
 import BitkitCore
 import Combine
 import LDKNode
+import Paykit
 import SwiftUI
 import XCTest
 
@@ -31,6 +32,570 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
 
         XCTAssertEqual(wallet.sendAmountSats, 10000)
+    }
+
+    func testASparkFundedOnchainRequestKeepsItsOnchainPriceOnSpending() throws {
+        snapshotAppDefaultsDomain()
+        let request = onchainRequest(onchainSats: 547)
+        let app = AppViewModel()
+        app.contactPaymentContext = request
+        app.scannedOnchainInvoice = invoice
+        let onchainTerms = try XCTUnwrap(app.paykitDestination)
+
+        // Spending funds the Spark leg, which still pays the request's on-chain endpoint.
+        app.selectedWalletToPayFrom = .lightning
+
+        XCTAssertEqual(app.paykitDestination, onchainTerms)
+    }
+
+    func testASparkLegIgnoresTheUnselectedLnurlsPrice() throws {
+        snapshotAppDefaultsDomain()
+        let request = onchainRequest(onchainSats: 547, lightning: .bolt11(5000))
+        let app = AppViewModel()
+        app.contactPaymentContext = request
+        app.scannedOnchainInvoice = invoice
+        let onchainTerms = try XCTUnwrap(app.paykitDestination)
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: invoice.address)
+        app.lnurlPayData = LnurlPayData(
+            uri: "lnurl1contact", callback: "https://example.com/callback", minSendable: 5_000_000, maxSendable: 100_000_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+        app.paykitRoute = PaykitRouteUi(
+            endpoints: [endpoint],
+            offersSparkLeg: true,
+            serviceLeg: ServiceRouteLeg(
+                service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(5000), debit: .sats(5300),
+                atomicity: "trusted", validUntilUnix: 0
+            )
+        )
+
+        app.selectedWalletToPayFrom = .lightning
+
+        XCTAssertEqual(app.paykitDestination, onchainTerms, "The leg pays the on-chain endpoint")
+    }
+
+    func testQuotedWalletSwitchRebindsAmountOnConfirmation() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let request = onchainRequest(onchainSats: 547, lightning: .bolt11(5000))
+        let wallet = ControlledSendWallet(operation: .selection)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "test-invoice", paymentHash: Data(), amountSatoshis: 0,
+            timestampSeconds: 0, expirySeconds: 0, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.selectedWalletToPayFrom = .lightning
+        app.contactPaymentContext = request
+        app.paykitPaymentTerms = app.paykitDestination
+        app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+        wallet.sendAmountSats = app.paykitReviewedAmount?.atomic
+        wallet.selectedFeeRateSatsPerVByte = 2
+        SettingsViewModel.shared.coinSelectionMethod = .autopilot
+        var path: [SendRoute] = []
+        let window = host(app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }))
+        defer { close(window) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(wallet.sendAmountSats, 5000)
+
+        app.selectedWalletToPayFrom = .onchain
+        await fulfillment(of: [wallet.started], timeout: 3)
+        XCTAssertTrue(path.isEmpty)
+        XCTAssertEqual(wallet.sendAmountSats, 547)
+        XCTAssertEqual(app.paykitPaymentTerms, app.paykitDestination)
+        XCTAssertEqual(app.paykitReviewedAmount, app.paykitPaymentTerms?.price)
+        wallet.resume()
+        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(path.isEmpty)
+
+        app.selectedWalletToPayFrom = .lightning
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(path.isEmpty)
+        XCTAssertEqual(wallet.sendAmountSats, 5000)
+        XCTAssertEqual(app.paykitPaymentTerms, app.paykitDestination)
+        XCTAssertEqual(app.paykitReviewedAmount, app.paykitPaymentTerms?.price)
+        XCTAssertEqual(wallet.routingAmounts.last, 5000)
+    }
+
+    func testQuotedWalletSwitchRequiresReviewForUnavailableExpiredOrBelowMinimumTerms() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        for failure in ["unreviewed", "unavailable", "lightningMinimum", "onchainMinimum"] {
+            let request = onchainRequest(lightning: .lnurl(5000))
+            let wallet = ControlledSendWallet(operation: .fee)
+            let app = AppViewModel()
+            let sheets = SheetViewModel()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedOnchainInvoice = invoice
+            app.lnurlPayData = LnurlPayData(
+                uri: "https://example.com/pay", callback: "https://example.com/callback",
+                minSendable: 1_000_000, maxSendable: 100_000_000,
+                metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
+            app.selectedWalletToPayFrom = failure == "onchainMinimum" ? .lightning : .onchain
+            app.contactPaymentContext = request
+            app.paykitPaymentTerms = app.paykitDestination
+            app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+            wallet.sendAmountSats = app.paykitReviewedAmount?.atomic
+            if failure == "unreviewed" {
+                app.paykitPaymentTerms = nil
+                app.paykitReviewedAmount = nil
+            }
+            let navigation = SendConfirmationTestNavigation()
+            navigation.path = []
+            let window = host(
+                app: app, wallet: wallet, sheets: sheets,
+                path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation, confirmationIsRoot: true
+            )
+            defer { close(window) }
+            try await Task.sleep(for: .milliseconds(100))
+            if failure != "unreviewed" {
+                XCTAssertTrue(navigation.path.isEmpty)
+
+                let changed = onchainRequest(
+                    onchainSats: failure == "onchainMinimum" ? 546 : 2500,
+                    lightning: failure == "unavailable" ? nil : .lnurl(failure == "lightningMinimum" ? 250 : 5000)
+                )
+                app.contactPaymentContext = changed
+                app.selectedWalletToPayFrom = failure == "onchainMinimum" ? .onchain : .lightning
+                try await Task.sleep(for: .milliseconds(100))
+            }
+
+            XCTAssertEqual(navigation.path, [.amount], failure)
+            XCTAssertNil(app.paykitPaymentTerms, failure)
+            XCTAssertNil(app.paykitReviewedAmount, failure)
+            if failure == "onchainMinimum" {
+                XCTAssertEqual(wallet.preparationCount, 0, failure)
+            } else {
+                XCTAssertTrue(wallet.routingAmounts.isEmpty, failure)
+            }
+            navigation.path.removeLast()
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertTrue(navigation.path.isEmpty, "Back must not reopen Amount: " + failure)
+            XCTAssertNil(sheets.activeSheetConfiguration, "Back must close the fallback review: " + failure)
+        }
+    }
+
+    func testDirectQuotedOnchainReviewPreparesSavedCoinSelection() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let request = onchainRequest()
+        for (manual, fails, retryRate) in [
+            (false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true),
+        ] {
+            let wallet = ControlledSendWallet(operation: manual ? .manualUtxos : .selection, fails: fails)
+            let app = AppViewModel()
+            let sheets = SheetViewModel()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedOnchainInvoice = invoice
+            app.selectedWalletToPayFrom = .onchain
+            app.contactPaymentContext = request
+            app.paykitPaymentTerms = app.paykitDestination
+            app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+            wallet.sendAmountSats = app.paykitPaymentTerms?.units
+            wallet.selectedFeeRateSatsPerVByte = retryRate ? nil : 2
+            if retryRate {
+                try? await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1), fetch: { _ in
+                    throw Bitkit.AppError(message: "Fee unavailable", debugMessage: nil)
+                })
+            }
+            SettingsViewModel.shared.coinSelectionMethod = manual ? .manual : .autopilot
+            SettingsViewModel.shared.coinSelectionAlgorithm = .largestFirst
+            let setup = SendConfirmationTestSetup()
+            let navigation = SendConfirmationTestNavigation()
+            let window = host(
+                app: app, wallet: wallet, sheets: sheets,
+                path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation, setup: setup
+            )
+            defer {
+                close(window)
+                ToastWindowManager.shared.hideToast()
+            }
+            try await navigation.waitForAppearance(.confirm)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.preparationCount, 0)
+            setup.isPending = false
+            if retryRate {
+                try await navigation.waitForAppearance(.confirm)
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(wallet.preparationCount, 0)
+                XCTAssertEqual(navigation.path, [.confirm])
+                try await wallet.loadFeeRateWithRetry(speed: .normal, fetch: { _ in
+                    wallet.selectedFeeRateSatsPerVByte = 2
+                })
+            }
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await fulfillment(of: [wallet.finished], timeout: 3)
+            try await Task.sleep(for: .milliseconds(100))
+
+            XCTAssertEqual(wallet.sendAmountSats, 2500)
+            XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+            XCTAssertEqual(navigation.path, fails ? [.amount] : manual ? [.confirm, .utxoSelection] : [.confirm])
+            if !manual {
+                XCTAssertEqual(wallet.selectedAlgorithm, .largestFirst)
+                XCTAssertEqual(wallet.selectedUtxos != nil, !fails)
+                XCTAssertEqual(wallet.feeUtxos != nil, !fails)
+            }
+        }
+    }
+
+    func testRequestHardwareFundingWaitsForSetupBeforePreparingCoins() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        for (manual, quoted) in [(false, false), (true, false), (false, true), (true, true)] {
+            let request = onchainRequest(isQuoted: quoted)
+            let wallet = ControlledSendWallet(operation: manual ? .manualUtxos : .selection, fails: !manual)
+            let app = AppViewModel()
+            let sheets = SheetViewModel()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedOnchainInvoice = invoice
+            app.selectedWalletToPayFrom = .onchain
+            app.contactPaymentContext = request
+            app.paykitPaymentTerms = app.paykitDestination
+            app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+            wallet.sendAmountSats = app.paykitPaymentTerms?.units
+            SettingsViewModel.shared.coinSelectionMethod = manual ? .manual : .autopilot
+            let funding = MockHwFunding()
+            let connecting = MockHwConnecting()
+            let hwSend = HwSendCoordinator(signerFactory: { _, address, rate in
+                HwFundingSigner(funding: funding, connecting: connecting, feeRateProvider: { rate },
+                                addressProvider: { address }, timeouts: (5, 5, 5))
+            }, retainedSends: .inMemory())
+            let setup = SendConfirmationTestSetup()
+            let navigation = SendConfirmationTestNavigation()
+            navigation.path = []
+            let window = host(
+                app: app, wallet: wallet, sheets: sheets,
+                path: Binding(get: { navigation.path }, set: { navigation.path = $0 }),
+                navigation: navigation, setup: setup, confirmationIsRoot: true, hwSend: hwSend
+            )
+            defer { close(window); wallet.resume(); ToastWindowManager.shared.hideToast() }
+            try await navigation.waitForAppearance(.confirm)
+            wallet.selectedFeeRateSatsPerVByte = 2
+            try await Task.sleep(for: .milliseconds(150))
+            // Finish any premature Savings operation so its navigation effect is observable.
+            wallet.resume()
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertEqual(wallet.preparationCount, 0, "Funding selection is still pending")
+            XCTAssertTrue(navigation.path.isEmpty, "Pending hardware funding must not open Amount or the Savings picker")
+
+            hwSend.selectWallet("trezor:test-wallet", initialAvailableSats: 999_890)
+            setup.isPending = false
+            let deadline = ContinuousClock.now + .seconds(3)
+            while hwSend.previewFeeSats == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(hwSend.previewFeeSats, 141)
+            XCTAssertTrue(navigation.path.isEmpty)
+            XCTAssertEqual(wallet.preparationCount, 0)
+            XCTAssertEqual(app.paykitReviewedAmount, app.paykitPaymentTerms?.price)
+            XCTAssertEqual(funding.estimateCalls.last?.sats, wallet.sendAmountSats)
+            XCTAssertEqual(funding.signCalls, 0)
+            XCTAssertEqual(funding.broadcastCalls, 0)
+            XCTAssertTrue(setup.pinChecks.isEmpty)
+        }
+    }
+
+    func testCoinPreparationFailureBackClosesUnreviewedConfirmationRoot() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        for (manual, quoted, reviewAgain) in [(false, true, false), (true, true, false), (false, false, false), (false, true, true)] {
+            let request = onchainRequest(isQuoted: quoted)
+            let wallet = ControlledSendWallet(operation: manual ? .manualUtxos : .selection, fails: true)
+            let app = AppViewModel()
+            let sheets = SheetViewModel()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedOnchainInvoice = invoice
+            app.selectedWalletToPayFrom = .onchain
+            app.contactPaymentContext = request
+            app.paykitPaymentTerms = app.paykitDestination
+            app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+            wallet.sendAmountSats = app.paykitPaymentTerms?.units
+            wallet.selectedFeeRateSatsPerVByte = 2
+            SettingsViewModel.shared.coinSelectionMethod = manual ? .manual : .autopilot
+            let navigation = SendConfirmationTestNavigation()
+            navigation.path = []
+            let window = host(
+                app: app, wallet: wallet, sheets: sheets,
+                path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation, confirmationIsRoot: true
+            )
+            defer {
+                close(window)
+                ToastWindowManager.shared.hideToast()
+            }
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await fulfillment(of: [wallet.finished], timeout: 3)
+            try await navigation.waitForAppearance(.amount)
+            XCTAssertEqual(navigation.path, [.amount])
+            XCTAssertNotNil(sheets.activeSheetConfiguration)
+            XCTAssertNil(wallet.selectedUtxos)
+            XCTAssertNil(app.paykitPaymentTerms)
+            XCTAssertNil(app.paykitReviewedAmount)
+            let preparationsBeforeBack = wallet.preparationCount
+
+            guard navigation.path.last == .amount else { continue }
+            if reviewAgain {
+                app.paykitPaymentTerms = app.paykitDestination
+                app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+                wallet.selectedUtxos = []
+            }
+            navigation.path.removeLast()
+            try await Task.sleep(for: .milliseconds(500))
+
+            XCTAssertTrue(navigation.path.isEmpty, "Back must not reopen Amount after failed coin preparation")
+            XCTAssertNil(sheets.activeSheetConfiguration,
+                         "Binding terms without a successful Continue must not revive the failed confirmation")
+            XCTAssertEqual(wallet.preparationCount, preparationsBeforeBack, "Back must not retry coin preparation")
+            XCTAssertEqual(wallet.successfulCoinPreparations, 0)
+        }
+    }
+
+    func testRequestFeeFailureAfterCoinSelectionReturnsToAmountReview() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        for (quoted, reboundTerms) in [(false, false), (true, false), (false, true), (true, true)] {
+            let request = onchainRequest(isQuoted: quoted)
+            let wallet = ControlledSendWallet(operation: .selection, failsFeeCalculation: true)
+            let app = AppViewModel()
+            let sheets = SheetViewModel()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedOnchainInvoice = invoice
+            app.selectedWalletToPayFrom = .onchain
+            app.contactPaymentContext = request
+            app.paykitPaymentTerms = app.paykitDestination
+            app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+            wallet.sendAmountSats = app.paykitPaymentTerms?.units
+            wallet.selectedFeeRateSatsPerVByte = 2
+            SettingsViewModel.shared.coinSelectionMethod = .autopilot
+            let navigation = SendConfirmationTestNavigation()
+            navigation.path = []
+            let window = host(
+                app: app, wallet: wallet, sheets: sheets,
+                path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation, confirmationIsRoot: true
+            )
+            defer {
+                close(window)
+                ToastWindowManager.shared.hideToast()
+            }
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await fulfillment(of: [wallet.finished], timeout: 3)
+            try await navigation.waitForAppearance(.amount)
+
+            XCTAssertEqual(wallet.successfulCoinPreparations, 1)
+            XCTAssertNotNil(wallet.selectedUtxos)
+            XCTAssertEqual(wallet.feeUtxos, wallet.selectedUtxos)
+            XCTAssertEqual(navigation.path, [.amount])
+            XCTAssertNil(app.paykitPaymentTerms)
+            XCTAssertNil(app.paykitReviewedAmount)
+            XCTAssertNotNil(sheets.activeSheetConfiguration)
+            let preparationsBeforeBack = wallet.preparationCount
+
+            guard navigation.path.last == .amount else { continue }
+            if reboundTerms {
+                // Amount binds terms before coin selection can fail or reject insufficient funds.
+                app.paykitPaymentTerms = app.paykitDestination
+                app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+            }
+            navigation.path.removeLast()
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertTrue(navigation.path.isEmpty)
+            XCTAssertNil(sheets.activeSheetConfiguration, "Rebound terms alone must not revive a confirmation whose fee failed")
+            XCTAssertEqual(wallet.preparationCount, preparationsBeforeBack)
+        }
+    }
+
+    func testManualRequestFeeFailureBackClosesConfirmationRoot() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let request = onchainRequest()
+        let wallet = ControlledSendWallet(operation: .manualUtxos, failsFeeCalculation: true)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .onchain
+        app.contactPaymentContext = request
+        app.paykitPaymentTerms = app.paykitDestination
+        app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+        wallet.sendAmountSats = app.paykitReviewedAmount?.atomic
+        wallet.selectedFeeRateSatsPerVByte = 2
+        SettingsViewModel.shared.coinSelectionMethod = .manual
+        let navigation = SendConfirmationTestNavigation()
+        navigation.path = []
+        let window = host(
+            app: app, wallet: wallet, sheets: sheets,
+            path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation, confirmationIsRoot: true
+        )
+        defer { close(window); wallet.resume(); ToastWindowManager.shared.hideToast() }
+        await fulfillment(of: [wallet.started], timeout: 3)
+        wallet.resume()
+        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await navigation.waitForAppearance(.utxoSelection)
+        // The picker permits coins covering the amount before the fee is calculated.
+        wallet.selectedUtxos = try [SpendableUtxo(
+            outpoint: OutPoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: XCTUnwrap(wallet.sendAmountSats)
+        )]
+        navigation.path.append(.confirm)
+        try await navigation.waitForAppearance(.amount)
+        XCTAssertEqual(navigation.path, [.amount])
+        XCTAssertNil(app.paykitPaymentTerms)
+        let preparationsBeforeBack = wallet.preparationCount
+        navigation.path.removeLast()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(navigation.path.isEmpty, "Back must not push Amount again after the child confirmation fails")
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        XCTAssertEqual(wallet.preparationCount, preparationsBeforeBack)
+    }
+
+    func testRequestFeeFailureRetryKeepsOneConfirmation() async throws {
+        snapshotAppDefaultsDomain()
+        SettingsViewModel.shared.usdtPreference = .disabled
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let request = onchainRequest(lightning: .bolt11(5000))
+        let wallet = ControlledSendWallet(operation: .selection, failsFeeCalculation: true)
+        wallet.coins = [SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)]
+        wallet.spendableOnchainBalanceSats = 10000
+        wallet.maxSendLightningSats = 10000
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "test-invoice", paymentHash: Data(), amountSatoshis: 0,
+            timestampSeconds: 0, expirySeconds: 0, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.selectedWalletToPayFrom = .onchain
+        app.contactPaymentContext = request
+        app.paykitPaymentTerms = app.paykitDestination
+        app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+        wallet.sendAmountSats = app.paykitReviewedAmount?.atomic
+        wallet.selectedFeeRateSatsPerVByte = 2
+        SettingsViewModel.shared.coinSelectionMethod = .autopilot
+        let navigation = SendConfirmationTestNavigation()
+        navigation.path = []
+        let window = host(
+            app: app, wallet: wallet, sheets: sheets,
+            path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation, confirmationIsRoot: true,
+            includesAmountScreen: true
+        )
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        await fulfillment(of: [wallet.started], timeout: 3)
+        wallet.resume()
+        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await navigation.waitForAppearance(.amount)
+        XCTAssertNil(app.paykitPaymentTerms)
+        XCTAssertNil(app.paykitReviewedAmount)
+
+        wallet.failsFeeCalculation = false
+        ToastWindowManager.shared.hideToast()
+        // Replay the Amount continuation at the same navigation binding used by the real screen.
+        app.paykitPaymentTerms = app.paykitDestination
+        app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+        wallet.sendAmountSats = app.paykitReviewedAmount?.atomic
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: SettingsViewModel.shared.coinSelectionAlgorithm)
+        navigation.flow.amountNavigationPath.wrappedValue.append(.confirm)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(app.paykitReviewedAmount, app.paykitDestination?.price)
+        XCTAssertEqual(wallet.sendAmountSats, app.paykitReviewedAmount?.atomic)
+
+        app.selectedWalletToPayFrom = .lightning
+        try await Task.sleep(for: .milliseconds(300))
+        let preparationsBeforeSwitch = wallet.successfulCoinPreparations
+        app.selectedWalletToPayFrom = .onchain
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(wallet.successfulCoinPreparations, preparationsBeforeSwitch + 1,
+                       "Only the visible confirmation may prepare the switched wallet")
+        XCTAssertEqual(app.paykitReviewedAmount, app.paykitDestination?.price)
+        XCTAssertEqual(wallet.sendAmountSats, app.paykitReviewedAmount?.atomic)
+        XCTAssertEqual(wallet.feeUtxos, wallet.selectedUtxos)
+
+        guard !navigation.path.isEmpty else { XCTFail("Retry confirmation must have an Amount back destination"); return }
+        navigation.path.removeLast()
+        try await navigation.waitForAppearance(.amount)
+        XCTAssertTrue(navigation.path.isEmpty, "Amount must be the root, with no failed confirmation underneath")
+        XCTAssertNotNil(sheets.activeSheetConfiguration)
+    }
+
+    func testQuotedRequestManualPickerBackReturnsToConfirmation() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let request = onchainRequest()
+        let wallet = ControlledSendWallet(operation: .manualUtxos)
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = invoice
+        app.selectedWalletToPayFrom = .onchain
+        app.contactPaymentContext = request
+        app.paykitPaymentTerms = app.paykitDestination
+        app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+        wallet.sendAmountSats = app.paykitPaymentTerms?.units
+        wallet.selectedFeeRateSatsPerVByte = 2
+        SettingsViewModel.shared.coinSelectionMethod = .manual
+        let navigation = SendConfirmationTestNavigation()
+        navigation.path = []
+        let window = host(
+            app: app, wallet: wallet, sheets: sheets,
+            path: Binding(get: { navigation.path }, set: { navigation.path = $0 }), navigation: navigation, confirmationIsRoot: true
+        )
+        defer {
+            close(window)
+            ToastWindowManager.shared.hideToast()
+        }
+        await fulfillment(of: [wallet.started], timeout: 3)
+        wallet.resume()
+        await fulfillment(of: [wallet.finished], timeout: 3)
+        try await navigation.waitForAppearance(.utxoSelection)
+        try await Task.sleep(for: .milliseconds(300))
+        let loadsBeforeBack = wallet.preparationCount
+
+        navigation.path.removeLast()
+        try await navigation.waitForAppearance(.confirm)
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertEqual(navigation.path, [])
+        XCTAssertEqual(wallet.preparationCount, loadsBeforeBack)
+        XCTAssertNil(wallet.selectedUtxos)
+        do {
+            try await SendConfirmationView.requireManualCoinSelection(
+                walletType: app.selectedWalletToPayFrom,
+                isHardwarePayment: false,
+                coinSelectionMethod: SettingsViewModel.shared.coinSelectionMethod,
+                selectedUtxos: wallet.selectedUtxos
+            ) {
+                try await wallet.loadAvailableUtxos()
+                navigation.path.append(.utxoSelection)
+            }
+            XCTFail("Missing coins must not continue to payment authorization")
+        } catch is CancellationError {}
+        try await navigation.waitForAppearance(.utxoSelection)
+        let coins = [SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "1", count: 64), vout: 0), valueSats: 10000)]
+        wallet.selectedUtxos = coins
+        navigation.path.append(.confirm)
+        try await navigation.waitForAppearance(.confirm)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(wallet.feeUtxos, coins)
+        wallet.feeUtxos = nil
+
+        navigation.path.removeLast()
+        try await navigation.waitForAppearance(.utxoSelection)
+        navigation.path.removeLast()
+        try await navigation.waitForAppearance(.confirm)
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertEqual(navigation.path, [])
+        XCTAssertEqual(wallet.feeUtxos, coins, "Returning to the original confirmation must calculate its fee for the selected coins")
     }
 
     func testOrdinaryAmountContinuationPreservesConfirmationRoot() {
@@ -552,6 +1117,34 @@ final class SendConfirmationLifecycleTests: XCTestCase {
     private func close(_ window: UIWindow) {
         window.isHidden = true
         window.rootViewController = nil
+    }
+
+    private enum LightningPrice {
+        case bolt11(UInt64), lnurl(UInt64)
+    }
+
+    /// A request for dollars at the payee's rates, or for 2,500 sats, with what each of its endpoints costs.
+    private func onchainRequest(isQuoted: Bool = true, onchainSats: UInt64 = 2500, lightning: LightningPrice? = nil) -> ContactPaymentContext {
+        func destination(_ endpoint: String, _ payload: String, sats: UInt64) -> PaykitDestination {
+            PaykitDestination(
+                appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data(payload.utf8), amount: PaykitBitcoin.amount(sats: sats)
+            )
+        }
+        var destinations = [destination("btc-regtest-p2wpkh", invoice.address, sats: onchainSats)]
+        switch lightning {
+        case let .bolt11(sats): destinations.append(destination(PaykitBitcoin.lightningBolt11, "test-invoice", sats: sats))
+        case let .lnurl(sats): destinations.append(destination(PaykitBitcoin.lightningLnurl, "https://example.com/pay", sats: sats))
+        case nil: break
+        }
+        let request = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: isQuoted ? Amount(asset: "usd", value: "2.50") : PaykitBitcoin.amount(sats: 2500), paymentReference: "invoice-123",
+                label: nil, proposalExpiresAtMs: nil, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "pubkycontact"
+        )
+        return ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: destinations)
     }
 
     private var invoice: OnChainInvoice {

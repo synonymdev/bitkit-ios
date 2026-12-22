@@ -1,5 +1,8 @@
 @testable import Bitkit
 import BitkitCore
+import Paykit
+import SwiftUI
+import UIKit
 import XCTest
 
 @MainActor
@@ -55,6 +58,181 @@ final class PaymentNavigationHelperTests: XCTestCase {
         settings.requirePinForPayments = true
 
         XCTAssertEqual(sendRoute(for: appWithEligibleInvoice), .quickpay)
+    }
+
+    func testContactPaymentErrorsDoNotExposeSdkDetails() {
+        for error: Error in [
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "private request failed")),
+            WalletError.NeedsUser(failure: PaykitFakeFailure(code: "blocked")),
+            WalletError.Storage(failure: .Unknown),
+        ] {
+            XCTAssertEqual(PaymentNavigationHelper.contactPaymentErrorDescription(error), t("other__try_again"))
+            XCTAssertEqual(PaymentNavigationHelper.contactPaymentErrorDescription(Bitkit.AppError(error: error)), t("other__try_again"))
+        }
+        XCTAssertNil(PaymentNavigationHelper.contactPaymentErrorDescription(CancellationError()))
+        XCTAssertNil(PaymentNavigationHelper.contactPaymentErrorDescription(Bitkit.AppError(error: CancellationError())))
+        let error = PaykitRequestsError.invalidPublicKey
+        XCTAssertEqual(PaymentNavigationHelper.contactPaymentErrorDescription(error), error.localizedDescription)
+    }
+
+    func testContactPaymentDoesNotClaimAfterDismissalStartsBeforeTheSheetBindingClears() async throws {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact")))
+        let presentation = try XCTUnwrap(sheets.receiveSheetItem)
+        let resolution = ContactPaymentGate()
+        let app = contactPayApp(sheets: sheets) { _ in
+            XCTFail("A dismissed payment should not reach the decoder")
+            return self.contactPayInvoice
+        }
+        let view = RequestOrPayView(publicKey: "pubkycontact", presentationID: presentation.id, isCurrentRoute: { true }) { _ in }
+            .environmentObject(app)
+            .environmentObject(ContactsManager())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(settings)
+            .environmentObject(sheets)
+            .environmentObject(WalletViewModel())
+            .environment(HwWalletManager())
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)
+        let previousKeyWindow = scene.keyWindow
+        let root = UIViewController()
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+        }
+        let host = ContactPaySheetHost(rootView: view)
+        host.modalPresentationStyle = .pageSheet
+        let shown = expectation(description: "UIKit sheet is visible")
+        root.present(host, animated: false) { shown.fulfill() }
+        await fulfillment(of: [shown], timeout: 3)
+        host.view.layoutIfNeeded()
+        let probe = try XCTUnwrap(contactPayDismissalProbe(in: host), "Request or Pay should install its dismissal probe")
+        let isCurrentSheet = { probe.canOpenPayment(in: sheets, presentationID: presentation.id) }
+        guard isCurrentSheet() else {
+            XCTFail("The probe should be attached to a visible sheet")
+            return
+        }
+
+        let pay = Task {
+            await openContactPayment(app: app, isCurrent: isCurrentSheet) {
+                await resolution.suspend()
+                return self.contactPayResult
+            } present: { _, _ in
+                XCTFail("A dismissing sheet must not open Send")
+            }
+        }
+        await resolution.waitUntilSuspended()
+        let dismissalStarted = expectation(description: "UIKit started dismissal")
+        host.onWillDisappear = {
+            XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
+            XCTAssertTrue(probe.viewIfLoaded?.window === window)
+            XCTAssertFalse(isCurrentSheet())
+            dismissalStarted.fulfill()
+            resolution.resume()
+        }
+        let dismissed = expectation(description: "UIKit finished dismissal")
+        host.dismiss(animated: true) { dismissed.fulfill() }
+        await fulfillment(of: [dismissalStarted], timeout: 3)
+        resolution.resume() // Let the task finish even if UIKit never calls the callback.
+        await pay.value
+        await fulfillment(of: [dismissed], timeout: 3)
+
+        XCTAssertFalse(isCurrentSheet())
+        XCTAssertEqual(sheets.receiveSheetItem?.id, presentation.id)
+        XCTAssertNil(app.contactPaymentContext)
+        XCTAssertFalse(app.hasSendPaymentTarget)
+    }
+
+    func testReplacingSheetDuringContactDecodeLetsRetryOpenOnceBeforeOldDecoderReturns() async throws {
+        let sheets = SheetViewModel()
+        let receive = ReceiveConfig(view: .requestOrPay(publicKey: "pubkycontact"))
+        sheets.showSheet(.receive, data: receive)
+        let first = try XCTUnwrap(sheets.receiveSheetItem)
+        let decode = ContactPaymentGate()
+        var decodeCount = 0
+        let app = contactPayApp(sheets: sheets) { _ in
+            decodeCount += 1
+            if decodeCount == 1 {
+                await decode.suspend()
+            }
+            return self.contactPayInvoice
+        }
+        let pay = Task {
+            await openContactPayment(app: app, isCurrent: {
+                sheets.receiveSheetItem?.id == first.id
+            }) {
+                self.contactPayResult
+            } present: { _, _ in
+                XCTFail("The old sheet must not open Send")
+            }
+        }
+        await decode.waitUntilSuspended()
+
+        sheets.receiveSheetItem = nil
+        sheets.showSheet(.receive, data: receive)
+        let second = try XCTUnwrap(sheets.receiveSheetItem)
+        XCTAssertNotEqual(first.id, second.id)
+
+        var openedRoutes: [SendRoute] = []
+        for _ in 0 ..< 2 {
+            await openContactPayment(app: app, isCurrent: {
+                sheets.receiveSheetItem?.id == second.id
+            }) {
+                self.contactPayResult
+            } present: { route, context in
+                XCTAssertTrue(app.ownsContactPaymentContext(context))
+                openedRoutes.append(route)
+            }
+        }
+        XCTAssertEqual(openedRoutes, [.amount])
+        XCTAssertTrue(app.hasSendPaymentTarget)
+        XCTAssertEqual(decodeCount, 2, "The duplicate claim should never start another decode")
+        let retryContext = app.contactPaymentContext
+        let retryGeneration = app.sendStateGeneration
+
+        decode.resume()
+        await pay.value
+
+        XCTAssertEqual(sheets.receiveSheetItem?.id, second.id)
+        XCTAssertTrue(try app.ownsContactPaymentContext(XCTUnwrap(retryContext)))
+        XCTAssertEqual(app.sendStateGeneration, retryGeneration)
+        XCTAssertTrue(app.hasSendPaymentTarget)
+    }
+
+    func testStaleContactDecodeDoesNotResetNewerPayment() async throws {
+        let sheets = SheetViewModel()
+        let decode = ContactPaymentGate()
+        var decodeCount = 0
+        let app = contactPayApp(sheets: sheets) { _ in
+            decodeCount += 1
+            if decodeCount == 1 {
+                await decode.suspend()
+            }
+            return self.contactPayInvoice
+        }
+        let pay = Task {
+            await openContactPayment(app: app) {
+                self.contactPayResult
+            } present: { _, _ in
+                XCTFail("A stale contact claim must not open Send")
+            }
+        }
+        await decode.waitUntilSuspended()
+
+        try await app.handleScannedData(contactPayAddress)
+        let replacement = ContactPaymentContext(publicKey: "next-contact")
+        XCTAssertTrue(app.claimContactPaymentContext(replacement))
+        let replacementGeneration = app.sendStateGeneration
+        decode.resume()
+        await pay.value
+
+        XCTAssertTrue(app.ownsContactPaymentContext(replacement))
+        XCTAssertEqual(app.sendStateGeneration, replacementGeneration)
+        XCTAssertTrue(app.hasSendPaymentTarget)
     }
 
     func testAnAbandonedManualContinueLeavesTheReplacementRecipient() async throws {
@@ -263,6 +441,124 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertEqual(sendRoute(for: appWithInvoice(paymentHash: hash), coordinator: coordinator), .quickpay)
     }
 
+    func testContactPaymentSkipsQuickpayEvenWhenHashIsOpen() throws {
+        let hash = "c0c0c0c0"
+        XCTAssertNotNil(
+            try spendStore.reserveBound(
+                paymentHash: hash,
+                amountSats: 1000,
+                enabled: true,
+                thresholdUsd: 5,
+                multiplier: 5,
+                rates: QuickPaySpendRates.live(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            )
+        )
+        let coordinator = QuickPayPaymentCoordinator(store: spendStore, sendBolt11: { _ in hash }, listRows: { [] })
+        let app = appWithInvoice(paymentHash: hash)
+
+        XCTAssertEqual(
+            PaymentNavigationHelper.contactPaymentRoute(
+                app: app,
+                currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+                settings: settings,
+                spendStore: spendStore,
+                coordinator: coordinator
+            ),
+            .confirm
+        )
+    }
+
+    func testIncomingRequestWithAmountlessLightningInvoiceOpensConfirm() {
+        let app = appWithInvoice(paymentHash: "incoming", amountSatoshis: 0)
+        app.contactPaymentContext = requestContext([destination(PaykitBitcoin.lightningBolt11, "test-invoice")])
+
+        XCTAssertEqual(contactPaymentRoute(for: app), .confirm)
+    }
+
+    func testIncomingRequestWithAmountlessOnchainInvoiceOpensConfirm() {
+        let app = appWithOnchainInvoice(amountSatoshis: 0)
+        app.contactPaymentContext = requestContext([destination(onchainEndpoint, "bcrt1qexample")])
+
+        XCTAssertEqual(contactPaymentRoute(for: app), .confirm)
+    }
+
+    func testFixedDollarRequestPreparesExactBitcoinTermsForConfirmation() async throws {
+        let context = requestContext([destination(onchainEndpoint, contactPayAddress, sats: 2500)], amount: Amount(asset: "usd", value: "2.50"))
+        for enabled in [false, true] {
+            settings.usdtPreference = enabled ? .enabled : .disabled
+            let app = AppViewModel()
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+            try await app.handleScannedData(contactPayAddress, claimedContactPaymentContext: context)
+
+            XCTAssertEqual(app.paykitPaymentTerms?.units, 2500)
+            XCTAssertEqual(app.paykitReviewedAmount, app.paykitPaymentTerms?.price)
+            XCTAssertEqual(contactPaymentRoute(for: app), .confirm)
+            XCTAssertFalse(app.paykitUsesUsdt)
+            let send = PaykitSend(context: context)
+            XCTAssertNoThrow(try send.plan(rail: .onchain, sats: 2500, destination: app.paykitDestination))
+            XCTAssertThrowsError(try send.plan(rail: .onchain, sats: 2501, destination: app.paykitDestination))
+            app.resetSendState()
+            XCTAssertNil(app.paykitPaymentTerms)
+            XCTAssertNil(app.paykitReviewedAmount)
+        }
+    }
+
+    func testQuotedLnurlRequestKeepsFundingSelectionWhenSavingsIsAvailable() {
+        settings.usdtPreference = .disabled
+        let lnurl = destination(PaykitBitcoin.lightningLnurl, "https://example.com/pay", sats: 2500)
+        let onchain = destination(onchainEndpoint, "bcrt1qexample", sats: 5000)
+        for offersSavings in [false, true] {
+            let app = AppViewModel()
+            app.contactPaymentContext = requestContext(offersSavings ? [lnurl, onchain] : [lnurl], amount: Amount(asset: "usd", value: "2.50"))
+            app.lnurlPayData = LnurlPayData(
+                uri: "https://example.com/pay", callback: "https://example.com/callback",
+                minSendable: 1000, maxSendable: 100_000_000,
+                metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
+            app.selectedWalletToPayFrom = .lightning
+            app.paykitPaymentTerms = app.paykitDestination
+            app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+            XCTAssertEqual(app.paykitReviewedAmount?.atomic, 2500)
+            if offersSavings {
+                app.scannedOnchainInvoice = OnChainInvoice(
+                    address: "bcrt1qexample", amountSatoshis: 0, label: nil, message: nil, params: nil
+                )
+                XCTAssertEqual(app.paykitDestination(for: .onchain)?.units, 5000)
+            }
+            XCTAssertEqual(contactPaymentRoute(for: app), offersSavings ? .amount : .lnurlPayConfirm)
+        }
+    }
+
+    func testDollarRequestOffersAssetSelectionOnlyWhenUsdtIsEnabled() async throws {
+        let context = requestContext(
+            [destination(onchainEndpoint, contactPayAddress, sats: 2500), usdtDestination], amount: Amount(asset: "usd", value: "2.50")
+        )
+        for enabled in [false, true] {
+            settings.usdtPreference = enabled ? .enabled : .disabled
+            let app = AppViewModel()
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+            try await app.handleScannedData(contactPayAddress, claimedContactPaymentContext: context)
+            XCTAssertEqual(contactPaymentRoute(for: app), enabled ? .amount : .confirm)
+            XCTAssertEqual(app.paykitPaymentTerms == nil, enabled)
+        }
+    }
+
+    /// Paykit gives no price once the payee's rate expired, or when the payee set none.
+    func testDollarRequestWithoutARateOpensRateReview() async throws {
+        settings.usdtPreference = .disabled
+        let dollars = Amount(asset: "usd", value: "2.50")
+        let unpriced = PaykitDestination(
+            appId: Data([4]), endpoint: onchainEndpoint, payload: contactPayAddress, payloadHash: Data([5]), amount: dollars
+        )
+        let context = requestContext([unpriced], amount: dollars)
+        let app = AppViewModel()
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        try await app.handleScannedData(contactPayAddress, claimedContactPaymentContext: context)
+        XCTAssertNil(app.paykitPaymentTerms)
+        XCTAssertNil(app.paykitReviewedAmount)
+        XCTAssertEqual(contactPaymentRoute(for: app), .amount)
+    }
+
     func testOnchainInvoiceWithAmountOpensConfirm() {
         let app = appWithOnchainInvoice(amountSatoshis: 10000)
 
@@ -300,6 +596,37 @@ final class PaymentNavigationHelperTests: XCTestCase {
         let app = appWithOnchainInvoice(amountSatoshis: 1000)
 
         XCTAssertEqual(sendRoute(for: app), .confirm)
+    }
+
+    func testContactOnchainInvoiceWithAmountKeepsAmount() {
+        let app = appWithOnchainInvoice(amountSatoshis: 10000)
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkycontact")
+
+        XCTAssertEqual(contactPaymentRoute(for: app), .amount)
+    }
+
+    func testIncomingRequestWithOnchainAmountOpensConfirm() {
+        let app = appWithOnchainInvoice(amountSatoshis: 1000)
+        app.contactPaymentContext = requestContext([destination(onchainEndpoint, "bcrt1qexample")])
+
+        XCTAssertEqual(contactPaymentRoute(for: app), .confirm)
+    }
+
+    func testContactWithUsdtLocksOnlyFixedLightningFunding() {
+        let app = appWithInvoice(paymentHash: "fixed", amountSatoshis: 10000)
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkycontact", destinations: [usdtDestination])
+        XCTAssertEqual(contactPaymentRoute(for: app), .amount)
+        app.selectedWalletToPayFrom = .lightning
+        XCTAssertEqual(app.fixedLightningAmountSats, 10000)
+        app.paykitUsesUsdt = true
+        XCTAssertNil(app.fixedLightningAmountSats)
+        app.paykitUsesUsdt = false
+        app.selectedWalletToPayFrom = .onchain
+        XCTAssertNil(app.fixedLightningAmountSats)
+        app.selectedWalletToPayFrom = .lightning
+        XCTAssertEqual(app.fixedLightningAmountSats, 10000)
+        app.scannedLightningInvoice = appWithInvoice(paymentHash: "amountless", amountSatoshis: 0).scannedLightningInvoice
+        XCTAssertNil(app.fixedLightningAmountSats)
     }
 
     func testFixedLightningAmountOnlyAppliesToFixedLightningFunding() {
@@ -347,6 +674,119 @@ final class PaymentNavigationHelperTests: XCTestCase {
             spendStore: spendStore,
             coordinator: coordinator
         )
+    }
+
+    private func openContactPayment(
+        app: AppViewModel,
+        isCurrent: @escaping () -> Bool = { true },
+        resolvePayment: () async throws -> PaykitContactPayment,
+        present: (SendRoute, ContactPaymentContext) -> Void
+    ) async {
+        await PaymentNavigationHelper.openPrivateContactPayment(
+            publicKey: "pubkycontact",
+            app: app,
+            currency: CurrencyViewModel(),
+            settings: settings,
+            alternativeOnchainBalanceSats: 0,
+            isCurrent: isCurrent,
+            resolvePayment: resolvePayment,
+            present: present
+        )
+    }
+
+    private let contactPayAddress = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+
+    private var contactPayResult: PaykitContactPayment {
+        .open([destination(onchainEndpoint, contactPayAddress)])
+    }
+
+    private var contactPayInvoice: BitkitCore.Scanner {
+        .onChain(invoice: OnChainInvoice(address: contactPayAddress, amountSatoshis: 0, label: nil, message: nil, params: nil))
+    }
+
+    private func contactPayApp(sheets: SheetViewModel, decode: @escaping (String) async throws -> BitkitCore.Scanner) -> AppViewModel {
+        AppViewModel(
+            sheetViewModel: sheets,
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 100_000,
+                                          totalLightningBalanceSats: 0, hasChannels: false, hasUsableChannels: false) },
+                canSendLightning: { _ in false },
+                decodeInvoice: decode
+            )
+        )
+    }
+
+    private final class ContactPaymentGate {
+        private let started = AsyncStream.makeStream(of: Void.self)
+        private let finished = AsyncStream.makeStream(of: Void.self)
+
+        func suspend() async {
+            started.continuation.yield()
+            _ = await finished.stream.first { _ in true }
+        }
+
+        func waitUntilSuspended() async {
+            _ = await started.stream.first { _ in true }
+        }
+
+        func resume() {
+            finished.continuation.yield()
+        }
+    }
+
+    private func contactPayDismissalProbe(in controller: UIViewController) -> RequestOrPayDismissalProbe? {
+        if let probe = controller as? RequestOrPayDismissalProbe {
+            return probe
+        }
+        return controller.children.lazy.compactMap { self.contactPayDismissalProbe(in: $0) }.first
+    }
+
+    private final class ContactPaySheetHost<Content: View>: UIHostingController<Content> {
+        var onWillDisappear: (() -> Void)?
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            onWillDisappear?()
+        }
+    }
+
+    private func contactPaymentRoute(for app: AppViewModel) -> SendRoute? {
+        PaymentNavigationHelper.contactPaymentRoute(
+            app: app,
+            currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+            settings: settings,
+            spendStore: spendStore
+        )
+    }
+
+    private let onchainEndpoint = "btc-regtest-p2wpkh"
+
+    private var usdtDestination: PaykitDestination {
+        PaykitDestination(
+            appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: "0x1111111111111111111111111111111111111111", payloadHash: Data([6]),
+            amount: PaykitUsdt.amount(units: 2_500_000)
+        )
+    }
+
+    private func destination(_ endpoint: String, _ payload: String, sats: UInt64 = 1000) -> PaykitDestination {
+        PaykitDestination(
+            appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: sats)
+        )
+    }
+
+    private func requestContext(
+        _ destinations: [PaykitDestination], amount: Amount = PaykitBitcoin.amount(sats: 1000)
+    ) -> ContactPaymentContext {
+        let request = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: amount, paymentReference: "invoice-123", label: nil, proposalExpiresAtMs: nil, status: .open, held: nil,
+                manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "pubkycontact"
+        )
+        return ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: destinations)
     }
 
     private func paymentSheetRoute(for app: AppViewModel) -> SendRoute? {
