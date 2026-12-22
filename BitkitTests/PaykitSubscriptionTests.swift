@@ -103,8 +103,8 @@ final class PaykitSubscriptionTests: XCTestCase {
         PaymentEntry(
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: Data(repeating: 3, count: 32),
             requestHash: Data(repeating: 1, count: 32), period: period, allowance: nil, amount: PaykitBitcoin.amount(sats: 1200),
-            endpoint: PaykitBitcoin.lightningBolt11, stage: stage, restored: false, paidByMethod: paidByMethod, recordHeld: false,
-            paid: nil, rate: nil, receipt: nil
+            endpoint: PaykitBitcoin.lightningBolt11, stage: stage, commitPending: false, restored: false, paidByMethod: paidByMethod,
+            recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
 

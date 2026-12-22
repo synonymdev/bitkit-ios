@@ -867,6 +867,21 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
+    func testABitcoinRequestOfZeroIsOfferedNoEndpoint() throws {
+        let candidates = [
+            candidate(0, p2wpkh), candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, PaykitBitcoin.lightningLnurl),
+        ]
+        for (plan, preview) in [(nil, PaykitPreview()), (PaykitPaymentPlan(rail: .lightning, amountSats: 0), nil)] {
+            rails.plan = plan
+            rails.previewed = preview
+            for amount in [PaykitBitcoin.amount(sats: 0), Amount(asset: PaykitBitcoin.asset, value: "0.000"), Amount(asset: "usd", value: "0.00")] {
+                let selected = try method().selectEndpoints(candidates: candidates, amount: amount)
+                XCTAssertEqual(selected.payable, [], "\(amount.value) \(amount.asset)")
+                XCTAssertEqual(selected.failures, [], "\(amount.value) \(amount.asset)")
+            }
+        }
+    }
+
     func testARunningPreviewPaysNothing() async throws {
         rails.plan = nil
         rails.previewed = PaykitPreview()
@@ -3149,6 +3164,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertNil(underpaid, "A preimage proves the hash was paid, not that it was paid in full")
         XCTAssertEqual(covered, 900)
+    }
+
+    func testVerifyConfirmsNoLightningPaymentOfZero() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt-mine")
+        rails.setReceivedLightning(preimageHash, at: 900)
+        let answer = try await method().verify(proof: MethodProof(
+            endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt-mine", amount: PaykitBitcoin.amount(sats: 0), attemptId: "a",
+            proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json
+        ))
+        XCTAssertNil(answer, "Any payment of the invoice would cover 0")
+    }
+
+    func testVerifyConfirmsNoOnchainPaymentOfZero() async throws {
+        for paidSats: UInt64 in [0, 1500] {
+            rails.setReceivedOnchain(address: address, paidSats: paidSats, at: 1234)
+            let answer = try await method().verify(proof: MethodProof(
+                endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 0), attemptId: "a", proofJson: onchainProof()
+            ))
+            XCTAssertNil(answer, "\(paidSats) sats received")
+        }
     }
 
     /// The proof of a payment to this suite's address.
