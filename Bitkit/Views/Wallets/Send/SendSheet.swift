@@ -371,7 +371,7 @@ struct SendSheet: View {
 
     static func isRecipientStep(_ route: SendRoute) -> Bool {
         switch route {
-        case .options, .contact, .manual, .comingSoon: return true
+        case .options, .manual, .comingSoon: return true
         default: return false
         }
     }
