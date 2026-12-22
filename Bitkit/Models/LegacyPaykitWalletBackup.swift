@@ -323,6 +323,17 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         }
     }
 
+    /// Adds the USDT payments of the recovery records. The first upload takes the fields of `walletBackup` only while none
+    /// are kept, so they are taken along here.
+    static func add(
+        usdtPayments: [JSONValue], walletBackup: Data?, sending: OnchainSendAttempt?, to storage: Storage = .keychain
+    ) async throws {
+        _ = try await retained(storage: storage, sending: sending) { walletBackup }
+        for usdt in usdtPayments {
+            try add(["usdt": usdt], sending: sending, to: storage)
+        }
+    }
+
     /// Drops the proof of a v0.1 request's send that was released, as nothing sends that proof any more.
     static func retireProof(of attempt: OnchainSendAttempt, in storage: Storage = .keychain) throws {
         try changeProof(of: attempt, in: storage) { _ in nil }
