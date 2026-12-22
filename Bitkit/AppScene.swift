@@ -380,6 +380,7 @@ struct AppScene: View {
                     .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
                 for await _ in changes.values {
                     Task { await PaykitWalletRequests.shared.checkReceivedPayments() }
+                    Task { await PaykitContactLists.shared.paymentsChanged() }
                 }
             }
             .onChange(of: paymentRequests.expirations) { queueExpiryToast() }

@@ -115,7 +115,10 @@ class WalletViewModel: ObservableObject {
     }
 
     /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
-    @Published var hasSyncedOnchainSinceStart = false
+    @Published var hasSyncedOnchainSinceStart = false {
+        didSet { PaykitContactLists.shared.nodeSynced(hasSyncedOnchainSinceStart) }
+    }
+
     @Published var nodeStatus: NodeStatus?
 
     /// Whether the running node knows the wallet's coins, from a sync of this run or an earlier one: ldk-node keeps the time
@@ -1985,6 +1988,7 @@ class WalletViewModel: ObservableObject {
 
     func refreshAfterChannelAvailabilityChanged(forceRefreshLightning: Bool = false) async {
         await refreshAndSyncState()
+        await PaykitContactLists.shared.railsChanged()
         try? await refreshBip21(forceRefreshBolt11: forceRefreshLightning, reportsError: false)
     }
 

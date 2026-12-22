@@ -78,6 +78,8 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.publisher(for: feedReadNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
     }
 
+    /// How long a close waits for the contacts' payment lists to be taken back.
+    private static let listWithdrawalLimit: Duration = .seconds(5)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     private static let feedReads = PaykitFeedReads()
 
@@ -151,6 +153,8 @@ final class PaykitWalletService: Sendable {
         close: { wallet in
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
+            // Only a sign-out, a profile deletion or a wipe closes the wallet, so its identity leaves this device.
+            _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
             do {
                 try await wallet.shutdown()
             } catch {
@@ -168,6 +172,7 @@ final class PaykitWalletService: Sendable {
         // A closed or wiped wallet's reads count for nothing.
         feedEnded: { feedReads.closed() },
         drain: {
+            await PaykitContactLists.shared.passEnded()
             await PaykitWalletRequests.shared.outcomesHandled()
             await PaykitWalletRequests.shared.ordersSettled()
             PaykitPaymentWaits.setClosing(false)
@@ -179,6 +184,7 @@ final class PaykitWalletService: Sendable {
             try FileManager.default.removeItem(at: Env.paykitStorage)
         }
         PaykitWalletRequests.shared.storeRemoved()
+        PaykitContactListFile.live.removed()
     }
 
     /// What opening must clear before it enrolls anew.
@@ -306,6 +312,9 @@ final class PaykitWalletService: Sendable {
                         hasResumedPayments = await resumePayments(wallet)
                     }
                     await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
+                }
+                if PaykitFeedReadEnd(report) == .complete {
+                    await PaykitContactLists.shared.afterReceive(wallet)
                 }
                 try await wallet.flush()
                 for notice in try await wallet.notices() {
