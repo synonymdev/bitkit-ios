@@ -31,7 +31,7 @@ actor PubkyIdentityRepublisher {
         if let publicKey = await PubkySessionService.shared.publicKey {
             return publicKey
         }
-        return PubkyProfileManager.storedPublicKey()
+        return PubkyProfileManager.activeSecretKeyHex().flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
     }
 
     /// Republishes without making the caller wait on the DHT.
