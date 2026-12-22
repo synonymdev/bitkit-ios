@@ -7,6 +7,8 @@ import Paykit
 /// identity's files go through that session; other identities' `/pub/` files are read publicly by their `pubky://` address.
 ///
 /// Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
+/// It starts another write to a path once the call for the earlier one returned, so no call returns before its request is
+/// over: bitkit-core's requests run on when the app stops waiting, and the older write could land last.
 final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     static let maxReadBytes: UInt64 = 5 * 1024 * 1024
 
