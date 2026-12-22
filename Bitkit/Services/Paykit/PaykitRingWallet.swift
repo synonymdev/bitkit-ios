@@ -3,7 +3,7 @@ import Foundation
 import Paykit
 import UIKit
 
-/// The wallet of a pubky Pubky Ring signs for. Bitkit opens it only with what Ring approved, and never enrolls it itself.
+/// The wallet of a pubky Pubky Ring manages. Bitkit opens it only with what Ring approved, and never enrolls it itself.
 enum PaykitRingWallet {
     /// Where a sign-in enrolls. The wallet's own store stays as it is until Ring's approval is in, so a sign-in the user
     /// cancels loses nothing.
@@ -44,6 +44,18 @@ enum PaykitRingWallet {
         )
     }
 
+    /// Whether a sign-in with `pubky` may replace the wallet's store: only that of the same identity, or of none.
+    static func mayTakeWallet(
+        for pubky: String,
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() }
+    ) throws -> Bool {
+        if let adopted {
+            return PubkyPublicKeyFormat.matches(adopted.pubky, pubky)
+        }
+        return try !hasStoredIdentity()
+    }
+
     /// Replaces the wallet's store with the one at `pending`. Nothing is left to do once that one is gone.
     static func adoptStore(from pending: URL, to storage: URL, fileManager: FileManager = .default) throws {
         guard fileManager.fileExists(atPath: pending.path) else { return }
@@ -75,6 +87,7 @@ extension PaykitRingSignInCalls {
             accept: { reference, pubky, claim in
                 try await enrollment().acceptApproval(reference: reference, identity: pubkyPublicKeyToBytes(value: pubky), claim: claim)
             },
+            mayTakeWallet: { try PaykitRingWallet.mayTakeWallet(for: $0) },
             install: { state, session in
                 let pending = PaykitRingWallet.pendingStorage
                 guard FileManager.default.fileExists(atPath: pending.path) else { return }

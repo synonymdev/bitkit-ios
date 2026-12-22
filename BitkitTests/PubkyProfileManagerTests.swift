@@ -1620,6 +1620,33 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testASignInThroughRingLeftOpenSignsInOnceRingApprovedBitkit() async throws {
+        let (pubky, other) = ("pubky" + String(repeating: "y", count: 52), "pubky" + String(repeating: "b", count: 52))
+        func adopted(_ ending: PaykitRingSignIn.Ending?, signedIn: String? = nil, isInitialized: Bool = true) async throws -> [String] {
+            let manager = PubkyProfileManager()
+            manager.isInitialized = isInitialized
+            manager.publicKey = signedIn
+            var adopted: [String] = []
+            try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
+            return adopted
+        }
+
+        let approved = try await adopted(.signedIn)
+        XCTAssertEqual(approved, [pubky])
+        let quiet = try await [
+            adopted(nil), adopted(.cancelled), adopted(.signedIn, signedIn: pubky), adopted(.failed, signedIn: other),
+            adopted(.signedIn, isInitialized: false),
+        ]
+        XCTAssertEqual(quiet, Array(repeating: [], count: 5))
+        do {
+            _ = try await adopted(.failed)
+            XCTFail("A failure must reach the user")
+        } catch {
+            XCTAssertTrue(error is PaykitRingSignIn.Failed)
+        }
+    }
+
+    @MainActor
     func testScheduledInitializationReturnsWhilePendingAndSharesAwaitedRecovery() async {
         let manager = RecoveryProfileManager()
         manager.publicKey = "previous-identity"

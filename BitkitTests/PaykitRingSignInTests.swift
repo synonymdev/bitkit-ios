@@ -47,10 +47,19 @@ final class PaykitRingSignInTests: XCTestCase {
         var approvalFailures: [DispatchApprovalError] = []
         var installFailures: [Error] = []
         var isRingInstalled = true
+        var mayTakeWallet = true
         var ring: (URL) async -> Void = { _ in }
 
         var now: Date {
             lock.withLock { clock }
+        }
+
+        /// Lets other tasks run until `isDone`, which is read under the lock they write under.
+        func settle(_ isDone: () -> Bool) async {
+            for _ in 0 ..< 10000 {
+                guard !lock.withLock(isDone) else { return }
+                await Task.yield()
+            }
         }
 
         func after(_ seconds: TimeInterval, _ run: @escaping () async -> Void) {
@@ -152,6 +161,7 @@ final class PaykitRingSignInTests: XCTestCase {
                         self.acceptedIdentities.append(pubky)
                     }
                 },
+                mayTakeWallet: { _ in self.lock.withLock { self.mayTakeWallet } },
                 install: { _, _ in
                     try self.step(.install, launch) {
                         if !self.installFailures.isEmpty {
@@ -166,7 +176,11 @@ final class PaykitRingSignInTests: XCTestCase {
                         self.hasPendingStore = false
                     }
                 },
-                discardStore: { self.lock.withLock { if launch.isAlive { self.hasPendingStore = false } } },
+                discardStore: { self.lock.withLock {
+                    if launch.isAlive {
+                        self.hasPendingStore = false
+                    }
+                } },
                 startGrant: { capabilities, key, secret in
                     try self.lock.withLock {
                         guard launch.isAlive else { throw Killed() }
@@ -197,7 +211,11 @@ final class PaykitRingSignInTests: XCTestCase {
                     throw PubkyError.Transport(reason: "not approved in time")
                 },
                 cancelGrant: { id in self.lock.withLock { _ = self.cancelledRequests.insert(id) } },
-                revoke: { session in self.lock.withLock { if launch.isAlive { self.revoked.append(session) } } },
+                revoke: { session in self.lock.withLock {
+                    if launch.isAlive {
+                        self.revoked.append(session)
+                    }
+                } },
                 link: { url, _ in "\(url)&request=signed" },
                 awaitApproval: { link, seconds in
                     let approval = try self.lock.withLock { () throws -> DispatchApproval? in
@@ -228,14 +246,22 @@ final class PaykitRingSignInTests: XCTestCase {
                 loadState: { self.lock.withLock { self.saved } },
                 saveState: { state in
                     guard let step = Self.saveStep(state) else {
-                        return self.lock.withLock { if launch.isAlive { self.saved = state } }
+                        return self.lock.withLock {
+                            if launch.isAlive {
+                                self.saved = state
+                            }
+                        }
                     }
                     try self.step(step, launch) {
                         self.saved = state
                         self.requests[state.authSecret] = state
                     }
                 },
-                deleteState: { self.lock.withLock { if launch.isAlive { self.saved = nil } } },
+                deleteState: { self.lock.withLock {
+                    if launch.isAlive {
+                        self.saved = nil
+                    }
+                } },
                 saveEnrollment: { state in try self.step(.saveEnrollment, launch) { self.enrollment = state } },
                 random: { count in
                     randoms += 1
@@ -250,9 +276,7 @@ final class PaykitRingSignInTests: XCTestCase {
     private let world = World()
 
     private func waitForAcknowledgment() async {
-        for _ in 0 ..< 10000 where world.saved != nil {
-            await Task.yield()
-        }
+        await world.settle { world.saved == nil }
     }
 
     // MARK: - Endings
@@ -377,8 +401,18 @@ final class PaykitRingSignInTests: XCTestCase {
 
         let ending = await signIn.signIn(pubky: Self.pubky)
 
-        XCTAssertEqual(ending, .failed)
+        XCTAssertEqual(ending, .cancelled, "As when Ring closes a request by itself")
         XCTAssertEqual(world.now.timeIntervalSince(start), 60 * 60, accuracy: 60)
+        XCTAssertNil(world.saved)
+    }
+
+    func testAnApprovalRingKeptThatNeverComesFails() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.ring = { [world] url in _ = try? await signIn.receive(world.returnLink(url, "x-error", code: "dispatch-pending/retry")) }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .failed)
         XCTAssertNil(world.saved)
     }
 
@@ -435,9 +469,7 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(ending, .failed)
         XCTAssertNil(world.saved)
         XCTAssertNil(world.enrollment)
-        for _ in 0 ..< 10000 where world.revoked.isEmpty {
-            await Task.yield()
-        }
+        await world.settle { !world.revoked.isEmpty }
         XCTAssertEqual(world.revoked, ["session-s1"])
     }
 
@@ -509,24 +541,22 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.installs, 1)
     }
 
-    func testANewSignInEndsTheOneBeforeAndItsReturnLink() async {
+    func testASignInForAnotherPubkyEndsTheOneBeforeAndItsReturnLink() async {
         let signIn = PaykitRingSignIn(calls: world.calls())
         let second = expectation(description: "second sign-in")
         world.ring = { [world] url in
             guard world.openedLinks.count == 1 else {
                 let isOurs = try? await signIn.receive(world.returnLink(world.openedLinks[0], "x-cancel"))
                 XCTAssertEqual(isOurs, false)
-                world.after(10) { world.approve(url) }
+                world.after(10) { world.approve(url, as: Self.otherPubky) }
                 return
             }
             Task {
-                let ending = await signIn.signIn(pubky: Self.pubky)
+                let ending = await signIn.signIn(pubky: Self.otherPubky)
                 XCTAssertEqual(ending, .signedIn)
                 second.fulfill()
             }
-            for _ in 0 ..< 10000 where world.saved != nil {
-                await Task.yield()
-            }
+            await world.settle { world.saved == nil }
         }
 
         let first = await signIn.signIn(pubky: Self.pubky)
@@ -535,6 +565,124 @@ final class PaykitRingSignInTests: XCTestCase {
         await fulfillment(of: [second], timeout: 10)
         XCTAssertEqual(world.enrollment?.ringSession, "session-s2")
         XCTAssertEqual(world.installs, 1)
+    }
+
+    // MARK: - Leaving the wait
+
+    /// Leaves the wait of `signIn` after `seconds`, as the user does with Back.
+    private func leave(_ signIn: PaykitRingSignIn, after seconds: TimeInterval) -> XCTestExpectation {
+        let left = expectation(description: "left")
+        world.after(seconds) {
+            Task {
+                await signIn.pause()
+                left.fulfill()
+            }
+            // The wait ends at its next look, which this lets run.
+            await self.world.settle { !self.world.cancelledRequests.isEmpty }
+        }
+        return left
+    }
+
+    func testChoosingThePubkyAgainAfterLeavingReopensRingWithTheSameLink() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+
+        let first = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+
+        XCTAssertEqual(first, .cancelled)
+        XCTAssertNotNil(world.saved)
+        XCTAssertTrue(world.hasPendingStore)
+        let isOpen = await signIn.isOpen(for: Self.pubky)
+        let isOtherOpen = await signIn.isOpen(for: Self.otherPubky)
+        XCTAssertTrue(isOpen)
+        XCTAssertFalse(isOtherOpen)
+
+        world.ring = { [world] url in world.approve(url) }
+        let second = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(second, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 2)
+        XCTAssertEqual(world.openedLinks.first, world.openedLinks.last)
+        XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    func testAnApprovalAfterLeavingGoesOnAtRingsReturn() async throws {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+
+        let url = try XCTUnwrap(world.openedLinks.first)
+        world.approve(url)
+        let isOurs = try await signIn.receive(world.returnLink(url, "x-success"))
+        let resumed = await signIn.resume()
+
+        XCTAssertTrue(isOurs)
+        XCTAssertEqual(resumed?.ending, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 1)
+    }
+
+    func testChoosingThePubkyAgainAfterRingAnsweredDoesNotOpenRing() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky)
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 1)
+        XCTAssertEqual(world.installs, 1)
+    }
+
+    func testARequestWhoseTimeIsOverIsMadeAnew() async {
+        let launch = Launch()
+        world.ring = { _ in launch.isAlive = false }
+        _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+        await world.wait(61 * 60)
+        world.ring = { [world] url in world.approve(url) }
+
+        let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+        XCTAssertEqual(world.enrollment?.ringSession, "session-s2")
+    }
+
+    // MARK: - Another identity
+
+    func testAnIdentitySetUpMeanwhileKeepsItsWallet() async {
+        for isSetUpDuringInstall in [false, true] {
+            let world = World()
+            let launch = Launch()
+            world.mayTakeWallet = isSetUpDuringInstall
+            world.ring = { url in world.approve(url) }
+            world.whileInstalling = { world.mayTakeWallet = false }
+
+            let ending = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+
+            XCTAssertEqual(ending, .failed)
+            XCTAssertEqual(world.installs, 0)
+            XCTAssertNil(world.enrollment)
+            XCTAssertNil(world.saved)
+            XCTAssertFalse(world.hasPendingStore)
+            await world.settle { !world.revoked.isEmpty }
+            XCTAssertEqual(world.revoked, ["session-s1"])
+        }
+    }
+
+    func testASignInLeftOpenEndsOnceAnotherIdentityIsSetUp() async {
+        let launch = Launch()
+        world.ring = { _ in launch.isAlive = false }
+        _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+        world.mayTakeWallet = false
+
+        let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+
+        XCTAssertNil(resumed)
+        XCTAssertNil(world.saved)
+        XCTAssertFalse(world.hasPendingStore)
     }
 
     // MARK: - Kills
@@ -578,14 +726,16 @@ final class PaykitRingSignInTests: XCTestCase {
     }
 
     /// The relay hands the grant out once, so only a new approval helps.
-    func testAKillBetweenTakingAndSavingTheGrantFailsAndLeavesNothing() async {
+    func testAKillBetweenTakingAndSavingTheGrantFailsAndLeavesNothing() async throws {
         let launch = Launch()
         launch.killAt = .takeGrant
         launch.killsAfterStep = true
         world.ring = { [world] url in world.approve(url) }
         _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
 
-        let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
+        let relaunched = PaykitRingSignIn(calls: world.calls())
+        try await relaunched.receive(world.returnLink(XCTUnwrap(world.openedLinks.first), "x-success"))
+        let resumed = await relaunched.resume()
 
         XCTAssertEqual(resumed?.ending, .failed)
         XCTAssertNil(world.saved)
@@ -614,9 +764,7 @@ final class PaykitRingSignInTests: XCTestCase {
         world.ring = { [world] url in world.approve(url) }
         let ending = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
         XCTAssertEqual(ending, .signedIn)
-        for _ in 0 ..< 10000 where launch.isAlive {
-            await Task.yield()
-        }
+        await world.settle { !launch.isAlive }
 
         let resumed = await PaykitRingSignIn(calls: world.calls()).resume()
 
@@ -655,9 +803,7 @@ final class PaykitRingSignInTests: XCTestCase {
                     await signIn.stop()
                     signedOut.fulfill()
                 }
-                for _ in 0 ..< 10000 where world.saved != nil {
-                    await Task.yield()
-                }
+                await world.settle { world.saved == nil }
                 world.approve(url)
             }
         }
@@ -679,9 +825,7 @@ final class PaykitRingSignInTests: XCTestCase {
         world.ring = { [world] url in world.approve(url) }
         world.whileInstalling = { [world] in
             Task { await signIn.stop() }
-            for _ in 0 ..< 10000 where world.saved != nil {
-                await Task.yield()
-            }
+            await world.settle { world.saved == nil }
         }
 
         let ending = await signIn.signIn(pubky: Self.pubky)
@@ -690,9 +834,7 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.installs, 0)
         XCTAssertNil(world.enrollment)
         XCTAssertNil(world.saved)
-        for _ in 0 ..< 10000 where world.revoked.isEmpty {
-            await Task.yield()
-        }
+        await world.settle { !world.revoked.isEmpty }
         XCTAssertEqual(world.revoked, ["session-s1"])
     }
 
