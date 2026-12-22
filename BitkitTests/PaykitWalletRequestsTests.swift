@@ -698,11 +698,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
             release.withLock { $0 }?.resume()
             _ = try await paying.value
 
-            let staged = await wallet.payCalls.last?.stagedPlan
+            let calls = await wallet.payCalls
             var reviewed = choice.plan
             reviewed.paysFor = requestId.requestHash.hex
-            reviewed.request = staged?.request
-            XCTAssertEqual(staged, reviewed)
+            reviewed.request = try XCTUnwrap(calls.last?.stagedPlan?.request)
+            XCTAssertEqual(calls.last?.stagedPlan, reviewed)
             XCTAssertEqual(selected.withLock { $0 }, [choice.endpoint])
         }
         XCTAssertNil(plans.current)

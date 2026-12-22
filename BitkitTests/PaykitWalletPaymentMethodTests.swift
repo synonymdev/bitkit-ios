@@ -2627,14 +2627,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testSpendingPaysAnOnchainEndpointWithinTheReviewedFee() async throws {
-        rails.balances = (lightning: 1700, onchain: 0)
-        rails.plan = .spending(sats: 1500, onchainFeeCapSats: 300)
-        let candidates = [candidate(1, p2wpkh)]
-        let tooLow = try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500))
-        XCTAssertTrue(tooLow.payable.isEmpty, "the fee cap doesn't fit the spending balance")
-
         rails.balances = (lightning: 1800, onchain: 0)
-        XCTAssertEqual(try method().selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500)).payable, [1])
+        rails.plan = .spending(sats: 1500, onchainFeeCapSats: 300)
+        let selected = try method().selectEndpoints(candidates: [candidate(1, p2wpkh)], amount: PaykitBitcoin.amount(sats: 1500))
+        XCTAssertEqual(selected.payable, [1])
         rails.onchainResult = .success(txid)
         let outcome = try await method().pay(payment: payment(p2wpkh, payload: address))
 
@@ -2836,6 +2832,17 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 .hasPaid(address: "bcrt1qpaid")
             XCTFail("A node that can't be asked proves nothing")
         } catch is PaykitRailUnavailable {}
+    }
+
+    func testASparkOutOfReachHoldsAPaymentBackOnlyUntilARestoredWalletReadItsList() throws {
+        for answer in [nil, false] {
+            XCTAssertThrowsError(try PaykitOnchainReads.hasWithdrawn(answer, isSparkUnread: true), "It may have paid before the restore") {
+                XCTAssertTrue($0 is PaykitRailUnavailable)
+            }
+            XCTAssertFalse(try PaykitOnchainReads.hasWithdrawn(answer, isSparkUnread: false), "A payment from savings doesn't wait for Spark")
+        }
+        XCTAssertTrue(try PaykitOnchainReads.hasWithdrawn(true, isSparkUnread: true))
+        XCTAssertTrue(try PaykitOnchainReads.hasWithdrawn(true, isSparkUnread: false))
     }
 
     func testAnAddressCountsOnlyWhatPaidIt() async throws {

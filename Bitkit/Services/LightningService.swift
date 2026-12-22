@@ -1845,6 +1845,13 @@ class LightningService: NodeLifecycleService {
         eventCallbackLock.withLock { railAttemptsStore.object(forKey: Self.sparkHistoryUnseededSinceKey) as? Int }
     }
 
+    /// Whether this restored wallet hasn't read Spark's own list since, so nothing here shows what Spark paid before.
+    /// Never for a wallet that runs no Spark.
+    func isSparkHistoryUnread() async -> Bool {
+        guard sparkHistoryUnseededSince != nil else { return false }
+        return await channelFreeRailSupported()
+    }
+
     /// Reads Spark's sends after its sync, which keeps the ones made before a restore in `railAttemptsKey`.
     func listRailSendsIfUnseeded() async {
         guard sparkHistoryUnseededSince != nil else { return }
