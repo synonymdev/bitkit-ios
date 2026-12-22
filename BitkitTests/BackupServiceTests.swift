@@ -2252,6 +2252,36 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(try read.restoresItsAttempt())
     }
 
+    func testAStartedOnchainProofGoesUpOnlyWithItsAttempt() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        func proof(_ requestId: String, _ fields: [String: JSONValue] = [:]) -> [String: JSONValue] {
+            localProof(payer: payer).merging(fields) { $1 }
+                .merging(["requestId": .object(["paymentRequestId": .string(requestId), "counterparty": .string("c")])]) { $1 }
+        }
+        let storage = MemoryLegacyStorage()
+        storage.proofs = try JSONEncoder().encode(["proofs": [
+            proof("r"), proof("accepted", ["onchainAcceptanceVerified": .bool(true)]), proof("hardware", ["onchainWalletId": .string("trezor")]),
+            proof("unstarted", ["paymentStarted": .bool(false)]),
+        ]])
+        let updated = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { self.masterBackup }
+        let others = ["older", "accepted", "hardware", "unstarted"]
+
+        let during = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: requestAttempt(payer: payer)))
+        XCTAssertEqual(Set(during.pendingProofs.map(\.requestId.paymentRequestId)), Set(others + ["r"]))
+        XCTAssertTrue(try during.restoresItsAttempt())
+        XCTAssertTrue(try during.canBackUpAgain())
+
+        // The follow-up completed, or an ordinary send took the attempt's place.
+        let ordinary = try XCTUnwrap(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup).paykitPaymentState?.activeOnchainAttempt)
+        for attempt in [nil, ordinary] {
+            let afterwards = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: attempt))
+            XCTAssertEqual(afterwards.pendingProofs.map(\.requestId.paymentRequestId), others)
+            XCTAssertTrue(try afterwards.canBackUpAgain(), "3.2.1 would never back up this wallet again")
+        }
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+        XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 5, "The phone's own store keeps the proof")
+    }
+
     func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         let (startsAt, endsAt) = ("2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z")
@@ -2268,7 +2298,7 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
 
         let updated = try await retained(remote: masterBackup, proofs: [periodic("2026-11-01T00:00:00Z"), periodic(startsAt)])
         let read = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: attempt))
-        XCTAssertEqual(read.pendingProofs.map(\.billingPeriod?.startsAt), [nil, "2026-11-01T00:00:00Z", startsAt])
+        XCTAssertEqual(read.pendingProofs.map(\.billingPeriod?.startsAt), [nil, startsAt], "Another period's proof has no attempt left")
         XCTAssertEqual(read.pendingProofs.last?.billingPeriod?.endsAt, endsAt)
         XCTAssertTrue(try read.restoresItsAttempt())
 
@@ -2548,6 +2578,17 @@ private struct ThreeTwoPaymentState: Decodable, Equatable {
             return proof.identity == attempt.payerIdentity && proof.kind == .onchain && proof.paymentStarted &&
                 proof.onchainWalletId == nil && proof.onchainAddress == attempt.address &&
                 proof.onchainAmountSats.map(String.init) == attempt.amountSats
+        }
+    }
+
+    /// Whether 3.2.1 can back up its wallet again once it restored this: only while every started on-chain proof it hasn't
+    /// seen accepted belongs to the restored attempt.
+    func canBackUpAgain() throws -> Bool {
+        try pendingProofs.allSatisfy { proof in
+            guard proof.kind == .onchain, proof.onchainWalletId ?? WalletScope.default == WalletScope.default, proof.paymentStarted,
+                  proof.onchainAcceptanceVerified != true
+            else { return true }
+            return try activeOnchainAttempt?.requestId?.paymentRequestId == proof.requestId.paymentRequestId && restoresItsAttempt()
         }
     }
 

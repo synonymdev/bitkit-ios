@@ -129,8 +129,9 @@ struct WalletBackupPaymentState: Codable, Equatable {
     }
 }
 
-/// The Paykit v0.1 fields of the wallet backup that this version no longer reads. Every wallet backup writes them back
-/// unchanged, so a later version can still migrate them. Kept in the keychain, which a wipe clears.
+/// The Paykit v0.1 fields of the wallet backup that this version no longer reads. Every wallet backup writes them back,
+/// but for a proof `paymentState` leaves out, so a later version can still migrate them. Kept in the keychain, which a wipe
+/// clears.
 struct LegacyPaykitWalletBackup: Codable, Equatable {
     var paykitSdkBackupState: String?
     /// `paykitPaymentState` without its on-chain attempt, which comes from the live attempt.
@@ -177,24 +178,43 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     /// The `paykitPaymentState` a wallet backup writes: these fields with the live attempt, nil when there is neither.
     ///
     /// 3.2.0 restores an attempt that pays a v0.1 request only beside its started on-chain proof. Without that proof this
-    /// throws, which defers the upload as 3.2.0 did, rather than write a backup 3.2.0 refuses.
+    /// throws, which defers the upload as 3.2.0 did, rather than write a backup 3.2.0 refuses. A started on-chain proof goes
+    /// up only with its attempt: restored without it, 3.2 never backs up the wallet again.
     func paymentState(activeOnchainAttempt: OnchainSendAttemptBackup?) throws -> WalletBackupPaymentState? {
         guard paykitPaymentState != nil || activeOnchainAttempt != nil else { return nil }
-        let state = paykitPaymentState ?? [:]
+        var state = paykitPaymentState ?? [:]
+        let pendingProofs = state["pendingProofs"]?.array ?? []
+        var attemptProof: JSONValue?
         var activeAttempt = activeOnchainAttempt
         // Only a v0.1 request payment names its payer; a v0.2 one has no v0.1 proof to keep.
         if let attempt = activeOnchainAttempt, let request = attempt.requestId, attempt.payerIdentity != nil {
-            let proofs = (state["pendingProofs"]?.array ?? []).compactMap(\.object)
-            guard let proof = proofs.first(where: { Self.proof($0, startedFor: attempt, request: request) }) else {
+            guard let proof = pendingProofs.compactMap(\.object).first(where: { Self.proof($0, startedFor: attempt, request: request) }) else {
                 throw OnchainSendAttemptError.unresolved
             }
+            attemptProof = .object(proof)
             // The attempt keeps its period's start as a date, which rounds a fraction the proof still spells out.
             activeAttempt?.requestId = .init(
                 paymentRequestId: request.paymentRequestId, counterparty: request.counterparty,
                 billingPeriodStartsAt: proof["requestId"]?.object?["billingPeriodStartsAt"]?.string
             )
         }
+        if !pendingProofs.isEmpty {
+            state["pendingProofs"] = .array(pendingProofs.filter { $0 == attemptProof || !Self.needsAttempt($0) })
+        }
         return WalletBackupPaymentState(activeOnchainAttempt: activeAttempt, legacyPaykitState: state)
+    }
+
+    /// Whether 3.2 settles this proof only through its on-chain attempt: a started one of the node wallet not yet seen
+    /// accepted.
+    static func needsAttempt(_ proof: JSONValue) -> Bool {
+        guard let fields = proof.object, fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
+              fields["onchainAcceptanceVerified"] != .bool(true)
+        else { return false }
+        return isNodeWallet(fields["onchainWalletId"])
+    }
+
+    private static func isNodeWallet(_ walletId: JSONValue?) -> Bool {
+        [nil, .null, .string(WalletScope.default)].contains(walletId)
     }
 
     /// The match 3.2.0's restore looks for: the payer's started on-chain proof of this request, to this address and amount.
@@ -209,8 +229,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
               fields["onchainAddress"] == .string(attempt.address),
               number(fields["onchainAmountSats"]).map(String.init) == attempt.amountSats
         else { return false }
-        let walletId = fields["onchainWalletId"] ?? .null
-        return walletId == .null || walletId == .string(WalletScope.default)
+        return isNodeWallet(fields["onchainWalletId"])
     }
 
     private static func number(_ value: JSONValue?) -> UInt64? {
