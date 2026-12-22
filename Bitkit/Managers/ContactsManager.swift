@@ -507,7 +507,7 @@ class ContactsManager: ObservableObject {
 
                 Logger.error("Failed to load contacts: \(error)", context: "ContactsManager")
                 if contacts.isEmpty {
-                    loadErrorMessage = error.localizedDescription
+                    loadErrorMessage = AppViewModel.toastDescription(for: error)
                 }
                 return .failed(error)
             }

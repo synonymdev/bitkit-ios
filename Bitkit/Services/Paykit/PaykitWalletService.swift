@@ -518,6 +518,9 @@ final class PaykitWalletService: Sendable {
             if let error = error as? HomeserverError {
                 return "homeserver \(error)"
             }
+            if let error = error as? DispatchApprovalError {
+                return "dispatch_approval \(error)"
+            }
             return String(describing: type(of: error))
         }
         switch error {

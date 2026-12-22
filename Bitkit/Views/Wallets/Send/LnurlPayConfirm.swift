@@ -194,7 +194,7 @@ struct LnurlPayConfirm: View {
             try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats))
         } catch is CancellationError {
         } catch {
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
