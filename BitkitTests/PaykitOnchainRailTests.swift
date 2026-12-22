@@ -79,13 +79,15 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(node.broadcasts, 1)
     }
 
-    func testARequestThatExpiresWhileItsBroadcastIsQueuedIsNotPaid() async {
-        await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) {
-            await assertNotSent("cancelled") { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
-        }
+    func testAPaymentThatEndsWhileItsBroadcastIsQueuedIsNotMade() async {
+        for end in PaykitPaymentEnd.allCases {
+            await end.afterOneCheck {
+                await assertNotSent("cancelled") { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+            }
 
-        XCTAssertEqual(node.broadcasts, 0)
-        XCTAssertEqual(journal.snapshot().count, 0, "It holds back no later payment")
+            XCTAssertEqual(node.broadcasts, 0, "\(end)")
+            XCTAssertEqual(journal.snapshot().count, 0, "\(end): it holds back no later payment")
+        }
     }
 
     func testNothingLeavesSavingsWhileAnEarlierPaymentIsOpen() async throws {
@@ -305,6 +307,31 @@ final class PaykitOnchainRailTests: XCTestCase {
         confirmed.withLock { $0 = [other] }
         outcome = try await method.payment(attemptId: "attempt-1")
         XCTAssertEqual(outcome, .failed, "The request is payable again")
+    }
+
+    /// The payment stays open, as a transaction one server refused may still have got out.
+    func testPaymentPendingSaysWhyTheNetworkRefusedARequestsTransaction() async throws {
+        node.result = .rejected(txid: node.txid, reason: "min relay fee not met")
+        await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+
+        let attempts = OnchainSendAttemptService(store: journal, localFollowup: NoFollowup())
+        let request = InterruptedPayment().request
+        let send = PaykitSend(
+            context: ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request), sends: sends, attempts: attempts,
+            rails: rails()
+        )
+        let payment = PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1
+        ))
+        let route = await send.route(after: payment)
+        guard case let .onchainOperationPending(context) = route else { return XCTFail("Opened \(route)") }
+        let shown = try await SendPendingScreen.loadOrdinaryPending(using: attempts, context: context, walletId: context.walletId)
+
+        XCTAssertEqual(shown.attempt?.status, .rejected)
+        XCTAssertEqual(
+            SendPendingScreen.pendingMessage(of: shown.attempt, localFollowupUnavailable: shown.followupUnavailable),
+            t("wallet__onchain_rejected_pending", variables: ["reason": "min relay fee not met"])
+        )
     }
 
     func testAPaymentIsNotSentAgainOnceItsRequestEndedOrItIsBeingCanceled() async throws {
@@ -607,12 +634,12 @@ final class PaykitOnchainRailTests: XCTestCase {
         let crashed = try await rails().onchainSend(attemptId: "crashed")
         XCTAssertEqual(crashed, .unsent, "The transaction is noted right before it is broadcast")
 
-        let request = PaykitReviewedRequest(expiresAtMs: nil)
-        chain.whilePreparing = { request.close() }
-        await PaykitRailCancellation.$request.withValue(request) {
-            await assertNotSent("cancelled") { _ = try await self.broadcast(signed) }
+        for end in PaykitPaymentEnd.allCases {
+            await end.afterOneCheck {
+                await assertNotSent("cancelled") { _ = try await self.broadcast(signed) }
+            }
+            XCTAssertTrue(chain.broadcasts.isEmpty, "\(end)")
         }
-        XCTAssertTrue(chain.broadcasts.isEmpty, "Its request was cancelled meanwhile")
     }
 
     func testTheOutputsOfASignedTransactionAreRead() throws {
@@ -841,15 +868,12 @@ private final class FakeChain: @unchecked Sendable {
     /// Thrown once the bytes are handed over.
     var error: Error?
     var isOut = false
-    /// Runs before the last check.
-    var whilePreparing: (() -> Void)?
 
     var broadcasts: [String] {
         lock.withLock { _broadcasts }
     }
 
     func broadcast(_ bytes: String, _ beforeDispatch: @escaping @MainActor @Sendable () async throws -> Void) async throws {
-        whilePreparing?()
         _ = try await OnChainHwService.broadcastAtBoundary(beforeDispatch: beforeDispatch) {
             lock.withLock { _broadcasts.append(bytes) }
             if let error {

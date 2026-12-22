@@ -81,11 +81,12 @@ final class PaykitReceiptsTests: XCTestCase {
     func testARequestIsPaidOnceItsFullAmountIsConfirmedAtItsAddress() async throws {
         let request = order(address: "bcrt1qrequest", status: .requested)
 
-        let paid = try await received(1500, confirmedAt: 100).paidAt(request)
-        let short = try await received(1499, confirmedAt: 100).paidAt(request)
-        let unconfirmed = try await received(1500, confirmedAt: nil).paidAt(request)
+        let paid = try await received(1500, confirmedAt: 100).payment(request)
+        let short = try await received(1499, confirmedAt: 100).payment(request)
+        let unconfirmed = try await received(1500, confirmedAt: nil).payment(request)
 
-        XCTAssertEqual(paid, 100_000)
+        XCTAssertEqual(paid?.paidAtMs, 100_000)
+        XCTAssertEqual(paid?.rail, .onchain)
         XCTAssertNil(short)
         XCTAssertNil(unconfirmed)
     }
@@ -93,7 +94,7 @@ final class PaykitReceiptsTests: XCTestCase {
     func testARequestWithoutABitcoinPriceIsNeverTakenForPaid() async throws {
         let request = order(address: "bcrt1qrequest", status: .requested, usdtUnits: 5_000_000)
 
-        let paid = try await received(1500, confirmedAt: 100).paidAt(request)
+        let paid = try await received(1500, confirmedAt: 100).payment(request)
 
         XCTAssertNil(paid)
     }
@@ -103,10 +104,11 @@ final class PaykitReceiptsTests: XCTestCase {
         // No node runs in a unit test, so Lightning can't answer.
         let request = order(invoice: ChannelFreeRailTests.invoice, address: "bcrt1qrequest", status: .requested)
 
-        let paid = try await received(1500, confirmedAt: 100).paidAt(request)
-        XCTAssertEqual(paid, 100_000)
+        let paid = try await received(1500, confirmedAt: 100).payment(request)
+        XCTAssertEqual(paid?.paidAtMs, 100_000)
+        XCTAssertEqual(paid?.rail, .onchain)
         do {
-            _ = try await received(1, confirmedAt: 100).paidAt(request)
+            _ = try await received(1, confirmedAt: 100).payment(request)
             XCTFail("What can't be read is not a payment that isn't there")
         } catch is PaykitRailUnavailable {}
     }

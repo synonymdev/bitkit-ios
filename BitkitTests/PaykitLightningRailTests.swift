@@ -97,6 +97,56 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertNotEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue, "It isn't paid yet")
     }
 
+    func testAnInvoiceAPaymentInDoubtMayStillPayIsLeftToThatPayment() async throws {
+        let tags = MemoryPaymentTags()
+        rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam)
+        let service = Bitkit.LightningService.shared
+        let now = try payableDate
+        service.now = { now }
+        // The user paid the invoice in Send, which kept its tags, and Spark never answered.
+        _ = tags.seam.save(["Rent"], invoiceHash)
+        spark.hasKeyedSends = true
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+        _ = try? await service.send(bolt11: Self.invoice)
+        spark.errorAfterSubmission = nil
+
+        let method = method()
+        let outcome = try await plans.during(plan) { try await method.pay(payment: payment) }
+
+        XCTAssertEqual(outcome, .failed, "This attempt sent nothing, whatever becomes of the payment in doubt")
+        XCTAssertEqual(spark.sends, 0)
+        XCTAssertEqual(tags.saved, [invoiceHash: ["Rent"]])
+        XCTAssertNotNil(service.railSendHolds[invoiceHash.lowercased()])
+
+        _ = try await service.send(bolt11: Self.invoice)
+        XCTAssertEqual(spark.sends, 1, "The payment in doubt can still be retried")
+    }
+
+    func testASendSparkNeverAnsweredFailsOnlyWithItsOwnFailure() async throws {
+        let now = try payableDate
+        Bitkit.LightningService.shared.now = { now }
+        func failed(after seconds: TimeInterval) -> Bitkit.ChannelFreeRailPayment {
+            Bitkit.ChannelFreeRailPayment(
+                paymentHash: invoiceHash, direction: .outbound, status: .failed, preimage: nil,
+                timestamp: UInt64(now.addingTimeInterval(seconds).timeIntervalSince1970)
+            )
+        }
+        func hasFailed() async -> Bool {
+            await rails.isOwnLightningFailure(paymentHash: invoiceHash, on: .spark, sparkAttemptsBefore: 0)
+        }
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+        _ = try? await plans.during(plan) { try await method().pay(payment: payment) }
+
+        let unlisted = await hasFailed()
+        XCTAssertFalse(unlisted)
+        spark.payments = [failed(after: -600)]
+        let earlierOnly = await hasFailed()
+        XCTAssertFalse(earlierOnly, "Spark lists only the failure of an earlier send")
+        spark.payments.append(failed(after: 1))
+        let own = await hasFailed()
+        XCTAssertTrue(own)
+    }
+
     func testARefusedInvoiceARestoredWalletMayHavePaidSaysSo() async throws {
         spark.refusal = Bitkit.ChannelFreeRailSendRefused.restoredInvoiceUnverified()
 
@@ -156,6 +206,16 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(admissions.withLock { $0 }, 1)
     }
 
+    func testAnInvoiceWithoutAnAmountIsPaidTheSatsTheAmountRoundsUpTo() async throws {
+        let invoice =
+            "lnbcrt1p4d5kcvpp5ldcnltt7re50tv7a7jjxv0nzh9xl3e3ktuxqzf09nh2tgxdqdnmssp5xzj6kuaug34a3aqgdvnqge85vdhy9rmsvxnq8s5wpct0u2fxe49shp5plegz60wa3rk9cxru5wtzfdxq32hh50rga6aa6eeh2gl6q0z9g8qxqrrsscqpj9qyysgqt6m4mumhw8emmnw9rcrfhazxk9pewm30yyhhf9ynzl039jwt5xfn4u3n79m6z77pteygwqs57qljk26ztlm27jr5644zfm8spp3yvvqqedvrtd"
+
+        _ = try await rails.payLightning(bolt11: invoice, amountMsats: 20001, maxFeeMsats: nil, attemptId: "attempt-1", tags: []) {}
+
+        XCTAssertEqual(spark.sends, 1)
+        XCTAssertEqual(spark.sentSats, 21)
+    }
+
     func testAPaymentsTagsAreKeptUnlessItSentNothing() async throws {
         let tags = MemoryPaymentTags()
         let rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam, isNodeOn: { true })
@@ -204,7 +264,7 @@ final class PaykitLightningRailTests: XCTestCase {
         }
     }
 
-    func testARequestThatExpiresWhileItsSendIsQueuedIsNotPaid() async throws {
+    func testAPaymentThatEndsWhileItsSendIsQueuedIsNotMade() async throws {
         let sends: [(String, () async throws -> Void)] = [
             ("invoice", { [rails] in
                 _ = try await rails?.payLightning(
@@ -214,17 +274,56 @@ final class PaykitLightningRailTests: XCTestCase {
             ("swap hold invoice", { try await PaykitSwaps.live(.shared).payHoldInvoice(Self.invoice, nil) {} }),
         ]
 
-        for (name, send) in sends {
-            do {
-                try await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) { try await send() }
-                XCTFail("\(name): it was paid")
-            } catch {
-                XCTAssertTrue(
-                    error as? PaykitRailError == .notSent("cancelled") || PaykitRailCancellation.stoppedBeforeDispatch(error), "\(name): \(error)"
-                )
+        for end in PaykitPaymentEnd.allCases {
+            for (name, send) in sends {
+                do {
+                    try await end.afterOneCheck { try await send() }
+                    XCTFail("\(name), \(end): it was paid")
+                } catch {
+                    XCTAssertTrue(
+                        error as? PaykitRailError == .notSent("cancelled") || PaykitRailCancellation.stoppedBeforeDispatch(error),
+                        "\(name), \(end): \(error)"
+                    )
+                }
+                XCTAssertEqual(spark.sends, 0, "\(name), \(end)")
             }
-            XCTAssertEqual(spark.sends, 0, name)
         }
+    }
+
+    /// Paykit answers Pending after a while, so its wallet can close, and another open, while a payment is still prepared.
+    func testAPaymentStillPreparedWhenItsWalletClosesIsNeverMade() async throws {
+        let methods = OSAllocatedUnfairLock(initialState: [PaykitWalletPaymentMethod]())
+        let (rails, store) = try (XCTUnwrap(rails), XCTUnwrap(store))
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                methods.withLock {
+                    $0.append(PaykitWalletPaymentMethod(
+                        rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: PaykitMethodJournal(store: store), now: { 1000 },
+                        isWalletOpen: { attempt.isCurrent }
+                    ))
+                    return "wallet"
+                }
+            },
+            close: { _ in }, feed: { _ in }, removeStore: {}
+        ))
+        await lifecycle.start()
+        let closing = try XCTUnwrap(methods.withLock { $0.last })
+        spark.whilePreparing = {
+            await lifecycle.shutdown()
+            await lifecycle.start()
+        }
+
+        do {
+            _ = try await plans.during(plan) { try await closing.pay(payment: payment) }
+            XCTFail("It was made for a closed wallet")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"))
+        }
+
+        XCTAssertEqual(spark.sends, 0)
+        let opened = try XCTUnwrap(methods.withLock { $0.last })
+        let lookup = try await opened.payment(attemptId: "attempt-1")
+        XCTAssertEqual(lookup, .failed, "The next wallet hears that it wasn't made")
     }
 
     func testASendWhoseAdmissionCannotBeSavedSendsNothingAndHoldsNothing() async throws {
@@ -442,6 +541,13 @@ final class PaykitLightningRailTests: XCTestCase {
         rails.paymentHash(bolt11: Self.invoice) ?? ""
     }
 
+    /// While the invoice can still be paid.
+    private var payableDate: Date {
+        get throws {
+            try Date(timeIntervalSince1970: TimeInterval(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).secondsSinceEpoch() + 900))
+        }
+    }
+
     private var payment: MethodPayment {
         MethodPayment(
             endpoint: PaykitBitcoin.lightningBolt11, payload: Self.invoice, amount: PaykitBitcoin.amount(sats: Self.sats),
@@ -465,10 +571,13 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     /// Thrown after a send was submitted, as when the connection drops.
     var errorAfterSubmission: Error?
     var sends = 0
+    /// Whether each send went out under a derived key.
+    var hasKeyedSends = false
     var routingFeeSats: UInt64 = 0
+    var sentSats: UInt64?
     var sentFeeLimitSats: UInt64?
     /// Runs as a send is prepared, before its last check.
-    var whilePreparing: (() -> Void)?
+    var whilePreparing: (() async -> Void)?
     /// Runs once a send passed its last check.
     var whileSubmitting: (() -> Void)?
     /// Runs as the payments are listed.
@@ -480,12 +589,12 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
 
     func send(
         bolt11: String,
-        sats _: UInt64?,
+        sats: UInt64?,
         maxFeeSats: UInt64?,
         recheckBeforeSubmission: @escaping () async throws -> Void,
         beforeSubmission: @escaping () throws -> Void
     ) async throws -> PaymentHash {
-        whilePreparing?()
+        await whilePreparing?()
         try await recheckBeforeSubmission()
         if let refusal {
             throw refusal
@@ -496,6 +605,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
             throw errorAfterSubmission
         }
         sends += 1
+        sentSats = sats
         sentFeeLimitSats = maxFeeSats
         return try String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash())
     }
@@ -522,6 +632,6 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     }
 
     func hasKeyedSend(paymentHash _: String) -> Bool {
-        false
+        hasKeyedSends
     }
 }

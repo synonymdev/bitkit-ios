@@ -86,6 +86,9 @@ request with Retry. It needs a Lightning channel on both instances.
 `request-summary.xml` checks From and For on the review, the recipient and note under its details, the
 Sent screen, and the request's status on its details.
 
+`fixed-quoted-confirmation.xml` checks that a dollar request is confirmed at the rate it carries, and paid
+at the amount confirmed. It needs Bitkit Android as the requester.
+
 `expiry-toast.xml` checks the one toast for a request that expires unopened.
 
 `paid-request-receipt.xml` checks the receipt line, also for a payment that arrived while the
@@ -104,8 +107,7 @@ journey environment can't produce it:
 - `accepted-device-ownership.xml`: no acceptance step, so no accepting install.
 - `definite-pre-broadcast-retry.xml`: needs a fixture issuer's LNURL endpoint;
   `refused-request-retry.xml` covers Payment Failed and Retry.
-- `fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`: Bitkit's Request is in bitcoin only,
-  and no issuer in the environment sends a request at a rate of its own.
+- `fixed-price-bitcoin.xml`: a v0.1 issuer's own conversion terms; `fixed-quoted-confirmation.xml` covers a request's rate.
 - `issuer-interoperability.xml`: the v0.1 issuer contract gate is gone.
 - `requested-resolution-failure.xml`: an opened request is resolved once, without retries, and no
   fixture can withhold a peer's payment details.

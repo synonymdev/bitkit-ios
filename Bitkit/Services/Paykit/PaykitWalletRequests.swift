@@ -20,7 +20,7 @@ protocol PaykitRequestsWallet: Sendable {
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
     /// The peers the user blocked, in this or another app, from the wallet's own copy: nothing asks the server.
     func blockedCounterparties() async throws -> [Data]
-    /// Reads the feed once, so a `record_read_owed` edit can go again.
+    /// Reads the feed once.
     @discardableResult
     func catchUp() async throws -> PaykitFeedReadEnd
 }
@@ -171,6 +171,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
+    /// A recovery notice held the wallet's writes, so nothing was written.
+    private static let writesHeldCodes: Set<String> = ["recovery_required", "own_recovery_required", "dispatch_recovery_required"]
 
     private static let context = "PaykitWalletRequests"
 
@@ -270,8 +272,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             if dismissed.contains(Self.key(request.id)) {
                 shown = shown.shownDismissed()
             }
-            // As on Bitkit 3.2, nothing of a blocked contact stays in the history.
-            guard PaymentRequestDisplay.isActive(shown.status) || !blocked.contains(request.id.payee) else { return nil }
+            // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here.
+            guard !shown.isOver || !blocked.contains(request.id.payee) else { return nil }
             return shown
         }
         return await addingPaidEndpoints(listed, wallet: wallet)
@@ -523,7 +525,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let decision: PaymentDecision
         do {
             decision = try await pay().decision
-        } catch let error as WalletError where Self.leavesOutcomeOpen(error) {
+        } catch let error as WalletError where Self.isRecovery(error) || Self.leavesPaymentOpen(error) {
             decision = .error(error: error)
         }
         notifyChanged()
@@ -559,12 +561,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether a request may have gone out despite `error`. Besides an unknown outcome, Paykit answers the other three also
-    /// when it did and only the record of that couldn't be written.
+    /// when it did and only the record of that couldn't be written. A recovery that holds writes let nothing out.
     private static func leavesOutcomeOpen(_ error: WalletError) -> Bool {
+        if case let .Recovery(failure) = error {
+            return !writesHeldCodes.contains(failure.code())
+        }
+        return leavesPaymentOpen(error)
+    }
+
+    private static func isRecovery(_ error: WalletError) -> Bool {
         if case .Recovery = error {
             return true
         }
-        return leavesPaymentOpen(error)
+        return false
     }
 
     /// Whether a payment may have gone out despite `error`. Paykit answers one that may have with its outcome, also when the
@@ -588,13 +597,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func decline(_ id: RequestId) async throws {
         try await orderWork {
             let wallet = try await openWallet()
-            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                do {
-                    return try await wallet.rejectRequest(id: id, reason: nil)
-                } catch let WalletError.NotSent(failure) where failure.code() == "usage" {
-                    // An earlier payment accepted the request and then failed, and Paykit ends an accepted one with a cancel.
-                    return try await wallet.cancelRequest(id: id, reason: nil)
-                }
+            do {
+                _ = try await wallet.rejectRequest(id: id, reason: nil)
+            } catch let WalletError.NotSent(failure) where failure.code() == "usage" {
+                // An earlier payment accepted the request and then failed, and Paykit ends an accepted one with a cancel.
+                _ = try await wallet.cancelRequest(id: id, reason: nil)
             }
             lock.withLock { reviewedRequests[id] }?()?.close()
         }
@@ -683,9 +690,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         )
         let sent: SentRequest
         do {
-            sent = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                try await wallet.sendRequest(to: peer, draft: draft)
-            }
+            sent = try await wallet.sendRequest(to: peer, draft: draft)
         } catch {
             switch error as? WalletError {
             case .Closed: throw error
@@ -826,9 +831,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try await followOrders(wallet)
         }
         if let record = try order(id)?.record {
-            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                try await wallet.cancelSentRequest(record: record, reason: nil)
-            }
+            _ = try await wallet.cancelSentRequest(record: record, reason: nil)
         } else if !undecided.contains(id) {
             // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
             throw PaykitRequestsError.unknownRequest
@@ -904,24 +907,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard await wallet() != nil, let saved = try? lock.withLock({ try orders.load() }) else { return }
         // A payment can still arrive after the expiry, so an expired request is watched for another day.
         let watchedUntil = now().addingTimeInterval(-24 * 60 * 60)
-        var paidAt: [UUID: UInt64] = [:]
+        var payments: [UUID: PaykitReceivedPayment] = [:]
         var isOwed = false
         for order in saved where order.paidAtMs == nil && order.status != .paid {
             let isOver = order.expiresAt.map { $0 < watchedUntil } ?? false
             guard !isOver || !lock.withLock({ receivedChecked.contains(order.id) }) else { continue }
             do {
-                paidAt[order.id] = try await received.paidAt(order)
+                payments[order.id] = try await received.payment(order)
                 lock.withLock { _ = receivedChecked.insert(order.id) }
             } catch {
                 isOwed = true
             }
         }
         lock.withLock { isReceivedCheckOwed = isOwed }
-        guard !paidAt.isEmpty else { return }
+        guard !payments.isEmpty else { return }
         do {
             try mutateOrders { orders in
-                for index in orders.indices where paidAt[orders[index].id] != nil {
-                    orders[index].paidAtMs = paidAt[orders[index].id]
+                for index in orders.indices {
+                    guard let payment = payments[orders[index].id] else { continue }
+                    orders[index].paidAtMs = payment.paidAtMs
+                    orders[index].paidWith = payment.rail
                 }
             }
             notifyChanged()

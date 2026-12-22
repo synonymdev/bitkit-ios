@@ -132,7 +132,7 @@ struct LnurlPayAmount: View {
         } catch is CancellationError {
             return
         } catch {
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
             return
         }
         guard app.lnurlPayData != nil, amount == entered, navigationPath == path else { return }

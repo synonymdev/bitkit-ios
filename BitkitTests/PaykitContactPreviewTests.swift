@@ -179,6 +179,65 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(app.paykitDestination(for: .lnurl)?.payload, "lnurl-c")
     }
 
+    func testWhatIsShownIsWhatIsPaidWhenTheContactListsTwoOfAKindFromTheStart() async throws {
+        app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 10000,
+                        hasChannels: false, hasUsableChannels: false
+                    )
+                },
+                canSendLightning: { $0 <= 10000 },
+                decodeInvoice: decoded,
+                canRouteThroughSpark: { true }
+            )
+        )
+        func ways(_ sats: UInt64) -> [PaykitDestination] {
+            [
+                way(.lnurl, "lnurl-a", sats: sats), way(.lnurl, "lnurl-b", sats: sats),
+                way(.bolt11, "invoice-a", sats: sats), way(.bolt11, "invoice-b", sats: sats),
+                way(.onchain, address, sats: sats), way(.onchain, otherAddress, sats: sats),
+            ]
+        }
+        let opened = ContactPaymentContext(publicKey: "contact", destinations: ways(1))
+        XCTAssertTrue(app.claimContactPaymentContext(opened))
+        try await app.handleScannedData("lnurl-a", claimedContactPaymentContext: opened)
+        host.contactAnswer = { [answer = ways(1500)] _, _ in answer }
+
+        for step in ["opened", "previewed"] {
+            let shown = try XCTUnwrap(app.lnurlPayData?.uri)
+            let context = try XCTUnwrap(app.contactPaymentContext)
+            XCTAssertEqual(context.destination(.lnurl)?.payload, shown, step)
+            XCTAssertEqual(app.paykitDestination(for: .bolt11)?.payload, try XCTUnwrap(app.scannedLightningInvoice?.bolt11), step)
+            XCTAssertEqual(app.paykitDestination(for: .onchain)?.payload, try XCTUnwrap(app.scannedOnchainInvoice?.address), step)
+            if step == "previewed" {
+                let plan = try PaykitSend(context: context).plan(lnurlSats: 1500, comment: "For the one shown", tags: [])
+                XCTAssertEqual(plan.destination?.payload, shown)
+            }
+            _ = try await preview(1500)
+        }
+    }
+
+    func testAnLnurlReplacedWhileItRefusedTheAmountIsNotShownForTheOnePaid() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1), way(.onchain, address, sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 2000, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [ways = [way(.lnurl, "lnurl-c", sats: 1500), way(.onchain, address, sats: 1500)]] _, _ in ways }
+        _ = try await preview(1500)
+        XCTAssertEqual(app.lnurlPayData?.uri, "lnurl-b", "It stays to name its limits")
+
+        host.contactAnswer = { [ways = [way(.lnurl, "lnurl-c", sats: 2500), way(.onchain, address, sats: 2500)]] _, _ in ways }
+        _ = try await preview(2500)
+
+        let shown = try XCTUnwrap(app.lnurlPayData?.uri)
+        let context = try XCTUnwrap(app.contactPaymentContext)
+        let plan = try PaykitSend(context: context).plan(lnurlSats: 2500, comment: "For the one shown", tags: [])
+        XCTAssertEqual(plan.destination?.payload, shown)
+    }
+
     func testAContactThatReplacedItsLnurlByAnAddressIsPaidThereFromTheAmount() async throws {
         open([way(.lnurl, "lnurl-b", sats: 1)])
         app.lnurlPayData = lnurl(minimumSats: 1, uri: "lnurl-b")
@@ -282,7 +341,7 @@ final class PaykitContactPreviewTests: XCTestCase {
 
     private func decoded(_ value: String) async throws -> BitkitCore.Scanner {
         switch value {
-        case "invoice": .lightning(invoice: invoice(value))
+        case let bolt11 where bolt11.hasPrefix("invoice"): .lightning(invoice: invoice(bolt11))
         case let uri where uri.hasPrefix("lnurl"): .lnurlPay(data: lnurl(minimumSats: 1, uri: uri))
         default: .onChain(invoice: onchainInvoice(value))
         }

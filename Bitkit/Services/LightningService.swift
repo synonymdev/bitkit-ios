@@ -1623,12 +1623,15 @@ class LightningService: NodeLifecycleService {
         }
     }
 
-    /// Returns the hash of an invoice an earlier send already paid without sending it again. `onAdmitted` runs only for a
-    /// send that goes out itself, right before it is submitted; one that throws there sends nothing.
+    /// Returns the hash of an invoice an earlier send already paid without sending it again. A Spark send of the invoice in
+    /// doubt goes out again under its own key unless `retriesSendInDoubt` is false, which refuses this one as a duplicate.
+    /// `onAdmitted` runs only for a send that goes out itself, right before it is submitted; one that throws there sends
+    /// nothing.
     func send(
         bolt11: String,
         sats: UInt64? = nil,
         params: RouteParametersConfig? = nil,
+        retriesSendInDoubt: Bool = true,
         recheckBeforeSubmission: @escaping () async throws -> Void = {},
         beforeSubmission: @escaping () throws -> Void = {},
         onAdmitted: @escaping () throws -> Void = {}
@@ -1647,7 +1650,8 @@ class LightningService: NodeLifecycleService {
                 sats: sats,
                 invoiceCreatedAt: invoice?.secondsSinceEpoch(),
                 invoiceExpiresAt: expiresAt,
-                sendsOverRail: true
+                sendsOverRail: true,
+                retriesSendInDoubt: retriesSendInDoubt
             ) {
                 return paid
             }
@@ -2106,7 +2110,8 @@ class LightningService: NodeLifecycleService {
         sats: UInt64?,
         invoiceCreatedAt: UInt64?,
         invoiceExpiresAt: Int?,
-        sendsOverRail: Bool = false
+        sendsOverRail: Bool = false,
+        retriesSendInDoubt: Bool = false
     ) async throws -> PaymentHash? {
         guard let paymentHash else { return nil }
         var statuses: [PaymentStatus] = rails.contains(.channelFree) && isRailSendInFlight(paymentHash: paymentHash) ? [.pending] : []
@@ -2143,7 +2148,7 @@ class LightningService: NodeLifecycleService {
                 let payment = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: paymentHash)
                 // A send in doubt under its derived key goes out again under that key over Spark, which can't pay twice:
                 // the operators return the transfer it committed, if any.
-                let isKeyedRetry = payment?.status != .succeeded
+                let isKeyedRetry = retriesSendInDoubt && payment?.status != .succeeded
                     && isKeyedRailSendInDoubt(paymentHash: paymentHash, sendsOverRail: sendsOverRail)
                 if let payment, !isKeyedRetry {
                     statuses.append(payment.status)

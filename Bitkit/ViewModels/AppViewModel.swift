@@ -2,6 +2,11 @@ import BitkitCore
 import Combine
 import LDKNode
 import os
+import enum Paykit.DispatchApprovalError
+import enum Paykit.HomeserverError
+import enum Paykit.MethodError
+import enum Paykit.StorageError
+import enum Paykit.WalletError
 import SwiftUI
 
 /// Published when a payment shown on the pending screen succeeds or fails.
@@ -63,8 +68,9 @@ struct ContactPaymentContext: Equatable {
 
     /// Whether an invoice for `satoshis`, as decoded, asks for what the request does. One without an amount takes any.
     func acceptsLightningInvoiceAmount(satoshis: UInt64) -> Bool {
-        guard incomingPaymentRequest != nil, satoshis > 0, let requested = destination(.bolt11)?.amount else { return true }
-        return PaykitBitcoin.msats(requested).map { $0 / 1000 } == satoshis
+        guard incomingPaymentRequest != nil, satoshis > 0, let requested = destination(.bolt11) else { return true }
+        // The decoder rounds a fraction of a sat up too.
+        return requested.units == satoshis
     }
 
     func prefersUsdt(
@@ -222,6 +228,8 @@ class AppViewModel: ObservableObject {
     // LNURL
     @Published var lnurlPayData: LnurlPayData?
     @Published var lnurlWithdrawData: LnurlWithdrawData?
+    /// What the contact lists for `lnurlPayData`, nil until one of its LNURLs was picked among others.
+    var contactLnurlPayload: String?
     @Published private(set) var sendStateGeneration = UUID()
     // Only a scan started inside this presentation may transfer cleanup ownership to it.
     private(set) var sendStateOwnerID: UUID?
@@ -761,8 +769,8 @@ extension AppViewModel {
         return true
     }
 
-    /// Pubky errors describe themselves as the raw Swift enum (`BitkitCore.PubkyError.Transport(reason: ...)`), so they
-    /// are logged and shown as a retry hint instead.
+    /// Pubky and Paykit errors describe themselves as the raw Swift enum (`BitkitCore.PubkyError.Transport(reason: ...)`),
+    /// so they are logged and shown as a retry hint instead.
     nonisolated static func toastDescription(for error: Error) -> String {
         if let jadeMessage = HwErrorPresenter.jadeMessage(from: error) {
             return jadeMessage
@@ -772,7 +780,15 @@ extension AppViewModel {
             Logger.error("Pubky error shown as toast: \(underlyingError)", context: "AppViewModel")
             return t("other__try_again")
         }
+        if isPaykitError(underlyingError) {
+            Logger.error("Paykit error shown as toast: \(PaykitWalletService.describe(underlyingError))", context: "AppViewModel")
+            return t("other__try_again")
+        }
         return error.localizedDescription
+    }
+
+    private nonisolated static func isPaykitError(_ error: Error) -> Bool {
+        error is WalletError || error is DispatchApprovalError || error is MethodError || error is StorageError || error is HomeserverError
     }
 
     func toast(_ error: HwTransferError) {
@@ -1014,7 +1030,10 @@ extension AppViewModel {
                 switch data {
                 case let .onChain(invoice): scannedOnchainInvoice = invoice
                 case let .lightning(invoice): scannedLightningInvoice = invoice
-                case let .lnurlPay(data): lnurlPayData = data
+                // The first one listed, which is also the one paid. An address or invoice is paid by the value shown.
+                case let .lnurlPay(data) where lnurlPayData == nil:
+                    lnurlPayData = data
+                    contactLnurlPayload = destination.payload
                 default: break
                 }
             }
@@ -1731,6 +1750,7 @@ extension AppViewModel {
         scannedOnchainInvoice = nil
         selectedWalletToPayFrom = .onchain // Reset to default
         lnurlPayData = nil
+        contactLnurlPayload = nil
         lnurlWithdrawData = nil
         if !preservingContactPaymentContext {
             contactPaymentPreparation = nil

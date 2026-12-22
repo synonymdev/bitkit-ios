@@ -325,7 +325,7 @@ struct ContactsListView: View {
                 app.toast(
                     type: .error,
                     title: t("contacts__error_loading"),
-                    description: error.localizedDescription
+                    description: AppViewModel.toastDescription(for: error)
                 )
             }
         }

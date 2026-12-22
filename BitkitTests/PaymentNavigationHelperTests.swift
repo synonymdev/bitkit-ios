@@ -613,6 +613,40 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertEqual(contactPaymentRoute(for: app), .amount)
     }
 
+    func testRequestForAFractionOfASatOpensItsInvoice() async throws {
+        settings.usdtPreference = .disabled
+        // Asks for 500.5 sats.
+        let invoice =
+            "lnbcrt5005000p1p4d5kcvpp5ldcnltt7re50tv7a7jjxv0nzh9xl3e3ktuxqzf09nh2tgxdqdnmssp5xzj6kuaug34a3aqgdvnqge85vdhy9rmsvxnq8s5wpct0u2fxe49shp5plegz60wa3rk9cxru5wtzfdxq32hh50rga6aa6eeh2gl6q0z9g8qxqrrsscqpj9qyysgqt6m4mumhw8emmnw9rcrfhazxk9pewm30yyhhf9ynzl039jwt5xfn4u3n79m6z77pteygwqs57qljk26ztlm27jr5644zfm8spp3yvvqqhv2z5w"
+        let priced = PaykitDestination(
+            appId: Data([4]), endpoint: PaykitBitcoin.lightningBolt11, payload: invoice, payloadHash: Data([5]),
+            amount: Amount(asset: PaykitBitcoin.asset, value: "0.000005005")
+        )
+        let context = requestContext([priced], amount: priced.amount)
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
+                                          totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: true) },
+                canSendLightning: { $0 <= 10000 },
+                decodeInvoice: {
+                    guard case var .lightning(decoded) = try await decode(invoice: $0) else { throw PaykitAmountError.invalidAmount }
+                    decoded.isExpired = false
+                    return .lightning(invoice: decoded)
+                }
+            )
+        )
+
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        try await app.handleScannedData(invoice, claimedContactPaymentContext: context)
+
+        XCTAssertEqual(contactPaymentRoute(for: app), .confirm)
+        XCTAssertEqual(app.scannedLightningInvoice?.bolt11, invoice)
+        XCTAssertEqual(context.requestedSats(.bolt11), 501)
+        XCTAssertFalse(context.acceptsLightningInvoiceAmount(satoshis: 500))
+    }
+
     func testOnchainInvoiceWithAmountOpensConfirm() {
         let app = appWithOnchainInvoice(amountSatoshis: 10000)
 

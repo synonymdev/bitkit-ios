@@ -28,8 +28,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     /// Shows a paid attempt that a hardware wallet signed in that wallet's activity, with its payee and tags: only its
     /// watcher would show it otherwise, later and without them.
     var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
-    /// The hold invoice hash of a swap-routed on-chain attempt, nil for others.
-    var swapHoldHash: @Sendable (_ attemptId: String) -> String? = { PaykitRailOnchainSends.shared.send($0)?.holdHash }
+    /// What the rail kept of an on-chain attempt's send.
+    var onchainSend: @Sendable (_ attemptId: String) -> PaykitRailOnchainSend? = { PaykitRailOnchainSends.shared.send($0) }
     /// Whether the app itself tells how an attempt it follows ended, so a notice would tell it twice.
     var isToldByApp: @Sendable (_ attemptId: String, _ isPaid: Bool) async -> Bool = { attemptId, isPaid in
         await AppViewModel.followingPayments?.tellsEnd(ofAttempt: attemptId, isPaid: isPaid) ?? false
@@ -59,9 +59,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         },
         recordSigned: { attempt, publicKey in
             guard let signed = attempt.signedTransaction,
-                  let msats = PaykitBitcoin.msats(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
+                  let sats = PaykitBitcoin.satsRoundedUp(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
             else { return }
-            let sats = msats / 1000
             await HwSendSignView.recordPaymentResult(
                 HwFundingBroadcastResult(
                     txId: signed.txid, miningFeeSats: signed.feeSats, feeRate: UInt64(attempt.satsPerVbyte ?? 0),
@@ -135,12 +134,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     /// The activity row an attempt shows as. A swap pays on-chain through a Lightning hold payment, the row the wallet's
-    /// activity lists for it, while its claim txid has none.
+    /// activity lists for it, while its claim txid has none. A transaction whose broadcast went unanswered can be listed too,
+    /// though the attempt has no txid before that settles.
     func activity(of attempt: PaykitMethodAttempt) -> Activity? {
-        if attempt.rail == .onchain, let holdHash = swapHoldHash(attempt.attemptId) {
-            return .wallet(id: holdHash)
-        }
-        return Self.activity(attempt)
+        guard attempt.rail == .onchain, let send = onchainSend(attempt.attemptId) else { return Self.activity(attempt) }
+        return (send.holdHash ?? attempt.txid ?? send.candidateTxid).map { .wallet(id: $0) }
     }
 
     private func link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async {
