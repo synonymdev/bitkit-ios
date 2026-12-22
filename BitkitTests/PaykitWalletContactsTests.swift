@@ -6,7 +6,7 @@ import XCTest
 
 final class PaykitWalletContactsTests: XCTestCase {
     private enum Call: Equatable {
-        case allowList, keep(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data)
+        case allowList, keep(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data), withdrawList(Data)
     }
 
     private actor FakeWallet: PaykitContactsWallet {
@@ -40,6 +40,10 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         func unblock(peer: Data) async throws {
             calls.append(.unblock(peer))
+        }
+
+        func withdrawListFrom(recipient: Data) async throws {
+            calls.append(.withdrawList(recipient))
         }
     }
 
@@ -177,6 +181,8 @@ final class PaykitWalletContactsTests: XCTestCase {
         func unblock(peer: Data) async throws {
             denied.remove(peer)
         }
+
+        func withdrawListFrom(recipient _: Data) async throws {}
     }
 
     private func assertContact(
@@ -300,14 +306,14 @@ final class PaykitWalletContactsTests: XCTestCase {
         try await assertContact(peer, isListedAndAdmitted: false, in: wallet, "Neither the kept reason nor the reply grant is left")
     }
 
-    func testRemoveDropsTheReplyThenTheKeptPeerLastAndBlocksNobody() async throws {
+    func testRemoveTakesTheListBackThenDropsTheReplyAndTheKeptPeerLastAndBlocksNobody() async throws {
         let peer = try key(1)
         let wallet = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: reply)])
 
         try await contacts(wallet).removeContact(publicKey: peer.publicKey)
 
         let calls = await wallet.calls
-        XCTAssertEqual(calls, [.allowList, .removeReply(peer.bytes), .removeKept(peer.bytes)])
+        XCTAssertEqual(calls, [.withdrawList(peer.bytes), .allowList, .removeReply(peer.bytes), .removeKept(peer.bytes)])
     }
 
     func testRemoveCallsOnlyWhatThePeerHolds() async throws {
@@ -319,7 +325,9 @@ final class PaykitWalletContactsTests: XCTestCase {
         try await contacts(wallet).removeContact(publicKey: blocked.publicKey)
 
         let calls = await wallet.calls
-        XCTAssertEqual(calls, [.allowList, .removeKept(kept.bytes), .allowList])
+        XCTAssertEqual(calls, [
+            .withdrawList(kept.bytes), .allowList, .removeKept(kept.bytes), .withdrawList(blocked.bytes), .allowList,
+        ])
     }
 
     func testOnlyAPersonNeitherBlockedNorSavedByTheUserIsBlocked() async throws {
@@ -337,7 +345,11 @@ final class PaykitWalletContactsTests: XCTestCase {
         try await host.blockContact(publicKey: saved.publicKey, evenIfSaved: true)
 
         let calls = await wallet.calls
-        XCTAssertEqual(calls.filter { $0 != .allowList }, [.block(replyOnly.bytes), .block(unknown.bytes), .block(saved.bytes)])
+        XCTAssertEqual(
+            calls.filter { $0 != .allowList },
+            [.block(replyOnly.bytes), .block(unknown.bytes), .withdrawList(saved.bytes), .block(saved.bytes)],
+            "Somebody saved may hold a payment list, which is taken back first"
+        )
         XCTAssertEqual(changes.withLock { $0 }, 3, "The request lists follow each block at once")
     }
 
@@ -357,6 +369,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         func keepPeer(peer _: Data) async throws {}
         func block(peer _: Data) async throws {}
         func unblock(peer _: Data) async throws {}
+        func withdrawListFrom(recipient _: Data) async throws {}
 
         func removeKeptPeer(peer: Data) async throws {
             list.peers.removeAll { $0.pubky == peer }

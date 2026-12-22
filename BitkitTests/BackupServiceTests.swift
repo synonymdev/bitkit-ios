@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import Combine
+import os
 import VssRustClientFfi
 import XCTest
 
@@ -419,6 +420,73 @@ final class BackupServiceTests: XCTestCase {
             await service.triggerBackup(category: .wallet)
             XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
             service.setWiping(true)
+            await service.stopObservingBackups()
+        }
+    }
+
+    func testAnAddressIsBackedUpBeforeItGoesOut() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let uploads = Uploads()
+        let service = BackupService(defaults: defaults, backupData: { _ in Data("recorded".utf8) }, uploadBackup: { key, data in
+            await uploads.add(key, data)
+        })
+
+        await service.backUpWalletBeforeSending(within: .seconds(60))
+
+        let keys = await uploads.keys
+        XCTAssertEqual(keys, [BackupCategory.wallet.rawValue])
+        XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testABackupAlreadyRunningIsFollowedByOneThatHoldsTheAddress() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let started = expectation(description: "An earlier backup is under way")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let uploads = Uploads()
+        let state = OSAllocatedUnfairLock(initialState: "before")
+        let service = BackupService(defaults: defaults, backupData: { _ in Data(state.withLock { $0 }.utf8) }, uploadBackup: { key, data in
+            await uploads.add(key, data)
+            if data == Data("before".utf8) {
+                started.fulfill()
+                for await _ in gate {}
+            }
+        })
+        let earlier = Task { await service.triggerBackup(category: .wallet) }
+        await fulfillment(of: [started], timeout: 5)
+
+        state.withLock { $0 = "recorded" }
+        let sending = Task { await service.backUpWalletBeforeSending(within: .seconds(60)) }
+        // Time for it to join the earlier upload, which read the wallet before the address was recorded.
+        try await Task.sleep(for: .milliseconds(300))
+        release.finish()
+        _ = await earlier.value
+        await sending.value
+
+        let all = await uploads.all
+        XCTAssertEqual(all, [Data("before".utf8), Data("recorded".utf8)])
+        XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAnAddressGoesOutWithoutTheBackupServerAndItsBackupStaysDue() async throws {
+        for isUnreachable in [true, false] {
+            let (answer, release) = AsyncStream<Void>.makeStream()
+            let service = try BackupService(defaults: makeIsolatedDefaults(), backupData: { _ in Data("recorded".utf8) }, uploadBackup: { _, _ in
+                if isUnreachable {
+                    throw URLError(.notConnectedToInternet)
+                }
+                for await _ in answer {}
+            })
+
+            // Returns while the server still hasn't answered, or this test never ends.
+            await service.backUpWalletBeforeSending(within: .milliseconds(200))
+
+            XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired, isUnreachable ? "unreachable" : "no answer")
+            service.setWiping(true)
+            release.finish()
             await service.stopObservingBackups()
         }
     }
@@ -1930,6 +1998,16 @@ private actor LegacyMetadataBackupServer {
             metadata = data
         }
         successfulKeys.append(key)
+    }
+}
+
+private actor Uploads {
+    private(set) var keys: [String] = []
+    private(set) var all: [Data] = []
+
+    func add(_ key: String, _ data: Data) {
+        keys.append(key)
+        all.append(data)
     }
 }
 

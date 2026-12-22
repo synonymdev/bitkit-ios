@@ -834,7 +834,7 @@ struct PaymentRequestDetailsView: View {
                 invoice: { sats, description, expirySecs in
                     try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
                 },
-                address: { try await ReceiveAddressReservationStore.shared.requestAddress() }
+                address: { try await ReceiveAddressReservationStore.shared.newAddress(for: target.publicKey) }
             )
             guard !endpoints.isEmpty else {
                 app.toast(type: .error, title: t("common__error"))

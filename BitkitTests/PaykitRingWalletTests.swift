@@ -119,4 +119,18 @@ final class PaykitRingWalletTests: XCTestCase {
             XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
         }
     }
+
+    func testTheApprovedStoreStartsWithoutTheOldOnesPaymentLists() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (pending, storage) = (root.appendingPathComponent("pending"), root.appendingPathComponent("paykit"))
+        try fileManager.createDirectory(at: pending, withIntermediateDirectories: true)
+        let lists = PaykitContactListFile(url: storage.appendingPathComponent("contact-lists.json"))
+        try lists.update { $0.lists["alice"] = PaykitContactListRecords.List(address: "bcrt1qlist1", invoice: nil, usdtAddress: nil, madeAt: 1) }
+
+        try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists)
+
+        XCTAssertEqual(try lists.load(), PaykitContactListRecords())
+    }
 }

@@ -120,6 +120,24 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
     }
 
+    // MARK: - Types with an address someone else holds
+
+    func testARestoreWatchesATypeAContactHoldsAnAddressOfAndKeepsItWhileEmpty() async throws {
+        let suite = "AddressTypeSettingsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reservations = ReceiveAddressReservationStore(defaults: defaults)
+        await reservations.restoreBackup(nil, givenAddresses: ["contact": [PaykitGivenAddress(addressType: "taproot", receiveIndex: 3)]])
+        settings.addressTypesToMonitor = [.nativeSegwit]
+
+        await settings.monitorReservedAddressTypes(reservations: reservations)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+
+        settings.monitorAllAddressTypes()
+        await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) { _ in 0 }
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], "An empty type nobody holds an address of goes")
+    }
+
     // MARK: - Required refund address type
 
     func testNativeSegwitIsAlwaysRequiredForRefundMonitoring() {

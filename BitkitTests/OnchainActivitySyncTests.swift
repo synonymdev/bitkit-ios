@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import LDKNode
+import os
 import XCTest
 
 final class OnchainActivitySyncTests: XCTestCase {
@@ -98,6 +99,69 @@ final class OnchainActivitySyncTests: XCTestCase {
             XCTAssertTrue(publicAddressUsed)
             XCTAssertFalse(unrelatedAddressUsed)
         }
+    }
+
+    func testPaymentsToAnEarlierListShowItsContactAlsoOnceTheyHoldANewerOne() async throws {
+        let contact = "pubky" + String(repeating: "y", count: 52)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "OnchainActivitySyncTests"))
+        defaults.removePersistentDomain(forName: "OnchainActivitySyncTests")
+        defer { defaults.removePersistentDomain(forName: "OnchainActivitySyncTests") }
+        let listed = ["bcrt1qfn50lqawrce0evh66qrnlt8j447lwmeyqp5gmd", "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"]
+        let next = OSAllocatedUnfairLock(initialState: UInt32(0))
+        let reservations = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
+            resolve: { _, index in listed[Int(index)] },
+            reveal: { _, _, _ in },
+            derive: { _, _ in
+                let index = next.withLock { index in
+                    defer { index += 1 }
+                    return index
+                }
+                return .init(address: listed[Int(index)], index: index)
+            }
+        ))
+        let file = PaykitContactListFile(url: database.appendingPathComponent("contact-lists.json"))
+        for index in 1 ... 2 {
+            let address = try await reservations.newAddress(for: contact)
+            let hash = String(repeating: "a\(index)", count: 32)
+            let invoice = PaykitContactListRecords.Invoice(
+                bolt11: "lnbcrt\(index)", paymentHash: hash, expiresAt: 0, isRail: false, hintChannels: []
+            )
+            try file.update { $0.give(.init(address: address, invoice: invoice, usdtAddress: nil, madeAt: 0), to: contact) }
+        }
+        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        activity.namePayments(from: PaykitContactLists(file: file), reservations: reservations)
+        let txid = String(repeating: "56", count: 32)
+        let details = BitkitCore.TransactionDetails(
+            walletId: WalletScope.default, txId: txid, amountSats: 5000, inputs: [],
+            outputs: [TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: listed[0], value: 5000, n: 0)]
+        )
+        try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
+        let hash = String(repeating: "a1", count: 32)
+        let unlistedHash = String(repeating: "b1", count: 32)
+        func lightning(_ hash: String) -> LDKNode.PaymentDetails {
+            LDKNode.PaymentDetails(
+                id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
+                amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded, latestUpdateTimestamp: 1000
+            )
+        }
+
+        try await activity.syncLdkNodePayments([
+            LDKNode.PaymentDetails(
+                id: String(repeating: "78", count: 32), kind: .onchain(txid: txid, status: .unconfirmed),
+                amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded, latestUpdateTimestamp: 1000
+            ),
+            lightning(hash), lightning(unlistedHash),
+        ])
+
+        guard case let .onchain(onchain)? = try await activity.get(filter: .onchain, walletId: WalletScope.default).first else {
+            return XCTFail("Expected onchain activity")
+        }
+        XCTAssertEqual(onchain.contact, contact)
+        guard case let .lightning(paid)? = try await activity.getActivity(id: hash),
+              case let .lightning(unlisted)? = try await activity.getActivity(id: unlistedHash)
+        else { return XCTFail("Expected Lightning activities") }
+        XCTAssertEqual(paid.contact, contact)
+        XCTAssertNil(unlisted.contact)
     }
 
     func testSyncPreservesContactRemovalDuringLookup() async throws {

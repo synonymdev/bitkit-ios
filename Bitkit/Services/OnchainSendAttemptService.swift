@@ -131,7 +131,7 @@ extension LightningService: OnchainReleasing {
             spendable: listSpendableOutputs(), original: original, confirmedTxids: confirmedTxids
         )
         guard let originalCount = inputSets.first?.count else { throw OnchainSendAttemptError.retryUnavailable }
-        let address = try await newAddress()
+        let address = try await ReceiveAddressReservationStore.shared.nextSavingsAddress { try await newAddress() }
         var lastError: Error = OnchainSendAttemptError.retryConstruction
         for utxos in inputSets {
             var feeRate = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0) + 2

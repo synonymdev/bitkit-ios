@@ -848,6 +848,28 @@ class BackupService {
         }
     }
 
+    /// Backs up the wallet before an address just recorded as a contact's is sent to them, so a restore still knows whose it
+    /// is. Waits no longer than `timeout`: while the backup server can't be reached the address goes out all the same, and
+    /// the backup stays due.
+    func backUpWalletBeforeSending(within timeout: Duration = .seconds(3)) async {
+        markBackupRequired(category: .wallet)
+        let (uploads, end) = AsyncStream<Void>.makeStream()
+        Task {
+            let outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+            // A run already under way may have read the wallet before the address was recorded.
+            if outcome == .completed, getBackupStatus(category: .wallet).isRequired {
+                _ = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+            }
+            end.finish()
+        }
+        let deadline = Task {
+            try? await Task.sleep(for: timeout)
+            end.finish()
+        }
+        defer { deadline.cancel() }
+        for await _ in uploads {}
+    }
+
     func persistUsdtRecoveryBackup(snapshot: String) async throws {
         markBackupRequired(category: .usdt, schedule: false)
         do {
@@ -949,8 +971,11 @@ class BackupService {
         }
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
+            givenAddresses: additions.givenAddresses,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
+        // On its own, so a node that is busy or not running never holds up the backup.
+        Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet(reservations) }
         try paykitWallet.update { $0.add(additions.paykitWallet) }
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
             try await LegacyPaykitWalletBackup.add(
@@ -1129,8 +1154,11 @@ class BackupService {
                 try TransferStorage.shared.upsertList(payload.transfers)
                 await ReceiveAddressReservationStore.shared.restoreBackup(
                     payload.privatePaykitHighestReservedReceiveIndexByAddressType,
+                    givenAddresses: payload.paykitGivenAddresses,
                     legacyPublicAddresses: payload.publicPaykitLegacyAddresses
                 )
+                // Before the node starts, so its first scan finds what was paid to those addresses.
+                await SettingsViewModel.shared.monitorReservedAddressTypes()
                 try await WatchOnlyAccountManager.shared.restore(
                     payload.watchOnlyAccounts,
                     allocationState: payload.watchOnlyAccountAllocationState
@@ -1753,6 +1781,7 @@ class BackupService {
                 try walletRestoreGate.requireReplacementBackupAllowed()
                 let transfers = try TransferStorage.shared.getAll()
                 let reservedReceiveIndexes = await ReceiveAddressReservationStore.shared.backupSnapshot()
+                let givenAddresses = await ReceiveAddressReservationStore.shared.givenAddressesSnapshot()
                 let legacyPublicAddresses = await ReceiveAddressReservationStore.shared.legacyPublicAddressesSnapshot()
                 let watchOnlyAccountSnapshot = try WatchOnlyAccountStore.backupSnapshot()
                 let usdtSnapshot: String?
@@ -1772,6 +1801,7 @@ class BackupService {
                     watchOnlyAccountAllocationState: watchOnlyAccountSnapshot.allocationState,
                     usdtWallet: usdtSnapshot,
                     privatePaykitHighestReservedReceiveIndexByAddressType: reservedReceiveIndexes,
+                    paykitGivenAddresses: givenAddresses,
                     paykitSdkBackupState: legacyPaykit.paykitSdkBackupState,
                     paykitPaymentState: legacyPaykit.paymentState(activeOnchainAttempt: activeOnchainAttempt),
                     publicPaykitLegacyAddresses: legacyPublicAddresses,

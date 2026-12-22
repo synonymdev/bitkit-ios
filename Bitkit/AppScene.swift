@@ -383,6 +383,7 @@ struct AppScene: View {
                     .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
                 for await _ in changes.values {
                     Task { await PaykitWalletRequests.shared.checkReceivedPayments() }
+                    Task { await PaykitContactLists.shared.paymentsChanged() }
                 }
             }
             .onChange(of: paymentRequests.expirations) { queueExpiryToast() }
@@ -864,6 +865,7 @@ struct AppScene: View {
 
     @Sendable
     private func setupTask() async {
+        CoreService.shared.activity.namePayments()
         AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
@@ -1223,7 +1225,7 @@ struct AppScene: View {
             contactsManager.reset()
             paymentRequestPresenter.reset()
             Task {
-                await PaykitWalletService.shared.shutdown()
+                await PaykitWalletService.shared.shutdown(identityLeaves: true)
                 // Without its wallet the list is empty, so nothing more expires.
                 await paymentRequests.load()
             }

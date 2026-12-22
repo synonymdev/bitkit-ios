@@ -10,8 +10,10 @@ struct WalletBackupV1: Codable {
     let watchOnlyAccounts: [WatchOnlyAccountRecord]?
     let watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState?
     var usdtWallet: String? = nil
-    /// The highest receive index Paykit v0.1 reserved per address type, so a restore never offers those addresses again.
+    /// The highest receive index reserved per address type, so a restore never offers those addresses again.
     var privatePaykitHighestReservedReceiveIndexByAddressType: [String: UInt32]? = nil
+    /// Every address each contact got, by public key, so a payment to one is theirs after a restore too. Both apps write it.
+    var paykitGivenAddresses: [String: [PaykitGivenAddress]]? = nil
     /// Paykit v0.1 SDK state, carried unchanged (`LegacyPaykitWalletBackup`).
     var paykitSdkBackupState: String? = nil
     var paykitPaymentState: WalletBackupPaymentState? = nil

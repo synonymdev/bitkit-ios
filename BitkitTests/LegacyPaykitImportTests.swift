@@ -85,6 +85,8 @@ final class LegacyPaykitImportTests: XCTestCase {
             try write(.unblock(key(peer)), of: peer)
             denied.removeAll { $0 == peer }
         }
+
+        func withdrawListFrom(recipient _: Data) async throws {}
     }
 
     private let wallet = FakeWallet()
