@@ -984,8 +984,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return .pending
             case .failed:
                 // A failure is this attempt's only when it sent the invoice last and the rail its send went out on shows
-                // that send failed; never inferred from times. Unknown stays pending.
-                guard (try? journal.isLatestLightningSender(attempt)) == true, let sentOn = attempt.lightningSentOn,
+                // that send failed; never inferred from times. Unknown stays pending. A send that never returned can only
+                // be told by Spark, which then lists more attempts than before it.
+                let sentOn = attempt.lightningSentOn ?? .spark
+                guard (try? journal.isLatestLightningSender(attempt)) == true,
                       await rails.isOwnLightningFailure(
                           paymentHash: paymentHash, on: sentOn, sparkAttemptsBefore: attempt.sparkAttemptsBefore
                       )

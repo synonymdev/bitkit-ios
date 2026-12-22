@@ -1713,6 +1713,48 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.saved.last?.failureReason, PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
     }
 
+    func testAnInvoiceIsPaidAgainOnceSparkFailedTheSendItNeverAnswered() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.sparkAttemptCount = 0
+        rails.lightningSendError = Unanswered()
+        _ = try? await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        rails.lightningSendError = nil
+        // Spark now lists the send it never answered, and it failed.
+        rails.sparkAttemptCount = 1
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2000)
+        rails.sentOn = .spark
+        rails.lightningGate = { [rails = rails!, paid = lightningPaid()] in rails.lightningPaymentStatus = paid }
+
+        let retry = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-2"))
+
+        XCTAssertEqual(store.saved.first?.state, .failed, "The first attempt can't pay any more, so it lets go of the invoice")
+        XCTAssertNotEqual(store.saved.last?.failureReason, "invoice being paid by another attempt")
+        XCTAssertEqual(retry, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+        XCTAssertEqual(rails.lightningSends.count, 2)
+    }
+
+    func testAnInvoiceStaysWithASendWhoseOutcomeSparkDoesNotShow() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        for (before, after) in [(1, 1), (0, nil), (nil, 1)] as [(Int?, Int?)] {
+            store = PaykitMemoryJournalStore()
+            journal = PaykitMethodJournal(store: store)
+            rails.sparkAttemptCount = before
+            rails.lightningSendError = Unanswered()
+            _ = try? await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+            rails.lightningSendError = nil
+            rails.sparkAttemptCount = after
+            rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2000)
+            let sends = rails.lightningSends.count
+
+            let other = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-2"))
+
+            let name = "\(String(describing: before)) before, \(String(describing: after)) now"
+            XCTAssertEqual(other, .failed, name)
+            XCTAssertEqual(store.saved.first?.state, .submitting, "\(name): the failure may be an earlier send's")
+            XCTAssertEqual(rails.lightningSends.count, sends, name)
+        }
+    }
+
     func testAPaidInvoiceIsOneAttemptsPaymentOnly() async throws {
         store = PaykitMemoryJournalStore([sender("attempt-0", order: 0), sender("attempt-1", order: 1)])
         journal = PaykitMethodJournal(store: store)

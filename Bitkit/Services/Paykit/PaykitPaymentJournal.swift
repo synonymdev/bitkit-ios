@@ -232,11 +232,9 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
-    /// Whether `attempt` is the latest to send its invoice: its send returned, and no attempt sent the invoice after it.
+    /// Whether `attempt` is the latest to send its invoice: no attempt sent the invoice after it.
     func isLatestLightningSender(_ attempt: PaykitMethodAttempt) throws -> Bool {
-        guard attempt.lightningSentOn != nil, let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else {
-            return false
-        }
+        guard let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else { return false }
         return try attempts().allSatisfy { !Self.isSameHash($0.paymentHash, hash) || ($0.lightningSendOrder ?? 0) <= order }
     }
 

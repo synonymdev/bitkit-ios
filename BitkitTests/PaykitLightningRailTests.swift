@@ -122,6 +122,31 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(spark.sends, 1, "The payment in doubt can still be retried")
     }
 
+    func testASendSparkNeverAnsweredFailsOnlyWithItsOwnFailure() async throws {
+        let now = try payableDate
+        Bitkit.LightningService.shared.now = { now }
+        func failed(after seconds: TimeInterval) -> Bitkit.ChannelFreeRailPayment {
+            Bitkit.ChannelFreeRailPayment(
+                paymentHash: invoiceHash, direction: .outbound, status: .failed, preimage: nil,
+                timestamp: UInt64(now.addingTimeInterval(seconds).timeIntervalSince1970)
+            )
+        }
+        func hasFailed() async -> Bool {
+            await rails.isOwnLightningFailure(paymentHash: invoiceHash, on: .spark, sparkAttemptsBefore: 0)
+        }
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+        _ = try? await plans.during(plan) { try await method().pay(payment: payment) }
+
+        let unlisted = await hasFailed()
+        XCTAssertFalse(unlisted)
+        spark.payments = [failed(after: -600)]
+        let earlierOnly = await hasFailed()
+        XCTAssertFalse(earlierOnly, "Spark lists only the failure of an earlier send")
+        spark.payments.append(failed(after: 1))
+        let own = await hasFailed()
+        XCTAssertTrue(own)
+    }
+
     func testARefusedInvoiceARestoredWalletMayHavePaidSaysSo() async throws {
         spark.refusal = Bitkit.ChannelFreeRailSendRefused.restoredInvoiceUnverified()
 
