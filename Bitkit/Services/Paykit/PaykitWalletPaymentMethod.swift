@@ -216,6 +216,11 @@ final class PaykitReviewedRequest: @unchecked Sendable, Equatable {
         self.now = now
     }
 
+    /// The last moment the request can be paid at, nil when it doesn't expire.
+    var expiresAt: Date? {
+        expiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+    }
+
     /// Called once the wallet learns the request can't be paid any more.
     func close() {
         isClosed.withLock { $0 = true }
