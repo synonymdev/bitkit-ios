@@ -1,5 +1,7 @@
 @testable import Bitkit
+import BitkitCore
 import Foundation
+import os
 import Paykit
 import XCTest
 
@@ -251,6 +253,36 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap)
         XCTAssertEqual(checks.check(activityId: "feed")?.attemptId, "swap")
         XCTAssertNil(checks.check(activityId: "claim"))
+    }
+
+    func testAHardwareWalletsPaymentIsShownInItsOwnActivityWithItsPayee() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let recorded = OSAllocatedUnfairLock(initialState: [(attemptId: String, publicKey: String?)]())
+        let effects = PaykitAppOutcomeEffects(
+            checks: PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json")),
+            linkContact: { _, _ in XCTFail("This wallet's own activity doesn't hold it") }, notify: { _ in },
+            recordSigned: { attempt, publicKey in recorded.withLock { $0.append((attempt.attemptId, publicKey)) } }
+        )
+        let payee = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "01", count: 32))
+        var signed = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: "bitcoin-p2wpkh", payload: "bcrt1q", amountValue: "0.00001", rail: .onchain, createdAtMs: 1
+        )
+        signed.signedTransaction = .paying([("bcrt1q", 1000)])
+        signed.txid = signed.signedTransaction?.txid
+        let entry = try PaymentEntry(
+            attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
+            payee: BitkitCore.pubkyPublicKeyToBytes(value: BitkitCore.normalizePubkyPublicKey(value: payee)), requestHash: nil, period: nil,
+            amount: PaykitBitcoin.amount(sats: 1000),
+            endpoint: "bitcoin-p2wpkh", stage: .finished, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+        )
+
+        try await effects.apply(failed, payment: entry, attempt: signed)
+        XCTAssertTrue(recorded.withLock { $0.isEmpty })
+        try await effects.apply(.paid(attemptId: "a1", proofMessageId: nil), payment: entry, attempt: signed)
+
+        XCTAssertEqual(recorded.withLock { $0.map(\.attemptId) }, ["a1"])
+        XCTAssertEqual(recorded.withLock { $0.first?.publicKey }, try PaykitWalletContacts.publicKey(entry.payee))
     }
 
     func testAUsdtPaymentLinksItsTransfer() throws {

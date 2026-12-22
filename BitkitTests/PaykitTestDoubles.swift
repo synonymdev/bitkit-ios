@@ -79,7 +79,7 @@ extension PaykitSignedTransaction {
         }.joined()
         let input = String(repeating: "11", count: 32) + "00000000" + "00" + "ffffffff"
         let bytes = "02000000" + "01" + input + String(format: "%02x", outputs.count) + paid + "00000000"
-        return PaykitSignedTransaction(txid: (try? SignedTransactionId.fromHex(bytes)) ?? "", bytes: bytes, feeSats: 200)
+        return PaykitSignedTransaction(txid: (try? SignedTransactionId.fromHex(bytes)) ?? "", bytes: bytes, feeSats: 200, walletId: "trezor:1")
     }
 }
 
