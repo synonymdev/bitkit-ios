@@ -284,9 +284,10 @@ struct PaykitUsdtContacts: @unchecked Sendable {
     }
 
     func set(_ publicKey: String, forTransfer transferId: String) {
-        var contacts = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
-        contacts[transferId] = publicKey
+        var contacts = all()
+        guard contacts.updateValue(publicKey, forKey: transferId) != publicKey else { return }
         defaults.set(contacts, forKey: Self.key)
+        PaykitWalletBackupStore.recordsChanged()
     }
 
     /// Every transfer's contact, for the wallet backup.

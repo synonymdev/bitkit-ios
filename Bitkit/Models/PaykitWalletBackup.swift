@@ -127,6 +127,11 @@ struct PaykitWalletBackupStore: Sendable {
         changedSubject.eraseToAnyPublisher()
     }
 
+    /// Asks for a wallet backup for a record that is kept elsewhere on this device.
+    static func recordsChanged() {
+        changedSubject.send()
+    }
+
     func current() throws -> PaykitWalletBackup {
         try load().map { try JSONDecoder().decode(PaykitWalletBackup.self, from: $0) } ?? PaykitWalletBackup()
     }
@@ -142,7 +147,7 @@ struct PaykitWalletBackupStore: Sendable {
             return true
         }
         if isChanged {
-            Self.changedSubject.send()
+            Self.recordsChanged()
         }
     }
 }

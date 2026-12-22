@@ -1750,7 +1750,7 @@ class BackupService {
                     usdtSnapshot = nil
                 }
                 let activeOnchainAttempt = try await OnchainSendAttemptService.shared.backupSnapshot(wallet: attemptWallet)
-                let paykitWallet = try PaykitWalletBackupStore.keychain.current()
+                let paykitWallet = try PaykitBackedUpRecords().snapshot()
                 let payload = try WalletBackupV1(
                     version: 1,
                     createdAt: UInt64(Date().timeIntervalSince1970 * 1000),

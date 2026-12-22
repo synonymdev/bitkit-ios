@@ -830,6 +830,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !blocked.contains($0) } ?? true }
     }
 
+    /// Adds a wallet backup's requests that are missing here. The feed finds their records by request hash.
+    func restore(_ backedUp: [PaykitSentRequest]) throws {
+        guard !backedUp.isEmpty else { return }
+        var isChanged = false
+        try mutateOrders { orders in
+            let here = Set(orders.map(\.id))
+            let missing = backedUp.filter { !here.contains($0.id) }
+            isChanged = !missing.isEmpty
+            orders += missing
+        }
+        if isChanged {
+            notifyChanged()
+        }
+    }
+
     func cancelSentRequest(_ id: UUID) async throws {
         try await orderWork { try await cancelSentRequestNow(id) }
     }
@@ -1264,10 +1279,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func mutateOrders(_ change: (inout [PaykitSentRequest]) -> Void) throws {
-        try lock.withLock {
-            var current = try orders.load()
+        let isBackupChanged = try lock.withLock {
+            let saved = try orders.load()
+            var current = saved
             change(&current)
             try orders.save(current)
+            return PaykitBackedUpRecords.isChanged(from: saved, to: current)
+        }
+        if isBackupChanged {
+            PaykitWalletBackupStore.recordsChanged()
         }
     }
 

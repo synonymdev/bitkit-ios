@@ -1,0 +1,122 @@
+import Foundation
+
+/// A sent request as the wallet backup keeps it. Paykit tells the rest again, by the request's hash.
+struct PaykitBackedUpRequest: Codable, Equatable {
+    let payer: String
+    let sats: UInt64
+    /// What it takes in USDT, in atomic units: its price when it is neither in bitcoin nor in dollars.
+    let usdtUnits: UInt64?
+    let note: String
+    /// This and the times below are in Unix milliseconds.
+    let createdAt: UInt64
+    let expiresAt: UInt64?
+    let invoice: String?
+    let address: String?
+    let requestHash: String?
+    let status: PaykitSentRequest.Status
+    let paidAt: UInt64?
+
+    /// Nil while its send may still turn out to have failed, which takes the request out of the list again.
+    init?(_ order: PaykitSentRequest) {
+        guard !order.isSendUnclear else { return nil }
+        payer = order.payer
+        sats = order.sats
+        usdtUnits = order.usdtUnits
+        note = order.note
+        createdAt = Self.milliseconds(order.createdAt)
+        expiresAt = order.expiresAt.map(Self.milliseconds)
+        invoice = order.invoice
+        address = order.address
+        requestHash = order.requestHash?.hex
+        status = order.status
+        paidAt = order.paidAtMs
+    }
+
+    /// Nil for a request priced in something this version can't show.
+    func order(id: UUID) -> PaykitSentRequest? {
+        let price = sats == 0 ? usdtUnits : nil
+        guard sats > 0 || price != nil else { return nil }
+        return PaykitSentRequest(
+            id: id, payer: payer, sats: sats, note: note, createdAt: Self.date(createdAt), expiresAt: expiresAt.map(Self.date),
+            invoice: invoice, address: address, requestHash: requestHash?.hexaData, status: status, usdtUnits: price, paidAtMs: paidAt
+        )
+    }
+
+    private static func milliseconds(_ date: Date) -> UInt64 {
+        UInt64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    private static func date(_ milliseconds: UInt64) -> Date {
+        Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
+    }
+}
+
+/// The records this device keeps beside Paykit that the wallet backup carries: whom USDT transfers went to, the payments
+/// whose receipt was sent, and the sent requests. Paykit's own restore brings none of them back.
+struct PaykitBackedUpRecords {
+    var saved: PaykitWalletBackupStore = .keychain
+    var usdtContacts: PaykitUsdtContacts = .live
+    var receipts = PaykitRestoredReceipts()
+    /// Whose requests this device holds: they belong to the identity enrolled here, not to the one signed in.
+    var identity: () throws -> Data? = { try KeychainPaykitEnrollmentStateStore().load()?.identity.map(PaykitWalletContacts.peer) }
+    var restoreRequests: ([PaykitSentRequest]) throws -> Void = { try PaykitWalletRequests.shared.restore($0) }
+
+    /// What the next wallet backup carries: the records as they are now, with what an earlier or another device's backup has
+    /// beyond them. Throws when they can't be read, so an upload never takes that for none.
+    func snapshot() throws -> PaykitWalletBackup {
+        var backup = try own()
+        try backup.add(saved.current())
+        return backup
+    }
+
+    /// Keeps the records for the wallet backup before the store they are next to is removed. Without an enrollment nothing
+    /// says whose they are.
+    func keep() throws {
+        guard try identity() != nil else { return }
+        let own = try own()
+        try saved.update { backup in
+            var all = own
+            all.add(backup)
+            backup = all
+        }
+    }
+
+    /// Adds what the wallet backup brought to this device's records; what is there already stays.
+    func restore() throws {
+        let backup = try saved.current()
+        usdtContacts.restore(backup.usdtContacts)
+        receipts.restore(backup.receipts)
+        guard let identity = try identity() else { return }
+        try restoreRequests(backup.sentRequests(of: identity).compactMap { Self.order(id: $0.key, request: $0.value) })
+    }
+
+    /// Whether the wallet backup of these orders differs.
+    static func isChanged(from saved: [PaykitSentRequest], to current: [PaykitSentRequest]) -> Bool {
+        saved != current &&
+            (requests(saved) != requests(current) || PaykitRestoredReceipts.sent(of: saved) != PaykitRestoredReceipts.sent(of: current))
+    }
+
+    private func own() throws -> PaykitWalletBackup {
+        let requests = try Self.requests(receipts.orders.load())
+        return try PaykitWalletBackup(
+            usdtContacts: usdtContacts.all(), receipts: receipts.all(),
+            sentRequests: JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(requests)), identity: identity()
+        )
+    }
+
+    /// By ID, in lower case as bitkit-android writes it.
+    private static func requests(_ orders: [PaykitSentRequest]) -> [String: PaykitBackedUpRequest] {
+        orders.reduce(into: [:]) { $0[$1.id.uuidString.lowercased()] = PaykitBackedUpRequest($1) }
+    }
+
+    private static func order(id: String, request: JSONValue) -> PaykitSentRequest? {
+        do {
+            return try UUID(uuidString: id).flatMap {
+                try JSONDecoder().decode(PaykitBackedUpRequest.self, from: JSONEncoder().encode(request)).order(id: $0)
+            }
+        } catch {
+            Logger.warn("A backed up Paykit request can't be read: \(error)", context: "PaykitBackedUpRecords")
+            return nil
+        }
+    }
+}
