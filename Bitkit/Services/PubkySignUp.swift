@@ -55,7 +55,11 @@ actor PubkySignUp {
     /// A sign-up that got no answer is tried again with the same code. The core makes that safe: it finds an account an
     /// earlier try made instead of making another.
     func signUp(secretKeyHex: String) async throws {
-        let homeserver = if let unspent { unspent } else { try await findHomeserver() }
+        let homeserver = if let unspent {
+            unspent
+        } else {
+            try await findHomeserver()
+        }
         unspent = homeserver
         let deadline = ContinuousClock.now + Self.retryWindow
         for attempt in 1 ... Self.maxTries {
