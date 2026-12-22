@@ -569,6 +569,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     }
 
     func apps(identitySecret: Data) async throws -> [AppSummaryView] {
+        identitySecrets.append(identitySecret)
         if !appsErrors.isEmpty {
             throw appsErrors.removeFirst()
         }
@@ -577,6 +578,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
 
     func revokeApp(identitySecret: Data, appId: Data) async throws -> RevokedApp {
         record("revoke")
+        identitySecrets.append(identitySecret)
         let index = try XCTUnwrap(apps.firstIndex { $0.appId == appId })
         if let standingAfterRevoke {
             apps[index].standing = standingAfterRevoke

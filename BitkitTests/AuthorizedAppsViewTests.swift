@@ -70,8 +70,8 @@ final class AuthorizedAppsViewTests: XCTestCase {
     }
 
     func testProfileLinksToTheAppsOnlyWhilePaykitCanListThem() {
-        XCTAssertTrue(ProfileView.showsAuthorizedApps(isPaykitEnabled: true, isRingIdentity: false))
-        XCTAssertFalse(ProfileView.showsAuthorizedApps(isPaykitEnabled: false, isRingIdentity: false))
-        XCTAssertFalse(ProfileView.showsAuthorizedApps(isPaykitEnabled: true, isRingIdentity: true))
+        XCTAssertTrue(ProfileView.showsAuthorizedApps(isPaykitEnabled: true, hasPaykitKey: true))
+        XCTAssertFalse(ProfileView.showsAuthorizedApps(isPaykitEnabled: false, hasPaykitKey: true))
+        XCTAssertFalse(ProfileView.showsAuthorizedApps(isPaykitEnabled: true, hasPaykitKey: false))
     }
 }

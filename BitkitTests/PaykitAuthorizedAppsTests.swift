@@ -195,6 +195,85 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(grants.ended, [])
     }
 
+    // MARK: - A pubky linked from Pubky Ring
+
+    /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
+    private func ringApps(_ host: FakeAppHost, _ grants: Grants = Grants(), sharedKey: String?) -> PaykitAuthorizedApps {
+        var apps = authorizedApps(host, grants)
+        apps.approval.secretKeyHex = {
+            PaykitWalletService.heldSecretKeyHex(
+                adopted: (SharedPubkyKeychain.ringSourceApp, "pubky"), storedKey: { String(repeating: "11", count: 32) },
+                sharedKey: { _, _ in sharedKey }
+            )
+        }
+        return apps
+    }
+
+    func testAppsOfAPubkyFromRingAreListedAndDisconnectedWithTheKeyRingShares() async throws {
+        let sharedKey = String(repeating: "22", count: 32)
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId)]
+        var grantKeys: [String] = []
+        var apps = ringApps(host, sharedKey: sharedKey)
+        apps.endGrants = { secretKeyHex, _ in grantKeys.append(secretKeyHex) }
+
+        var list = try await apps.load()
+        XCTAssertEqual(list.map(\.appId), [ownAppId, shopAppId])
+        try await apps.disconnect(shopAppId)
+        list = try await apps.load()
+
+        XCTAssertEqual(list.map(\.appId), [ownAppId])
+        XCTAssertEqual(Set(host.identitySecrets), [sharedKey.hexaData])
+        XCTAssertEqual(grantKeys, [sharedKey])
+    }
+
+    func testAppsOfAPubkyRingManagesAreNeitherListedNorDisconnectedHere() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        host.standingAfterRevoke = nil
+        host.appsErrors = [WalletError.NotSigner, WalletError.NotSigner, WalletError.NotSigner]
+        host.revokeErrors = [WalletError.NotSigner]
+        let grants = Grants()
+        let apps = ringApps(host, grants, sharedKey: String(repeating: "22", count: 32))
+
+        for call in [{ _ = try await apps.load() }, { try await apps.disconnect(self.shopAppId) }] {
+            do {
+                try await call()
+                XCTFail("Expected a refusal")
+            } catch {
+                XCTAssertEqual(AuthorizedAppsView.Content(error), .otherSigner)
+            }
+        }
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(host.calls, ["revoke"])
+        XCTAssertEqual(host.apps.map(\.standing), [.listed])
+        XCTAssertEqual(grants.ended, [])
+    }
+
+    func testNothingIsListedOrDisconnectedOnceRingSharesTheKeyNoMore() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId, .removed)]
+        let grants = Grants()
+        let apps = ringApps(host, grants, sharedKey: nil)
+
+        for call in [{ _ = try await apps.load() }, { try await apps.disconnect(self.shopAppId) }] {
+            do {
+                try await call()
+                XCTFail("Expected a refusal")
+            } catch {
+                XCTAssertEqual(error as? PaykitAppApprovalError, .walletUnavailable)
+            }
+        }
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(host.calls, [])
+        XCTAssertEqual(host.identitySecrets, [])
+        XCTAssertEqual(grants.ended, [])
+    }
+
+    // MARK: - The app's start
+
     func testFinishingDisconnectsDoesNotOpenThePaykitWallet() async {
         let host = FakeAppHost()
         host.apps = [summary(shopAppId, .removed)]

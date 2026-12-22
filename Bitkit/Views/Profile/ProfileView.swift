@@ -54,6 +54,8 @@ struct ProfileView: View {
     @State private var isSigningOut = false
     @State private var copiedPublicKey: String?
     @State private var hideCopiedPopupTask: Task<Void, Never>?
+    /// Whether the key the Paykit wallet opens with can be read; Pubky Ring can stop sharing it.
+    @State private var hasPaykitKey = false
 
     private var canEditProfile: Bool {
         pubkyProfile.currentSession != nil && pubkyProfile.profile != nil
@@ -90,6 +92,9 @@ struct ProfileView: View {
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
+        .onAppear {
+            hasPaykitKey = PaykitWalletService.heldSecretKeyHex() != nil
+        }
         .task {
             await refreshProfile()
         }
@@ -137,7 +142,7 @@ struct ProfileView: View {
 
                 CustomDivider()
 
-                if Self.showsAuthorizedApps(isPaykitEnabled: PaykitFeatureFlags.isUIEnabled, isRingIdentity: pubkyProfile.isRingAdoptedIdentity) {
+                if Self.showsAuthorizedApps(isPaykitEnabled: PaykitFeatureFlags.isUIEnabled, hasPaykitKey: hasPaykitKey) {
                     authorizedAppsRow
                 }
 
@@ -192,9 +197,9 @@ struct ProfileView: View {
         }
     }
 
-    /// The Paykit wallet, which lists the apps, doesn't open for a pubky linked from Pubky Ring.
-    static func showsAuthorizedApps(isPaykitEnabled: Bool, isRingIdentity: Bool) -> Bool {
-        isPaykitEnabled && !isRingIdentity
+    /// Only the Paykit wallet lists the apps, with the key of the pubky.
+    static func showsAuthorizedApps(isPaykitEnabled: Bool, hasPaykitKey: Bool) -> Bool {
+        isPaykitEnabled && hasPaykitKey
     }
 
     private var authorizedAppsRow: some View {
