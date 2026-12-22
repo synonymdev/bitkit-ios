@@ -864,6 +864,7 @@ actor OnchainSendAttemptService {
 
     func retrySamePayment(
         using sender: any OnchainSending, context: OnchainSendPendingContext, satsPerVbyte: UInt32? = nil,
+        beforeSubmission: @escaping () throws -> Void = {},
         approvePrepared: (PreparedOnchainSendDispatch) async throws -> Void = { _ in },
         authorize: (OnchainSendAttempt, UInt32) async throws -> Void
     ) async throws -> OnchainSendResult {
@@ -964,7 +965,7 @@ actor OnchainSendAttemptService {
             throw error
         }
         let result: OnchainSendResult
-        do { result = try await normalized(prepared.broadcast {}, candidate: prepared.txid) }
+        do { result = try await normalized(prepared.broadcast(beforeSubmission), candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)

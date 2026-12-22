@@ -213,7 +213,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.recordsOfSent = recordsOfSent
         }
 
+        /// Runs before each read of the activity, which fails as this does.
+        private var beforeActivity: (@Sendable () throws -> Void)?
+
+        func set(beforeActivity: @escaping @Sendable () throws -> Void) {
+            self.beforeActivity = beforeActivity
+        }
+
         func payeeActivity() async throws -> [PayeeRequest] {
+            try beforeActivity?()
             if let recordsOfSent {
                 return drafts.last.map { recordsOfSent(($0.peer, $0.draft)) } ?? []
             }
@@ -972,6 +980,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(shown.expiresAt, Date(timeIntervalSince1970: 2_000_000_000), "\(end)")
             XCTAssertEqual(shown.shown(beingPaid: [], at: Date(timeIntervalSince1970: 2_000_000_001)).status, .expired, "\(end)")
         }
+    }
+
+    func testARequestThatEndsBeforeItsPaymentIsSentAgainStopsThat() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let seller = try key(5)
+        await wallet.set(requests: [request(from: seller.bytes)])
+        let host = host()
+        let incoming = try await host.incomingRequests()
+        let reviewed = try host.review(XCTUnwrap(incoming.first))
+        XCTAssertNil(reviewed.refusal)
+
+        await wallet.set(requests: [request(from: seller.bytes, status: .cancelled)])
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(reviewed.refusal, .requestClosed)
     }
 
     func testAnotherRequestsEndLeavesThePaymentAlone() async throws {
@@ -2380,6 +2403,32 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
         await host.afterReceive(wallet)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+    }
+
+    func testAReceiptIsKeptWhenTheActivityCannotBeReadAfterItsPaymentWasCredited() async {
+        let hash = sentOrder().requestHash
+        await start(sentOrder(), .proofReceived)
+        await wallet.set(activity: [
+            [payee(1, hash: hash, status: .proofReceived, attemptId: "a1")], [payee(1, hash: hash, status: .receipted, attemptId: "a1")],
+        ])
+        let reads = Counter()
+        await wallet.set(beforeActivity: {
+            if reads.next() == 2 {
+                throw WalletError.Closed
+            }
+        })
+        let host = host()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.receipt, PaykitSentReceipt(msgId: "receipt", payments: ["txid"]))
+
+        await host.afterReceive(wallet)
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 1)
+        XCTAssertEqual(orders.saved.first?.status, .paid)
         XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
     }
 

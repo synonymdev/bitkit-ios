@@ -29,6 +29,21 @@ struct PaykitSavingsRetry {
         else { throw OnchainSendAttemptError.retryUnavailable }
     }
 
+    /// The last check of the retry, which runs right before the broadcast as the first send's does: the request can end
+    /// while the transaction waits for the node.
+    func submissionCheck(_ attempt: OnchainSendAttempt) async throws -> () throws -> Void {
+        guard attempt.paykitAttemptId != nil else { return {} }
+        guard let payment = payment(attempt) else { throw OnchainSendAttemptError.retryUnavailable }
+        guard let paysFor = payment.paysFor else { return {} }
+        guard let request = await request(paysFor) else { throw OnchainSendAttemptError.retryUnavailable }
+        let reviewed = host.review(request)
+        return {
+            if reviewed.refusal != nil {
+                throw OnchainSendAttemptError.retryUnavailable
+            }
+        }
+    }
+
     func paysRequest(_ attempt: OnchainSendAttempt) -> Bool {
         payment(attempt)?.paysFor != nil
     }
@@ -41,7 +56,11 @@ struct PaykitSavingsRetry {
     private func isOpen(_ attempt: OnchainSendAttempt) async -> Bool {
         guard attempt.releaseApproved != true, let payment = payment(attempt), payment.state == .submitting else { return false }
         guard let paysFor = payment.paysFor else { return true }
-        guard let request = try? await host.incomingRequests().first(where: { $0.id.requestHash.hex == paysFor }) else { return false }
+        guard let request = await request(paysFor) else { return false }
         return [.payable, .held, .beingPaid, .mayBePaid].contains(request.status) && !request.isExpired(at: Date())
+    }
+
+    private func request(_ paysFor: String) async -> PaykitIncomingRequest? {
+        try? await host.incomingRequests().first { $0.id.requestHash.hex == paysFor }
     }
 }

@@ -1479,7 +1479,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 to: .pending(paymentHash: "aa", retryRoute: .confirm, paymentRequest: nil), in: app
             )
 
-            XCTAssertEqual(app.sendSheetPendingResolution, end, "\(status), \(attempt.rail)")
+            XCTAssertEqual(app.sendSheetPendingResolutions["aa"], end, "\(status), \(attempt.rail)")
         }
     }
 
@@ -1723,7 +1723,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(outcome, .failed, "The live lookup fails the attempt as never sent, so it can be paid again")
     }
 
-    func testASavingsSendWhoseInputsWereReleasedEndsOnceTheReleaseConfirms() {
+    func testASavingsSendWhoseInputsWereReleasedEndsOnceAnotherSpendOfThemConfirms() async {
         func payment(_ txid: String, confirmed: Bool) -> LDKNode.PaymentDetails {
             LDKNode.PaymentDetails(
                 id: txid, kind: .onchain(
@@ -1735,15 +1735,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let release = String(repeating: "b", count: 64)
         var send = PaykitRailOnchainSend(route: .savings, address: address, sats: 1500, startedAt: 100)
         send.candidateTxid = txid
-        XCTAssertFalse(PaykitLivePaymentRails.releaseEnded(send, payments: [payment(release, confirmed: true)]))
+        let coins = [OnchainSendInput(txid: "coin", vout: 0), OnchainSendInput(txid: "coin", vout: 1)]
+        let spends = ["other": [coins[1]], "unrelated": [OnchainSendInput(txid: "coin", vout: 2)]]
+        func assertEnded(_ expected: Bool, _ payments: LDKNode.PaymentDetails..., message: String, line: UInt = #line) async {
+            let isEnded = await PaykitLivePaymentRails.releaseEnded(send, payments: payments) { spends[$0] }
+            XCTAssertEqual(isEnded, expected, message, line: line)
+        }
+        await assertEnded(false, payment(release, confirmed: true), message: "It was not canceled")
 
         send.released = true
         send.releaseTxid = release
-        XCTAssertFalse(PaykitLivePaymentRails.releaseEnded(send, payments: [payment(release, confirmed: false)]))
-        XCTAssertTrue(PaykitLivePaymentRails.releaseEnded(send, payments: [payment(release, confirmed: true)]))
+        send.releasedInputs = coins
+        await assertEnded(false, payment(release, confirmed: false), message: "Its release can still drop out")
+        await assertEnded(true, payment(release, confirmed: true), message: "Its release confirmed")
+        await assertEnded(true, payment("other", confirmed: true), message: "Another transaction took a coin before the release did")
 
         send.releaseTxid = nil
-        XCTAssertTrue(PaykitLivePaymentRails.releaseEnded(send, payments: []), "A coin already spent elsewhere ends it at once")
+        await assertEnded(false, message: "Nothing rules it out")
+        await assertEnded(false, payment("other", confirmed: false), message: "The other spend can still drop out")
+        await assertEnded(false, payment("unrelated", confirmed: true), message: "It spent none of its coins")
+        await assertEnded(true, payment("other", confirmed: true), message: "The other spend confirmed")
     }
 
     func testAReleaseIsRecordedOnlyOnTheSavingsSendOfItsRequest() throws {
@@ -1754,7 +1765,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         try sends.save("mine", PaykitRailOnchainSend(route: .savings, address: address, sats: 1500, startedAt: 100))
         try sends.save("other", PaykitRailOnchainSend(route: .savings, address: address, sats: 1500, startedAt: 100))
 
-        sends.released(requestId: PaykitLivePaymentRails.requestId("mine"), releaseTxid: "release")
+        sends.released(requestId: PaykitLivePaymentRails.requestId("mine"), releaseTxid: "release", inputs: nil)
 
         XCTAssertEqual(sends.send("mine")?.released, true)
         XCTAssertEqual(sends.send("mine")?.releaseTxid, "release")

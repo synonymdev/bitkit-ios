@@ -132,8 +132,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             sats = amountMsats / 1000
         }
         let invoiceHash = String(invoice.paymentHash())
-        return try await tagged(tags, invoiceHash) {
-            try await submitLightning(bolt11, sats: sats, invoiceHash: invoiceHash, maxFeeMsats: maxFeeMsats, onAdmitted: onAdmitted)
+        return try await tagged(tags, invoiceHash) { keepTags in
+            try await submitLightning(bolt11, sats: sats, invoiceHash: invoiceHash, maxFeeMsats: maxFeeMsats) {
+                try onAdmitted()
+                keepTags()
+            }
         }
     }
 
@@ -181,15 +184,25 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
     }
 
-    /// Keeps `tags` before `send`, so a payment the app was killed during still gets them. A send that didn't go out puts
-    /// back what an earlier payment of the invoice kept.
-    private func tagged<T>(_ tags: [String], _ paymentHash: String, _ send: () async throws -> T) async throws -> T {
-        guard !tags.isEmpty else { return try await send() }
-        let earlier = await paymentTags.save(tags, paymentHash)
+    /// Keeps `tags` once the wallet admits `send`, right before it goes out, so a payment the app was killed during still
+    /// gets them. Not earlier, as an earlier payment of the invoice that settles meanwhile would take them. A send that
+    /// didn't go out after all puts back what was kept before.
+    private func tagged<T>(
+        _ tags: [String], _ paymentHash: String, _ send: (_ keepTags: @escaping @Sendable () -> Void) async throws -> T
+    ) async throws -> T {
+        let paymentTags = paymentTags
+        // What was kept before, nil while the send isn't admitted.
+        let replaced = OSAllocatedUnfairLock<BitkitCore.PreActivityMetadata??>(uncheckedState: nil)
         do {
-            return try await send()
+            return try await send {
+                guard !tags.isEmpty else { return }
+                let earlier = paymentTags.save(tags, paymentHash)
+                replaced.withLockUnchecked { $0 = .some(earlier) }
+            }
         } catch let error as PaykitRailError {
-            await paymentTags.restore(earlier, paymentHash)
+            if let earlier = replaced.withLockUnchecked({ $0 }) {
+                await paymentTags.restore(earlier, paymentHash)
+            }
             throw error
         }
     }
@@ -272,7 +285,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 return true
             }
         }
-        return false
+        // A request's address is given out for it alone, so the chain knows of any payment these lists lack.
+        guard await onchainReads.mayLackWithdrawals() else { return false }
+        return try await onchainReads.isUsed(address)
     }
 
     func sendOnchain(
@@ -509,9 +524,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         send.holdHash = holdHash
         try persist(attemptId, send)
         // The activity lists a swap by its hold payment.
-        try await tagged(holdHash == nil ? [] : tags, holdHash ?? "") {
+        try await tagged(holdHash == nil ? [] : tags, holdHash ?? "") { keepTags in
             do {
-                try await swaps.payHoldInvoice(payment.invoice, routingLimitSats)
+                try await swaps.payHoldInvoice(payment.invoice, routingLimitSats, keepTags)
             } catch {
                 let isCancelled = PaykitRailCancellation.stoppedBeforeDispatch(error)
                 guard isCancelled || Self.sentNothing(error) else { throw error }
@@ -605,15 +620,26 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if let confirmed = ([candidate] + (send.retriedTxids ?? [])).first(where: { Self.confirmedAt(payments, txid: $0) != nil }) {
             return .sent(txid: confirmed)
         }
-        return Self.releaseEnded(send, payments: payments) ? .unsent : .pending
+        return await Self.releaseEnded(send, payments: payments, inputs: onchainReads.inputs) ? .unsent : .pending
     }
 
-    /// Whether the user released the send's inputs back to the wallet and that release confirmed, or a coin of it was
-    /// already spent elsewhere, so no candidate can confirm any more.
-    static func releaseEnded(_ send: PaykitRailOnchainSend, payments: [LDKNode.PaymentDetails]) -> Bool {
+    /// Whether the user canceled the send and a transaction that is none of its candidates, the release or another one,
+    /// confirmed with one of its coins, so no candidate can confirm any more. Until it confirms, one still can.
+    static func releaseEnded(
+        _ send: PaykitRailOnchainSend, payments: [LDKNode.PaymentDetails], inputs: (_ txid: String) async -> [OnchainSendInput]?
+    ) async -> Bool {
         guard send.released == true else { return false }
-        guard let releaseTxid = send.releaseTxid else { return true }
-        return confirmedAt(payments, txid: releaseTxid) != nil
+        if let releaseTxid = send.releaseTxid, confirmedAt(payments, txid: releaseTxid) != nil {
+            return true
+        }
+        guard let coins = send.releasedInputs, !coins.isEmpty else { return false }
+        for payment in payments {
+            guard case let .onchain(txid, .confirmed) = payment.kind, let spent = await inputs(txid) else { continue }
+            if !Set(coins).isDisjoint(with: spent) {
+                return true
+            }
+        }
+        return false
     }
 
     /// The node never sees a hardware wallet's transaction, so the chain shows whether it went out.
@@ -883,6 +909,8 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     /// The user released a savings send's inputs back to the wallet, through `releaseTxid` when one was broadcast.
     var released: Bool?
     var releaseTxid: String?
+    /// The coins of a released savings send, which every candidate of it spends.
+    var releasedInputs: [OnchainSendInput]?
 
     /// Whether `other` records this same send, perhaps with more learned about it since, rather than one that replaced it.
     func isSameSend(as other: PaykitRailOnchainSend) -> Bool {
@@ -988,9 +1016,9 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
         }
     }
 
-    /// Records that the savings send of `requestId` had its inputs released back to the wallet, through `releaseTxid` when
+    /// Records that the savings send of `requestId` had its `inputs` released back to the wallet, through `releaseTxid` when
     /// one was broadcast.
-    func released(requestId: OnchainSendRequestID, releaseTxid: String?) {
+    func released(requestId: OnchainSendRequestID, releaseTxid: String?, inputs: [OnchainSendInput]?) {
         lock.withLock {
             guard var sends = try? load(),
                   let attemptId = sends.first(where: {
@@ -999,6 +1027,7 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
             else { return }
             sends[attemptId]?.released = true
             sends[attemptId]?.releaseTxid = releaseTxid
+            sends[attemptId]?.releasedInputs = inputs
             try? store(sends)
         }
     }
@@ -1033,19 +1062,28 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
     }
 }
 
-/// What `PaykitLivePaymentRails.receivedOnchain` reads: the node's payments and a transaction's outputs.
+/// What `PaykitLivePaymentRails` reads on-chain: the node's payments, and a transaction's outputs and inputs.
 struct PaykitOnchainReads: Sendable {
     var payments: @Sendable () async -> [LDKNode.PaymentDetails]?
     var outputs: @Sendable (_ txid: String) async -> [LDKNode.TxOutput]?
+    var inputs: @Sendable (_ txid: String) async -> [OnchainSendInput]? = { _ in nil }
     /// Whether the node ever synced on-chain, without which its list is empty whatever it paid or received.
     var hasSynced: @Sendable () async -> Bool = { true }
     /// Whether Spark or the activity, a hardware wallet's too, shows a payment to `address`. Throws while neither can tell.
     var hasSentElsewhere: @Sendable (_ address: String) async throws -> Bool = { _ in false }
+    /// Whether what Spark paid before the wallet was restored can be missing from every list here.
+    var mayLackWithdrawals: @Sendable () async -> Bool = { false }
+    /// Whether a transaction in a block or the mempool ever paid `address`. Throws while the chain can't be asked.
+    var isUsed: @Sendable (_ address: String) async throws -> Bool = { _ in false }
 
     static func live(_ lightning: LightningService) -> Self {
         Self(
             payments: { await lightning.listPayments() },
             outputs: { await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.outputs },
+            inputs: {
+                await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.inputs
+                    .map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
+            },
             hasSynced: { await lightning.hasSyncedOnchain() },
             hasSentElsewhere: { address in
                 if try await CoreService.shared.activity.hasSentOnchain(to: address) {
@@ -1054,6 +1092,12 @@ struct PaykitOnchainReads: Sendable {
                 // Read before the list, which a sync completes.
                 let isSparkUnread = await lightning.isSparkHistoryUnread()
                 return try await hasWithdrawn(SparkManager.shared.hasWithdrawn(to: address), isSparkUnread: isSparkUnread)
+            },
+            mayLackWithdrawals: { await lightning.mayLackSparkPayments() },
+            isUsed: { address in
+                try await OnChainHwService.shared.getAddressInfo(
+                    address: address, electrumUrl: OnChainHwService.getElectrumUrl(), network: OnChainHwService.appDefaultCoinType
+                ).transfers > 0
             }
         )
     }
@@ -1106,23 +1150,21 @@ struct PaykitLnurlPay: Sendable {
 /// How `PaykitLivePaymentRails` keeps the tags of a Lightning payment until the activity lists it.
 struct PaykitPaymentTags: Sendable {
     /// Answers what was kept for the payment hash before.
-    var save: @Sendable (_ tags: [String], _ paymentHash: String) async -> BitkitCore.PreActivityMetadata?
+    var save: @Sendable (_ tags: [String], _ paymentHash: String) -> BitkitCore.PreActivityMetadata?
     /// Puts back what `save` answered.
     var restore: @Sendable (_ earlier: BitkitCore.PreActivityMetadata?, _ paymentHash: String) async -> Void
 
     static let live = Self(
         save: { tags, paymentHash in
-            let activity = CoreService.shared.activity
-            let earlier = try? await activity.getPreActivityMetadata(searchKey: paymentHash)
             do {
-                try await activity.addPreActivityMetadata(BitkitCore.PreActivityMetadata(
+                return try CoreService.shared.activity.replacePreActivityMetadata(BitkitCore.PreActivityMetadata(
                     walletId: WalletScope.default, paymentId: paymentHash, tags: tags, paymentHash: paymentHash, txId: nil, address: nil,
                     isReceive: false, feeRate: 0, isTransfer: false, channelId: nil, createdAt: UInt64(Date().timeIntervalSince1970)
                 ))
             } catch {
                 Logger.warn("A Paykit payment's tags could not be saved: \(error)", context: "PaykitRails")
+                return nil
             }
-            return earlier
         },
         restore: { earlier, paymentHash in
             let activity = CoreService.shared.activity
@@ -1146,7 +1188,8 @@ struct PaykitSwaps: Sendable {
     var quote: @Sendable (_ address: String, _ sats: UInt64, _ lightningSats: UInt64, _ provider: String?) async throws -> PubkySwapRouteQuote?
     /// Moves no money: the swap is paid only through the hold invoice this returns.
     var commit: @Sendable (_ quoteId: String) async throws -> PubkySwapRoutePayment
-    var payHoldInvoice: @Sendable (_ bolt11: String, _ maxFeeSats: UInt64?) async throws -> Void
+    /// Runs `onAdmitted` right before the payment goes out.
+    var payHoldInvoice: @Sendable (_ bolt11: String, _ maxFeeSats: UInt64?, _ onAdmitted: @escaping @Sendable () -> Void) async throws -> Void
     var claimTxid: @Sendable (_ swapId: String) async throws -> String?
     var claimInBackground: @Sendable (_ swapId: String, _ onClaimed: @escaping @Sendable (_ txid: String) -> Void) -> Void
 
@@ -1155,11 +1198,12 @@ struct PaykitSwaps: Sendable {
             isEnabled: { PubkySwapsRouteService.isEnabled },
             quote: { try await PaykitSpendingQuote.swap(address: $0, sats: $1, lightningSats: $2, provider: $3) },
             commit: { try await PubkySwapsRouteService.commit(quoteId: $0) },
-            payHoldInvoice: { bolt11, maxFeeSats in
+            payHoldInvoice: { bolt11, maxFeeSats, onAdmitted in
                 _ = try await lightning.send(
                     bolt11: bolt11, params: maxFeeSats.map(PubkySwapsRouteService.routeParameters),
                     recheckBeforeSubmission: { try PaykitRailCancellation.check() },
-                    beforeSubmission: PaykitRailCancellation.submissionCheck()
+                    beforeSubmission: PaykitRailCancellation.submissionCheck(),
+                    onAdmitted: onAdmitted
                 )
             },
             claimTxid: { try await PubkySwapsRouteService.claimTxid(swapId: $0) },

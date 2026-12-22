@@ -44,7 +44,8 @@ protocol PaykitPaymentRails: Sendable {
     func isOwnLightningFailure(paymentHash: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool
     /// Why the node's own payment of `paymentHash` failed; nil when it gave no reason, as Spark never does.
     func lightningFailureReason(paymentHash: String) async -> PaymentFailureReason?
-    /// Whether this wallet's own history shows a payment to `address`, also from before it was restored.
+    /// Whether this wallet's own history shows a payment to `address`, also from before it was restored. Where that history
+    /// can lack one, any payment to `address` counts.
     func hasPaid(address: String) async throws -> Bool
     /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte` as `savings` says, or
     /// with `viaSpending` from the spending balance (a Pubky Swap of `swapProvider`, or a Spark withdrawal without one), for
@@ -226,6 +227,11 @@ final class PaykitReviewedRequest: @unchecked Sendable, Equatable {
     init(expiresAtMs: UInt64?, now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) }) {
         self.expiresAtMs = expiresAtMs
         self.now = now
+    }
+
+    /// The last moment the request can be paid at, nil when it doesn't expire.
+    var expiresAt: Date? {
+        expiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
     }
 
     /// Called once the wallet learns the request can't be paid any more.
