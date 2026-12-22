@@ -817,7 +817,7 @@ struct SendConfirmationView: View {
                             .frame(width: 16, height: 16)
                             .padding(.trailing, 4)
                         BodySSBText("\(t("fee__instant__title")) (")
-                        MoneyText(sats: Int(quote.totalFeeSat), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
+                        MoneyText(sats: Int(clamping: route.reviewedFeeSats ?? 0), size: .bodySSB, symbol: true, symbolColor: .textPrimary)
                         BodySSBText(")")
                     }
                 }
@@ -1179,6 +1179,9 @@ struct SendConfirmationView: View {
                 // Resets the swipe, so the actual fee gets its own swipe, warnings and authentication.
                 throw CancellationError()
             }
+            if send.isSpendingOutdated(payment), await reviewSpendingAgain(context, plan: plan) {
+                throw CancellationError()
+            }
             let isSwap = app.paykitSwapRoute != nil
             let route = await send.route(
                 after: payment, retryRoute: isSwap ? .amount : .confirm, routingCacheResetAttempted: routingCacheResetAttempted
@@ -1208,12 +1211,7 @@ struct SendConfirmationView: View {
         let destination = app.paykitDestination
         var plan: PaykitPaymentPlan
         if let swap = app.paykitSwapRoute, let quote = swap.quote {
-            plan = try send.plan(
-                rail: .onchain, sats: wallet.sendAmountSats ?? quote.deliveredSat,
-                destination: send.context.destination(.onchain, value: swap.endpoint.value)
-            )
-            plan.viaSpending = true
-            plan.spendingFeeCapSats = PubkySwapsRouteService.reviewedFeeSats(sats: quote.deliveredSat, debitSats: quote.debitSat)
+            plan = try send.plan(swap: swap, sats: wallet.sendAmountSats ?? quote.deliveredSat)
         } else if let leg = app.paykitRoute?.serviceLeg {
             plan = try send.plan(rail: .onchain, sats: wallet.sendAmountSats ?? leg.deliveredSat, destination: destination)
             plan.viaSpending = true
@@ -1223,6 +1221,8 @@ struct SendConfirmationView: View {
             try Self.checkLightningAmount(invoiceAmountSats: invoice.amountSatoshis, reviewedAmountSats: sats)
             plan = try send.plan(rail: .lightning, sats: sats, destination: destination)
         } else {
+            // Spending picked on this screen may still wait for its route, and Savings never stands in for it.
+            guard app.selectedWalletToPayFrom == .onchain else { throw CancellationError() }
             let sats = wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0
             plan = try send.plan(rail: .onchain, sats: sats, destination: destination)
             plan.satsPerVbyte = wallet.selectedFeeRateSatsPerVByte
@@ -1849,12 +1849,48 @@ struct SendConfirmationView: View {
             wallet.sendAmountSats = reapproval.recipientAmountSats
         }
         showDetails = true
+        showFeeIncreasedToast(feeSats: reapproval.miningFeeSats)
+    }
+
+    private func showFeeIncreasedToast(feeSats: UInt64) {
         app.toast(
             type: .info,
             title: t("wallet__send_fee_increased_title"),
-            description: t("wallet__send_fee_increased", variables: ["amount": currency.primaryAmountText(sats: reapproval.miningFeeSats)]),
+            description: t("wallet__send_fee_increased", variables: ["amount": currency.primaryAmountText(sats: feeSats)]),
             accessibilityIdentifier: "SendFeeIncreasedToast"
         )
+    }
+
+    /// Shows how Spending pays the contact now in place of the way the refused swipe approved, for a swipe, warnings and
+    /// authentication of its own. False when it can't pay any more.
+    private func reviewSpendingAgain(_ context: ContactPaymentContext, plan: PaykitPaymentPlan) async -> Bool {
+        let isRouted = await app.rerouteSpending(
+            context,
+            amountSats: plan.amountSats,
+            lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: .spending, maxSendLightningSats: wallet.maxSendLightningSats),
+            savingsSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
+            contacts: contactsManager.contacts
+        )
+        // A payment closed meanwhile has no review to go back to.
+        guard app.ownsContactPaymentContext(context) else { return true }
+        guard isRouted else { return false }
+        showDetails = true
+        let feeSats = app.paykitSwapRoute?.reviewedFeeSats ?? app.paykitRoute?.totalFeeSat
+        if let feeSats, let reviewedFeeSats = plan.spendingFeeCapSats, feeSats > reviewedFeeSats {
+            showFeeIncreasedToast(feeSats: feeSats)
+        } else {
+            let isRequest = context.incomingPaymentRequest != nil
+            app.toast(
+                type: .error,
+                title: t(isRequest ? "wallet__payment_request" : "slashtags__error_pay_title"),
+                description: t(isRequest ? "wallet__payment_request_refused" : "wallet__contact_pay_refused"),
+                accessibilityIdentifier: "PaymentRequestRefusedToast"
+            )
+        }
+        if app.scannedLightningInvoice == nil, app.lnurlPayData != nil, app.paykitSwapRoute == nil, app.paykitRoute?.serviceLeg == nil {
+            navigationPath.append(.lnurlPayConfirm)
+        }
+        return true
     }
 
     private func validatePayment() async -> [WarningType] {
@@ -1922,7 +1958,13 @@ struct SendConfirmationView: View {
 
         // Check if fee > $10 (only for onchain)
         let leg = app.paykitRoute?.serviceLeg
-        if leg != nil || app.selectedWalletToPayFrom == .onchain {
+        if let swap = app.paykitSwapRoute {
+            let fee = swap.reviewedFeeSats ?? 0
+            let feeUsd = currency.convert(sats: fee, to: "USD")
+            warnings += feeWarnings(
+                feeSats: fee, amountSats: swap.quote?.deliveredSat ?? amount, isOverUsdLimit: feeUsd.map { $0.value > 10.0 } == true
+            )
+        } else if leg != nil || app.selectedWalletToPayFrom == .onchain {
             let fee = leg.map { $0.debitSat.saturatingSub($0.deliveredSat) } ?? UInt64(max(0, transactionFee))
             let feeUsd = currency.convert(sats: fee, to: "USD")
             warnings += feeWarnings(feeSats: fee, amountSats: amount, isOverUsdLimit: feeUsd.map { $0.value > 10.0 } == true)

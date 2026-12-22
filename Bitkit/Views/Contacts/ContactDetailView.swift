@@ -337,6 +337,7 @@ struct ContactDetailView: View {
             currency: currency,
             settings: settings,
             alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            isCurrent: PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: { navigation.pathGeneration }),
             resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled) }
         ) { route, _ in
             sheets.showSheet(.send, data: SendConfig(view: route))

@@ -47,13 +47,15 @@ protocol PaykitPaymentRails: Sendable {
     /// Whether this wallet's own history shows a payment to `address`, also from before it was restored.
     func hasPaid(address: String) async throws -> Bool
     /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte` as `savings` says, or
-    /// with `viaSpending` from the spending balance (a Spark withdrawal, else a Pubky Swaps route), for at most
-    /// `maxFeeSats` in fees. The payment's activity gets `tags`. Throws `PaykitRailError.notSent` only when nothing went out.
+    /// with `viaSpending` from the spending balance (a Pubky Swap of `swapProvider`, or a Spark withdrawal without one), for
+    /// at most `maxFeeSats` in fees. The payment's activity gets `tags`. Throws `PaykitRailError.notSent` only when nothing
+    /// went out.
     func sendOnchain(
         address: String,
         sats: UInt64,
         satsPerVbyte: UInt32,
         viaSpending: Bool,
+        swapProvider: String?,
         maxFeeSats: UInt64?,
         attemptId: String,
         savings: PaykitSavingsChoice,
@@ -68,9 +70,16 @@ protocol PaykitPaymentRails: Sendable {
     /// When this wallet received `paymentHash` over Lightning for at least `msats`, in Unix milliseconds; nil when it
     /// hasn't settled here for that much.
     func receivedLightning(paymentHash: String, msats: UInt64) async throws -> UInt64?
-    /// When the confirmed payments to `address`, added up in the order they confirmed and spent ones included, first
-    /// reached `sats`, in Unix milliseconds; nil while they don't. Throws when that can't be told now.
-    func receivedOnchain(address: String, sats: UInt64) async throws -> UInt64?
+    /// The confirmed payments to `address` that, added up in the order they confirmed and spent ones included, first
+    /// reached `sats`; nil while they don't. Throws when that can't be told now.
+    func receivedOnchain(address: String, sats: UInt64) async throws -> PaykitOnchainReceived?
+}
+
+/// The payments to an address that together reached an amount.
+struct PaykitOnchainReceived: Equatable {
+    /// When the one that reached it confirmed, in Unix milliseconds.
+    let confirmedAtMs: UInt64
+    let txids: [String]
 }
 
 struct PaykitRailPayment: Equatable {
@@ -146,6 +155,8 @@ enum PaykitPaymentRefusal: String {
     case earlierSendOpen = "another on-chain send is unresolved"
     /// An earlier withdrawal from spending may still settle, and Spark takes one at a time.
     case withdrawalSettling = "withdrawal settling"
+    /// Spending can't pay it the way the user reviewed any more: Spark, or the swap of that provider.
+    case routeChanged = "spending route changed"
     /// The invoice may have been paid by this wallet before it was restored.
     case restoredInvoice = "restored invoice"
     /// What the node gave as the reason of a Lightning payment that failed.
@@ -179,7 +190,7 @@ enum PaykitPaymentRefusal: String {
         case .routeNotFound: .routeNotFound
         case .unknownRequiredFeatures: .unknownRequiredFeatures
         case .invoiceInvalid, .invoiceExpired, .invoiceAmountDiffers, .belowMinimum, .aboveMaximum, .invoiceAlreadyPaid,
-             .requestExpired, .requestClosed, .addressAlreadyPaid, .earlierSendOpen, .withdrawalSettling, .restoredInvoice: nil
+             .requestExpired, .requestClosed, .addressAlreadyPaid, .earlierSendOpen, .withdrawalSettling, .routeChanged, .restoredInvoice: nil
         }
     }
 
@@ -197,6 +208,7 @@ enum PaykitPaymentRefusal: String {
         case .addressAlreadyPaid: "wallet__payment_request_refused"
         case .earlierSendOpen: "wallet__onchain_send_unresolved"
         case .withdrawalSettling: "wallet__send_paykit_withdrawal_settling__description"
+        case .routeChanged: "wallet__contact_pay_refused"
         case .restoredInvoice: "wallet__payment_restored_invoice"
         case .recipientRejected, .abandoned, .retriesExhausted, .paymentExpired, .routeNotFound, .unknownRequiredFeatures:
             PaymentFailureReason.userMessageKey(for: nodeReason)
@@ -271,6 +283,9 @@ struct PaykitPaymentPlan: Equatable {
     var viaSpending = false
     /// The most an on-chain payment from spending may pay in fees, as the user reviewed it.
     var spendingFeeCapSats: UInt64?
+    /// The provider of the Pubky Swap the user reviewed for an on-chain payment from spending, the only one that may pay
+    /// it; nil for a Spark withdrawal, which no swap stands in for.
+    var swapProvider: String?
     /// The most an on-chain payment from savings may pay in mining fees, as the user reviewed it.
     var savingsFeeCapSats: UInt64?
     /// The USDT amount in atomic units.
@@ -372,6 +387,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Told of each USDT transfer to this wallet that `verify` finds signed for an attempt, also one below the amount
     /// asked for or at a time Paykit doesn't accept. It is told again each time Paykit asks again.
     private let onUsdtReceived: @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void
+    /// Told what the payment `verify` confirms for an attempt is known by: its Lightning payment hash, on-chain
+    /// transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
+    private let onVerified: @Sendable (_ attemptId: String, _ payments: [String]) -> Void
     /// Runs after a lookup has read its attempt from the journal; a test seam.
     private let afterLookupRead: (@Sendable () async -> Void)?
     private let lock = NSLock()
@@ -394,6 +412,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         journal: PaykitMethodJournal = .live,
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
         onUsdtReceived: @escaping @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void = { _, _ in },
+        onVerified: @escaping @Sendable (_ attemptId: String, _ payments: [String]) -> Void = { _, _ in },
         afterLookupRead: (@Sendable () async -> Void)? = nil
     ) {
         self.rails = rails
@@ -401,6 +420,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         self.journal = journal
         self.now = now
         self.onUsdtReceived = onUsdtReceived
+        self.onVerified = onVerified
         self.afterLookupRead = afterLookupRead
     }
 
@@ -571,7 +591,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         var fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
-            spendingFeeCapSats: plan?.spendingFeeCapSats, savingsFeeCapSats: plan?.savingsFeeCapSats
+            spendingFeeCapSats: plan?.spendingFeeCapSats, swapProvider: plan?.swapProvider, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
         fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
@@ -708,8 +728,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             } else {
                 txid = try await rails.sendOnchain(
                     address: attempt.payload, sats: sats, satsPerVbyte: attempt.satsPerVbyte ?? 0, viaSpending: attempt.viaSpending,
-                    maxFeeSats: attempt.viaSpending ? attempt.spendingFeeCapSats : attempt.savingsFeeCapSats, attemptId: attempt.attemptId,
-                    savings: PaykitSavingsChoice(coins: attempt.coins, sendMax: attempt.sendMax == true), tags: attempt.tags ?? []
+                    swapProvider: attempt.swapProvider, maxFeeSats: attempt.viaSpending ? attempt.spendingFeeCapSats : attempt.savingsFeeCapSats,
+                    attemptId: attempt.attemptId, savings: PaykitSavingsChoice(coins: attempt.coins, sendMax: attempt.sendMax == true),
+                    tags: attempt.tags ?? []
                 )
             }
         } catch let PaykitRailError.notSent(reason) {
@@ -1032,16 +1053,23 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             {
                 return nil
             }
-            return try await Self.answered { try await self.rails.receivedLightning(paymentHash: hash, msats: msats) }
+            let receivedAtMs = try await Self.answered { try await self.rails.receivedLightning(paymentHash: hash, msats: msats) }
+            if receivedAtMs != nil {
+                onVerified(proof.attemptId, [hash])
+            }
+            return receivedAtMs
         case let (.onchain, .onchain(script, _)):
             // Without the address the request named, nothing ties the payment to the payer: a peer could present a
             // stranger's payment to an address of ours. It stays unproven, and Paykit asks again after each receive.
             guard let address = proof.payload, PaykitBitcoin.script(ofAddress: address) == script,
                   let msats = PaykitBitcoin.msats(proof.amount)
             else { return nil }
-            return try await Self.answered {
+            let received = try await Self.answered {
                 try await self.rails.receivedOnchain(address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             }
+            guard let received else { return nil }
+            onVerified(proof.attemptId, received.txids)
+            return received.confirmedAtMs
         default:
             return nil
         }
@@ -1074,11 +1102,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
         guard let verified, verified.recipient.lowercased() == own else { return nil }
         let receivedAtMs = verified.timestamp * 1000
-        onUsdtReceived(
-            proof.attemptId,
-            PaykitUsdtReceived(transfer: verified.transferId.lowercased(), units: verified.amount, receivedAtMs: receivedAtMs)
-        )
-        return verified.amount >= units ? receivedAtMs : nil
+        let transfer = verified.transferId.lowercased()
+        onUsdtReceived(proof.attemptId, PaykitUsdtReceived(transfer: transfer, units: verified.amount, receivedAtMs: receivedAtMs))
+        guard verified.amount >= units else { return nil }
+        onVerified(proof.attemptId, [transfer])
+        return receivedAtMs
     }
 
     func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {

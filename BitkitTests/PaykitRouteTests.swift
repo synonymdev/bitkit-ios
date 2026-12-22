@@ -561,6 +561,109 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertNil(app.paykitRoute?.lnurl, "contact A's LNURL must not land on contact B's route")
     }
 
+    // MARK: - Reviewing Spending again
+
+    /// The app's review of 20,000 sats to an on-chain contact from Spending, by the swap of `provider` or by Spark.
+    @MainActor
+    private func spendingReview(swapOf provider: String?) -> (app: AppViewModel, context: ContactPaymentContext) {
+        snapshotAppDefaultsDomain()
+        setenv("PUBKY_SWAPS_ROUTES", "true", 1)
+        addTeardownBlock { unsetenv("PUBKY_SWAPS_ROUTES") }
+        ToastWindowManager.shared.hideToast()
+        let app = AppViewModel()
+        let context = ContactPaymentContext(publicKey: "contact", destinations: [PaykitDestination(
+            appId: Data([4]), endpoint: onchain.methodId, payload: onchain.value, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 20000)
+        )])
+        app.contactPaymentContext = context
+        app.scannedOnchainInvoice = OnChainInvoice(address: onchain.value, amountSatoshis: 0, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .lightning
+        app.paykitRoute = PaykitRouteUi(
+            endpoints: [onchain], offersSparkLeg: true, serviceLeg: provider == nil ? sparkLeg(amountSats: 20000, feeSats: 300) : nil
+        )
+        app.paykitSwapRoute = provider.map { PaykitSwapRoute(endpoint: onchain, quote: swapQuote($0, debitSats: 20100), providerName: $0) }
+        return (app, context)
+    }
+
+    private func swapQuote(_ provider: String, debitSats: UInt64) -> PubkySwapRouteQuote {
+        PubkySwapRouteQuote(
+            providerPubky: provider, quoteId: "quote", endpoint: onchain, deliveredSat: 20000, lockSat: 20000, debitSat: debitSats,
+            serviceFeeSat: 0, providerOnchainFeeSat: 0, claimFeeSat: 0, totalFeeSat: 0, atomicity: "", validUntilUnix: 0, providersQuoted: 1
+        )
+    }
+
+    @MainActor
+    private func reroute(
+        _ review: (app: AppViewModel, context: ContactPaymentContext), route: BitkitCore.PaykitRoute, swap: PubkySwapRouteQuote?,
+        whileRouting: () -> Void = {}
+    ) async -> Bool {
+        await review.app.rerouteSpending(
+            review.context, amountSats: 20000, lightningSpendableSats: 50000, savingsSats: 0, contacts: [],
+            router: { _, _, _, _, _ in
+                whileRouting()
+                return route
+            },
+            quoteSwap: { _, _, _ in swap }
+        )
+    }
+
+    @MainActor
+    func testASparkReviewSpendingCannotPayAnyMoreComesBackWithTheSwap() async {
+        let review = spendingReview(swapOf: nil)
+
+        let isRouted = await reroute(review, route: .none(reason: ""), swap: swapQuote("provider", debitSats: 20100))
+
+        XCTAssertTrue(isRouted)
+        XCTAssertEqual(review.app.paykitSwapRoute?.quote?.providerPubky, "provider")
+        XCTAssertEqual(review.app.paykitSwapRoute?.reviewedFeeSats, 351)
+        XCTAssertNil(review.app.paykitRoute?.serviceLeg)
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+    }
+
+    @MainActor
+    func testASwapReviewComesBackWithSparkOrTheNextProvider() async {
+        let review = spendingReview(swapOf: "first")
+
+        var isRouted = await reroute(review, route: .none(reason: ""), swap: swapQuote("second", debitSats: 20200))
+        XCTAssertTrue(isRouted)
+        XCTAssertEqual(review.app.paykitSwapRoute?.quote?.providerPubky, "second")
+        XCTAssertEqual(review.app.paykitSwapRoute?.reviewedFeeSats, 452)
+
+        let leg = sparkLeg(amountSats: 20000, feeSats: 300)
+        isRouted = await reroute(review, route: .service(leg: leg), swap: nil)
+        XCTAssertTrue(isRouted)
+        XCTAssertNil(review.app.paykitSwapRoute)
+        XCTAssertEqual(review.app.paykitRoute?.serviceLeg, leg)
+    }
+
+    @MainActor
+    func testAReviewSpendingHasNoOtherWayForStaysAsItWas() async {
+        for provider in [nil, "first"] {
+            let review = spendingReview(swapOf: provider)
+            let (route, swap) = (review.app.paykitRoute, review.app.paykitSwapRoute)
+
+            let isRouted = await reroute(review, route: .none(reason: ""), swap: nil)
+
+            XCTAssertFalse(isRouted)
+            XCTAssertEqual(review.app.paykitRoute, route)
+            XCTAssertEqual(review.app.paykitSwapRoute, swap)
+        }
+    }
+
+    @MainActor
+    func testANewWayNeverLandsOnThePaymentOpenedMeanwhile() async {
+        let review = spendingReview(swapOf: nil)
+        let next = PaykitRouteUi(endpoints: [lightning], offersSparkLeg: false)
+
+        let isRouted = await reroute(review, route: .none(reason: ""), swap: swapQuote("provider", debitSats: 20100)) {
+            review.app.contactPaymentContext = ContactPaymentContext(publicKey: "next")
+            review.app.paykitRoute = next
+        }
+
+        XCTAssertFalse(isRouted)
+        XCTAssertEqual(review.app.paykitRoute, next)
+        XCTAssertNil(review.app.paykitSwapRoute)
+    }
+
     @MainActor
     func testARouteThatReturnsAfterItsPaymentChangedNeverLandsOnTheNextOne() async {
         snapshotAppDefaultsDomain()

@@ -391,6 +391,44 @@ final class PaykitSendTests: XCTestCase {
         )
     }
 
+    // MARK: Swaps
+
+    func testASwapIsPaidByItsReviewedProviderForAtMostTheFeeShown() throws {
+        let swap = swapRoute(sats: 20000, swapFeeSats: 100)
+        XCTAssertEqual(swap.reviewedFeeSats, 351, "100 for the swap, 201 and 50 to route its hold invoice")
+
+        let asked = PaykitDestination(
+            appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: address, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 20000)
+        )
+        let plan = try send(ContactPaymentContext(publicKey: "contact", destinations: [asked])).plan(swap: swap, sats: 20000)
+
+        XCTAssertEqual(plan.rail, .onchain)
+        XCTAssertEqual(plan.amountSats, 20000)
+        XCTAssertTrue(plan.viaSpending)
+        XCTAssertEqual(plan.spendingFeeCapSats, 351)
+        XCTAssertEqual(plan.swapProvider, "provider")
+        XCTAssertEqual(plan.destination, asked)
+        XCTAssertThrowsError(try send(contact).plan(swap: swap, sats: 20000), "The contact was asked for another amount") {
+            XCTAssertTrue($0 is PaykitDestinationChanged)
+        }
+    }
+
+    func testOnlyAPaymentThatSentNothingAsReviewedIsReviewedAgain() {
+        func isOutdated(_ reason: String?, viaSpending: Bool = true, state: PaykitMethodAttempt.State = .failed) -> Bool {
+            var attempt = attempt(.onchain)
+            attempt.viaSpending = viaSpending
+            attempt.state = state
+            attempt.failureReason = reason
+            return send(contact).isSpendingOutdated(PaykitPayment(result: .outcome(.failed(attemptId: "a1", reason: "")), attempt: attempt))
+        }
+
+        XCTAssertTrue(isOutdated(PaykitPaymentRefusal.routeChanged.rawValue))
+        XCTAssertTrue(isOutdated(PaykitLivePaymentRails.feeAboveReviewed))
+        XCTAssertFalse(isOutdated(PaykitLivePaymentRails.feeAboveReviewed, viaSpending: false), "Savings approves its fee on its own")
+        XCTAssertFalse(isOutdated(PaykitPaymentRefusal.withdrawalSettling.rawValue), "No other way pays it meanwhile")
+        XCTAssertFalse(isOutdated(nil, state: .submitting), "It may still go out")
+    }
+
     // MARK: Warnings
 
     /// 3.2.1's warnings: over half of the balance, over $100 when that is on, and a fee over $10 or over half of the amount.
@@ -442,6 +480,30 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    /// A swap warns as a mining fee does, about the most it can cost: its own fee, 1% of the hold and 50 sats.
+    func testASwapsHighFeeIsWarnedAbout() throws {
+        let currency = try dollars()
+        let app = AppViewModel()
+        app.contactPaymentContext = contact
+        app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .lightning
+        let wallet = WalletViewModel()
+        wallet.totalLightningSats = 10_000_000
+
+        func warnings(sats: UInt64, swapFeeSats: UInt64) -> [SendConfirmationView.WarningType] {
+            app.paykitSwapRoute = swapRoute(sats: sats, swapFeeSats: swapFeeSats)
+            wallet.sendAmountSats = sats
+            return SendConfirmationView.amountWarnings(
+                app: app, wallet: wallet, currency: currency, hardwareBalanceSats: nil, transactionFee: 0, warnsOver100: true
+            )
+        }
+
+        XCTAssertEqual(warnings(sats: 1000, swapFeeSats: 436), [], "Half of the amount")
+        XCTAssertEqual(warnings(sats: 1000, swapFeeSats: 437), [.feePercentage])
+        XCTAssertEqual(warnings(sats: 90000, swapFeeSats: 8961), [], "$10")
+        XCTAssertEqual(warnings(sats: 90000, swapFeeSats: 8962), [.fee])
+    }
+
     func testAnLnurlOver100DollarsIsWarnedAboutForARequestAndAContact() throws {
         let currency = try dollars()
 
@@ -482,6 +544,15 @@ final class PaykitSendTests: XCTestCase {
 
     private var contact: ContactPaymentContext {
         ContactPaymentContext(publicKey: "contact", destinations: destinations)
+    }
+
+    private func swapRoute(sats: UInt64, swapFeeSats: UInt64) -> PaykitSwapRoute {
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: address)
+        return PaykitSwapRoute(endpoint: endpoint, quote: PubkySwapRouteQuote(
+            providerPubky: "provider", quoteId: "quote-1", endpoint: endpoint, deliveredSat: sats, lockSat: sats, debitSat: sats + swapFeeSats,
+            serviceFeeSat: swapFeeSats, providerOnchainFeeSat: 0, claimFeeSat: 0, totalFeeSat: swapFeeSats, atomicity: "", validUntilUnix: 0,
+            providersQuoted: 1
+        ))
     }
 
     private lazy var request: ContactPaymentContext = {

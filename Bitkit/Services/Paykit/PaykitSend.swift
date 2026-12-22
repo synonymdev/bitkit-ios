@@ -45,6 +45,15 @@ struct PaykitSend {
         return plan
     }
 
+    /// Pays `sats` by the swap the review showed: only by its provider, and for at most the fee shown.
+    func plan(swap: PaykitSwapRoute, sats: UInt64) throws -> PaykitPaymentPlan {
+        var plan = try plan(rail: .onchain, sats: sats, destination: context.destination(.onchain, value: swap.endpoint.value))
+        plan.viaSpending = true
+        plan.spendingFeeCapSats = swap.reviewedFeeSats
+        plan.swapProvider = swap.quote?.providerPubky
+        return plan
+    }
+
     /// Pays `sats` to the LNURL the review showed, with the comment and the tags the user gave it.
     func plan(lnurlSats sats: UInt64, comment: String, tags: [String]) throws -> PaykitPaymentPlan {
         var plan = try plan(rail: .lightning, sats: sats, destination: context.destination(.lnurl))
@@ -105,6 +114,12 @@ struct PaykitSend {
             return nil
         }
         return sends.send(attempt.attemptId)?.refusedFeeSats
+    }
+
+    /// Whether a payment from Spending sent nothing because the way the user reviewed is gone or costs more now.
+    func isSpendingOutdated(_ payment: PaykitPayment) -> Bool {
+        guard let attempt = payment.attempt, attempt.state == .failed, attempt.viaSpending else { return false }
+        return attempt.failureReason == PaykitLivePaymentRails.feeAboveReviewed || attempt.refusal == .routeChanged
     }
 
     /// Where Send goes after `payment`. Only a payment that sent nothing leads to a screen that offers to pay again.

@@ -2109,9 +2109,8 @@ extension AppViewModel {
 
             await CoreService.shared.activity.markOnchainActivityAsSeen(txid: txid)
 
-            let address = await (try? CoreService.shared.activity.getOnchainActivityByTxId(txid: txid))?.address
             await MainActor.run {
-                sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, receiptPayment: address))
+                sheetViewModel.showSheet(.receivedTx, data: ReceivedTxSheetDetails(type: .onchain, sats: sats, receiptPayment: txid))
             }
         }
     }

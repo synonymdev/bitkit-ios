@@ -310,6 +310,51 @@ extension AppViewModel {
         }
     }
 
+    /// Picks how Spending pays the contact now, for a new review, after the way the user reviewed was gone or cost more:
+    /// directly, through Spark, or by a Pubky Swap when the contact may be paid by one. False when Spending has no way
+    /// left, which keeps the review as it was.
+    func rerouteSpending(
+        _ context: ContactPaymentContext,
+        amountSats: UInt64,
+        lightningSpendableSats: UInt64,
+        savingsSats: UInt64,
+        contacts: [PubkyContact],
+        router: (PaykitRouteUi, UInt64, PaykitRouteService.Source, UInt64, UInt64) async throws -> PaykitRoute = {
+            try await PaykitRouteService.route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
+        },
+        quoteSwap: (String, UInt64, UInt64) async throws -> PubkySwapRouteQuote? = {
+            try await PaykitSpendingQuote.swap(address: $0, sats: $1, lightningSats: $2)
+        }
+    ) async -> Bool {
+        let reviewedRoute = paykitRoute
+        guard let route = reviewedRoute ?? PaykitRouteService.routeUi(for: context, canRouteThroughSpark: PaykitRouteService.canRouteThroughSpark)
+        else { return false }
+        // A swap is asked for below, so the router leaves the refusal of its own ways to the caller.
+        let outcome = await routeContactPayment(
+            route, amountSats: amountSats, source: .spending, lightningSpendableSats: lightningSpendableSats, onchainSpendableSats: 0,
+            request: context.incomingPaymentRequest, hasSwapFallback: true, router: router
+        )
+        guard ownsContactPaymentContext(context) else { return false }
+        if outcome == .direct || outcome == .leg {
+            paykitSwapRoute = nil
+            return true
+        }
+        let swap = paykitSwapRoute ?? scannedOnchainInvoice.flatMap {
+            PubkySwapsRouteService.route(
+                for: context, address: $0.address, onchainBalanceSats: savingsSats, lightningBalanceSats: lightningSpendableSats
+            )
+        }
+        if outcome == .swapFallback, let swap, let quote = try? await quoteSwap(swap.endpoint.value, amountSats, lightningSpendableSats) {
+            guard ownsContactPaymentContext(context) else { return false }
+            paykitSwapRoute = swap.quoted(quote, contacts: contacts)
+            return true
+        }
+        if ownsContactPaymentContext(context) {
+            paykitRoute = reviewedRoute
+        }
+        return false
+    }
+
     /// Switches the send to exactly the endpoint the router picked, clearing the other Lightning one. An earlier pick may
     /// have cleared the picked one, so it comes back from `route`; one never decoded is decoded here. Returns false when
     /// it cannot pay the endpoint, and nil when the send changed during a decode, writing nothing.
