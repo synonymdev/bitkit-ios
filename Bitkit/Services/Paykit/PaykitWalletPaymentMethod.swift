@@ -21,16 +21,17 @@ protocol PaykitPaymentRails: Sendable {
     func invoiceRefusal(bolt11: String, amountMsats: UInt64?) -> PaykitPaymentRefusal?
     /// The amounts an LNURL-pay endpoint takes, once `invoice` asked it since the app started.
     func lnurlLimits(_ lnurl: String) -> PaykitLnurlLimits?
-    /// The invoice an LNURL-pay endpoint gives for `amountMsats`. An amount outside its limits asks for none.
-    func invoice(lnurl: String, amountMsats: UInt64) async throws -> String
+    /// The invoice an LNURL-pay endpoint gives for `amountMsats`, sent `comment`. An amount outside its limits asks for none.
+    func invoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String
     /// Submits the invoice under the attempt's key. Throws `PaykitRailError.notSent` only when nothing went out, also for
-    /// an invoice an earlier payment already paid. `onAdmitted` runs right before this send is submitted; when it throws,
-    /// nothing is.
+    /// an invoice an earlier payment already paid. The payment's activity gets `tags`. `onAdmitted` runs right before this
+    /// send is submitted; when it throws, nothing is.
     func payLightning(
         bolt11: String,
         amountMsats: UInt64,
         maxFeeMsats: UInt64?,
         attemptId: String,
+        tags: [String],
         onAdmitted: @escaping @Sendable () throws -> Void
     ) async throws -> PaykitLightningRail?
     /// The newest outbound attempt of `paymentHash` on any Lightning rail, nil when none is known.
@@ -47,7 +48,7 @@ protocol PaykitPaymentRails: Sendable {
     func hasPaid(address: String) async throws -> Bool
     /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte` as `savings` says, or
     /// with `viaSpending` from the spending balance (a Spark withdrawal, else a Pubky Swaps route), for at most
-    /// `maxFeeSats` in fees. Throws `PaykitRailError.notSent` only when nothing went out.
+    /// `maxFeeSats` in fees. The payment's activity gets `tags`. Throws `PaykitRailError.notSent` only when nothing went out.
     func sendOnchain(
         address: String,
         sats: UInt64,
@@ -55,7 +56,8 @@ protocol PaykitPaymentRails: Sendable {
         viaSpending: Bool,
         maxFeeSats: UInt64?,
         attemptId: String,
-        savings: PaykitSavingsChoice
+        savings: PaykitSavingsChoice,
+        tags: [String]
     ) async throws -> String
     /// Broadcasts `transaction`, which pays `address` exactly `sats`, under the attempt's key and returns its txid. Throws
     /// `PaykitRailError.notSent` only when it didn't go out.
@@ -238,7 +240,6 @@ struct PaykitSavingsChoice: Equatable {
     /// The only coins the payment may spend; nil when the wallet picks them.
     var coins: [OnchainSendInput]?
     var sendMax = false
-    var tags: [String] = []
 }
 
 /// A transaction a hardware wallet signed, its consensus-encoded `bytes` in hex.
@@ -280,8 +281,10 @@ struct PaykitPaymentPlan: Equatable {
     var coins: [OutPoint]?
     /// For a payment from savings of everything in it. Never for a request, whose amount is fixed.
     var sendMax = false
-    /// For a payment from savings, the tags its activity gets.
+    /// The tags the payment's activity gets. A USDT transfer takes none.
     var tags: [String] = []
+    /// What the user writes to the payee of an LNURL, sent as its invoice is asked for.
+    var lnurlComment: String?
     /// The USDT quote the user reviewed, the only one sent; nil to quote the transfer as it is paid.
     var usdtQuoteId: String?
     /// The payment as the user's hardware wallet signed it: paying only broadcasts it.
@@ -570,6 +573,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
         fresh.sendMax = plan?.sendMax
         fresh.tags = plan?.tags
+        fresh.lnurlComment = plan?.lnurlComment
         fresh.signedTransaction = plan?.signedTransaction
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
@@ -606,7 +610,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let bolt11: String
         do {
             bolt11 = attempt.endpoint == PaykitBitcoin.lightningLnurl
-                ? try await rails.invoice(lnurl: attempt.payload, amountMsats: msats)
+                ? try await rails.invoice(lnurl: attempt.payload, amountMsats: msats, comment: attempt.lnurlComment)
                 : attempt.payload
         } catch let PaykitRailError.notSent(reason) {
             try failIfCancelled(attempt)
@@ -636,7 +640,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let sentOn: PaykitLightningRail?
         do {
             sentOn = try await rails.payLightning(
-                bolt11: bolt11, amountMsats: msats, maxFeeMsats: attempt.lightningFeeCapMsats, attemptId: attempt.attemptId
+                bolt11: bolt11, amountMsats: msats, maxFeeMsats: attempt.lightningFeeCapMsats, attemptId: attempt.attemptId,
+                tags: attempt.tags ?? []
             ) { [journal] in
                 try journal.admitLightningSend(attempt.attemptId)
             }
@@ -708,7 +713,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 txid = try await rails.sendOnchain(
                     address: attempt.payload, sats: sats, satsPerVbyte: attempt.satsPerVbyte ?? 0, viaSpending: attempt.viaSpending,
                     maxFeeSats: attempt.viaSpending ? attempt.spendingFeeCapSats : attempt.savingsFeeCapSats, attemptId: attempt.attemptId,
-                    savings: PaykitSavingsChoice(coins: attempt.coins, sendMax: attempt.sendMax == true, tags: attempt.tags ?? [])
+                    savings: PaykitSavingsChoice(coins: attempt.coins, sendMax: attempt.sendMax == true), tags: attempt.tags ?? []
                 )
             }
         } catch let PaykitRailError.notSent(reason) {

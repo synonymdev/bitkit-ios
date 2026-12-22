@@ -44,8 +44,10 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var coins: [OnchainSendInput]?
     /// A payment of everything in savings.
     var sendMax: Bool?
-    /// The tags a payment from savings gets in the activity.
+    /// The tags the payment gets in the activity.
     var tags: [String]?
+    /// What the user wrote to the payee of an LNURL.
+    var lnurlComment: String?
     /// The transaction a hardware wallet signed for this payment, the only one it is ever made with.
     var signedTransaction: PaykitSignedTransaction?
     /// The most a USDT payment may pay in fees, in atomic units, as the user reviewed it.

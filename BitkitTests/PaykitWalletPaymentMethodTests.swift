@@ -15,6 +15,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let amountMsats: UInt64
             let maxFeeMsats: UInt64?
             let attemptId: String
+            let tags: [String]
             let journaled: PaykitMethodAttempt?
             /// The attempt as saved once the rail admitted its send; nil for one never admitted.
             var admitted: PaykitMethodAttempt?
@@ -28,6 +29,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let maxFeeSats: UInt64?
             let attemptId: String
             let savings: PaykitSavingsChoice
+            let tags: [String]
             let journaled: PaykitMethodAttempt?
         }
 
@@ -59,7 +61,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _lightningSends: [LightningSend] = []
         private var _onchainSends: [OnchainSend] = []
         private var _signedSends: [PaykitSignedTransaction] = []
-        private var _invoiceRequests: [(lnurl: String, msats: UInt64)] = []
+        private var _invoiceRequests: [(lnurl: String, msats: UInt64, comment: String?)] = []
 
         init(journal: PaykitMethodJournal) {
             self.journal = journal
@@ -193,7 +195,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             locked { _signedSends }
         }
 
-        var invoiceRequests: [(lnurl: String, msats: UInt64)] {
+        var invoiceRequests: [(lnurl: String, msats: UInt64, comment: String?)] {
             locked { _invoiceRequests }
         }
 
@@ -251,9 +253,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             locked { _hashes[bolt11] }
         }
 
-        func invoice(lnurl: String, amountMsats: UInt64) async throws -> String {
+        func invoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String {
             let invoice: String? = locked {
-                _invoiceRequests.append((lnurl, amountMsats))
+                _invoiceRequests.append((lnurl, amountMsats, comment))
                 return _lnurlInvoice
             }
             if let invoiceError {
@@ -268,12 +270,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             amountMsats: UInt64,
             maxFeeMsats: UInt64?,
             attemptId: String,
+            tags: [String],
             onAdmitted: @escaping @Sendable () throws -> Void
         ) async throws -> PaykitLightningRail? {
             let journaled = try? journal.attempt(attemptId)
             let (error, sentOn): (Error?, PaykitLightningRail?) = locked {
                 _lightningSends.append(LightningSend(
-                    bolt11: bolt11, amountMsats: amountMsats, maxFeeMsats: maxFeeMsats, attemptId: attemptId, journaled: journaled
+                    bolt11: bolt11, amountMsats: amountMsats, maxFeeMsats: maxFeeMsats, attemptId: attemptId, tags: tags,
+                    journaled: journaled
                 ))
                 return (_lightningSendError, _sentOn)
             }
@@ -327,7 +331,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             viaSpending: Bool,
             maxFeeSats: UInt64?,
             attemptId: String,
-            savings: PaykitSavingsChoice
+            savings: PaykitSavingsChoice,
+            tags: [String]
         ) async throws -> String {
             let journaled = try? journal.attempt(attemptId)
             if let gate = onchainGate {
@@ -336,7 +341,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let result: Result<String, Error> = locked {
                 _onchainSends.append(OnchainSend(
                     address: address, sats: sats, satsPerVbyte: satsPerVbyte, viaSpending: viaSpending, maxFeeSats: maxFeeSats,
-                    attemptId: attemptId, savings: savings, journaled: journaled
+                    attemptId: attemptId, savings: savings, tags: tags, journaled: journaled
                 ))
                 return _onchainResult
             }
@@ -841,7 +846,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         let inputs = coins.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
         let send = try XCTUnwrap(rails.onchainSends.first)
-        XCTAssertEqual(send.savings, PaykitSavingsChoice(coins: inputs, sendMax: true, tags: ["Rent"]))
+        XCTAssertEqual(send.savings, PaykitSavingsChoice(coins: inputs, sendMax: true))
+        XCTAssertEqual(send.tags, ["Rent"])
         XCTAssertEqual(send.journaled?.coins, inputs, "Saved before the send")
         XCTAssertEqual(send.journaled?.sendMax, true)
         XCTAssertEqual(send.journaled?.tags, ["Rent"])
@@ -1247,6 +1253,18 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertTrue(rails.invoiceRequests.isEmpty, "Not even an invoice is asked for")
         XCTAssertTrue(rails.onchainSends.isEmpty)
         XCTAssertTrue(usdt.sent.isEmpty)
+    }
+
+    func testWhatTheUserWritesReachesTheLnurlAndTheActivity() async throws {
+        rails.lnurlInvoice = "lnbcrt-from-lnurl"
+        rails.setHash(preimageHash, for: "lnbcrt-from-lnurl")
+        rails.lightningPaymentStatus = lightningPaid()
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, tags: ["Rent"], lnurlComment: "For May")
+
+        _ = try await method().pay(payment: payment(PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz"))
+
+        XCTAssertEqual(rails.invoiceRequests.map(\.comment), ["For May"])
+        XCTAssertEqual(rails.lightningSends.map(\.tags), [["Rent"]])
     }
 
     func testTheLightningFeeLimitReachesTheSendAndIsSavedWithTheAttempt() async throws {

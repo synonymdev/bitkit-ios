@@ -18,6 +18,7 @@ final class PaykitOnchainRailTests: XCTestCase {
     private var node: PreparedAttemptNodeMock!
     private var journal: MemoryAttemptStore!
     private var chain: FakeChain!
+    private var tags: MemoryPaymentTags!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -31,6 +32,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         node.result = .accepted(txid: node.txid)
         journal = MemoryAttemptStore()
         chain = FakeChain()
+        tags = MemoryPaymentTags()
     }
 
     override func tearDown() {
@@ -41,7 +43,7 @@ final class PaykitOnchainRailTests: XCTestCase {
     // MARK: Savings
 
     func testAPaymentSpendsExactlyThePickedCoinsWithItsTags() async throws {
-        let txid = try await send(PaykitSavingsChoice(coins: [coin], tags: ["Rent"]))
+        let txid = try await send(PaykitSavingsChoice(coins: [coin]), tags: ["Rent"])
 
         XCTAssertEqual(txid, node.txid)
         XCTAssertEqual(node.lastInputs, [coin])
@@ -131,7 +133,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         await assertNotSent(PaykitPaymentRefusal.withdrawalSettling.rawValue, isRecorded: false) {
             _ = try await self.rails().sendOnchain(
                 address: self.address, sats: 1500, satsPerVbyte: 2, viaSpending: true, maxFeeSats: 300, attemptId: "attempt-1",
-                savings: PaykitSavingsChoice()
+                savings: PaykitSavingsChoice(), tags: []
             )
         }
     }
@@ -150,6 +152,19 @@ final class PaykitOnchainRailTests: XCTestCase {
         swaps.claimed = node.txid
         status = try await rails(swaps).onchainSend(attemptId: "attempt-1")
         XCTAssertEqual(status, .sent(txid: node.txid))
+    }
+
+    func testASwapsTagsAreItsHoldPayments() async throws {
+        let holdHash = try XCTUnwrap(rails().paymentHash(bolt11: ChannelFreeRailTests.invoice))
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+        swaps.holdInvoice = ChannelFreeRailTests.invoice
+        swaps.payError = PreparedOnchainSendNotSubmitted(underlying: CancellationError())
+        await assertNotSent("cancelled") { _ = try await self.swap(swaps) }
+        XCTAssertEqual(tags.saved, [:])
+
+        swaps.payError = nil
+        await assertInDoubt { _ = try await self.swap(swaps, attemptId: "attempt-2") }
+        XCTAssertEqual(tags.saved, [holdHash: ["Rent"]])
     }
 
     /// An app that ends here never comes back to the payment, so only its record tells whether money moved.
@@ -275,14 +290,16 @@ final class PaykitOnchainRailTests: XCTestCase {
             onchainReads: reads,
             signedSends: PaykitSignedSends(broadcast: { try await chain.broadcast($0, $1) }, isOut: { _, _ in chain.isOut }),
             swaps: swaps?.swaps,
+            paymentTags: tags.seam,
             savingsSends: OnchainSendAttemptService(store: journal, localFollowup: NoFollowup()),
             savingsNode: node
         )
     }
 
-    private func send(_ savings: PaykitSavingsChoice, attemptId: String = "attempt-1") async throws -> String {
+    private func send(_ savings: PaykitSavingsChoice, attemptId: String = "attempt-1", tags: [String] = []) async throws -> String {
         try await rails().sendOnchain(
-            address: address, sats: 1500, satsPerVbyte: 7, viaSpending: false, maxFeeSats: 300, attemptId: attemptId, savings: savings
+            address: address, sats: 1500, satsPerVbyte: 7, viaSpending: false, maxFeeSats: 300, attemptId: attemptId, savings: savings,
+            tags: tags
         )
     }
 
@@ -290,7 +307,7 @@ final class PaykitOnchainRailTests: XCTestCase {
     private func swap(_ swaps: FakeSwaps, attemptId: String = "attempt-1") async throws -> String {
         try await rails(swaps).sendOnchain(
             address: address, sats: 1500, satsPerVbyte: 2, viaSpending: true, maxFeeSats: 300, attemptId: attemptId,
-            savings: PaykitSavingsChoice()
+            savings: PaykitSavingsChoice(), tags: ["Rent"]
         )
     }
 
@@ -338,6 +355,8 @@ private final class FakeSwaps: @unchecked Sendable {
     var debitSats: UInt64? = 1600
     var deliveredSats: UInt64
     var commitError: Error?
+    var holdInvoice = "hold"
+    var payError: Error?
     var claimed: String?
     var maxFeeSats: UInt64?
 
@@ -379,13 +398,16 @@ private final class FakeSwaps: @unchecked Sendable {
                     throw commitError
                 }
                 return PubkySwapRoutePayment(
-                    swapId: "swap-1", invoice: "hold", debitSat: debitSats ?? 0, deliveredSat: deliveredSats, destinationAddress: address,
+                    swapId: "swap-1", invoice: holdInvoice, debitSat: debitSats ?? 0, deliveredSat: deliveredSats, destinationAddress: address,
                     htlcAddress: "", timeoutBlockHeight: 1, providerTakesWake: false
                 )
             },
             payHoldInvoice: { [self] _, limit in
                 step("pay")
                 maxFeeSats = limit
+                if let payError {
+                    throw payError
+                }
             },
             claimTxid: { [self] _ in claimed },
             claimInBackground: { _, _ in }
