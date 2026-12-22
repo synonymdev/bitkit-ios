@@ -404,6 +404,7 @@ struct AppScene: View {
                 }
             }
             .onChange(of: pubkyProfile.sessionRestorationNeedsUpdate) { showPendingProfileUpdateToast() }
+            .onChange(of: contactsManager.hasLoaded) { _, hasLoaded in handleContactsLoaded(hasLoaded) }
             .onChange(of: pubkyProfile.authState) { _, authState in
                 if authState == .idle {
                     contactsManager.reset()
@@ -972,6 +973,13 @@ struct AppScene: View {
         }
     }
 
+    /// A swap provider known only as a contact can be asked once the contacts have loaded, however long that took.
+    private func handleContactsLoaded(_ hasLoaded: Bool) {
+        if hasLoaded, didCompleteWalletBackupRestore, wallet.nodeLifecycleState == .running {
+            restorePubkySwaps()
+        }
+    }
+
     /// Finishes swap routes a restored wallet left in flight. A swap rebuilt from its provider's listing is claimed to
     /// Savings, since the payee's address did not survive the restore, so the user learns the payment came back; a
     /// swap still on record keeps its destination and is finished silently.
@@ -994,6 +1002,7 @@ struct AppScene: View {
             guard isCurrent() else { return }
             await recovery.run(
                 candidates: { PubkySwapsRouteService.candidates(contacts: contactsManager.contacts.map(\.publicKey)) },
+                haveContactsLoaded: { contactsManager.hasLoaded },
                 isCurrent: isCurrent
             ) { restored, known in
                 // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
