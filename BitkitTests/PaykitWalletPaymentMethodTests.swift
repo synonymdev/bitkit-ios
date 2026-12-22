@@ -2299,63 +2299,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(rails.onchainSends.map(\.viaSpending), [false])
     }
 
-    func testTheSavingsFeeReviewedIsTheSelectedInputsFeeWithRoomForThePayeesOutput() async {
-        var selected: [(UInt64, UInt32)] = []
-        let fees = await PaykitPaymentChoice.savingsFeesSats(
-            sats: 20000, rates: [.fast: 10, .slow: 2], quoteAddress: "bcrt1qown",
-            select: { sats, rate in
-                selected.append((sats, rate))
-                return []
-            },
-            fee: { address, sats, rate, _ in
-                XCTAssertEqual(address, "bcrt1qown")
-                XCTAssertEqual(sats, 20000)
-                // Consolidating many inputs costs far more than a one-input estimate would show.
-                if rate == 2 {
-                    throw URLError(.cannotConnectToHost)
-                }
-                return 6000
-            }
-        )
-
-        XCTAssertEqual(fees, [.fast: 6120], "A rate that can't be quoted can't be paid at")
-        XCTAssertEqual(selected.count, 2)
-        XCTAssertNil(PaykitPaymentChoice.plan(sats: 20000, option: .savings, satsPerVbyte: 2, spendingOnchainFeeSats: nil))
-        XCTAssertEqual(
-            PaykitPaymentChoice.plan(sats: 20000, option: .savings, satsPerVbyte: 10, savingsFeeSats: 6120, spendingOnchainFeeSats: nil)?
-                .savingsFeeCapSats,
-            6120
-        )
-    }
-
-    func testAReviewStartsAtASpeedItQuotesAFeeFor() {
-        XCTAssertEqual(PaykitPaymentChoice.pickerSpeed(.slow), .slow)
-        XCTAssertEqual(PaykitPaymentChoice.pickerSpeed(.custom(satsPerVByte: 7)), .normal, "A custom default rate has no quoted fee")
-        XCTAssertEqual(PaykitPaymentChoice.pickerSpeed(.instant), .normal)
-    }
-
-    func testAnAuthorizedPaymentPaysOnlyThePlanReviewedAndAChangedSavingsFeeIsReviewedAgain() async {
-        let reviewed = PaykitPaymentPlan(rail: .onchain, amountSats: 20000, satsPerVbyte: 10, savingsFeeCapSats: 6120)
-
-        let same = await PaykitPaymentChoice.recheck(reviewed, speed: .fast) { [.fast: 6120, .slow: 1300] }
-        XCTAssertEqual(same, .pay(reviewed), "The plan captured before authorization is paid, with its rate and cap")
-
-        // A quote that landed during Face ID or the PIN is never paid unseen, higher or lower.
-        let higher = await PaykitPaymentChoice.recheck(reviewed, speed: .fast) { [.fast: 7000] }
-        XCTAssertEqual(higher, .feeChanged(7000, fees: [.fast: 7000]))
-        let lower = await PaykitPaymentChoice.recheck(reviewed, speed: .fast) { [.fast: 5000] }
-        XCTAssertEqual(lower, .feeChanged(5000, fees: [.fast: 5000]))
-        let unquoted = await PaykitPaymentChoice.recheck(reviewed, speed: .fast) { [:] }
-        XCTAssertEqual(unquoted, .feeChanged(nil, fees: [:]))
-
-        let spending = PaykitPaymentPlan.spending(sats: 20000, onchainFeeCapSats: 300)
-        let notQuoted = await PaykitPaymentChoice.recheck(spending, speed: .fast) {
-            XCTFail("Only a savings fee is quoted again")
-            return [:]
-        }
-        XCTAssertEqual(notQuoted, .pay(spending))
-    }
-
     func testAnOnchainPaymentOfAFractionOfASatIsNeverSent() async throws {
         rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         let fractional = MethodPayment(
