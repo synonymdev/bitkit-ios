@@ -68,6 +68,18 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         nil
     }
 
+    /// Whether the send ended, or the app was closed, before anything said that the request went out.
+    var isSendUnclear: Bool {
+        status == .sending && requestHash == nil
+    }
+
+    /// The request went out, as `record` of it shows.
+    mutating func link(_ record: PayeeRequest) {
+        requestHash = record.requestHash
+        self.record = record.record
+        status = .requested
+    }
+
     /// The payment hash of its invoice.
     var paymentHash: String? {
         invoice.flatMap { try? Bolt11Invoice.fromStr(invoiceStr: $0) }.map { String($0.paymentHash()) }
