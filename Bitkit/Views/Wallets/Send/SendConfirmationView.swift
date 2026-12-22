@@ -32,6 +32,8 @@ struct SendConfirmationView: View {
     var onRunChange: (Bool) -> Void = { _ in }
     /// The contact payment's route and funding source are settled, so the sheet may hold a Savings route for its sync.
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
+    /// Shows the review of where the payment goes now, once the payee's details changed since this one.
+    var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: RequestId?
@@ -527,14 +529,7 @@ struct SendConfirmationView: View {
                     presentationID = sheets.activeSheetConfiguration?.presentationID
                 }
                 guard preparingRequest == nil, !isRequestSetupPending, !returnToAmountReviewIfNeeded() else { return }
-                ensureSendAmountFromScannedInvoicesIfNeeded()
-                await routeContactPaymentOnConfirm()
-                if prepareRequestCoinsIfNeeded() {
-                    return
-                }
-                await selectCoinsForDirectOnchainSendIfNeeded()
-                await calculateTransactionFee()
-                await calculateRoutingFee()
+                await prepareReview()
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -579,6 +574,30 @@ struct SendConfirmationView: View {
                 guard preparingRequest == nil, previous.last == .amount, path.isEmpty, requiresAmountReview, !amountIsRoot else { return }
                 _ = returnToAmountReviewIfNeeded()
             }
+    }
+
+    private func prepareReview() async {
+        ensureSendAmountFromScannedInvoicesIfNeeded()
+        await previewContactAmount()
+        await routeContactPaymentOnConfirm()
+        if prepareRequestCoinsIfNeeded() {
+            return
+        }
+        await selectCoinsForDirectOnchainSendIfNeeded()
+        await calculateTransactionFee()
+        await calculateRoutingFee()
+    }
+
+    /// An invoice for one amount opens here without an amount screen, and a fee approved anew can lower the most a contact is
+    /// sent, so where the payment goes is asked for the amount shown.
+    private func previewContactAmount() async {
+        guard let sats = wallet.sendAmountSats, !app.paykitUsesUsdt else { return }
+        do {
+            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats))
+        } catch is CancellationError {
+        } catch {
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+        }
     }
 
     private var confirmationContent: some View {
@@ -1122,7 +1141,16 @@ struct SendConfirmationView: View {
             }
             navigationPath.append(.hardwareSign)
         } else if let context = app.contactPaymentContext {
-            try await payContact(context, reviewedFeeSats: reviewedFeeSats)
+            do {
+                try await payContact(context, reviewedFeeSats: reviewedFeeSats)
+            } catch is PaykitDestinationChanged {
+                await onDestinationChanged(context)
+                if app.ownsContactPaymentContext(context), !screenVisit.isLeft {
+                    await prepareReview()
+                }
+                // Resets the swipe, so the details now shown get their own swipe.
+                throw CancellationError()
+            }
         } else {
             try await performPayment(reviewedFeeSats: reviewedFeeSats)
         }
@@ -1147,6 +1175,7 @@ struct SendConfirmationView: View {
                     miningFeeSats: feeSats, address: address, amountSats: sats, isMaxAmount: plan.sendMax, feeRate: feeRate,
                     utxos: wallet.selectedUtxos
                 ))
+                await previewContactAmount()
                 // Resets the swipe, so the actual fee gets its own swipe, warnings and authentication.
                 throw CancellationError()
             }
@@ -1158,6 +1187,8 @@ struct SendConfirmationView: View {
             app.paykitSwapRoute?.quote = nil
             navigationPath.append(route)
         } catch let error as CancellationError {
+            throw error
+        } catch let error as PaykitDestinationChanged {
             throw error
         } catch {
             Logger.error("Paykit payment not sent: \(error)", context: "SendConfirmation")

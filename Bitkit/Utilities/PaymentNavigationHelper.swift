@@ -217,6 +217,21 @@ struct PaymentNavigationHelper {
         return (root, path + [route])
     }
 
+    /// The sheet with `route` in place of the review a contact's payment was approved on, and of the screens after it. An
+    /// amount screen already on the way there is gone back to.
+    static func replacingReview(in path: [SendRoute], root: SendRoute, with route: SendRoute) -> (root: SendRoute, path: [SendRoute]) {
+        func isReview(_ route: SendRoute) -> Bool {
+            switch route {
+            case .confirm, .lnurlPayConfirm, .hardwareSign, .usdt: true
+            default: false
+            }
+        }
+        guard !isReview(root) else { return (route, []) }
+        guard root != route else { return (root, []) }
+        let kept = Array(path.prefix { !isReview($0) && $0 != route })
+        return (root, kept + [route])
+    }
+
     static func contactPaymentRoute(
         app: AppViewModel,
         currency: CurrencyViewModel,

@@ -1,0 +1,126 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// The payee's details are no longer the ones the user reviewed, so Paykit paid nothing. The review is shown again with the
+/// new ones, and only another approval pays.
+struct PaykitDestinationChanged: Error, Equatable {}
+
+@MainActor
+extension AppViewModel {
+    /// Asks Paykit where a payment of `amount` to the contact goes, so the review shows exactly that and the payment names
+    /// it. Until the user entered the amount, only the ways to pay were known. A request names its own amount.
+    ///
+    /// Nothing is asked when the send already shows this amount, unless `again`. Returns whether it still pays the
+    /// destination it paid before.
+    @discardableResult
+    func previewContactPayment(
+        _ amount: PaykitAmount,
+        again: Bool = false,
+        host: PaykitRequestsHost = PaykitWalletRequests.shared,
+        decodeInvoice: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+    ) async throws -> Bool {
+        guard let context = contactPaymentContext, context.incomingPaymentRequest == nil else { return true }
+        let asked = context.destinations.filter { $0.price?.asset == amount.asset }
+        guard again || asked.contains(where: { $0.price != amount }) else { return true }
+        let paid = paykitDestination
+        let generation = sendStateGeneration
+        func checkCurrent() throws {
+            guard !Task.isCancelled, sendStateGeneration == generation, ownsContactPaymentContext(context) else { throw CancellationError() }
+        }
+
+        let fresh: [PaykitDestination]
+        do {
+            fresh = try await host.destinations(
+                ofContact: context.publicKey,
+                amount: amount.asset == .usdt ? PaykitUsdt.amount(units: amount.atomic) : PaykitBitcoin.amount(sats: amount.atomic),
+                isEntered: true, isPublic: asked.first?.isPublic ?? false
+            )
+        } catch let error as WalletError {
+            throw PaykitSendRefused(
+                reason: PaykitWalletRequests.failure(of: error)?.code() ?? "no preview", message: t(PaykitContactPayment.messageKey(for: error))
+            )
+        }
+        try checkCurrent()
+        var refreshed = context
+        refreshed.destinations = fresh + context.destinations.filter { $0.price?.asset != amount.asset }
+        if amount.asset == .btc {
+            let details = try await decodedDetails(of: fresh, amountSats: amount.atomic, decodeInvoice: decodeInvoice)
+            try checkCurrent()
+            show(details, of: refreshed)
+        }
+        contactPaymentContext = refreshed
+        return paykitDestination?.endpoint == paid?.endpoint && paykitDestination?.payload == paid?.payload
+    }
+
+    /// What the send holds of the ways to pay in bitcoin, decoded.
+    private struct ContactDetails {
+        var onchain: OnChainInvoice?
+        var bolt11: LightningInvoice?
+        var lnurl: LnurlPayData?
+    }
+
+    /// The details the send holds, with those the contact replaced by others exchanged for them. When it offers none of them
+    /// any more, all it offers now.
+    private func decodedDetails(
+        of offered: [PaykitDestination], amountSats: UInt64, decodeInvoice: (String) async throws -> BitkitCore.Scanner
+    ) async throws -> ContactDetails {
+        func isOffered(_ kind: PaykitDestinationKind) -> Bool {
+            let shown = paykitDestination(for: kind)
+            return offered.contains { $0.kind == kind && $0.payload == shown?.payload }
+        }
+        var details = ContactDetails(onchain: scannedOnchainInvoice, bolt11: scannedLightningInvoice, lnurl: lnurlPayData)
+        var replaced: Set<PaykitDestinationKind> = []
+        if details.onchain != nil, !isOffered(.onchain) {
+            details.onchain = nil
+            replaced.insert(.onchain)
+        }
+        if details.bolt11 != nil, !isOffered(.bolt11) {
+            details.bolt11 = nil
+            replaced.insert(.bolt11)
+        }
+        // An LNURL that only refuses the amount stays, as its limits are what the user is told.
+        if details.lnurl?.accepts(amountSats: amountSats) == true, !isOffered(.lnurl) {
+            details.lnurl = nil
+            replaced.insert(.lnurl)
+        }
+        let holdsNone = details.onchain == nil && details.bolt11 == nil && details.lnurl == nil
+        for destination in offered {
+            guard let kind = destination.kind, holdsNone || replaced.contains(kind) else { continue }
+            switch try await decodeInvoice(destination.value) {
+            case let .onChain(invoice): details.onchain = details.onchain ?? invoice
+            case let .lightning(invoice): details.bolt11 = details.bolt11 ?? invoice
+            case let .lnurlPay(data): details.lnurl = details.lnurl ?? data
+            default: break
+            }
+        }
+        return details
+    }
+
+    /// Shows `details`, paid from the source picked, or from the other one when they leave that nothing to pay. A route
+    /// through a service was quoted for one address, so it is dropped once the ways to pay are others.
+    private func show(_ details: ContactDetails, of context: ContactPaymentContext) {
+        if let previous = paykitRoute,
+           var route = PaykitRouteService.routeUi(for: context, canRouteThroughSpark: previous.offersSparkLeg),
+           route.endpoints != previous.endpoints
+        {
+            route.lnurl = details.lnurl
+            paykitRoute = route
+        }
+        if let swap = paykitSwapRoute, context.destination(.onchain, value: swap.endpoint.value) == nil {
+            paykitSwapRoute = context.destination(.onchain).map {
+                PaykitSwapRoute(endpoint: BitkitCore.PaykitEndpoint(methodId: $0.endpoint, value: $0.value))
+            }
+        }
+        scannedOnchainInvoice = details.onchain
+        scannedLightningInvoice = details.bolt11
+        lnurlPayData = details.lnurl
+        let paysOnchainFromSpending = paykitSwapRoute != nil || paykitRoute?.offersSparkLeg == true
+        let hasLightning = details.bolt11 != nil || details.lnurl != nil
+        if selectedWalletToPayFrom == .lightning, !hasLightning, !paysOnchainFromSpending, details.onchain != nil {
+            selectedWalletToPayFrom = .onchain
+        } else if selectedWalletToPayFrom == .onchain, details.onchain == nil, hasLightning {
+            selectedWalletToPayFrom = .lightning
+        }
+    }
+}

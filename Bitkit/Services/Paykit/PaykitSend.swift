@@ -31,33 +31,37 @@ struct PaykitSend {
     var attempts: OnchainSendAttemptService = .shared
     var effects = PaykitAppOutcomeEffects.live
 
-    /// The reviewed `sats` at the endpoint the review showed. A request is paid at the price it named and at no other amount.
+    /// The reviewed `sats` at the endpoint the review showed, which was asked for exactly that amount.
     func plan(rail: PaykitMethodAttempt.Rail, sats: UInt64, destination: PaykitDestination?) throws -> PaykitPaymentPlan {
+        try PaykitPaymentPlan(rail: rail, amountSats: sats, destination: reviewed(destination, units: sats))
+    }
+
+    /// Sends only the reviewed `quote`, within the most it may cost.
+    func plan(usdt quote: UsdtQuote) throws -> PaykitPaymentPlan {
+        var plan = PaykitPaymentPlan.usdt(units: quote.amount, feeCap: quote.maximumFee)
+        plan.destination = try reviewed(context.destination(.usdt), units: quote.amount)
+        plan.usdtQuoteId = quote.id
+        return plan
+    }
+
+    /// A request is paid at the price it named and at no other amount. A contact is asked again where another amount goes.
+    private func reviewed(_ destination: PaykitDestination?, units: UInt64) throws -> PaykitDestination {
         let isRequest = context.incomingPaymentRequest != nil
         guard let destination else {
             throw PaykitSendRefused(
                 reason: "no destination", message: t(isRequest ? "wallet__payment_request_unavailable" : "wallet__contact_pay_refused")
             )
         }
-        guard !isRequest || destination.units == sats else {
+        guard destination.units == units else {
+            guard isRequest else { throw PaykitDestinationChanged() }
             throw PaykitSendRefused(reason: "amount differs", message: t("wallet__payment_request_mismatch"))
         }
-        return PaykitPaymentPlan(
-            rail: rail, amountSats: sats, destination: isRequest ? destination : destination.paying(PaykitBitcoin.amount(sats: sats))
-        )
-    }
-
-    /// Sends only the reviewed `quote`, within the most it may cost.
-    func plan(usdt quote: UsdtQuote) -> PaykitPaymentPlan {
-        var plan = PaykitPaymentPlan.usdt(units: quote.amount, feeCap: quote.maximumFee)
-        let destination = context.destination(.usdt)
-        plan.destination = context.incomingPaymentRequest == nil ? destination?.paying(PaykitUsdt.amount(units: quote.amount)) : destination
-        plan.usdtQuoteId = quote.id
-        return plan
+        return destination
     }
 
     /// `isShown` tells whether the screen that pays is still there to show the end; without it the app says it instead, and
-    /// the answer is nil. Throws only when nothing was sent.
+    /// the answer is nil. Throws only when nothing was sent, and `PaykitDestinationChanged` when that is because the payee's
+    /// details are others than those reviewed.
     func pay(_ plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment? {
         let payment: PaykitPayment
         do {
@@ -70,11 +74,20 @@ struct PaykitSend {
             guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown()) else { throw CancellationError() }
             throw error
         }
+        if case let .refused(code) = payment.result, isDestinationChanged(code) {
+            guard isShown() else { return nil }
+            throw PaykitDestinationChanged()
+        }
         guard !isShown() else { return payment }
         if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt) {
             await effects.notify(notice)
         }
         return nil
+    }
+
+    /// A contact that lists no destination any more is asked again too, which says why it can't be paid.
+    private func isDestinationChanged(_ code: String) -> Bool {
+        ["destination_changed", "public_endpoint_changed"].contains(code) || code == "no_destination" && context.incomingPaymentRequest == nil
     }
 
     /// The mining fee the payment takes, when it sent nothing because that is more than the user reviewed.

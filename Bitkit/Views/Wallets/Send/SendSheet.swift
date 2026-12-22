@@ -285,6 +285,7 @@ struct SendSheet: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var network: NetworkMonitor
     @EnvironmentObject private var settings: SettingsViewModel
+    @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var tagManager: TagManager
     @EnvironmentObject private var wallet: WalletViewModel
@@ -1869,6 +1870,7 @@ struct SendSheet: View {
                     flow.navigationPath.removeLast()
                 }
             }, onClose: { sheets.hideSheet() })
+                .id(recipient)
         case let .usdtAddress(recipient, amount):
             UsdtSendView(onDetails: { id in
                 flow.usdtDetails = id
@@ -1889,10 +1891,14 @@ struct SendSheet: View {
                 isSetupPending: flow.isSetupPending || flow.isFallbackFundingPending,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
-                onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) }
+                onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) },
+                onDestinationChanged: { await reviewChangedDestination($0) }
             )
         case .hardwareSign:
-            HwSendSignView(navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend)
+            HwSendSignView(
+                navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend,
+                onDestinationChanged: { await reviewChangedDestination($0) }
+            )
         case .feeRate:
             SendFeeRate(navigationPath: $flow.navigationPath, hwSend: hwSend)
         case .feeCustom:
@@ -1986,7 +1992,8 @@ struct SendSheet: View {
                 requestPinCheck: requestPinCheck,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
-                onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 }
+                onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
+                onDestinationChanged: { await reviewChangedDestination($0) }
             )
         case .lnurlWithdrawAmount:
             LnurlWithdrawAmount {
@@ -2007,10 +2014,61 @@ struct SendSheet: View {
         flow.isSubmittingPayment = true
         defer { flow.isSubmittingPayment = false }
         let send = PaykitSend(context: context)
-        let payment = try await send.pay(send.plan(usdt: quote), isShown: { app.ownsContactPaymentContext(context) })
-        if let payment, let failure = send.failure(payment) {
-            throw failure
+        do {
+            let payment = try await send.pay(send.plan(usdt: quote), isShown: { app.ownsContactPaymentContext(context) })
+            if let payment, let failure = send.failure(payment) {
+                throw failure
+            }
+        } catch is PaykitDestinationChanged {
+            await reviewChangedDestination(context)
+            // Resets the swipe, so the details now shown get their own swipe.
+            throw CancellationError()
         }
+    }
+
+    /// Nothing was paid, as the payee's details are others than those reviewed: shows the review again with where the payment
+    /// goes now. The user approves that one anew.
+    private func reviewChangedDestination(_ context: ContactPaymentContext) async {
+        if let request = context.incomingPaymentRequest {
+            await retryIncomingPaymentRequest(request.id)
+            return
+        }
+        let amount = app.paykitUsesUsdt ? app.paykitReviewedAmount : wallet.sendAmountSats.map { PaykitAmount(asset: .btc, atomic: $0) }
+        guard let amount else { return }
+        let method = app.paykitPaymentMethod
+        let isQuoted = app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
+        do {
+            let isUnchanged = try await app.previewContactPayment(amount, again: true)
+            guard isCurrentPresentation, app.ownsContactPaymentContext(context) else { return }
+            // Another way to pay has its own fee or limits, and a service's quote was for the old address, so those start
+            // from the amount again.
+            let review: SendRoute? = if isUnchanged || !isQuoted && app.paykitPaymentMethod == method {
+                contactReview(amount: amount)
+            } else {
+                PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
+            }
+            showContactReview(review ?? .amount)
+        } catch is CancellationError {
+        } catch {
+            Logger.warn("No new review for a contact's payment: \(error)", context: "SendSheet")
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+        }
+    }
+
+    private func contactReview(amount: PaykitAmount) -> SendRoute? {
+        switch app.paykitPaymentMethod {
+        case .usdt: app.paykitDestination.map { .usdt(recipient: $0.value, amount: amount.inputValue) }
+        case .lnurl: .lnurlPayConfirm
+        case .bolt11, .onchain: .confirm
+        }
+    }
+
+    private func showContactReview(_ route: SendRoute) {
+        let next = PaymentNavigationHelper.replacingReview(in: flow.navigationPath, root: currentRoot, with: route)
+        if next.root != currentRoot {
+            replaceRootRoute(with: next.root)
+        }
+        flow.navigationPath = next.path
     }
 
     private func replaceQuickPay(with route: SendRoute) {

@@ -10,6 +10,8 @@ struct HwSendSignView: View {
     @Binding var navigationPath: [SendRoute]
     @Binding var isSubmittingPayment: Bool
     let hwSend: HwSendCoordinator
+    /// Shows the review of where the payment goes now, once the payee's details changed since the one approved.
+    var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
     @State private var signingTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
     @State private var hasRetainedRetry = false
@@ -174,6 +176,10 @@ struct HwSendSignView: View {
                 openRoute.map { navigationPath.append($0) }
             } catch is CancellationError {
                 return
+            } catch is PaykitDestinationChanged {
+                // The transaction signed for the old address is gone with its refusal, so the new one is signed anew.
+                guard let contact else { return }
+                await onDestinationChanged(contact)
             } catch is HwPassphraseError {
                 hwSend.requestPassphrase()
             } catch let error as HwTransferError {

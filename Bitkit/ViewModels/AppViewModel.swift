@@ -30,8 +30,9 @@ struct ContactPaymentContext: Equatable {
     let id: UUID
     let publicKey: String
     let incomingPaymentRequest: PaykitIncomingRequest?
-    /// The wallet's first choice first. For a request each carries its price; a contact's take the amount the user enters.
-    let destinations: [PaykitDestination]
+    /// The wallet's first choice first. Each carries what it is paid: a request's price, or for a contact the amount asked for
+    /// last, the smallest one until the user entered it.
+    var destinations: [PaykitDestination]
 
     var requiresAssetSelection: Bool {
         destinations.contains { $0.kind == .usdt } || isPricedByRate
