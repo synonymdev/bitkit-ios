@@ -1571,6 +1571,7 @@ extension AppViewModel {
 
         do {
             request = try PubkyAuthRequest.parse(url: authUrl)
+            guard request.shop == nil || PaykitFeatureFlags.isUIEnabled else { throw PubkyAuthRequestError.unsupportedAppRequest }
         } catch {
             Logger.error("Failed to parse pubky auth URL: \(error)", context: "AppViewModel")
             sheetViewModel.hideSheetIfActive(.scanner, reason: "Invalid Pubky auth request")
@@ -1611,7 +1612,9 @@ extension AppViewModel {
         let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
         let signerPublicKey = secretKeyHex.flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
             ?? AdoptedPubkyReference.current?.pubky
-        presentPubkyAuthApproval(request, signerPublicKey: signerPublicKey, hasSecretKey: secretKeyHex != nil)
+        // Bitkit approves a shop only for a pubky it holds itself; one linked from Pubky Ring is Ring's to sign for.
+        let hasSecretKey = request.shop == nil ? secretKeyHex != nil : PaykitWalletService.heldSecretKeyHex() != nil
+        presentPubkyAuthApproval(request, signerPublicKey: signerPublicKey, hasSecretKey: hasSecretKey)
     }
 
     /// Opens the approval sheet for a sign-in, unless it names a pubky other than this wallet's or the key is out of reach.

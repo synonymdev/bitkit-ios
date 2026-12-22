@@ -947,6 +947,16 @@
 "pubky_auth__signup_description" = "Maak een nieuwe Pubky-identiteit aan op deze homeserver. Ga alleen verder als u deze vertrouwt.";
 "pubky_auth__approval_failed" = "Autorisatie mislukt";
 "pubky_auth__identity_unavailable_desc" = "Controleer uw verbinding en probeer het opnieuw.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> vraagt toestemming om betalingen voor u aan te vragen. Het kan uw geld niet uitgeven.";
+"pubky_auth__service_permission_request" = "Betalingen aanvragen";
+"pubky_auth__service_permission_contacts" = "Uw contacten lezen";
+"pubky_auth__service_permission_received" = "Ontvangen betalingen vastleggen";
+"pubky_auth__service_success" = "U hebt geautoriseerd met pubky <accent>{pubky}</accent> en <accent>{clientId}</accent> toestemming gegeven om betalingen voor u aan te vragen.";
+"pubky_auth__service_finishing" = "Dit duurt iets langer. Bitkit rondt het zelf af.";
+"pubky_auth__service_unconfirmed_title" = "Autorisatie niet bevestigd";
+"pubky_auth__service_unconfirmed" = "Controleer de dienst. Als u niet verbonden bent, log dan opnieuw in vanuit de dienst.";
+"pubky_auth__service_sign_in_again" = "Log opnieuw in vanuit de dienst.";
+"pubky_auth__service_other_signer" = "Een andere app of een ander apparaat beheert deze pubky. Keur het verzoek daar goed.";
 "profile__auth_error_signup_code_rejected" = "De homeserver heeft deze aanmeldcode niet geaccepteerd. Probeer het opnieuw of gebruik een andere aanmeldlink.";
 "wallet__onchain_abandon" = "Verlopen betaling annuleren";
 "wallet__onchain_abandon_note" = "Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.";

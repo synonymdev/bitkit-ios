@@ -864,6 +864,16 @@
 "pubky_auth__signup_description" = "Crie uma nova identidade Pubky neste homeserver. Continue apenas se confiar nele.";
 "pubky_auth__approval_failed" = "Falha na autorização";
 "pubky_auth__identity_unavailable_desc" = "Verifique a ligação e tente novamente.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> está a pedir permissão para solicitar pagamentos por si. Não pode gastar os seus fundos.";
+"pubky_auth__service_permission_request" = "Solicitar pagamentos";
+"pubky_auth__service_permission_contacts" = "Ler os seus contactos";
+"pubky_auth__service_permission_received" = "Registar pagamentos recebidos";
+"pubky_auth__service_success" = "Autorizou com o pubky <accent>{pubky}</accent> e deu a <accent>{clientId}</accent> permissão para solicitar pagamentos por si.";
+"pubky_auth__service_finishing" = "Está a demorar um pouco mais. A Bitkit irá concluir sozinha.";
+"pubky_auth__service_unconfirmed_title" = "Autorização não confirmada";
+"pubky_auth__service_unconfirmed" = "Verifique o serviço. Se não estiver ligado, inicie sessão novamente a partir dele.";
+"pubky_auth__service_sign_in_again" = "Inicie sessão novamente a partir do serviço.";
+"pubky_auth__service_other_signer" = "Outra aplicação ou dispositivo gere este pubky. Aprove o pedido aí.";
 "profile__auth_error_signup_code_rejected" = "O homeserver não aceitou este código de registo. Tente novamente ou utilize outra ligação de registo.";
 "watch_only_accounts__active_section" = "Contas ativas";
 "watch_only_accounts__copy_xpub" = "Copiar xpub";

@@ -937,6 +937,16 @@
 "pubky_auth__signup_description" = "Create a new Pubky identity on this homeserver. Only continue if you trust it.";
 "pubky_auth__approval_failed" = "Authorization Failed";
 "pubky_auth__identity_unavailable_desc" = "Check your connection and try again.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> is requesting permission to request payments for you. It cannot spend your funds.";
+"pubky_auth__service_permission_request" = "Request payments";
+"pubky_auth__service_permission_contacts" = "Read your contacts";
+"pubky_auth__service_permission_received" = "Record received payments";
+"pubky_auth__service_success" = "You authorized with pubky <accent>{pubky}</accent> and gave <accent>{clientId}</accent> permission to request payments for you.";
+"pubky_auth__service_finishing" = "This is taking a little longer. Bitkit will finish it by itself.";
+"pubky_auth__service_unconfirmed_title" = "Authorization Not Confirmed";
+"pubky_auth__service_unconfirmed" = "Check the service. If you aren't connected, sign in from it again.";
+"pubky_auth__service_sign_in_again" = "Please sign in from the service again.";
+"pubky_auth__service_other_signer" = "Another app or device manages this pubky. Approve the request there.";
 "profile__auth_error_signup_code_rejected" = "The homeserver did not accept this signup code. Try again or use another signup link.";
 "watch_only_accounts__active_section" = "Active accounts";
 "watch_only_accounts__copy_xpub" = "Copy xpub";

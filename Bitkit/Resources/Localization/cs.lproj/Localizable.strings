@@ -949,6 +949,16 @@
 "pubky_auth__signup_description" = "Vytvořte si na tomto homeserveru novou identitu Pubky. Pokračujte, jen pokud mu důvěřujete.";
 "pubky_auth__approval_failed" = "Autorizace se nezdařila";
 "pubky_auth__identity_unavailable_desc" = "Zkontrolujte připojení a zkuste to znovu.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> žádá o oprávnění požadovat platby vaším jménem. Nemůže utrácet vaše prostředky.";
+"pubky_auth__service_permission_request" = "Požadovat platby";
+"pubky_auth__service_permission_contacts" = "Číst vaše kontakty";
+"pubky_auth__service_permission_received" = "Zaznamenávat přijaté platby";
+"pubky_auth__service_success" = "Autorizovali jste se pomocí pubky <accent>{pubky}</accent> a udělili <accent>{clientId}</accent> oprávnění požadovat platby vaším jménem.";
+"pubky_auth__service_finishing" = "Trvá to o něco déle. Bitkit to dokončí sám.";
+"pubky_auth__service_unconfirmed_title" = "Autorizace nebyla potvrzena";
+"pubky_auth__service_unconfirmed" = "Zkontrolujte službu. Pokud nejste připojeni, přihlaste se z ní znovu.";
+"pubky_auth__service_sign_in_again" = "Přihlaste se prosím ze služby znovu.";
+"pubky_auth__service_other_signer" = "Tento pubky spravuje jiná aplikace nebo zařízení. Schvalte požadavek tam.";
 "profile__auth_error_signup_code_rejected" = "Homeserver tento registrační kód nepřijal. Zkuste to znovu nebo použijte jiný registrační odkaz.";
 "wallet__onchain_abandon" = "Zrušit platbu po vypršení platnosti";
 "wallet__onchain_abandon_note" = "Žádost o tuto platbu už není aktivní. Bitkit nejprve zkontroluje síť a pak vrátí mince z této platby do vaší peněženky, aby se původní platba nikdy nepotvrdila. Stojí to síťový poplatek.";

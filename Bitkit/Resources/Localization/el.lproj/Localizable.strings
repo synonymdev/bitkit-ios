@@ -837,6 +837,16 @@
 "pubky_auth__signup_description" = "Δημιούργησε μια νέα ταυτότητα Pubky σε αυτόν τον homeserver. Συνέχισε μόνο αν τον εμπιστεύεσαι.";
 "pubky_auth__approval_failed" = "Η Εξουσιοδότηση Απέτυχε";
 "pubky_auth__identity_unavailable_desc" = "Έλεγξε τη σύνδεσή σου και δοκίμασε ξανά.";
+"pubky_auth__service_description" = "Το <accent>{clientId}</accent> ζητά άδεια να ζητά πληρωμές για εσένα. Δεν μπορεί να ξοδέψει τα χρήματά σου.";
+"pubky_auth__service_permission_request" = "Αίτηση πληρωμών";
+"pubky_auth__service_permission_contacts" = "Ανάγνωση των επαφών σου";
+"pubky_auth__service_permission_received" = "Καταγραφή ληφθεισών πληρωμών";
+"pubky_auth__service_success" = "Εξουσιοδότησες με το pubky <accent>{pubky}</accent> και έδωσες στο <accent>{clientId}</accent> άδεια να ζητά πληρωμές για εσένα.";
+"pubky_auth__service_finishing" = "Αυτό διαρκεί λίγο περισσότερο. Το Bitkit θα το ολοκληρώσει μόνο του.";
+"pubky_auth__service_unconfirmed_title" = "Η Εξουσιοδότηση Δεν Επιβεβαιώθηκε";
+"pubky_auth__service_unconfirmed" = "Έλεγξε την υπηρεσία. Αν δεν έχεις συνδεθεί, συνδέσου ξανά από εκεί.";
+"pubky_auth__service_sign_in_again" = "Συνδέσου ξανά από την υπηρεσία.";
+"pubky_auth__service_other_signer" = "Μια άλλη εφαρμογή ή συσκευή διαχειρίζεται αυτό το pubky. Έγκρινε το αίτημα εκεί.";
 "profile__auth_error_signup_code_rejected" = "Ο homeserver δεν αποδέχτηκε αυτόν τον κωδικό εγγραφής. Δοκίμασε ξανά ή χρησιμοποίησε άλλο σύνδεσμο εγγραφής.";
 "wallet__onchain_abandon" = "Ακύρωση πληρωμής που έληξε";
 "wallet__onchain_abandon_note" = "Το αίτημα για αυτή την πληρωμή δεν είναι πλέον ενεργό. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα της πληρωμής στο πορτοφόλι σας, ώστε η αρχική πληρωμή να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.";

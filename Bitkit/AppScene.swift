@@ -415,6 +415,7 @@ struct AppScene: View {
                 // The session becomes active as its last change ends, which no published value may show.
                 presentIfReady()
             }
+            .onReceive(PaykitAppApproval.ended) { app.toastResumedShopApproval($0.outcome) }
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
             // from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
@@ -1188,7 +1189,10 @@ struct AppScene: View {
 
     /// Goes on with a shop's approval that was cut short. The user already said yes to it, so it needs no unlock.
     private func resumeAppApprovals() {
-        Task.detached { await BackgroundTime.during("paykit app approvals") { await PaykitAppApproval().resume() } }
+        Task { @MainActor in
+            let approvals = await BackgroundTime.during("paykit app approvals") { await PaykitAppApproval().resume() }
+            PaykitAppApproval.tell(approvals)
+        }
     }
 
     private func refreshForegroundContacts() async {

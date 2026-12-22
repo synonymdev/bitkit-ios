@@ -806,6 +806,16 @@
 "pubky_auth__signup_description" = "أنشئ هوية Pubky جديدة على هذا الخادم الرئيسي. تابع فقط إذا كنت تثق به.";
 "pubky_auth__approval_failed" = "فشل التفويض";
 "pubky_auth__identity_unavailable_desc" = "تحقق من اتصالك وحاول مرة أخرى.";
+"pubky_auth__service_description" = "يطلب <accent>{clientId}</accent> إذنًا لطلب المدفوعات نيابةً عنك. لا يمكنه إنفاق أموالك.";
+"pubky_auth__service_permission_request" = "طلب المدفوعات";
+"pubky_auth__service_permission_contacts" = "قراءة جهات اتصالك";
+"pubky_auth__service_permission_received" = "تسجيل المدفوعات المستلمة";
+"pubky_auth__service_success" = "لقد فوّضت باستخدام pubky <accent>{pubky}</accent> ومنحت <accent>{clientId}</accent> إذنًا لطلب المدفوعات نيابةً عنك.";
+"pubky_auth__service_finishing" = "يستغرق هذا وقتًا أطول قليلًا. سيُكمله Bitkit تلقائيًا.";
+"pubky_auth__service_unconfirmed_title" = "لم يتم تأكيد التفويض";
+"pubky_auth__service_unconfirmed" = "تحقق من الخدمة. إذا لم تكن متصلًا، فسجّل الدخول منها مرة أخرى.";
+"pubky_auth__service_sign_in_again" = "يرجى تسجيل الدخول من الخدمة مرة أخرى.";
+"pubky_auth__service_other_signer" = "يدير تطبيق أو جهاز آخر هذا الـ pubky. وافق على الطلب هناك.";
 "profile__auth_error_signup_code_rejected" = "لم يقبل الخادم الرئيسي رمز التسجيل هذا. حاول مرة أخرى أو استخدم رابط تسجيل آخر.";
 "wallet__onchain_abandon" = "إلغاء الدفعة منتهية الصلاحية";
 "wallet__onchain_abandon_note" = "لم يعد طلب هذه الدفعة نشطًا. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات الدفعة إلى محفظتك حتى لا تتأكد الدفعة الأصلية أبدًا. يكلّف ذلك رسوم شبكة.";

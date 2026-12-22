@@ -890,6 +890,16 @@
 "pubky_auth__signup_description" = "Crea una nova identitat Pubky en aquest homeserver. Continua només si hi confies.";
 "pubky_auth__approval_failed" = "Ha fallat l'autorització";
 "pubky_auth__identity_unavailable_desc" = "Comprova la connexió i torna-ho a provar.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> sol·licita permís per sol·licitar pagaments en nom teu. No pot gastar els teus fons.";
+"pubky_auth__service_permission_request" = "Sol·licitar pagaments";
+"pubky_auth__service_permission_contacts" = "Llegir els teus contactes";
+"pubky_auth__service_permission_received" = "Registrar els pagaments rebuts";
+"pubky_auth__service_success" = "T'has autoritzat amb el pubky <accent>{pubky}</accent> i has donat permís a <accent>{clientId}</accent> per sol·licitar pagaments en nom teu.";
+"pubky_auth__service_finishing" = "Això triga una mica més. Bitkit ho acabarà tot sol.";
+"pubky_auth__service_unconfirmed_title" = "Autorització no confirmada";
+"pubky_auth__service_unconfirmed" = "Comprova el servei. Si no hi estàs connectat, torna a iniciar la sessió des d'allà.";
+"pubky_auth__service_sign_in_again" = "Torna a iniciar la sessió des del servei.";
+"pubky_auth__service_other_signer" = "Una altra aplicació o dispositiu gestiona aquest pubky. Aprova-hi la sol·licitud.";
 "profile__auth_error_signup_code_rejected" = "L'homeserver no ha acceptat aquest codi de registre. Torna-ho a provar o utilitza un altre enllaç de registre.";
 "wallet__onchain_abandon" = "Cancel·la el pagament caducat";
 "wallet__onchain_abandon_note" = "La sol·licitud d'aquest pagament ja no està activa. Bitkit primer comprova la xarxa i després retorna les monedes del pagament a la teva cartera perquè el pagament original no es pugui confirmar mai. Això té una comissió de xarxa.";
