@@ -180,8 +180,9 @@ final class LegacyPaykitImport {
         }
         try check()
 
-        let hadPlans = Self.hadAllowance(in: backup?.paykitPaymentState ?? [:], of: publicKey)
-            || Self.hadSubscription(in: old, at: currentDate())
+        let paymentState = backup?.paykitPaymentState ?? [:]
+        let hadPlans = Self.hadAllowance(in: paymentState, of: publicKey)
+            || Self.hasAcceptedSubscription(in: paymentState, of: publicKey) || Self.hadSubscription(in: old, at: currentDate())
         if try hadPlans && !saved.current().isLegacyNoticeShown(of: identity) {
             dueNotice = (publicKey, identity, isAll)
         } else if isAll {
@@ -208,6 +209,14 @@ final class LegacyPaykitImport {
             }
             return records("groups").contains { group in strings(group["allowanceIds"]).contains { isRunning($0, in: group) } }
                 || records("automaticSpends").contains { spend in spend["allowanceId"]?.string.map { isRunning($0, in: spend) } == true }
+        }
+    }
+
+    /// Whether `publicKey` had accepted a subscription. 3.2 kept no payment of a period that was paid by hand, and it kept the
+    /// acceptance after a cancellation: better one notice too many than a subscription that ends unnoticed.
+    private static func hasAcceptedSubscription(in state: [String: JSONValue], of publicKey: String) -> Bool {
+        (state["subscriptions"]?.object ?? [:]).contains { identity, subscriptions in
+            PubkyPublicKeyFormat.matches(publicKey, identity) && subscriptions.object?["acceptances"]?.array?.isEmpty == false
         }
     }
 

@@ -377,13 +377,19 @@ final class LegacyPaykitImportTests: XCTestCase {
         let request = JSONValue.object(["paymentRequestId": .string("r"), "counterparty": .string(Self.alex)])
         let openRequests: [String: JSONValue] = [
             "acceptedOneTimeRequests": .object([owner: .array([request])]), "pendingProofs": .array([request]),
-            "subscriptions": .object([owner: .object([
-                "acceptances": .array([.object(["id": request, "acceptedAt": .string("2026-08-19T12:00:00Z")])]),
-            ])]),
+            "subscriptions": .object([owner: .object(["acceptances": .array([]), "presentedProposalIds": .array([request])])]),
         ]
+        func accepted(by identity: String) -> [String: JSONValue] {
+            ["subscriptions": .object([identity: .object([
+                "acceptances": .array([.object(["id": request, "acceptedAt": .string("2026-01-19T12:00:00Z")])]),
+                "presentedProposalIds": .array([]),
+            ])])]
+        }
         let cases: [(String, LegacyPaykitBackup, [String: JSONValue], Bool)] = [
             ("nothing", old(), [:], false),
-            ("open requests, and a subscription never paid", oneTime, openRequests, false),
+            ("open requests, and an open proposal of a subscription", oneTime, openRequests, false),
+            ("an accepted subscription whose periods were paid by hand", oneTime, accepted(by: owner), true),
+            ("one another identity accepted", old(), accepted(by: "pubky\(Self.robin)"), false),
             ("a running allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: [(Self.alex, "1")])], true),
             ("a running allowance without a list of ended ones", old(), ["allowances": allowances(owner, ids: ["1"], ended: nil)], true),
             ("an ended allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: [(Self.alex, "2"), (Self.alex, "1")])], false),
