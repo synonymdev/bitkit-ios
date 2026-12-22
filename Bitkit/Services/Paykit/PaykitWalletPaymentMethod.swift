@@ -458,16 +458,18 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     private func answer(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> Answer {
-        if candidate.identifier == PaykitUsdt.identifier {
-            return usdtAnswer(candidate, amount: amount, plan: plan)
-        }
-        guard let rail = Self.rail(of: candidate.identifier), let sats = amount.flatMap(PaykitBitcoin.satsRoundedUp) else { return .notPaid }
-        // An on-chain payment sends whole sats only.
-        if rail == .onchain, amount.flatMap(PaykitBitcoin.sats) == nil || !PaykitBitcoin.isAddress(candidate.payload, of: candidate.identifier) {
-            return .notPaid
-        }
+        guard isPayable(candidate, amount: amount, judgesAmount: true) else { return .notPaid }
         guard let plan else { return .notNow(Self.needsTheUser) }
-        guard plan.covers(rail) else { return .notPaid }
+        // For a price in another currency Paykit works out what the endpoint gets only after this, and then pays the reviewed
+        // amount or nothing.
+        if candidate.identifier == PaykitUsdt.identifier {
+            guard plan.rail == .usdt, let feeCap = plan.usdtFeeCap, let units = amount.flatMap(PaykitUsdt.units) ?? plan.usdtUnits else {
+                return .notPaid
+            }
+            return Self.covers(usdt.spendableUnits(), units, fee: feeCap) ? .payable : .notNow(Self.balanceTooLow)
+        }
+        guard let rail = Self.rail(of: candidate.identifier), plan.covers(rail) else { return .notPaid }
+        let sats = amount.flatMap(PaykitBitcoin.satsRoundedUp) ?? plan.amountSats
         // A hardware wallet pays from its own coins, so this wallet's balances don't matter.
         if let signed = plan.signedTransaction {
             return signed.pays(candidate.payload, sats: sats) ? .payable : .notPaid
@@ -478,9 +480,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return .payable
         }
         let balances = rails.spendableSats()
-        let (needed, overflow) = sats.addingReportingOverflow(rail == .onchain ? plan.savingsFeeCapSats ?? 0 : 0)
-        guard !overflow, (rail == .onchain ? balances.onchain : balances.lightning) >= needed else { return .notNow(Self.balanceTooLow) }
-        return .payable
+        let isCovered = rail == .onchain
+            ? Self.covers(balances.onchain, sats, fee: plan.savingsFeeCapSats ?? 0)
+            : Self.covers(balances.lightning, sats, fee: 0)
+        return isCovered ? .payable : .notNow(Self.balanceTooLow)
+    }
+
+    private static func covers(_ balance: UInt64?, _ amount: UInt64, fee: UInt64) -> Bool {
+        let (needed, overflow) = amount.addingReportingOverflow(fee)
+        return !overflow && balance.map { $0 >= needed } == true
     }
 
     /// Where a payment can go before the user chose how to pay: every endpoint this wallet pays, also one its balances
@@ -525,17 +533,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// the amount in sats isn't known, for what depends on it.
     private func lightningRefusal(_ identifier: String, payload: String, msats: UInt64?) -> PaykitPaymentRefusal? {
         identifier == PaykitBitcoin.lightningLnurl ? nil : rails.invoiceRefusal(bolt11: payload, amountMsats: msats)
-    }
-
-    private func usdtAnswer(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> Answer {
-        guard let units = amount.flatMap(PaykitUsdt.units), PaykitUsdt.address(payload: candidate.payload) != nil, usdt.isTurnedOn() else {
-            return .notPaid
-        }
-        guard let plan else { return .notNow(Self.needsTheUser) }
-        guard plan.rail == .usdt, let feeCap = plan.usdtFeeCap else { return .notPaid }
-        let (needed, overflow) = units.addingReportingOverflow(feeCap)
-        guard !overflow, let balance = usdt.spendableUnits(), balance >= needed else { return .notNow(Self.balanceTooLow) }
-        return .payable
     }
 
     /// Paykit takes the next endpoint when this refuses one.
