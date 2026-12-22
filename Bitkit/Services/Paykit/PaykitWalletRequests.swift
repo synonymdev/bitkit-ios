@@ -115,6 +115,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Running payments of each request, and the requests a payment went out for that has not failed since.
     private var paymentsInFlight: [RequestId: Int] = [:]
     private var paidRequests: Set<RequestId> = []
+    /// Attempts that failed: the feed can learn it before `pay` returns the same attempt as still open.
+    private var failedAttempts: Set<String> = []
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -154,20 +156,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func pay(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult {
         lock.withLock { paymentsInFlight[id, default: 0] += 1 }
         notifyChanged()
-        var wentOut = false
         defer {
             lock.withLock {
                 let others = (paymentsInFlight[id] ?? 1) - 1
                 paymentsInFlight[id] = others > 0 ? others : nil
-                if wentOut {
-                    paidRequests.insert(id)
-                }
             }
             notifyChanged()
         }
-        let result = try await orderWork { try await payNow(id, plan: plan, held: held) }
-        wentOut = result.mayHaveGoneOut
-        return result
+        return try await orderWork {
+            let result = try await payNow(id, plan: plan, held: held)
+            lock.withLock {
+                if result.mayHaveGoneOut, !failedAttempts.contains(result.attemptId ?? "") {
+                    paidRequests.insert(id)
+                }
+            }
+            return result
+        }
     }
 
     private func payNow(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult {
@@ -462,7 +466,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 let attemptId = PaykitOutcomeRank.attemptId(outcome)
                 let payment = payments.first { $0.attemptId == attemptId }
                 if PaykitOutcomeRank(outcome) == .failed, let payment, let requestHash = payment.requestHash {
-                    self.lock.withLock { _ = self.paidRequests.remove(RequestId(payee: payment.payee, requestHash: requestHash)) }
+                    self.lock.withLock {
+                        self.failedAttempts.insert(attemptId)
+                        self.paidRequests.remove(RequestId(payee: payment.payee, requestHash: requestHash))
+                    }
                 }
                 try await effects()?.apply(outcome, payment: payment, attempt: try? journal.attempt(attemptId))
             },

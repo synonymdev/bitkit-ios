@@ -431,6 +431,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(afterFailure.map(\.status), [.payable])
     }
 
+    @MainActor
+    func testAPaymentTheFeedSawFailBeforePayReturnedCanBePaidAgain() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: []))
+        await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: [])
+        let host = host()
+
+        await wallet.holdPay()
+        let payment = Task { try await host.pay(request.id, plan: self.lightningPlan, held: nil) }
+        while await !wallet.isPaying {
+            await Task.yield()
+        }
+        try await host.handleOutcomes([.failed(attemptId: "a1", reason: "no route")], wallet: wallet)
+        await wallet.endPay()
+        _ = try await payment.value
+
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.map(\.status), [.payable])
+    }
+
     func testARefusedPaymentLeavesTheRequestPayable() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
