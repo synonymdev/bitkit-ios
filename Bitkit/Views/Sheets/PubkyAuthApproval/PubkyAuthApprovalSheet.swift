@@ -152,9 +152,22 @@ struct PubkyAuthShopAuthorization {
     var patience: Duration = .seconds(5)
     /// Nil once Pubky Ring has the shop's link: its return starts the approval again.
     let approve: @MainActor () async throws -> AppApprovalOutcome?
+    /// Has Pubky Ring approve Bitkit itself; nil for a pubky that isn't linked from Ring.
+    var signIn: (@MainActor () async throws -> Void)?
     let show: (PubkyAuthApprovalSheet.ApprovalState) -> Void
 
     func run() async throws {
+        do {
+            try await authorize()
+        } catch WalletError.NotSigner where signIn != nil {
+            show(.signingIn)
+            try await signIn?()
+            show(.authorizing)
+            try await authorize()
+        }
+    }
+
+    private func authorize() async throws {
         let slow = Task {
             try await Task.sleep(for: patience)
             try Task.checkCancellation()
@@ -211,6 +224,8 @@ struct PubkyAuthApprovalSheet: View {
         case chooseAccount
         case authorize
         case authorizing
+        /// Pubky Ring is asked to approve Bitkit itself first.
+        case signingIn
         case success
         /// A shop's approval that goes on by itself, whether or not the user stays.
         case finishing
@@ -257,7 +272,7 @@ struct PubkyAuthApprovalSheet: View {
             t("pubky_auth__watch_only_intro_nav_title")
         case .chooseAccount:
             t("pubky_auth__account_nav_title")
-        case .authorize, .authorizing:
+        case .authorize, .authorizing, .signingIn:
             t("pubky_auth__title")
         case .success:
             t("pubky_auth__success_title")
@@ -275,7 +290,7 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private var showsBackButton: Bool {
-        state == .chooseAccount || state == .authorize || showsOutcome
+        state == .chooseAccount || state == .authorize || state == .signingIn || showsOutcome
     }
 
     private var offersAccountChoice: Bool {
@@ -319,7 +334,7 @@ struct PubkyAuthApprovalSheet: View {
             state = .authorizing
             Task { await authorizeShop() }
         }
-        .onDisappear { visit.end() }
+        .onDisappear(perform: leaveRing)
         .interactiveDismissDisabled(!state.canDismiss)
         .fullScreenCover(isPresented: $isShowingAuthCheck) {
             AuthCheck(
@@ -450,7 +465,7 @@ struct PubkyAuthApprovalSheet: View {
                 chooseAccountContent
             case .authorize:
                 authorizeContent
-            case .authorizing:
+            case .authorizing, .signingIn:
                 authorizingContent
             case .success:
                 outcomeContent(successDescriptionText, illustration: "check")
@@ -891,11 +906,15 @@ struct PubkyAuthApprovalSheet: View {
                         request, choice: choice, usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
                     )
                 },
+                signIn: ringSignIn(link: link, choice: choice, visit: visit),
                 show: {
                     loadAnswer()
                     state = $0
                 }
             ).run()
+        } catch is CancellationError {
+            loadAnswer()
+            state = .authorize
         } catch {
             loadAnswer()
             Logger.error("Failed to approve a shop: \(PaykitWalletService.describe(error))", context: "PubkyAuthApprovalSheet")
@@ -905,6 +924,24 @@ struct PubkyAuthApprovalSheet: View {
             } else {
                 state = .authorize
             }
+        }
+    }
+
+    /// Has Ring approve Bitkit itself, as the contacts do; nil for a pubky that isn't linked from Ring.
+    private func ringSignIn(
+        link: String, choice: PaykitShopConnection.Choice, visit: PaykitOpenAttempt
+    ) -> (@MainActor () async throws -> Void)? {
+        guard let pubky = pubkyProfile.publicKey, ring.isLinked(pubky) else { return nil }
+        return { [ring, pubkyProfile] in
+            try await ring.signIn(link: link, pubky: pubky, choice: choice) { try await pubkyProfile.retryPaykitWallet(visit: visit) }
+        }
+    }
+
+    /// Ends a wait for Ring to approve Bitkit itself; `authorizeShop` then goes back to the start.
+    private func leaveRing() {
+        visit.end()
+        if state == .signingIn {
+            Task { await PaykitWalletService.shared.ringSignIn.pause() }
         }
     }
 
@@ -941,7 +978,9 @@ struct PubkyAuthApprovalSheet: View {
 
     private func onBack() {
         guard state.canDismiss else { return }
-        if state == .chooseAccount {
+        if state == .signingIn {
+            leaveRing()
+        } else if state == .chooseAccount {
             state = .watchOnlyConsent
         } else if state == .authorize, offersAccountChoice {
             state = .chooseAccount

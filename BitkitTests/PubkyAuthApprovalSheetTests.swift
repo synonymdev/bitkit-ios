@@ -872,6 +872,56 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertEqual(states, [.authorize])
     }
 
+    /// A Bitkit Ring hasn't approved asks for that first, and only once.
+    @MainActor
+    func testRingApprovesBitkitItselfFirst() async throws {
+        for signIns in [1, 2] {
+            var refusals = signIns
+            var signedIn = 0
+            var states: [PubkyAuthApprovalSheet.ApprovalState] = []
+            let authorization = PubkyAuthShopAuthorization(
+                approve: {
+                    refusals -= 1
+                    guard refusals < 0 else { throw WalletError.NotSigner }
+                    return nil
+                },
+                signIn: { signedIn += 1 },
+                show: { states.append($0) }
+            )
+
+            do {
+                try await authorization.run()
+                XCTAssertEqual(signIns, 1)
+            } catch WalletError.NotSigner {
+                XCTAssertEqual(signIns, 2)
+            }
+
+            XCTAssertEqual(signedIn, 1)
+            XCTAssertEqual(states, [.signingIn, .authorizing] + (signIns == 1 ? [.authorize] : []))
+        }
+        XCTAssertTrue(PubkyAuthApprovalSheet.ApprovalState.signingIn.canDismiss)
+    }
+
+    @MainActor
+    func testRingSignInTheUserLeavesEndsTheApproval() async throws {
+        var approvals = 0
+        let authorization = PubkyAuthShopAuthorization(
+            approve: {
+                approvals += 1
+                throw WalletError.NotSigner
+            },
+            signIn: { throw CancellationError() },
+            show: { _ in }
+        )
+
+        do {
+            try await authorization.run()
+            XCTFail("Expected the approval to end")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(approvals, 1)
+    }
+
     @MainActor
     func testRingsAnswerToAShopSaysWhatToDo() throws {
         defer { ToastWindowManager.shared.hideToast() }
