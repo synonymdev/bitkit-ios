@@ -55,9 +55,10 @@ final class PaykitRingLinkTests: XCTestCase {
             "outside-paths", "encryption", "other-signer", "label-taken", "unknown",
         ]
         var expected = Dictionary(uniqueKeysWithValues: refused.map { ("dispatch-refused/\($0)", PaykitRingReturn.refused) })
-        for code in ["retry", "clock", "unconfirmed", "unknown"] {
+        for code in ["retry", "clock", "unknown"] {
             expected["dispatch-pending/\(code)"] = .pending
         }
+        expected["dispatch-pending/unconfirmed"] = .unconfirmed
         for code in ["dispatch-refused/first-enrollment-held", "AUTH_FAILED", "AUTH_ERROR", "UNKNOWN", ""] {
             expected[code] = .failed
         }

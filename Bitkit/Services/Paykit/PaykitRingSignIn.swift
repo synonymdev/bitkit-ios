@@ -429,7 +429,7 @@ actor PaykitRingSignIn {
                 limit = min(limit, calls.now().addingTimeInterval(Self.sentLimit))
                 pause = 1
                 unanswered = .failed
-            case .pending: unanswered = .failed
+            case .pending, .unconfirmed: unanswered = .failed
             case nil: break
             }
             guard calls.now() < limit else { return .ended(unanswered, canStillSucceed: false) }

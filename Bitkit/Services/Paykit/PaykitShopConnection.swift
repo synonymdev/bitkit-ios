@@ -27,7 +27,7 @@ struct PaykitShopConnection {
     typealias Deliver = @Sendable (_ link: String, _ claim: PubkyAuthClaim, _ message: Data) async throws -> Void
 
     /// What the user chose to share.
-    struct Choice {
+    struct Choice: Codable, Equatable {
         var accountName: String
         /// An active account to share again; nil makes a new one.
         var accountId: UUID?

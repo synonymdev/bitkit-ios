@@ -163,9 +163,10 @@ final class PaykitWalletService: Sendable {
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
-    /// A sign-in through Pubky Ring that still waits ends too.
+    /// A sign-in through Pubky Ring that still waits ends too, and so does a shop's approval.
     func shutdown() async {
         await ringSignIn.stop()
+        await PaykitRingShopApproval.shared.end()
         await lifecycle.shutdown()
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
@@ -174,6 +175,7 @@ final class PaykitWalletService: Sendable {
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
         await ringSignIn.stop()
+        await PaykitRingShopApproval.shared.end()
         try await lifecycle.wipe()
     }
 
