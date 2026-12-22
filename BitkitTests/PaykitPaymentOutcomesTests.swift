@@ -244,12 +244,17 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data("not json".utf8))
     }
 
-    func testASwapRoutedOnchainPaymentUsesItsHoldPaymentsRow() async throws {
+    func testAnOnchainPaymentUsesTheRowTheActivityShowsForIt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
         var effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
-        effects.swapHoldHash = { $0 == "swap" ? "feed" : nil }
+        effects.onchainSend = { attemptId in
+            var send = PaykitRailOnchainSend(route: attemptId == "swap" ? .swap : .savings, address: "bcrt1q", sats: 1000, startedAt: 1)
+            send.holdHash = attemptId == "swap" ? "feed" : nil
+            send.candidateTxid = attemptId == "swap" ? nil : "prepared"
+            return send
+        }
         var swap = PaykitMethodAttempt(
             attemptId: "swap", endpoint: "bitcoin-p2wpkh", payload: "bcrt1q", amountValue: "0.00001", rail: .onchain, createdAtMs: 1
         )
@@ -264,6 +269,10 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap, isShown: false)
         XCTAssertEqual(checks.check(activityId: "feed")?.attemptId, "swap")
         XCTAssertNil(checks.check(activityId: "claim"))
+
+        savings.txid = nil
+        try await effects.apply(.uncertain(attemptId: "savings"), payment: nil, attempt: savings, isShown: false)
+        XCTAssertEqual(checks.check(activityId: "prepared")?.attemptId, "savings", "Its broadcast went unanswered, so it may be in the activity")
     }
 
     func testAHardwareWalletsPaymentIsShownInItsOwnActivityWithItsPayee() async throws {
