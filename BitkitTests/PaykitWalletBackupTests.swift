@@ -105,6 +105,36 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(again.isEmpty, "Nothing is missing once both phones' signer IDs are here")
     }
 
+    /// The second phone of a wallet opens its Paykit wallet before the backup told which signer it carries on as.
+    @MainActor
+    func testANewlyMergedSignerIdOpensThePaykitWalletOnceWhileTheNodeRuns() async throws {
+        let (isNodeRunning, startPaykitWallet) = (PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet)
+        defer { (PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet) = (isNodeRunning, startPaykitWallet) }
+        var (runs, signerIdsAtStart) = (false, [Data?]())
+        PubkyProfileManager.isNodeRunning = { runs }
+        PubkyProfileManager.startPaykitWallet = { [store, identity] in
+            signerIdsAtStart.append(try? store.current().signerId(of: identity))
+        }
+        func merge(_ stored: String) async throws {
+            let local = try wallet(String(decoding: JSONEncoder().encode(store.current()), as: UTF8.self))
+            let additions = try BackupMerge.walletAdditions(merged: local, local: local, stored: wallet(stored))
+            try await BackupService.applyMergedWallet(additions, paykitWallet: store)
+        }
+
+        try await merge(#"{"receipts":["a"]}"#)
+        try await merge(#"{"signerIds":{"\#(other.hex)":{"id":"04","at":1000}}}"#)
+        XCTAssertEqual(signerIdsAtStart, [], "A wallet doesn't open while the node is stopped")
+        runs = true
+        try await merge(#"{"receipts":["b"]}"#)
+        XCTAssertEqual(signerIdsAtStart, [])
+
+        let first = #"{"signerIds":{"\#(identity.hex)":{"id":"02","at":1000}}}"#
+        try await merge(first)
+        try await merge(first)
+
+        XCTAssertEqual(signerIdsAtStart, [Data([2])])
+    }
+
     func testAnotherPhonesRecordsAreAddedOneByOneAndOnlyWhenMissing() throws {
         let own = #"{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"#
         let stored =

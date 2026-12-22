@@ -947,7 +947,6 @@ class BackupService {
             additions.reservedReceiveIndexCeilings,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
-        try paykitWallet.update { $0.add(additions.paykitWallet) }
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
             try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, to: legacyPaykit)
         }
@@ -956,6 +955,17 @@ class BackupService {
             // UserDefaults is thread safe; the main actor serializes this write with the account manager's own.
             nonisolated(unsafe) let watchOnlyDefaults = defaults
             try await MainActor.run { try WatchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes, defaults: watchOnlyDefaults) }
+        }
+        // Last, as the wallet it may open reads the rest.
+        var hasNewSignerId = false
+        try paykitWallet.update {
+            let own = $0
+            $0.add(additions.paykitWallet)
+            hasNewSignerId = !$0.hasSignerIds(of: own)
+        }
+        if hasNewSignerId {
+            // A second phone's first open lacks the signer ID until now. An open wallet stays as it is.
+            await PubkyProfileManager.startPaykitWalletIfNodeRunning()
         }
         Logger.info("Merged another device's wallet backup: \(additions.transfers.count) transfers", context: "BackupService")
     }
