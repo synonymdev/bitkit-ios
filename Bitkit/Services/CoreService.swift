@@ -3011,14 +3011,17 @@ class UtilityService {
     /// - Parameter address: The Bitcoin address to check
     /// - Returns: true if the address has been used, false otherwise
     func isAddressUsed(address: String) async throws -> Bool {
-        return try await ServiceQueue.background(.core) {
-            if try BitkitCore.isAddressUsed(address: address) {
-                return true
-            }
+        try await usedAddresses(among: [address]).contains(address)
+    }
+
+    /// Which of `addresses` got a payment, also when it was spent since.
+    func usedAddresses(among addresses: Set<String>) async throws -> Set<String> {
+        try await ServiceQueue.background(.core) {
+            let used = try addresses.filter { try BitkitCore.isAddressUsed(address: $0) }
+            guard used.count < addresses.count else { return used }
             // Batch outputs remain used after spending, even when the activity displays another address.
-            return try BitkitCore.getAllTransactionDetails().contains { details in
-                details.outputs.contains { $0.scriptpubkeyAddress == address }
-            }
+            let paid = try BitkitCore.getAllTransactionDetails().flatMap { $0.outputs.compactMap(\.scriptpubkeyAddress) }
+            return used.union(addresses.intersection(paid))
         }
     }
 
