@@ -2291,7 +2291,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let received = OSAllocatedUnfairLock<[String]>(initialState: [])
         let subject = PaykitWalletPaymentMethod(
             rails: rails, usdt: usdt, journal: journal, now: { 1000 },
-            onUsdtReceived: { attemptId, payment in
+            onUsdtReceived: { attemptId, payer, payment in
+                XCTAssertEqual(payer, PaykitTestIdentity.payer)
                 received.withLock { $0.append("\(attemptId) \(payment.transfer) \(payment.units) \(payment.receivedAtMs)") }
             }
         )

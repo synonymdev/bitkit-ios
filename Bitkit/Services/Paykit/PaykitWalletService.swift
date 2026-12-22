@@ -286,6 +286,10 @@ final class PaykitWalletService: Sendable {
             homeserver: homeserver,
             method: PaykitWalletPaymentMethod(
                 rails: PaykitLivePaymentRails.shared,
+                onUsdtReceived: { _, payer, payment in
+                    guard let publicKey = try? PaykitWalletContacts.publicKey(payer) else { return }
+                    PaykitUsdtContacts.live.set(publicKey, forTransfer: payment.transfer)
+                },
                 onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) }
             ),
             declaration: PaykitWalletPaymentMethod.declaration,
