@@ -735,9 +735,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     // MARK: Feed
 
     /// Runs after each `receive` and after payments resume: acts on and acknowledges payment outcomes, follows the
-    /// orders' records and credits each proof that arrived.
-    func afterReceive(_ wallet: PaykitRequestsWallet) async {
-        lock.withLock { lastRead = FeedRead(wallet: wallet as AnyObject, at: now()) }
+    /// orders' records and credits each proof that arrived. `end` and `returnedAt` tell how far that receive read and when
+    /// it returned: only a feed read to its end is fresh, and only as of then.
+    func afterReceive(_ wallet: PaykitRequestsWallet, end: PaykitFeedReadEnd, returnedAt: Date) async {
+        if end == .complete {
+            lock.withLock { lastRead = FeedRead(wallet: wallet as AnyObject, at: returnedAt) }
+        }
         // What arrived shows even when a step below fails.
         defer { notifyChanged() }
         do {

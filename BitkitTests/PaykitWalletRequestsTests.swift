@@ -6,6 +6,13 @@ import os
 import Paykit
 import XCTest
 
+private extension PaykitWalletRequests {
+    /// After a receive that just read the feed to its end.
+    func afterReceive(_ wallet: PaykitRequestsWallet) async {
+        await afterReceive(wallet, end: .complete, returnedAt: Date())
+    }
+}
+
 final class PaykitWalletRequestsTests: XCTestCase {
     /// An invoice for 20 sats.
     private static let invoice = ChannelFreeRailTests.invoice
@@ -1310,8 +1317,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let cases: [(age: TimeInterval?, reads: Bool)] = [(nil, true), (0, false), (4, false), (5, true), (-1, true)]
         for (age, reads) in cases {
             if let age {
-                await host.afterReceive(wallet)
-                time.withLock { $0 += age }
+                // What runs after the receive can take a while, which its age counts too.
+                await host.afterReceive(wallet, end: .complete, returnedAt: time.withLock { $0 }.addingTimeInterval(-age))
             }
             let before = await wallet.calls.count
 
@@ -1319,6 +1326,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             let calls = await wallet.calls.dropFirst(before)
             XCTAssertEqual(Array(calls), reads ? ["receive", "pay"] : ["pay"], "\(String(describing: age))")
+        }
+    }
+
+    func testAFeedNotReadToItsEndIsReadBeforeAPayment() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        for end in [PaykitFeedReadEnd.incomplete, .more] {
+            let host = host()
+            await host.afterReceive(wallet, end: end, returnedAt: Date())
+            let before = await wallet.calls.count
+
+            _ = try await host.pay(requestId, plan: lightningPlan)
+
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), ["receive", "pay"], "\(end)")
         }
     }
 

@@ -287,6 +287,7 @@ final class PaykitWalletService: Sendable {
         while !Task.isCancelled {
             do {
                 let report = try await wallet.receive()
+                let returnedAt = Date()
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
                 }
@@ -299,7 +300,7 @@ final class PaykitWalletService: Sendable {
                     if !hasResumedPayments {
                         hasResumedPayments = await resumePayments(wallet)
                     }
-                    await PaykitWalletRequests.shared.afterReceive(wallet)
+                    await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
                 }
                 try await wallet.flush()
                 for notice in try await wallet.notices() {
