@@ -177,6 +177,15 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         self.init(paykitSdkBackupState: payload.paykitSdkBackupState, paykitPaymentState: payload.paykitPaymentState?.legacyPaykitState)
     }
 
+    /// The fields of a restored wallet backup. 3.2 uploaded its USDT payments with every recovery record too, so those can be
+    /// ahead of the wallet backup.
+    init(_ payload: WalletBackupV1, recoveredUsdtPayments: [JSONValue]) {
+        self.init(payload)
+        for usdt in recoveredUsdtPayments {
+            paykitPaymentState = Self.merged(paykitPaymentState ?? [:], with: ["usdt": usdt])
+        }
+    }
+
     /// The `paykitPaymentState` a wallet backup writes: these fields with the live attempt, nil when there is neither.
     ///
     /// 3.2.0 restores an attempt that pays a v0.1 request only beside its started on-chain proof. Without that proof this

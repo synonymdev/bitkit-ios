@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Combine
+import CryptoKit
 import os
 import VssRustClientFfi
 import XCTest
@@ -260,6 +261,36 @@ final class BackupWalletMergeTests: XCTestCase {
         let laterUploads = try await self.uploads(from: storage, over: later)
         let expected = sdkState("later", #"{"alice":6,"bob":7,"carol":1}"#, #"{"alice":"a6","carol":"c1"}"#)
         XCTAssertEqual(laterUploads.map(\.paykitSdkBackupState), [expected, expected])
+    }
+
+    func testARestoreKeepsTheUsdtPaymentsOnlyARecoveryRecordHolds() async throws {
+        func payments(_ attempts: [(id: String, isStarted: Bool)]) -> JSONValue {
+            .object([
+                "attempts": .array(attempts.map {
+                    .object(["wallet": .string("w"), "quoteId": .string($0.id), "paymentStarted": .bool($0.isStarted)])
+                }),
+                "receipts": .array([]),
+            ])
+        }
+        let written = WrittenCopies()
+        let writer = UsdtRecoveryBackupStore(put: { _, data in _ = await written.add(data) }, keys: { [] }, get: { _ in nil })
+        try await writer.persist(snapshot: "signed-now")
+        let record = try JSONEncoder().encode(UsdtRecoveryBackupV1(
+            version: 1, usdtWallet: "signed", paykitUsdtState: payments([("both", true), ("new", true)])
+        ))
+        let records = await Dictionary(uniqueKeysWithValues: (written.copies + [record]).map { data in
+            ("USDT_RECOVERY_V1_" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(), data)
+        })
+        let store = UsdtRecoveryBackupStore(put: { _, _ in }, keys: { Array(records.keys) }, get: { records[$0] })
+
+        let recovered = try await store.restore(legacyWallet: nil) { _ in }
+
+        XCTAssertEqual(recovered, [payments([("both", true), ("new", true)])])
+        let payload = try JSONDecoder().decode(
+            WalletBackupV1.self, from: legacyCopy(sdkState: nil, ["usdt": payments([("both", false)])])
+        )
+        let restored = LegacyPaykitWalletBackup(payload, recoveredUsdtPayments: recovered)
+        XCTAssertEqual(restored.paykitPaymentState?["usdt"], payments([("new", true), ("both", true)]))
     }
 
     /// Only a phone on 3.2 changes the v0.1 SDK state, so another one than this phone's is always newer.
