@@ -86,6 +86,92 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertNil(written["paykitSdkBackupState"])
     }
 
+    /// The other phone still runs 3.2 and backs up after this phone took the 3.2 records over.
+    func testWhatAPhoneOnThreeTwoRecordsLaterStaysInEveryUpload() async throws {
+        let storage = MemoryLegacyStorage()
+        let request = { (id: String) in #"{"paymentRequestId":"\#(id)","counterparty":"c"}"# }
+        let entry = { (id: String, stage: String) in
+            #"{"attemptId":"\#(id)","requestId":\#(request(id)),"amountSats":1,"stage":"\#(stage)","createdAt":"2026-12-01T00:00:00.000Z"}"#
+        }
+        func state(_ subscriptions: String, accepted: String, allowances: String, receipts: String, usdt: String) throws -> [String: JSONValue] {
+            try JSONDecoder().decode([String: JSONValue].self, from: Data(#"""
+            {"subscriptions":{"\#(identity)":{"acceptances":[\#(subscriptions)],"presentedProposalIds":[]}},"pendingProofs":[],
+             "acceptedOneTimeRequests":{"\#(identity)":[\#(accepted)]},"allowances":{"\#(identity)":\#(allowances)},
+             "sentReceipts":{"\#(identity)":\#(receipts)},"usdt":{"attempts":[],"receipts":[\#(usdt)]}}
+            """#.utf8))
+        }
+        let ours = try state(
+            #"{"id":\#(request("s1")),"acceptedAt":"2026-11-01T00:00:00Z"}"#, accepted: request("r1"),
+            allowances: #"{"groups":[{"id":"g","allowanceIds":["a1"]}],"journal":[\#(entry("j1", "sending")),\#(entry("j2", "succeeded"))],"#
+                + #""ledgerRevisionFloor":4,"automaticSpends":[{"attemptId":"j1"}],"endedAllowanceIds":["c:1"]}"#,
+            receipts: #"["m1"]"#, usdt: #"{"wallet":"w","paymentId":"u1"}"#
+        )
+        let theirs = try state(
+            #"{"id":\#(request("s2")),"acceptedAt":"2026-12-01T00:00:00Z"}"#, accepted: request("r2"),
+            allowances: #"{"groups":[{"id":"g","allowanceIds":["a2"]}],"journal":[\#(entry("j1", "succeeded")),\#(entry("j2", "unknown")),"#
+                + #"\#(entry("j3", "sent"))],"ledgerRevisionFloor":7,"automaticSpends":[{"attemptId":"j3"}],"endedAllowanceIds":["c:2"]}"#,
+            receipts: #"["m2"]"#, usdt: #"{"wallet":"w","paymentId":"u2"}"#
+        )
+        try LegacyPaykitWalletBackup(paykitSdkBackupState: "sdk-mine", paykitPaymentState: ours).save(to: storage.storage)
+        let build = { @Sendable () async throws -> Data in
+            let retained = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+            return try JSONEncoder().encode(WalletBackupV1(
+                version: 1, createdAt: 1, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
+                paykitSdkBackupState: retained.paykitSdkBackupState, paykitPaymentState: retained.paymentState(activeOnchainAttempt: nil)
+            ))
+        }
+        let stored = try JSONEncoder().encode(WalletBackupV1(
+            version: 1, createdAt: 2, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil,
+            paykitSdkBackupState: "sdk-theirs", paykitPaymentState: WalletBackupPaymentState(activeOnchainAttempt: nil, legacyPaykitState: theirs)
+        ))
+        let storedCopy = Bitkit.MergedCopy.of(stored, version: 1)
+        let writes = WrittenCopies()
+        let defaults = try makeIsolatedDefaults()
+        let service = BackupService(
+            defaults: defaults,
+            backupData: { _ in try await build() },
+            putMerged: { _, seen, merge, build in
+                // Only the first write finds the other phone's copy new.
+                if await writes.copies.isEmpty, seen != storedCopy {
+                    try await merge(stored)
+                }
+                return try await writes.add(build())
+            },
+            applyWalletAdditions: { try await BackupService.applyMergedWallet($0, legacyPaykit: storage.storage, defaults: defaults) }
+        )
+
+        for _ in 0 ..< 2 {
+            let outcome = await service.triggerBackup(category: .wallet)
+            XCTAssertTrue(outcome == .completed)
+        }
+
+        let copies = await writes.copies
+        XCTAssertEqual(copies.count, 2)
+        for copy in copies {
+            let payload = try JSONDecoder().decode(WalletBackupV1.self, from: copy)
+            XCTAssertEqual(payload.paykitSdkBackupState, "sdk-mine")
+            let written = try XCTUnwrap(payload.paykitPaymentState?.legacyPaykitState)
+            func entries(_ field: String, _ list: String? = nil) -> [JSONValue] {
+                let own = written[field]?.object?[identity]
+                return (list.map { own?.object?[$0] } ?? own)?.array ?? []
+            }
+            func ids(_ list: [JSONValue], _ key: String) -> Set<String> {
+                Set(list.compactMap { $0.object?[key]?.string })
+            }
+            XCTAssertEqual(ids(entries("subscriptions", "acceptances").compactMap { $0.object?["id"] }, "paymentRequestId"), ["s1", "s2"])
+            XCTAssertEqual(ids(entries("acceptedOneTimeRequests"), "paymentRequestId"), ["r1", "r2"])
+            XCTAssertEqual(Set(entries("sentReceipts").compactMap(\.string)), ["m1", "m2"])
+            XCTAssertEqual(ids(written["usdt"]?.object?["receipts"]?.array ?? [], "paymentId"), ["u1", "u2"])
+            let stages = entries("allowances", "journal").map { [$0.object?["attemptId"]?.string, $0.object?["stage"]?.string] }
+            XCTAssertEqual(Set(stages), [["j1", "succeeded"], ["j2", "succeeded"], ["j3", "sent"]], "The outcome a payment has stays")
+            XCTAssertEqual(ids(entries("allowances", "automaticSpends"), "attemptId"), ["j1", "j3"])
+            XCTAssertEqual(Set(entries("allowances", "endedAllowanceIds").compactMap(\.string)), ["c:1", "c:2"])
+            XCTAssertEqual(written["allowances"]?.object?[identity]?.object?["ledgerRevisionFloor"], .int(7))
+            let group = entries("allowances", "groups").first?.object
+            XCTAssertEqual(Set(group?["allowanceIds"]?.array?.compactMap(\.string) ?? []), ["a1", "a2"])
+        }
+    }
+
     func testAMetadataUploadKeepsThisPhonesSignedOutStateOverTheOtherCopysSession() throws {
         let local = try JSONSerialization.data(withJSONObject: ["version": 1, "createdAt": 1, "tagMetadata": []])
         let stored = try JSONSerialization.data(withJSONObject: [
