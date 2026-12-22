@@ -1393,11 +1393,9 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     func testAPaidRequestsNoteIsFoundByTheInvoiceItSent() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningSendError = PaykitRailError.notSent("no route")
-        let note = String(repeating: "é", count: 400)
-        _ = try await method().pay(payment: MethodPayment(
-            endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: PaykitBitcoin.amount(sats: 1500),
-            attemptId: "attempt-1", paymentReference: note
-        ))
+        let note = String(repeating: "é", count: 256)
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, note: note)
+        _ = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-1"))
 
         XCTAssertEqual(journal.note(forPaymentHash: preimageHash), note, "A note too long for the invoice still shows on the payment sent")
         XCTAssertNil(journal.note(forPaymentHash: "hash-2"))
@@ -2618,14 +2616,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     // MARK: On-chain
 
     func testASwapHoldPaymentShowsTheDeliveredAmountTheSwapFeeAndTheNote() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500)
-        for (reference, note) in [("Lunch", "Lunch"), ("bitkit-0123abcd", nil)] {
-            let attemptId = "attempt-\(reference)"
-            _ = try await method().pay(payment: MethodPayment(
-                endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: attemptId,
-                paymentReference: reference
-            ))
-            XCTAssertEqual(store.saved.first { $0.attemptId == attemptId }?.note, note, "A generated reference is no note")
+        for (written, note) in [("Lunch", "Lunch"), ("", nil), (nil, nil)] {
+            rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, note: written)
+            let attemptId = "attempt-\(written ?? "without a request")"
+            _ = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: attemptId))
+            let attempt = try XCTUnwrap(store.saved.first { $0.attemptId == attemptId })
+            XCTAssertEqual(attempt.note, note)
         }
 
         let suite = "PaykitRailOnchainSendsTests-\(UUID().uuidString)"

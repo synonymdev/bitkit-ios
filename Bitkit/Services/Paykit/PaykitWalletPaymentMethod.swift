@@ -318,6 +318,8 @@ struct PaykitPaymentPlan: Equatable {
     /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request,
     /// or for a request that carries none.
     var reviewedReference: String?
+    /// That request's note, which the payment keeps.
+    var note: String?
     /// The request, or the Billing Period of one, the plan pays; nil when paying a contact without one. With a request
     /// that carries no payment reference, any other amount on the plan's rail with none may be its changed terms, so it
     /// is not paid either.
@@ -583,7 +585,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
             spendingFeeCapSats: plan?.spendingFeeCapSats, swapProvider: plan?.swapProvider, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
-        fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
+        fresh.note = plan?.note.flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
         fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }

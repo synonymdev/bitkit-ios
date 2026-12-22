@@ -336,6 +336,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         await readFeedUnlessFresh(wallet)
         let request = try await wallet.requests().first { $0.id == id }
         plan.reviewedReference = request?.paymentReference
+        plan.note = request?.note
         plan.paysFor = id.requestHash.hex
         plan.request = review(id, expiresAtMs: request?.payableUntilMs)
         return try await paying(plan, requestHash: id.requestHash, wallet: wallet) {
