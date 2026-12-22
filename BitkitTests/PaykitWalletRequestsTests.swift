@@ -378,7 +378,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testARequestThatCantBePaidSaysWhy() {
-        XCTAssertEqual(PaymentRequestDisplay.statusKey(PaykitIncomingRequest.Status.mayBePaid), "wallet__payment_request_status_pending_ask_new")
+        XCTAssertEqual(PaymentRequestDisplay.statusKey(PaykitIncomingRequest.Status.mayBePaid), "wallet__payment_request_needs_check")
         XCTAssertEqual(PaymentRequestDisplay.statusKey(PaykitIncomingRequest.Status.blocked), "wallet__payment_request_status_unavailable")
         XCTAssertEqual(PaymentRequestDisplay.statusKey(PaykitIncomingRequest.Status.unavailable), "wallet__payment_request_status_unavailable")
     }

@@ -11,7 +11,7 @@ enum PaymentRequestDisplay {
         switch status {
         case .payable, .held: "wallet__payment_request_waiting"
         case .beingPaid, .handledElsewhere: "wallet__payment_request_status_pending"
-        case .mayBePaid: "wallet__payment_request_status_pending_ask_new"
+        case .mayBePaid: "wallet__payment_request_needs_check"
         case .paid: "wallet__payment_request_status_paid"
         case .declined: "wallet__payment_request_status_rejected"
         case .cancelled: "wallet__payment_request_status_canceled"

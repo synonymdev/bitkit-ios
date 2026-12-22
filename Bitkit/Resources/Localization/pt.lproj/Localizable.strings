@@ -1476,7 +1476,6 @@
 "wallet__payment_request_date" = "Data";
 "wallet__payment_request_time" = "Hora";
 "wallet__payment_request_status_pending" = "Pendente";
-"wallet__payment_request_status_pending_ask_new" = "Pendente. Peça um novo pedido.";
 "wallet__payment_request_status_paid" = "Pago";
 "wallet__payment_request_contact" = "Contato";
 "wallet__payment_request_pay_from" = "Pagar a partir de";
