@@ -10,6 +10,8 @@ final class PaymentRequestsModelTests: XCTestCase {
         var sent: [PaykitSentRequest] = []
         var beingPaid: Set<RequestId> = []
         private(set) var declined: [RequestId] = []
+        /// Runs after the received requests were read and before the load ends.
+        var whileReading: (@MainActor () async -> Void)?
 
         var requestsBeingPaid: Set<RequestId> {
             beingPaid
@@ -20,7 +22,8 @@ final class PaymentRequestsModelTests: XCTestCase {
         }
 
         func sentRequests() async throws -> [PaykitSentRequest] {
-            sent
+            await whileReading?()
+            return sent
         }
 
         func decline(_ id: RequestId) async throws {
@@ -122,6 +125,20 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.expirations, 0)
     }
 
+    func testARequestThatExpiresOrStartsBeingPaidDuringALoadIsNotOffered() async {
+        host.incoming = [received(1, expiresIn: 60), received(2)]
+        host.whileReading = { [unowned self] in
+            date = start.addingTimeInterval(60)
+            host.beingPaid = [received(2).id]
+        }
+
+        await model.load()
+
+        XCTAssertTrue(model.pending.isEmpty)
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .expired)
+        XCTAssertEqual(model.obstacle(toPaying: received(2).id), .beingPaid)
+    }
+
     func testARequestThatExpiredSinceTheLastLoadIsToldByTheNextOne() async {
         host.incoming = [received(1, expiresIn: 60)]
         await model.load()
@@ -181,6 +198,33 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         XCTAssertEqual(host.declined, [received(1).id])
         XCTAssertEqual(model.pending.map(\.id), [.incoming(received(2).id)])
+    }
+
+    func testAFollowedListTakesPayAwayBeforeItsReadEndsAndThenShowsTheRequestPaid() async throws {
+        func change(until condition: () -> Bool) async throws {
+            for _ in 0 ..< 300 where !condition() {
+                // Posted again each time, since the follower may not listen yet.
+                NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(condition())
+        }
+        host.incoming = [received(1)]
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        try await change { model.pending.count == 1 }
+
+        let gate = AsyncStream<Void>.makeStream()
+        host.whileReading = { for await _ in gate.stream {} }
+        host.beingPaid = [received(1).id]
+        try await change { model.pending.isEmpty }
+        XCTAssertEqual(model.active.map(\.id), [.incoming(received(1).id)])
+
+        host.incoming = [received(1, status: .paid)]
+        host.whileReading = nil
+        gate.continuation.finish()
+        try await change { model.active.isEmpty }
+        XCTAssertEqual(model.history.first?.statusText, t("wallet__payment_request_status_paid"))
     }
 
     func testTheRailOfASentRequestShowsOnlyWhenItOfferedOne() {
