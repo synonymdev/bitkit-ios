@@ -4,6 +4,7 @@ struct ProfileDestinationView: View {
     @EnvironmentObject private var pubkyProfile: PubkyProfileManager
 
     let hasSeenIntro: Bool
+    var automaticallyDismissCopyPopup = true
 
     /// Adopting a Pubky Ring key counts as an existing identity before sign-in finishes, so the choice screen stays up
     /// until adoption settles instead of swapping to an empty profile mid-sign-in.
@@ -18,13 +19,17 @@ struct ProfileDestinationView: View {
     }
 
     var body: some View {
-        switch Self.destination(for: pubkyProfile, hasSeenIntro: hasSeenIntro) {
-        case .profile:
-            ProfileView()
-        case .pubkyChoice:
-            PubkyChoiceView()
-        default:
-            ProfileIntroView()
+        if pubkyProfile.removalRecovery != .ready {
+            ProfileRemovalRecoveryView()
+        } else {
+            switch Self.destination(for: pubkyProfile, hasSeenIntro: hasSeenIntro) {
+            case .profile:
+                ProfileView(automaticallyDismissCopyPopup: automaticallyDismissCopyPopup)
+            case .pubkyChoice:
+                PubkyChoiceView()
+            default:
+                ProfileIntroView()
+            }
         }
     }
 }
@@ -42,13 +47,19 @@ extension EnvironmentValues {
 }
 
 struct ProfileView: View {
+    var automaticallyDismissCopyPopup = true
+
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @Environment(\.copiedPopupDuration) private var copiedPopupDuration
 
+    @State private var screenOwner: PubkyProfileManager.RemovalPresentationOwner?
     @State private var isRefreshing = true
     @State private var showSignOutConfirmation = false
+    @State private var signOutConfirmation: PubkyProfileManager.RemovalConfirmation?
+    @State private var signOutOwner: PubkyProfileManager.RemovalPresentationOwner?
+    @State private var signOutPreparation: Task<Void, Never>?
     @State private var showAddTagSheet = false
     @State private var isUpdatingTags = false
     @State private var isSigningOut = false
@@ -60,8 +71,53 @@ struct ProfileView: View {
     }
 
     var body: some View {
+        // A restore swaps the content under an open Disconnect alert, so the alert hangs on a container that stays.
+        ZStack {
+            content
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if let copiedPublicKey {
+                ClipboardCopyPopup(title: t("profile__pubky_copied"), value: copiedPublicKey)
+                    .accessibilityIdentifier("ProfilePubkyCopiedToast")
+                    .onTapGesture { hideCopiedPopup() }
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: copiedPublicKey)
+        .bottomSafeAreaPadding()
+        .background(Color.customBlack)
+        .navigationBarHidden(true)
+        .onChange(of: pubkyProfile.isRestoringSession ? nil : pubkyProfile.currentSession) {
+            restoreScreenOwner()
+        }
+        .onDisappear {
+            signOutPreparation?.cancel()
+            // A confirmed sign-out finishes even if the screen is left.
+            if !isSigningOut {
+                pubkyProfile.cancelRemovalConfirmation(signOutConfirmation)
+            }
+        }
+        .alert(
+            t("profile__sign_out_title"),
+            isPresented: $showSignOutConfirmation
+        ) {
+            Button(t("profile__sign_out"), role: .destructive) {
+                guard !isSigningOut else { return }
+                isSigningOut = true
+                Task { await performSignOut() }
+            }
+            Button(t("common__dialog_cancel"), role: .cancel) { pubkyProfile.cancelRemovalConfirmation(signOutConfirmation) }
+        } message: {
+            Text(t("profile__sign_out_description"))
+        }
+    }
+
+    private var content: some View {
         Group {
-            if let profile = pubkyProfile.profileForDisplay {
+            if pubkyProfile.removalRecovery != .ready, !isSigningOut {
+                ProfileRemovalRecoveryView()
+            } else if let profile = pubkyProfile.profileForDisplay {
                 profileContent(profile)
             } else if pubkyProfile.isLoadingProfile || !pubkyProfile.isAuthenticated, let cachedProfile = pubkyProfile.cachedProfilePreview {
                 cachedProfileContent(cachedProfile)
@@ -77,32 +133,12 @@ struct ProfileView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay {
-            if let copiedPublicKey {
-                ClipboardCopyPopup(title: t("profile__pubky_copied"), value: copiedPublicKey)
-                    .accessibilityIdentifier("ProfilePubkyCopiedToast")
-                    .onTapGesture { hideCopiedPopup() }
-                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: copiedPublicKey)
-        .bottomSafeAreaPadding()
-        .background(Color.customBlack)
-        .navigationBarHidden(true)
         .task {
-            await refreshProfile()
-        }
-        .alert(
-            t("profile__sign_out_title"),
-            isPresented: $showSignOutConfirmation
-        ) {
-            Button(t("profile__sign_out"), role: .destructive) {
-                Task { await performSignOut() }
+            if screenOwner == nil {
+                screenOwner = pubkyProfile.removalPresentationOwner
             }
-            Button(t("common__dialog_cancel"), role: .cancel) {}
-        } message: {
-            Text(t("profile__sign_out_description"))
+            await refreshProfile()
+            restoreScreenOwner()
         }
     }
 
@@ -172,7 +208,7 @@ struct ProfileView: View {
                 navigation.navigate(.editProfile)
             }
             .accessibilityIdentifier("ProfileEdit")
-            .disabled(!canEditProfile)
+            .disabled(!canEditProfile || isSigningOut)
 
             GradientCircleButton(icon: "copy-simple", accessibilityLabel: t("common__copy")) {
                 if let pk = pubkyProfile.publicKeyForDisplay {
@@ -196,6 +232,7 @@ struct ProfileView: View {
         copiedPublicKey = publicKey
 
         hideCopiedPopupTask?.cancel()
+        guard automaticallyDismissCopyPopup else { return }
         hideCopiedPopupTask = Task {
             try? await Task.sleep(for: copiedPopupDuration)
             guard !Task.isCancelled else { return }
@@ -272,7 +309,7 @@ struct ProfileView: View {
                 showAddTagSheet = true
             }
         }
-        .disabled(isUpdatingTags || !canEditProfile)
+        .disabled(isUpdatingTags || !canEditProfile || isSigningOut)
     }
 
     private func addTag(_ tag: String, to profile: PubkyProfile) {
@@ -281,28 +318,42 @@ struct ProfileView: View {
     }
 
     private func updateTags(_ tags: [String], profile: PubkyProfile) {
-        guard canEditProfile, !isUpdatingTags else { return }
+        guard canEditProfile, !isUpdatingTags, let screenOwner,
+              pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
+        let admission = ProfileOperationAdmission.shared
+        guard let scope = try? admission.capture() else { return }
         isUpdatingTags = true
 
         Task {
-            defer { isUpdatingTags = false }
+            defer { isUpdatingTags = false; admission.release(scope) }
 
             do {
-                try await pubkyProfile.saveProfile(
-                    name: profile.name,
-                    bio: profile.bio,
-                    links: profile.links,
-                    tags: tags,
-                    baseRevision: profile.revision,
-                    baseTagsUnread: profile.tagsUnread
-                )
+                try await admission.withScope(scope) {
+                    guard pubkyProfile.ownsRemovalPresentation(screenOwner) else { throw PubkyServiceError.identityChanged }
+                    try await pubkyProfile.saveProfile(
+                        name: profile.name,
+                        bio: profile.bio,
+                        links: profile.links,
+                        tags: tags,
+                        baseRevision: profile.revision,
+                        baseTagsUnread: profile.tagsUnread
+                    )
+                }
             } catch {
+                guard !Task.isCancelled, (try? admission.validate(scope)) != nil,
+                      pubkyProfile.ownsRemovalPresentation(screenOwner) else { return }
                 Logger.error("Failed to update profile tags: \(error)", context: "ProfileView")
                 app.toast(type: .error, title: t("profile__edit_error_title"), description: error.localizedDescription)
                 if case PubkyAppProfileError.changedElsewhere = error {
                     await pubkyProfile.loadProfile()
                 }
             }
+        }
+    }
+
+    private func restoreScreenOwner() {
+        if let owner = screenOwner, let restored = pubkyProfile.restoredRemovalPresentationOwner(from: owner) {
+            screenOwner = restored
         }
     }
 
@@ -406,22 +457,36 @@ struct ProfileView: View {
 
     private var signOutButton: some View {
         Button(t("profile__sign_out")) {
-            showSignOutConfirmation = true
+            guard signOutPreparation == nil, let owner = screenOwner, pubkyProfile.ownsRemovalPresentation(owner) else { return }
+            signOutPreparation = Task {
+                defer { signOutPreparation = nil }
+                do {
+                    signOutConfirmation = try await pubkyProfile.prepareRemoval(action: .disconnect, expectedOwner: owner)
+                    signOutOwner = owner
+                    showSignOutConfirmation = true
+                } catch {
+                    guard !Task.isCancelled, pubkyProfile.ownsRemovalPresentation(owner) ||
+                        pubkyProfile.restoredRemovalPresentationOwner(from: owner) != nil else { return }
+                    app.toast(type: .error, title: t("profile__sign_out_title"), description: error.localizedDescription)
+                }
+            }
         }
         .font(Fonts.regular(size: 17))
         .foregroundColor(.white64)
         .accessibilityLabel(t("profile__sign_out"))
-        .disabled(isSigningOut)
+        .disabled(isSigningOut || signOutPreparation != nil)
     }
 
     private func performSignOut() async {
-        isSigningOut = true
+        defer { isSigningOut = false }
+        guard let owner = signOutOwner, let confirmation = signOutConfirmation else { return }
         do {
-            try await pubkyProfile.signOut()
+            _ = try await pubkyProfile.confirmRemoval(confirmation)
         } catch {
+            pubkyProfile.refreshRemovalRecovery()
+            guard !Task.isCancelled, pubkyProfile.ownsRemovalFailure(confirmation, owner: owner) else { return }
             app.toast(type: .error, title: t("profile__sign_out_title"), description: error.profileErrorDescription)
         }
-        isSigningOut = false
     }
 
     private func shareProfile() {
