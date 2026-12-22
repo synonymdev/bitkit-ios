@@ -29,13 +29,19 @@ extension AppViewModel {
             guard !Task.isCancelled, sendStateGeneration == generation, ownsContactPaymentContext(context) else { throw CancellationError() }
         }
 
-        let fresh: [PaykitDestination]
-        do {
-            fresh = try await host.destinations(
+        func destinations(isPublic: Bool) async throws -> [PaykitDestination] {
+            try await host.destinations(
                 ofContact: context.publicKey,
                 amount: amount.asset == .usdt ? PaykitUsdt.amount(units: amount.atomic) : PaykitBitcoin.amount(sats: amount.atomic),
-                isEntered: true, isPublic: asked.first?.isPublic ?? false
+                isEntered: true, isPublic: isPublic
             )
+        }
+        let fresh: [PaykitDestination]
+        do {
+            // A contact paid at its public details may have shared its own since.
+            fresh = asked.first?.isPublic == true
+                ? try await PaykitContactPayment.privateFirst(destinations)
+                : try await destinations(isPublic: false)
         } catch let error as WalletError {
             throw PaykitSendRefused(
                 reason: PaykitWalletRequests.failure(of: error)?.code() ?? "no preview", message: t(PaykitContactPayment.messageKey(for: error))

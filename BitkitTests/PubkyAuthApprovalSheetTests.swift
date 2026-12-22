@@ -881,7 +881,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertEqual(pubkyAuthApprovalFailureDescription(WalletError.NotSigner), t("pubky_auth__service_other_signer"))
         for error: Error in [
             WalletError.Closed, WalletError.Storage(failure: .Unavailable), WalletError.InvalidInput(field: "app id"),
-            PaykitAppApprovalError.walletUnavailable,
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped")), PaykitAppApprovalError.walletUnavailable,
         ] {
             XCTAssertFalse(pubkyAuthEndsShopLink(error))
             XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("pubky_auth__identity_unavailable_desc"))

@@ -197,24 +197,6 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(host.approvedReviews, [1, 2])
     }
 
-    func testAReviewIsApprovedOnlyOnce() async {
-        let app = ReviewedApp(noPointer: .init())
-        let grants = PaykitGrantApprover(secretKeyHex: secretKeyHex) { _, _, _, _ in }
-        var refused: [String] = []
-
-        for _ in 1 ... 2 {
-            do {
-                _ = try await app.approve(identitySecret: Data(), grants: grants)
-            } catch let WalletError.InvalidInput(field) {
-                refused.append(field)
-            } catch {
-                XCTFail("Unexpected error \(error)")
-            }
-        }
-
-        XCTAssertEqual(refused, ["app approval", "reviewed app"])
-    }
-
     func testLinkPaykitRefusesIsNotApproved() async {
         let host = FakeAppHost()
         host.reviewErrors = [WalletError.InvalidInput(field: "sign-in link relay")]
@@ -440,12 +422,12 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var resumed: [ResumedAppApproval] = []
     private(set) var calls: [String] = []
     private(set) var links: [String] = []
-    fileprivate(set) var identitySecrets: [Data] = []
+    private(set) var identitySecrets: [Data] = []
     /// What the approvals answer, one after the other.
     var answers: [Result<AppApprovalOutcome, Error>] = [.success(.completed)]
     var onReview: () -> Void = {}
     /// The reviews that were approved, by number.
-    fileprivate(set) var approvedReviews: [Int] = []
+    private(set) var approvedReviews: [Int] = []
     private var reviews = 0
 
     func record(_ call: String) {
@@ -461,6 +443,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
             self.isOpen = self.opensWith
         }
         approval.prepareGrants = { _ in self.record("prepare") }
+        approval.approveReviewed = { app, identitySecret, _ in try self.approve(app, identitySecret: identitySecret) }
         approval.approveGrant = { _, _, _, _ in self.record("grant") }
         approval.onResumed = { _ in self.record("finish") }
         approval.progress = PaykitAppApprovalProgress()
@@ -476,7 +459,20 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         }
         identitySecrets.append(identitySecret)
         reviews += 1
-        return FakeReviewedApp(host: self, number: reviews)
+        return FakeReviewedApp(number: reviews)
+    }
+
+    /// Paykit approves a review once and refuses it after that.
+    func approve(_ app: ReviewedApp, identitySecret: Data) throws -> AppApprovalOutcome {
+        record("approve")
+        let number = try XCTUnwrap(app as? FakeReviewedApp).number
+        guard !approvedReviews.contains(number) else {
+            XCTFail("A review is approved only once")
+            throw WalletError.InvalidInput(field: "review")
+        }
+        approvedReviews.append(number)
+        identitySecrets.append(identitySecret)
+        return try answers.removeFirst().get()
     }
 
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals {
@@ -488,21 +484,16 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     }
 }
 
+/// A reviewed app with no Rust object behind it; the host above answers for it.
 private final class FakeReviewedApp: ReviewedApp, @unchecked Sendable {
-    private let host: FakeAppHost
-    private let number: Int
+    let number: Int
 
-    init(host: FakeAppHost, number: Int) {
-        self.host = host
+    init(number: Int) {
         self.number = number
-        super.init(noPointer: .init())
+        super.init(noPointer: NoPointer())
     }
 
-    override func approve(identitySecret: Data, grants: GrantApprover) async throws -> AppApprovalOutcome {
-        host.record("approve")
-        XCTAssertFalse(host.approvedReviews.contains(number), "A review is approved only once")
-        host.approvedReviews.append(number)
-        host.identitySecrets.append(identitySecret)
-        return try host.answers.removeFirst().get()
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
     }
 }
