@@ -348,12 +348,15 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     // MARK: - The notice
 
-    private func allowances(_ identity: String, ids: [String], ended: [String]?) -> JSONValue {
-        func list(_ ids: [String]) -> JSONValue {
-            .array(ids.map { .string($0) })
-        }
+    /// The allowances `identity` granted alex, and those that ended by their contact and ID, as both apps' 3.2 wrote them.
+    private func allowances(_ identity: String, ids: [String], ended: [(contact: String, id: String)]?) -> JSONValue {
+        let group = JSONValue.object([
+            "id": .string("group"), "counterparty": .string("pubky\(Self.alex)"), "createdAt": .string("2026-06-22T12:00:00.000Z"),
+            "allowanceIds": .array(ids.map { .string($0) }),
+        ])
         return .object([identity: .object([
-            "groups": .array([.object(["id": .string("group"), "allowanceIds": list(ids)])]), "endedAllowanceIds": ended.map(list) ?? .null,
+            "groups": .array([group]),
+            "endedAllowanceIds": ended.map { .array($0.map { .string("pubky\($0.contact)/\($0.id)") }) } ?? .null,
         ])])
     }
 
@@ -371,9 +374,11 @@ final class LegacyPaykitImportTests: XCTestCase {
         let cases: [(String, LegacyPaykitBackup, [String: JSONValue], Bool)] = [
             ("nothing", old(), [:], false),
             ("open requests, and a subscription never paid", oneTime, openRequests, false),
-            ("a running allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: ["1"])], true),
+            ("a running allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: [(Self.alex, "1")])], true),
             ("a running allowance without a list of ended ones", old(), ["allowances": allowances(owner, ids: ["1"], ended: nil)], true),
-            ("an ended allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: ["2", "1"])], false),
+            ("an ended allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: [(Self.alex, "2"), (Self.alex, "1")])], false),
+            ("a running one whose ID ended with another contact", old(),
+             ["allowances": allowances(owner, ids: ["1"], ended: [(Self.robin, "1")])], true),
             ("another identity's allowance", old(), ["allowances": allowances("pubky\(Self.robin)", ids: ["1"], ended: [])], false),
             ("a paid subscription", old(attempts: [attempt("a", for: "r", .succeeded, period: .july)]), [:], true),
             ("one whose next payment is late", old(attempts: [attempt("a", for: "r", .succeeded, period: .june)]), [:], true),

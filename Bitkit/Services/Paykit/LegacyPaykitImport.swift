@@ -190,7 +190,7 @@ final class LegacyPaykitImport {
         Logger.info("Took over what Paykit v0.1 left, all: \(isAll)", context: Self.context)
     }
 
-    /// Whether `publicKey` had granted an allowance that hadn't ended.
+    /// Whether `publicKey` had granted an allowance that hadn't ended. 3.2 kept the ended ones as `<contact>/<allowance ID>`.
     private static func hadAllowance(in state: [String: JSONValue], of publicKey: String) -> Bool {
         func strings(_ list: JSONValue?) -> [String] {
             (list?.array ?? []).compactMap(\.string)
@@ -198,8 +198,9 @@ final class LegacyPaykitImport {
         return (state["allowances"]?.object ?? [:]).contains { identity, allowances in
             guard PubkyPublicKeyFormat.matches(publicKey, identity) else { return false }
             let ended = Set(strings(allowances.object?["endedAllowanceIds"]))
-            return (allowances.object?["groups"]?.array ?? []).contains { group in
-                strings(group.object?["allowanceIds"]).contains { !ended.contains($0) }
+            return (allowances.object?["groups"]?.array ?? []).compactMap(\.object).contains { group in
+                let contact = group["counterparty"]?.string.map { PubkyPublicKeyFormat.normalized($0) ?? $0 } ?? ""
+                return strings(group["allowanceIds"]).contains { !ended.contains("\(contact)/\($0)") }
             }
         }
     }
