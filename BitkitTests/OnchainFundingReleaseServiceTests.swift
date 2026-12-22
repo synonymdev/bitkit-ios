@@ -258,7 +258,7 @@ final class OnchainFundingReleaseServiceTests: XCTestCase {
     }
 }
 
-private final class ReleaseWalletMock: OnchainReleasing, @unchecked Sendable {
+final class ReleaseWalletMock: OnchainReleasing, @unchecked Sendable {
     let releaseTxid = String(repeating: "77", count: 32)
     var neverReached = true
     var spentElsewhere = false

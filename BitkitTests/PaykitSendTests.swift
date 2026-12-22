@@ -257,6 +257,17 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Retry
 
+    func testAPaykitPaymentOffersItsRetryOnlyOnceItWasRefusedOrDropped() {
+        let send = savingsSend(status: .unknown)
+        XCTAssertTrue(send.canRetrySamePayment)
+        XCTAssertFalse(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: true))
+        XCTAssertTrue(SendPendingScreen.offersRetry(send, isSparkExitFunding: false, releaseOffered: true, isPaykitRetryOffered: true))
+        XCTAssertFalse(
+            SendPendingScreen.offersRetry(nil, isSparkExitFunding: false, releaseOffered: false, isPaykitRetryOffered: true),
+            "The screen of a payment Paykit can't tell about follows none"
+        )
+    }
+
     // MARK: Warnings
 
     /// 3.2.1's warnings: over half of the balance, over $100 when that is on, and a fee over $10 or over half of the amount.

@@ -610,9 +610,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         guard isReplaced else { return .pending }
         // No candidate was kept, and one is kept before any broadcast: the app ended before the transaction was prepared.
         guard let candidate = send.candidateTxid else { return .unsent }
-        guard let payments = await lightning.listPayments() else { return .pending }
-        if Self.confirmedAt(payments, txid: candidate) != nil {
-            return .sent(txid: candidate)
+        guard let payments = await onchainReads.payments() else { return .pending }
+        if let confirmed = ([candidate] + (send.retriedTxids ?? [])).first(where: { Self.confirmedAt(payments, txid: $0) != nil }) {
+            return .sent(txid: confirmed)
         }
         return Self.releaseEnded(send, payments: payments) ? .unsent : .pending
     }
@@ -877,6 +877,8 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var txid: String?
     /// A savings or signed transaction whose broadcast outcome was unknown or refused.
     var candidateTxid: String?
+    /// All transactions of a savings send the user sent again, which spend the same coins, so one of them at most confirms.
+    var retriedTxids: [String]?
     /// The key this Spark send passed as the withdrawal's id.
     var withdrawalKey: String?
     /// The rail refused the send before broadcasting anything: the record's proof that it never went out.

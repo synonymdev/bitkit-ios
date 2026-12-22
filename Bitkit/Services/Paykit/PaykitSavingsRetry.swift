@@ -1,0 +1,47 @@
+import Foundation
+import Paykit
+
+/// Lets the user send a Paykit payment from savings again after the network refused or dropped it. The retry spends the
+/// same coins to the same address, so whichever of its transactions confirms is the payment's only one.
+struct PaykitSavingsRetry {
+    var host: PaykitRequestsHost = PaykitWalletRequests.shared
+    var journal: PaykitMethodJournal = .live
+    var sends: PaykitRailOnchainSends = .shared
+    /// Whether a fresh sync shows that none of the payment's transactions is out.
+    var neverReachedNetwork: (OnchainSendAttempt) async throws -> Bool = {
+        try await LightningService.shared.onchainCandidatesNeverReachedNetwork($0)
+    }
+
+    /// Whether to offer it: a transaction that may be out is only waited for.
+    func isOffered(_ attempt: OnchainSendAttempt) async -> Bool {
+        guard attempt.canRetrySamePayment, await isOpen(attempt) else { return false }
+        if attempt.status == .rejected {
+            return true
+        }
+        return await (try? neverReachedNetwork(attempt)) ?? false
+    }
+
+    /// Runs right before the broadcast. Keeps the new transaction with the payment, so Paykit learns of it whichever one
+    /// confirms.
+    func authorize(_ attempt: OnchainSendAttempt) async throws {
+        guard let attemptId = attempt.paykitAttemptId, let txids = attempt.recoveryContext?.candidateTxids, await isOpen(attempt),
+              sends.update(attemptId, { $0.retriedTxids = txids })
+        else { throw OnchainSendAttemptError.retryUnavailable }
+    }
+
+    func paysRequest(_ attempt: OnchainSendAttempt) -> Bool {
+        payment(attempt)?.paysFor != nil
+    }
+
+    private func payment(_ attempt: OnchainSendAttempt) -> PaykitMethodAttempt? {
+        attempt.paykitAttemptId.flatMap { try? journal.attempt($0) }
+    }
+
+    /// Whether the payment is undecided, not being released, and its request can still be paid.
+    private func isOpen(_ attempt: OnchainSendAttempt) async -> Bool {
+        guard attempt.releaseApproved != true, let payment = payment(attempt), payment.state == .submitting else { return false }
+        guard let paysFor = payment.paysFor else { return true }
+        guard let request = try? await host.incomingRequests().first(where: { $0.id.requestHash.hex == paysFor }) else { return false }
+        return [.payable, .held, .beingPaid, .mayBePaid].contains(request.status) && !request.isExpired(at: Date())
+    }
+}

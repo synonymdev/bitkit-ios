@@ -47,6 +47,7 @@ struct SendPendingScreen: View {
     /// A payment that may have gone out with nothing to follow it by, so the screen only says that.
     var isUnclear = false
     var releaseService: OnchainFundingReleaseService = .shared
+    var paykitRetry = PaykitSavingsRetry()
     var requestPinCheck: () async -> Bool = { false }
     @Binding var navigationPath: [SendRoute]
 
@@ -72,6 +73,7 @@ struct SendPendingScreen: View {
     @State private var retryApprovalContinuation: CheckedContinuation<Bool, Never>?
     @State private var abandonableAttempt: OnchainSendAttempt?
     @State private var isSparkExitFunding = false
+    @State private var isPaykitRetryOffered = false
     @State private var showingAbandonConfirmation = false
     @State private var abandoningOnchain = false
     @State private var isAuthenticatingRecovery = false
@@ -119,9 +121,10 @@ struct SendPendingScreen: View {
 
             Spacer()
 
-            if Self.offersRetry(onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil),
-               !ordinarySendResolved, !onchainStateUnavailable
-            {
+            if Self.offersRetry(
+                onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil,
+                isPaykitRetryOffered: isPaykitRetryOffered
+            ), !ordinarySendResolved, !onchainStateUnavailable {
                 CustomButton(
                     title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
                 ) {
@@ -172,7 +175,12 @@ struct SendPendingScreen: View {
                     app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
                     return
                 }
-                Task { await retryOriginalPayment(feeRate: rate) }
+                Task {
+                    await retryOriginalPayment(feeRate: rate)
+                    // The transaction may be out now, so the button waits for a new check.
+                    isPaykitRetryOffered = false
+                    await checkPaykitRetry()
+                }
             }
             .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= 999 } != true)
         } message: {
@@ -252,6 +260,16 @@ struct SendPendingScreen: View {
                 catch { return }
             }
         }
+        .task(id: onchainAttempt?.paykitAttemptId) {
+            // The request can end, or the network drop the payment, while this screen stays open.
+            while onchainAttempt?.paykitAttemptId != nil, !ordinarySendResolved, !Task.isCancelled {
+                if !retryingOnchain {
+                    await checkPaykitRetry()
+                }
+                do { try await Task.sleep(for: .seconds(30)) }
+                catch { return }
+            }
+        }
         .task {
             // The request can end, or a failed check recover, while this screen stays open.
             while readsNodeOnchainAttempts, abandonableAttempt == nil, !Task.isCancelled {
@@ -279,6 +297,11 @@ struct SendPendingScreen: View {
             else { return }
             applySparkWithdrawalResolution(resolution)
         }
+    }
+
+    private func checkPaykitRetry() async {
+        guard let attempt = onchainAttempt, attempt.paykitAttemptId != nil else { return }
+        isPaykitRetryOffered = await paykitRetry.isOffered(attempt)
     }
 
     private func applyHardwareOutcome(of payment: HardwarePayment) {
@@ -311,8 +334,12 @@ struct SendPendingScreen: View {
 
     /// Whether "Retry original payment" shows: for a Spark exit's funding only while its release is not offered, so the
     /// exit no longer needing it shows the release in its place. The retry itself checks the exit again before dispatch.
-    static func offersRetry(_ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool) -> Bool {
-        attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true))
+    /// A Paykit payment's shows once `PaykitSavingsRetry` offers it.
+    static func offersRetry(
+        _ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool, isPaykitRetryOffered: Bool = false
+    ) -> Bool {
+        attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true)) &&
+            (attempt?.paykitAttemptId == nil || isPaykitRetryOffered)
     }
 
     static func abandonNoteKey(_ attempt: OnchainSendAttempt?) -> String {
@@ -389,9 +416,8 @@ struct SendPendingScreen: View {
                     }
                     // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
                     try await SparkExitFundingRelease.authorizePayAgain(attempt)
-                    // A Paykit v0.1 request can no longer be paid, so its send is only released.
                     if attempt.requestId != nil {
-                        throw OnchainSendAttemptError.retryUnavailable
+                        try await paykitRetry.authorize(attempt)
                     }
                 }
             )
@@ -571,6 +597,10 @@ struct SendPendingScreen: View {
         foundActivity = .onchain(resolution.activity)
         onchainAttempt?.status = .accepted
         onchainAttempt?.localFollowupComplete = true
+        if let attempt = onchainAttempt, paykitRetry.paysRequest(attempt) {
+            navigationPath.append(.recoveredSuccess(paymentId: resolution.txid, walletId: WalletScope.default))
+            return
+        }
         if resolution.isSparkFunding {
             sheets.hideSheet(reason: "Recovered Spark funding")
             // An open Spending Confirm follows it at the chosen speed; otherwise leave the funding flow for home.

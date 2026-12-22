@@ -7,22 +7,25 @@ actor OnchainFundingReleaseService {
     static let shared = OnchainFundingReleaseService()
 
     private let attemptService: OnchainSendAttemptService
+    private let paykitSends: PaykitRailOnchainSends
     private let sparkExit: @Sendable (OnchainSendAttempt) async -> SparkExitFundingRelease.Exit?
     private var isReleasing = false
 
     init(
         attemptService: OnchainSendAttemptService = .shared,
+        paykitSends: PaykitRailOnchainSends = .shared,
         sparkExit: @escaping @Sendable (OnchainSendAttempt) async -> SparkExitFundingRelease.Exit? = {
             SparkExitFundingRelease.storedExit(for: $0)
         }
     ) {
         self.attemptService = attemptService
+        self.paykitSends = paykitSends
         self.sparkExit = sparkExit
     }
 
-    /// Whether the funding behind an unresolved payment is no longer needed: Blocktank no longer sells channels, so an
-    /// unpaid order has ended, as has a Paykit v0.1 request, which nothing can pay any more; a Spark exit's funding ends
-    /// once that exit no longer needs it.
+    /// Whether an unresolved payment's coins may be taken back: Blocktank no longer sells channels, so an unpaid order has
+    /// ended, as has a Paykit v0.1 request, which nothing can pay any more, and a payment made through Paykit may be canceled
+    /// at any time; a Spark exit's funding ends once that exit no longer needs it.
     func fundingHasEnded(_ attempt: OnchainSendAttempt) async -> Bool {
         if attempt.isBlocktankFunding || attempt.requestId != nil {
             return attempt.canBeAbandoned
@@ -92,7 +95,7 @@ actor OnchainFundingReleaseService {
         try await attemptService.abandonUnbroadcast(attempt)
         if let requestId = attempt.requestId {
             // A Paykit payment's lookup then follows the release, not the original that can no longer confirm.
-            PaykitRailOnchainSends.shared.released(requestId: requestId, releaseTxid: attempt.releaseTxid)
+            paykitSends.released(requestId: requestId, releaseTxid: attempt.releaseTxid)
         }
         Logger.info("Released funding \(attempt.txid ?? "") through \(attempt.releaseTxid ?? "")", context: "OnchainFundingRelease")
     }
