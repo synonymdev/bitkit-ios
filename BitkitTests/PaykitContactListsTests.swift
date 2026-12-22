@@ -249,7 +249,7 @@ final class PaykitContactListsTests: XCTestCase {
             ("address paid", { $0.paid = ["bcrt1qlist1"] }),
             ("invoice paid, also while the app was closed", { $0.paid = ["hash1"] }),
             ("the invoice's channel closed", { $0.rails.openChannels = [8] }),
-            ("the list ran out", { $0.now += PaykitContactLists.listLifetimeSecs }),
+            ("the invoice ran out", { $0.now += UInt64(PaykitContactLists.invoiceExpirySecs) }),
             ("address type no longer watched", { $0.unwatched = ["bcrt1qlist1"] }),
             ("USDT switched on", { $0.usdtAddress = "0xabc" }),
         ]

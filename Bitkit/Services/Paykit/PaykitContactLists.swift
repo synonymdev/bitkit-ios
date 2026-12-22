@@ -134,10 +134,8 @@ final class PaykitContactListFile: @unchecked Sendable {
 actor PaykitContactLists {
     static let shared = PaykitContactLists()
 
-    /// Paykit's own limit for a list.
-    static let listLifetimeSecs: UInt64 = 30 * 24 * 60 * 60
-    /// A day longer than the list, so the invoice never ends first.
-    static let invoiceExpirySecs = UInt32(listLifetimeSecs) + 24 * 60 * 60
+    /// As long as Paykit keeps a list, which it asks to replace once half of that is over.
+    static let invoiceExpirySecs: UInt32 = 30 * 24 * 60 * 60
     /// How long a list that didn't arrive stays before a new one uses up another address.
     static let undeliveredPauseSecs: UInt64 = 60 * 60
 
@@ -177,7 +175,7 @@ actor PaykitContactLists {
     }
 
     private enum Reason: Equatable, CustomStringConvertible {
-        case noList, addressPaid, invoicePaid, invoiceUnpayable, lightningReady, expired, addressUnwatched, usdtChanged
+        case noList, addressPaid, invoicePaid, invoiceExpired, invoiceUnpayable, lightningReady, addressUnwatched, usdtChanged
         case waiting(String)
 
         var description: String {
@@ -185,9 +183,9 @@ actor PaykitContactLists {
             case .noList: "no_list"
             case .addressPaid: "address_paid"
             case .invoicePaid: "invoice_paid"
+            case .invoiceExpired: "invoice_expired"
             case .invoiceUnpayable: "invoice_unpayable"
             case .lightningReady: "lightning_ready"
-            case .expired: "expired"
             case .addressUnwatched: "address_unwatched"
             case .usdtChanged: "usdt_changed"
             case let .waiting(reason): "waiting_\(reason)"
@@ -421,14 +419,14 @@ actor PaykitContactLists {
             if paid.contains(invoice.paymentHash) {
                 return .invoicePaid
             }
+            if invoice.expiresAt <= sources.now() {
+                return .invoiceExpired
+            }
             if !rails.canPay(invoice) {
                 return .invoiceUnpayable
             }
         } else if rails.lightning == .ready, !isUnreachable {
             return .lightningReady
-        }
-        if min(list.madeAt + Self.listLifetimeSecs, list.invoice?.expiresAt ?? .max) <= sources.now() {
-            return .expired
         }
         if !sources.isWatched(list.address) {
             return .addressUnwatched
