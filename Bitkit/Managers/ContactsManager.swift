@@ -515,10 +515,13 @@ class ContactsManager: ObservableObject {
         return .dropped
     }
 
-    /// Checks which contacts a payment can be requested from, all but those already known to be. A contact keeps what an
-    /// earlier check told until a later one tells more.
-    func refreshPaymentRequestReach(timeout: Duration = ContactsManager.paymentRequestReachTimeout) {
-        let keys = contacts.map(\.publicKey).filter { paymentRequestReach[$0] != .reachable && paymentRequestReachChecks[$0] == nil }
+    /// Checks which contacts a payment can be requested from, all or only `publicKey`, but those already known to be. A
+    /// contact keeps what an earlier check told until a later one tells more.
+    func refreshPaymentRequestReach(of publicKey: String? = nil, timeout: Duration = ContactsManager.paymentRequestReachTimeout) {
+        let keys = contacts.map(\.publicKey).filter { key in
+            paymentRequestReach[key] != .reachable && paymentRequestReachChecks[key] == nil
+                && publicKey.map { PubkyPublicKeyFormat.matches($0, key) } ?? true
+        }
         guard !keys.isEmpty else { return }
         lastPaymentRequestReachCheck += 1
         let number = lastPaymentRequestReachCheck
@@ -554,6 +557,21 @@ class ContactsManager: ObservableObject {
         Task { [weak self] in
             try? await Task.sleep(for: timeout)
             self?.offerUncheckedContacts(keys, number: number)
+        }
+    }
+
+    /// Whether a payment can be requested from this contact, once its check under way ended or after `timeout`. One not
+    /// known by then can be asked, as sending the request finds out.
+    func canRequestPayment(from publicKey: String, waitingAtMost timeout: Duration = .seconds(2)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            let key = contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }?.publicKey
+            let reach = key.flatMap { paymentRequestReach[$0] }
+            let isAnswered = key.map { reach == .reachable || (reach != nil && paymentRequestReachChecks[$0] == nil) } ?? hasLoaded
+            if isAnswered || ContinuousClock.now >= deadline {
+                return key != nil && reach != .unreachable
+            }
+            guard await (try? Task.sleep(for: .milliseconds(50))) != nil else { return false }
         }
     }
 

@@ -135,6 +135,42 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         try await waitUntil { manager.paymentRequestTargets.isEmpty }
     }
 
+    @MainActor
+    func testPayWaitsForTheCheckOfTheContactBeforeItOffersARequest() async throws {
+        for hasApp in [true, false] {
+            let gate = AsyncStream<Void>.makeStream()
+            let manager = manager([key("y"), key("b")]) { _ in
+                for await _ in gate.stream {}
+                return hasApp
+            }
+            manager.refreshPaymentRequestReach(of: key("y"))
+            XCTAssertEqual(manager.paymentRequestTargets, [], "Not known at the tap")
+            let answer = Task { await manager.canRequestPayment(from: key("y"), waitingAtMost: .seconds(30)) }
+            try await Task.sleep(for: .milliseconds(100))
+            gate.continuation.finish()
+
+            let canRequest = await answer.value
+            XCTAssertEqual(canRequest, hasApp)
+            XCTAssertNil(manager.paymentRequestReach[key("b")], "Only the contact shown is checked")
+        }
+    }
+
+    @MainActor
+    func testPayWaitsNoLongerThanTwoSecondsAndNotForAnUnsavedContact() async {
+        let manager = manager([key("y")]) { _ in
+            try await Task.sleep(for: .seconds(60))
+            return false
+        }
+        manager.refreshPaymentRequestReach()
+
+        let unanswered = await manager.canRequestPayment(from: key("y"), waitingAtMost: .milliseconds(100))
+        XCTAssertTrue(unanswered, "Sending the request finds out")
+        let start = ContinuousClock.now
+        let unsaved = await manager.canRequestPayment(from: key("b"), waitingAtMost: .seconds(30))
+        XCTAssertFalse(unsaved)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(10))
+    }
+
     func testAnUncheckedContactIsOfferedAfterFiveSeconds() {
         XCTAssertEqual(ContactsManager.paymentRequestReachTimeout, .seconds(5))
     }
