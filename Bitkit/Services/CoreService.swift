@@ -678,7 +678,7 @@ class ActivityService {
                 // Any output of the transaction may be a sent request's address, as one paying several of this wallet's.
                 if resolvedContact == nil {
                     let addresses = [resolvedAddress ?? snapshot?.address].compactMap { $0 } + outputs
-                    resolvedContact = addresses.lazy.compactMap { Self.sentRequestPayerForAddress($0) }.first
+                    resolvedContact = Self.sentRequestPayerForAddresses(addresses)
                 }
             }
         }
@@ -996,9 +996,9 @@ class ActivityService {
     /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
     /// shows as its contact; nil for others. Set at launch.
     nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }
-    /// The payer of the payment request this wallet sent with an on-chain address, which a payment received there shows as
-    /// its contact; nil for others. Set at launch.
-    nonisolated(unsafe) static var sentRequestPayerForAddress: (String) -> String? = { _ in nil }
+    /// The payer of the payment requests this wallet sent with the on-chain addresses one transaction pays, which it shows
+    /// as its contact; nil for others and for requests of more than one payer. Set at launch.
+    nonisolated(unsafe) static var sentRequestPayerForAddresses: ([String]) -> String? = { _ in nil }
 
     /// Whether a Lightning activity keeps its status against an update: a settled payment stays settled, and a failure
     /// from the rail that didn't carry the latest attempt is stale.
