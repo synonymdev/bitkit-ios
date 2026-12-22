@@ -138,6 +138,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var reviewedRequests: [RequestId: () -> PaykitReviewedRequest?] = [:]
     /// Attempts that failed: the feed can learn it before `pay` returns the same attempt as still open.
     private var failedAttempts: Set<String> = []
+    /// The deny list as last read, and the wallet it was read from, so the request lists never wait for a read. It is
+    /// that wallet's alone: after a sign-out, a wipe or a change of identity nothing is known until it is read again.
+    private var denyList: DenyList?
+
+    private struct DenyList {
+        weak var wallet: AnyObject?
+        let peers: Set<Data>
+    }
+
     /// The check for payments without a proof: under way, asked for again meanwhile, and still owed an answer.
     private var isCheckingReceived = false
     private var isReceivedCheckWanted = false
@@ -172,12 +181,39 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
         let wallet = try await openWallet()
         let requests = try await wallet.requests()
-        let blocked = try await wallet.blockedPeers()
+        let blocked = lastReadDenyList(of: wallet) ?? []
         let beingPaid = requestsBeingPaid
         return requests.compactMap { request in
-            guard !blocked.contains(request.id.payee), let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
-            return PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
+            // Paykit marks a blocked payee's open request from its own last read of the deny list.
+            guard request.status != .blocked, let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
+            let shown = PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
+            // As on Bitkit 3.2, nothing of a blocked contact stays in the history.
+            guard PaymentRequestDisplay.isActive(shown.status) || !blocked.contains(request.id.payee) else { return nil }
+            return shown
         }
+    }
+
+    /// Keeps the deny list just read from `wallet` for the request lists, which reload when it changed.
+    func keepDenyList(_ peers: Set<Data>, of wallet: AnyObject) {
+        let changed = lock.withLock {
+            let known = denyList.flatMap { $0.wallet === wallet ? $0.peers : nil } ?? []
+            denyList = DenyList(wallet: wallet, peers: peers)
+            return known != peers
+        }
+        if changed {
+            notifyChanged()
+        }
+    }
+
+    private func lastReadDenyList(of wallet: PaykitRequestsWallet) -> Set<Data>? {
+        let wallet = wallet as AnyObject
+        return lock.withLock { denyList.flatMap { $0.wallet === wallet ? $0.peers : nil } }
+    }
+
+    private func readDenyList(_ wallet: PaykitRequestsWallet) async throws -> Set<Data> {
+        let peers = try await wallet.blockedPeers()
+        keepDenyList(peers, of: wallet as AnyObject)
+        return peers
     }
 
     var requestsBeingPaid: Set<RequestId> {
@@ -320,7 +356,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private func closeEndedRequests(_ wallet: PaykitRequestsWallet) async throws {
         let beingPrepared = lock.withLock { reviewedRequests.compactMapValues { $0() } }
         guard !beingPrepared.isEmpty else { return }
-        let blocked = try await wallet.blockedPeers()
+        let blocked = try await readDenyList(wallet)
         for request in try await wallet.requests() {
             guard let reviewed = beingPrepared[request.id] else { continue }
             if blocked.contains(request.id.payee) || [.cancelled, .rejected].contains(request.status) {
@@ -427,9 +463,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func sentRequests() async throws -> [PaykitSentRequest] {
         let sent = try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
-        guard let wallet = await wallet() else { return sent }
-        let blocked = try await wallet.blockedPeers()
-        guard !blocked.isEmpty else { return sent }
+        guard let wallet = await wallet(), let blocked = lastReadDenyList(of: wallet), !blocked.isEmpty else { return sent }
         return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !blocked.contains($0) } ?? true }
     }
 
@@ -481,6 +515,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             await checkReceivedPayments()
         }
         await cancelPaidOutsidePaykit(wallet)
+        // The request lists hide a blocked contact's requests by this list, which they never read themselves.
+        if lastReadDenyList(of: wallet) == nil {
+            do {
+                _ = try await readDenyList(wallet)
+            } catch {
+                Logger.warn("Paykit deny list not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+        }
     }
 
     /// Marks the sent requests whose money arrived, with or without a proof. Runs when this wallet's payments change, and
