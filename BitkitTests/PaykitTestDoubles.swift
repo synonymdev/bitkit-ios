@@ -244,3 +244,20 @@ enum PaykitTestHex {
         data.map { String(format: "%02x", $0) }.joined()
     }
 }
+
+/// The tags kept for Lightning payments, by payment hash.
+final class MemoryPaymentTags: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _saved: [String: [String]] = [:]
+
+    var saved: [String: [String]] {
+        lock.withLock { _saved }
+    }
+
+    var seam: PaykitPaymentTags {
+        PaykitPaymentTags(
+            save: { [self] tags, hash in lock.withLock { _saved[hash] = tags } },
+            drop: { [self] hash in lock.withLock { _saved[hash] = nil } }
+        )
+    }
+}
