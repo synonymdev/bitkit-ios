@@ -102,7 +102,10 @@ final class PaymentRequestsModel {
             guard load == loads else { return }
             // Before the new list replaces the one that still had them payable.
             update()
-            self.incoming = incoming
+            // One can have expired, or started being paid, since the host read it.
+            let beingPaid = host.requestsBeingPaid
+            let date = now()
+            self.incoming = incoming.map { $0.shown(beingPaid: beingPaid, at: date) }
             self.sent = sent
             self.checked = checked
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
