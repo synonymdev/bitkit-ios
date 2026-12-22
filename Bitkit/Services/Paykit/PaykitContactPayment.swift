@@ -7,36 +7,49 @@ enum PaykitContactPayment: Equatable {
 
     private static let withoutDetails: Set = ["waiting_for_list", "no_destination"]
 
-    /// Asks for the contact's own details for this wallet first. Only a contact without any is paid at its public ones.
+    /// Asks for the contact's own details for this wallet. Only a contact that shared none is paid at its public ones.
     static func resolve(
         _ publicKey: String,
         includesUsdt: Bool,
+        canPayPublicEndpoints: Bool = PaykitFeatureFlags.canPayPublicEndpoints,
         host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> PaykitContactPayment {
-        do {
-            let destinations = try await destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: false, host: host)
-            guard destinations.isEmpty else { return .open(destinations) }
-        } catch let error as WalletError {
-            guard let code = PaykitWalletRequests.failure(of: error)?.code() else { throw error }
-            // The contact did share details; this phone's clock only keeps them from being used.
-            guard code != "waiting_for_list_clock_behind" else { return .failure(messageKey: "wallet__contact_pay_clock_behind") }
-            guard withoutDetails.contains(code) else {
-                return .failure(messageKey: PaymentRequestDisplay.refusalKey(code, otherwise: "wallet__contact_pay_refused"))
+        for isPublic in canPayPublicEndpoints ? [false, true] : [false] {
+            do {
+                let destinations = try await destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: isPublic, host: host)
+                return destinations.isEmpty ? .failure(messageKey: "slashtags__error_pay_not_opened_msg") : .open(destinations)
+            } catch let error as WalletError {
+                guard let code = PaykitWalletRequests.failure(of: error)?.code() else { throw error }
+                guard withoutDetails.contains(code) else { return .failure(messageKey: messageKey(for: error)) }
             }
         }
-        let destinations = try await publicDestinations(of: publicKey, includesUsdt: includesUsdt, host: host)
-        guard destinations.isEmpty else { return .open(destinations) }
         return .failure(messageKey: "slashtags__error_pay_empty_msg")
     }
 
-    /// The public details of a pubky this wallet can pay, none when Paykit refuses them all.
-    static func publicDestinations(
-        of publicKey: String, includesUsdt: Bool, host: PaykitRequestsHost = PaykitWalletRequests.shared
-    ) async throws -> [PaykitDestination] {
+    /// Whether a pubky lists public details this wallet can pay.
+    static func hasPublicDestinations(
+        _ publicKey: String,
+        includesUsdt: Bool,
+        canPayPublicEndpoints: Bool = PaykitFeatureFlags.canPayPublicEndpoints,
+        host: PaykitRequestsHost = PaykitWalletRequests.shared
+    ) async throws -> Bool {
+        guard canPayPublicEndpoints else { return false }
         do {
-            return try await destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: true, host: host)
+            return try await !destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: true, host: host).isEmpty
         } catch let error as WalletError where PaykitWalletRequests.failure(of: error) != nil {
-            return []
+            return false
+        }
+    }
+
+    /// Why a contact can't be paid now, as the user reads it.
+    static func messageKey(for error: WalletError) -> String {
+        switch PaykitWalletRequests.failure(of: error)?.code() {
+        // The contact did share details; this phone's clock only keeps them from being used.
+        case "waiting_for_list_clock_behind": return "wallet__contact_pay_clock_behind"
+        case "unsupported_endpoint": return "slashtags__error_pay_not_opened_msg"
+        case let code:
+            let otherwise = if case .RetryLater = error { "other__try_again" } else { "wallet__contact_pay_refused" }
+            return PaymentRequestDisplay.refusalKey(code ?? "", otherwise: otherwise)
         }
     }
 
@@ -51,7 +64,9 @@ enum PaykitContactPayment: Equatable {
             do {
                 destinations += try await host.destinations(ofContact: publicKey, amount: amount, isEntered: false, isPublic: isPublic)
             } catch let error as WalletError {
-                refusal = refusal ?? error
+                // One read that failed leaves open whether the contact shared details.
+                let saysWithoutDetails = PaykitWalletRequests.failure(of: error).map { withoutDetails.contains($0.code()) } ?? false
+                refusal = saysWithoutDetails ? refusal ?? error : error
             }
         }
         if destinations.isEmpty, let refusal {

@@ -12,7 +12,7 @@ struct AddContactView: View {
 
     let publicKey: String
     var loadPayableEndpoint: (String) async throws -> Bool = { publicKey in
-        try await !PaykitContactPayment.publicDestinations(of: publicKey, includesUsdt: SettingsViewModel.shared.isUsdtEnabled).isEmpty
+        try await PaykitContactPayment.hasPublicDestinations(publicKey, includesUsdt: SettingsViewModel.shared.isUsdtEnabled)
     }
 
     @State private var fetchedProfile: PubkyProfile?

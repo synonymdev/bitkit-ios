@@ -14,4 +14,10 @@ enum PaykitFeatureFlags {
     static var canPayWithoutRequest: Bool {
         false
     }
+
+    /// Paying a contact that shared no private details at its public ones, which stays off until the review says that the
+    /// address is public.
+    static var canPayPublicEndpoints: Bool {
+        false
+    }
 }
