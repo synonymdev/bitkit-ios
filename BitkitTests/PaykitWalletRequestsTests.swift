@@ -99,6 +99,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return oneTimeRequests
         }
 
+        private var blocked: Set<Data> = []
+
+        func set(blocked: Set<Data>) {
+            self.blocked = blocked
+        }
+
+        func blockedPeers() async throws -> Set<Data> {
+            blocked
+        }
+
         func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult {
             payCalls.append(PayCall(id: id, options: options, stagedPlan: plans.current))
             if holdsPay {
@@ -299,6 +309,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(request.manualOnly)
         XCTAssertEqual(request.status, .payable)
         XCTAssertTrue(request.isPayable)
+    }
+
+    func testRequestsFromAndToABlockedContactAreHiddenUntilItIsUnblocked() async throws {
+        let (blocked, other) = try (key(1), key(2))
+        await wallet.set(requests: [oneTime(payee: blocked.bytes), oneTime(payee: other.bytes)])
+        let order = { (payer: String) in
+            PaykitSentRequest(
+                id: UUID(), payer: payer, sats: 1000, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil, status: .requested
+            )
+        }
+        try orders.save([order(blocked.publicKey), order(other.publicKey)])
+        let host = host()
+
+        await wallet.set(blocked: [blocked.bytes])
+        let incoming = try await host.incomingRequests()
+        let sent = try await host.sentRequests()
+        XCTAssertEqual(incoming.map(\.payee), [other.publicKey])
+        XCTAssertEqual(sent.map(\.payer), [other.publicKey])
+
+        await wallet.set(blocked: [])
+        let allIncoming = try await host.incomingRequests()
+        let allSent = try await host.sentRequests()
+        XCTAssertEqual(allIncoming.count, 2)
+        XCTAssertEqual(allSent.count, 2)
     }
 
     func testRequestStatusMapsWhatTheUserCanDo() {

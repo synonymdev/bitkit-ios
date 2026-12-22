@@ -15,11 +15,16 @@ protocol PaykitRequestsWallet: Sendable {
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
+    func blockedPeers() async throws -> Set<Data>
     /// Reads the feed once, so a `record_read_owed` edit can go again.
     func catchUp() async throws
 }
 
 extension NativeWallet: PaykitRequestsWallet {
+    func blockedPeers() async throws -> Set<Data> {
+        try await Set(allowList().deny)
+    }
+
     func catchUp() async throws {
         _ = try await receive()
     }
@@ -141,10 +146,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     // MARK: Payer
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
-        let requests = try await openWallet().requests()
+        let wallet = try await openWallet()
+        let requests = try await wallet.requests()
+        let blocked = try await wallet.blockedPeers()
         let beingPaid = requestsBeingPaid
         return requests.compactMap { request in
-            guard let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
+            guard !blocked.contains(request.id.payee), let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
             return PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
         }
     }
@@ -358,7 +365,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func sentRequests() async throws -> [PaykitSentRequest] {
-        try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
+        let sent = try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
+        guard let wallet = await wallet() else { return sent }
+        let blocked = try await wallet.blockedPeers()
+        guard !blocked.isEmpty else { return sent }
+        return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !blocked.contains($0) } ?? true }
     }
 
     func cancelSentRequest(_ id: UUID) async throws {
