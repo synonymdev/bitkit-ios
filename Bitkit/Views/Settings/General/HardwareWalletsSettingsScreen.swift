@@ -136,7 +136,7 @@ private struct HwWalletRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            HwConnectionBadge(isConnected: wallet.isConnected)
+            HwConnectionBadge(isConnected: wallet.isConnected, isQr: wallet.isQr)
 
             BodyMText(wallet.name, textColor: .textPrimary)
                 .lineLimit(1)
@@ -172,17 +172,19 @@ private struct HwWalletRow: View {
     }
 }
 
-/// Circular connection badge tinting the shared Bluetooth glyph green when connected, gray otherwise.
+/// Circular connection badge tinting the connection glyph green when connected or added by QR code,
+/// gray otherwise.
 private struct HwConnectionBadge: View {
     let isConnected: Bool
+    var isQr = false
 
     var body: some View {
         ZStack {
             Circle()
-                .fill(isConnected ? Color.green16 : Color.white16)
+                .fill(isConnected || isQr ? Color.green16 : Color.white16)
                 .frame(width: 32, height: 32)
 
-            HwWalletConnectionIcon(isConnected: isConnected)
+            HwWalletConnectionIcon(isConnected: isConnected, isQr: isQr)
                 .frame(width: 16, height: 16)
         }
     }

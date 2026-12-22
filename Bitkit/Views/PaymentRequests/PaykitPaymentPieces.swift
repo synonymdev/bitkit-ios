@@ -20,6 +20,18 @@ extension PaykitPaymentOption {
     }
 }
 
+extension SendConfirmationView {
+    /// The payment from savings that kept `outcome`'s from going out, as Send shows it; nil when it ended any other way.
+    static func earlierSendRoute(
+        after outcome: PaymentOutcome, journal: PaykitMethodJournal = .live, using attempts: OnchainSendAttemptService = .shared
+    ) async -> SendRoute? {
+        guard PaykitOutcomeRank(outcome) == .failed,
+              (try? journal.attempt(PaykitOutcomeRank.attemptId(outcome)))??.refusal == .earlierSendOpen
+        else { return nil }
+        return await onchainPendingRoute(using: attempts)
+    }
+}
+
 /// What a savings fee quote depends on, so a review quotes again when any of it changes, as when it opened before the
 /// node ran or the savings balance arrives.
 struct SavingsQuoteKey: Equatable {
@@ -155,55 +167,12 @@ enum PaykitPaymentChoice {
 }
 
 extension PaykitPaymentChoice {
-    /// The on-chain fee from spending the user reviews: Spark's withdrawal fee, else, when Spark can't quote or cover the
-    /// amount, the Lightning-funded Pubky Swap's own fee; nil when neither quotes or the review closed meanwhile.
-    static func spendingOnchainFeeSats(sparkFee: () async -> UInt64?, swapFee: () async -> UInt64?) async -> UInt64? {
-        let fee = await sparkFee()
-        guard !Task.isCancelled else { return nil }
-        if let fee {
-            return fee
-        }
-        let swap = await swapFee()
-        return Task.isCancelled ? nil : swap
-    }
-
-    /// Quotes to the wallet's own address, since the payee's is known only once Paykit picks the endpoint.
-    @MainActor
+    /// The on-chain fee from spending the user reviews, nil when spending can't pay it or the review closed meanwhile.
+    /// Quoted to the wallet's own address, since the payee's is known only once Paykit picks the endpoint.
     static func spendingOnchainFeeSats(sats: UInt64, lightningSats: UInt64, quoteAddress: String) async -> UInt64? {
-        guard sats > 0, !quoteAddress.isEmpty else { return nil }
-        let spark = SparkManager.shared
-        return await spendingOnchainFeeSats(
-            sparkFee: {
-                // An emergency exit refuses every Spark withdrawal: the swap quotes the route instead.
-                guard spark.isReady, !spark.isExiting, spark.sendableSats >= sats else { return nil }
-                return try? await spark.withdrawalFeeSats(to: quoteAddress, amountSats: sats)
-            },
-            swapFee: { await swapFeeSats(sats: sats, lightningSats: lightningSats, address: quoteAddress) }
-        )
-    }
-
-    private static func swapFeeSats(sats: UInt64, lightningSats: UInt64, address: String) async -> UInt64? {
-        guard PubkySwapsRouteService.isEnabled, let identifier = PaykitBitcoin.onchainIdentifier(address: address) else { return nil }
-        let route: BitkitCore.PaykitRoute
-        do {
-            route = try await PubkySwapsRouteService.quote(
-                amountSats: sats,
-                endpoint: BitkitCore.PaykitEndpoint(methodId: identifier, value: address),
-                lightningSpendableSats: lightningSats,
-                onchainSpendableSats: 0,
-                contacts: PubkySwapsRouteService.savedContacts()
-            )
-        } catch {
-            Logger.warn("Pubky Swaps quote failed: \(error)", context: "PaykitPaymentPieces")
-            return nil
-        }
-        guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.debitSat >= sats else {
-            // Only the route's kind: its payload names addresses and swap IDs.
-            let kind = String(describing: route).prefix { $0 != "(" }
-            Logger.info("No Pubky Swaps route for \(sats) sats: \(kind)", context: "PaykitPaymentPieces")
-            return nil
-        }
-        return PubkySwapsRouteService.reviewedFeeSats(sats: sats, debitSats: quote.debitSat)
+        let quote = await PaykitSpendingQuote.quote(address: quoteAddress, sats: sats, lightningSats: lightningSats)
+        guard !Task.isCancelled, case let .fee(fee, _) = quote else { return nil }
+        return fee
     }
 }
 

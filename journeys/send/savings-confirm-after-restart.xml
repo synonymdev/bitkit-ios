@@ -1,0 +1,30 @@
+<journey name="savings confirm after restart">
+  <description>
+    Verifies that a wallet whose Savings synced on an earlier run opens Confirm at once after a cold
+    start, with a network fee from its stored coins, instead of waiting behind the "Connecting to
+    network" overlay until this run's first on-chain sync. A wallet that has never completed an
+    on-chain sync still waits behind the overlay.
+
+    Precondition: onboarded dev wallet on regtest with at least 50 000 confirmed sats in Savings,
+    synced at least once, Coin Selection set to Autopilot, and a regtest address the wallet does not
+    own. The app's log shows each overlay change as "shouldShowSyncOverlay: true|false".
+
+    The startup sync on a local regtest backend finishes in under a second, so to see the
+    difference, slow it (a long first sync on mainnet, or a local build that holds the on-chain
+    sync completion) and open the request before it ends.
+
+    iOS: the simulator has no camera, so set the clipboard with
+    xcrun simctl pbcopy &lt;device&gt; and use Paste Invoice inside Send.
+  </description>
+  <actions>
+    <action>Force quit the app, then launch it again</action>
+    <action>Copy "bitcoin:&lt;test recipient address&gt;?amount=0.0001" to the simulator clipboard</action>
+    <action>As soon as the wallet home screen shows, tap the Send button (id "Send"), choose "Don't Allow" if a camera permission dialog appears, and tap Paste Invoice (id "RecipientInvoice")</action>
+    <action>Verify the Confirm screen (id "SendConfirm") opens without the "Connecting to network" overlay, and the app log has no "shouldShowSyncOverlay: true" line for this send</action>
+    <action>Tap Show Details (id "SendConfirmToggleDetails") and verify a non-zero network fee is shown</action>
+    <action>Swipe the send handle (id "GRAB") fully to the right, then tap Yes, Send (id "DialogConfirm") if a confirmation dialog appears</action>
+    <action>Wait for the success screen (id "SendSuccess") and verify it shows 10 000 sats</action>
+    <action>Wipe the app, create a new wallet and, before its first on-chain sync ends, tap the Send button (id "Send") and Paste Invoice (id "RecipientInvoice") with the same request on the clipboard</action>
+    <action>Verify the app log shows "shouldShowSyncOverlay: true" for this send until the first on-chain sync completes</action>
+  </actions>
+</journey>

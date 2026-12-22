@@ -1095,9 +1095,14 @@ final class SparkManager: ChannelFreeLightningRail {
         try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address))
     }
 
-    /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included.
+    /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included. Throws while Spark
+    /// only estimates it.
     func withdrawalFeeSats(to address: String, amountSats: UInt64) async throws -> UInt64 {
-        try await Self.withdrawalFeeSats(prepareSend(paymentRequest: address, amountSats: amountSats))
+        let prepared = try await prepareSend(paymentRequest: address, amountSats: amountSats)
+        guard try !Self.withdrawalFeeQuote(prepared.paymentMethod).isEstimate else {
+            throw AppError(message: "wallet__payment_failed_description", debugMessage: "Spark only estimates the withdrawal's fee")
+        }
+        return try Self.withdrawalFeeSats(prepared)
     }
 
     private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) throws -> UInt64 {
@@ -1278,10 +1283,31 @@ final class SparkManager: ChannelFreeLightningRail {
         return try Self.sentWithdrawalId(response.payment)
     }
 
+    /// Whether Spark lists a withdrawal to `address`; false while it can't be asked, so a payment from savings never waits
+    /// for Spark.
+    func hasWithdrawn(to address: String) async -> Bool {
+        guard isReady, let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest(sortAscending: false)).payments else {
+            return false
+        }
+        return Self.hasWithdrawn(to: address, in: payments)
+    }
+
+    nonisolated static func hasWithdrawn(to address: String, in payments: [Payment]) -> Bool {
+        payments.contains { payment in
+            guard payment.status != .failed, case let .withdraw(_, _, destination) = payment.details else { return false }
+            return destination == address
+        }
+    }
+
+    /// Whether a withdrawal to a contact is being sent or may still settle.
+    var isContactWithdrawalSettling: Bool {
+        Self.pendingContactWithdrawal != nil || isWithdrawingToContact
+    }
+
     /// Claims the one contact withdrawal slot before anything awaits, so a second send started meanwhile is refused
     /// instead of overwriting the first one's journal.
     func claimContactWithdrawal() throws {
-        guard Self.pendingContactWithdrawal == nil, !isWithdrawingToContact else {
+        guard !isContactWithdrawalSettling else {
             throw AppError(message: "wallet__payment_failed_description", debugMessage: "A Spark withdrawal to a contact is still settling")
         }
         isWithdrawingToContact = true
@@ -1632,7 +1658,13 @@ final class SparkManager: ChannelFreeLightningRail {
     /// Spending can pay a USDT address: on mainnet, where the cross-chain provider is configured, with Spark connected,
     /// no exit running and sats to send.
     var canSendCrossChain: Bool {
-        Self.sparkNetwork == .mainnet && isReady && !isExiting && sendableSats > 0
+        Self.sparkNetwork == .mainnet && isReady && crossChainSendableSats > 0
+    }
+
+    /// What a payment to a USDT address can spend: the whole balance, since an Orchestra deposit is a Spark transfer
+    /// and never pays the Lightning service fee `sendableSats` keeps back; nothing during an emergency exit.
+    var crossChainSendableSats: UInt64 {
+        isExiting ? 0 : balanceSats
     }
 
     /// The Orchestra route that pays `recipient` USDT on `destination`; nil when Spending can't pay it there.
@@ -1644,7 +1676,7 @@ final class SparkManager: ChannelFreeLightningRail {
         return SparkCrossChain.route(in: routes, for: destination)
     }
 
-    /// Quotes `amountSats` to `recipient` over `route`, or, without an amount, the whole sendable balance, with the fees
+    /// Quotes `amountSats` to `recipient` over `route`, or, without an amount, the whole balance, with the fees
     /// taken from it, so the payment never spends more: left to the SDK, a typed amount would raise the deposit by
     /// Orchestra's fee.
     func prepareCrossChainSend(
@@ -1655,7 +1687,7 @@ final class SparkManager: ChannelFreeLightningRail {
         amountSats: UInt64?
     ) async throws -> SparkCrossChainQuote {
         guard SparkCrossChain.isRoute(route, to: destination) else { throw SparkCrossChainError.routeUnavailable }
-        let sats = amountSats ?? sendableSats
+        let sats = amountSats ?? crossChainSendableSats
         guard sats > 0 else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
         let prepared = try await requireSdk().prepareSendPayment(request: PrepareSendPaymentRequest(
             paymentRequest: .crossChain(address: recipient, route: route, maxSlippageBps: nil, targetOverpayBps: nil),
@@ -1670,7 +1702,7 @@ final class SparkManager: ChannelFreeLightningRail {
         )
         // A debit over the balance never reaches review: Spark would refuse it with an error that reads as an unknown
         // outcome, holding every USDT payment until it settles.
-        guard quote.fitsBalance(sendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
+        guard quote.fitsBalance(crossChainSendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
         return quote
     }
 
@@ -1711,7 +1743,7 @@ final class SparkManager: ChannelFreeLightningRail {
         guard isCurrent() else { throw CancellationError() }
         guard Self.pendingCrossChainSend == nil else { throw SparkCrossChainError.alreadySending }
         // The balance can fall after review, as from another payment: refused here, before anything is journaled.
-        guard quote.fitsBalance(sendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
+        guard quote.fitsBalance(crossChainSendableSats) else { throw SdkError.InsufficientFunds(tokenIdentifier: nil) }
         let attempt = SparkCrossChainAttempt(
             quoteId: quote.quoteId,
             recipient: quote.recipient,

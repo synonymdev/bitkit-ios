@@ -100,16 +100,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return oneTimeRequests
         }
 
-        private var blocked: Set<Data> = []
-
-        func set(blocked: Set<Data>) {
-            self.blocked = blocked
-        }
-
-        func blockedPeers() async throws -> Set<Data> {
-            blocked
-        }
-
         /// Runs before the payment method is asked. The payment goes on when its caller is cancelled, as in Paykit.
         private var beforePaying: (@Sendable () async -> Void)?
 
@@ -128,6 +118,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 try await Task.sleep(for: sendDelay)
             }
             return payResult
+        }
+
+        private var blocked: [Data] = []
+
+        func set(blocked: [Data]) {
+            self.blocked = blocked
+        }
+
+        func blockedPeers() async throws -> [Data] {
+            blocked
         }
 
         func cancelRequest(id: RequestId, reason _: String?) async throws -> String {
@@ -433,7 +433,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let call = try XCTUnwrap(calls.first)
         XCTAssertEqual(call.id, requestId)
         var reviewed = lightningPlan
-        reviewed.isRequestReview = true
+        reviewed.paysFor = requestId.requestHash.hex
+        XCTAssertNotNil(call.stagedPlan?.request)
+        reviewed.request = call.stagedPlan?.request
         XCTAssertEqual(call.stagedPlan, reviewed, "The plan is the request's review")
         XCTAssertNil(plans.current, "the plan is cleared once Paykit answers")
         let applied = await effects.applied
@@ -530,6 +532,68 @@ final class PaykitWalletRequestsTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition(), line: line)
+    }
+
+    // MARK: A request that ends while its payment is prepared
+
+    func testARequestCancelledDeclinedOrBlockedWhileItsPaymentIsPreparedStopsThePayment() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let seller = try key(5)
+        let open = request(from: seller.bytes)
+        let endings: [(String, (PaykitWalletRequests) async throws -> Void)] = [
+            ("cancelled", { [self] host in
+                await wallet.set(requests: [request(from: seller.bytes, status: .cancelled)])
+                await host.afterReceive(wallet)
+            }),
+            ("declined in another app", { [self] host in
+                await wallet.set(requests: [request(from: seller.bytes, status: .rejected)])
+                await host.afterReceive(wallet)
+            }),
+            ("declined here", { host in try await host.decline(open.id) }),
+            ("blocked", { host in
+                await wallet.set(blocked: [seller.bytes])
+                await host.afterReceive(wallet)
+            }),
+        ]
+
+        for (name, end) in endings {
+            await wallet.set(requests: [open])
+            await wallet.set(blocked: [])
+            let host = host()
+            _ = try await host.pay(open.id, plan: lightningPlan, held: nil)
+            let staged = await wallet.payCalls.last?.stagedPlan
+            let reviewed = try XCTUnwrap(staged?.request, name)
+
+            await host.afterReceive(wallet)
+            XCTAssertNil(reviewed.refusal, "\(name): still open")
+            try await end(host)
+            XCTAssertEqual(reviewed.refusal, .requestClosed, name)
+        }
+    }
+
+    func testAnotherRequestsEndLeavesThePaymentAlone() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (seller, other) = try (key(5), key(6))
+        await wallet.set(requests: [request(from: seller.bytes), request(from: other.bytes)])
+        let host = host()
+        _ = try await host.pay(request(from: seller.bytes).id, plan: lightningPlan, held: nil)
+        let staged = await wallet.payCalls.last?.stagedPlan
+        let reviewed = try XCTUnwrap(staged?.request)
+
+        await wallet.set(requests: [request(from: seller.bytes), request(from: other.bytes, status: .cancelled)])
+        await wallet.set(blocked: [other.bytes])
+        await host.afterReceive(wallet)
+
+        XCTAssertNil(reviewed.refusal)
+    }
+
+    /// A request whose proposal stays open for as long as these tests exist.
+    private func request(from payee: Data, status: OneTimeRequestStatus = .open) -> OneTimeRequest {
+        OneTimeRequest(
+            id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil,
+            proposalExpiresAtMs: 4_000_000_000_000, status: status, held: nil, manualOnly: true, divergent: false, receipt: nil
+        )
     }
 
     func testASecondPaymentWaitsForTheFirstsPlanToEnd() async throws {

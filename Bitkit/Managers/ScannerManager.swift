@@ -254,7 +254,7 @@ class ScannerManager: ObservableObject {
     }
 
     private func processSendScan(
-        _ input: String,
+        _ uri: String,
         scope: ScanHandlingScope = .unrestricted,
         isCurrent: () -> Bool = { true },
         completion: @escaping (SendRoute?) -> Void
@@ -264,7 +264,6 @@ class ScannerManager: ObservableObject {
             return
         }
 
-        let uri = scope == .onchainPayments ? ScannedPaymentRequest.normalized(input, addresslessBolt11Only: true) : input
         guard !PubkyAuthRequest.isProtocolURL(uri) else {
             app.toast(
                 type: .error,
@@ -296,6 +295,8 @@ class ScannerManager: ObservableObject {
                 uri,
                 scope: scope,
                 alternativeOnchainBalanceSats: hwWalletManager?.maximumFundingBalanceSats ?? 0,
+                // As in manual entry, the Send sheet decides a Savings refusal once the first sync lands
+                hasSyncedSavings: scope == .onchainPayments || wallet?.hasSyncedOnchainSinceStart != false,
                 sendPresentationID: sheets?.activeSheetConfiguration?.presentationID,
                 isCurrentScan: isCurrent
             )
@@ -305,6 +306,7 @@ class ScannerManager: ObservableObject {
                 return
             }
 
+            wallet?.clearAmountForNewRecipient()
             let route = PaymentNavigationHelper.appropriateSendRoute(
                 app: app,
                 currency: currency,
@@ -369,7 +371,7 @@ class ScannerManager: ObservableObject {
         func isStillCurrent() -> Bool {
             isOnVisit() && owns(scanID)
         }
-        guard let uri = await readNfcPaymentRequest(scope: scope, isCurrent: isStillCurrent), isStillCurrent() else {
+        guard let uri = await readNfcPaymentRequest(isCurrent: isStillCurrent), isStillCurrent() else {
             completion(nil)
             return
         }
@@ -377,9 +379,10 @@ class ScannerManager: ObservableObject {
     }
 
     /// Whether a request read over Bluetooth is accepted: a `bitcoin:` URI, a `lightning:` BOLT11 invoice or a USDT
-    /// `ethereum:` request. Unlike a camera or NFC read, a Bluetooth request can come from any nearby device before the
-    /// user picks it, so nothing that is resolved over the network before review is taken: LNURL and Lightning
-    /// addresses, also as a unified URI's `lightning` part, are refused. So are sign-in, setup, withdraw and contact
+    /// `ethereum:` request; a `bitcoin:` URI without an address must carry a BOLT11 invoice and no segwit
+    /// fallback (`bc`, `tb`, `bcrt`), as on Android. Unlike a camera or NFC read, a Bluetooth request can come from any
+    /// nearby device before the user picks it, so nothing that is resolved over the network before review is taken:
+    /// LNURL and Lightning addresses, also as a unified URI's `lightning` part, are refused. So are sign-in, setup, withdraw and contact
     /// links, and BOLT12 offers, which the decoder does not read. An invoice is checked locally
     /// (`ScannedPaymentRequest.isBolt11Invoice`), since a Lightning address can begin like one. A `bitcoin:` request
     /// with a required (`req-`) parameter is refused, since none is supported.
@@ -393,6 +396,10 @@ class ScannerManager: ObservableObject {
             return Request.isBolt11Invoice(Request.droppingLiteralPrefix(lowercase, "lightning:"))
         }
         guard Request.hasLiteralPrefix(lowercase, "bitcoin:"), !Request.hasRequiredParameter(lowercase) else { return false }
+        // A URI without an address needs an invoice to pay; bitkit-core checks its amount.
+        if Request.isAddressless(lowercase), Request.isAddresslessWithoutInvoice(lowercase) || Request.hasSegwitFallback(lowercase) {
+            return false
+        }
         // Split as the decoder splits, so a delimiter followed by a combining mark still separates the fields.
         return Request.queryFields(lowercase).allSatisfy { field in
             !Request.hasLiteralPrefix(field, "lightning=") || Request.isBolt11Invoice(Request.droppingLiteralPrefix(field, "lightning="))
@@ -406,7 +413,7 @@ class ScannerManager: ObservableObject {
     @discardableResult
     func handleNearbyRequest(_ request: String, context: ScannerContext, isCurrent: @escaping () -> Bool = { true }) async -> Bool {
         guard app != nil, context == .main || context == .send else { return false }
-        let uri = ScannedPaymentRequest.normalized(request)
+        let uri = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.isNearbyPaymentRequest(uri) else {
             if isCurrent() {
                 showUnsupportedQRCodeError()
@@ -439,7 +446,7 @@ class ScannerManager: ObservableObject {
         isCurrent: @escaping () -> Bool = { true },
         completion: @escaping (SendRoute?) -> Void
     ) async -> Bool {
-        let uri = ScannedPaymentRequest.normalized(request, addresslessBolt11Only: scope == .onchainPayments)
+        let uri = request.trimmingCharacters(in: .whitespacesAndNewlines)
         guard app != nil, Self.isNearbyPaymentRequest(uri) else {
             if isCurrent() {
                 showUnsupportedQRCodeError()
@@ -519,11 +526,11 @@ class ScannerManager: ObservableObject {
 
     /// Reads a payment request over NFC. A failure shows its error only while [isCurrent] holds: a read that ends after
     /// the payer left the scanner, or the app locked, ends quietly.
-    private func readNfcPaymentRequest(scope: ScanHandlingScope = .unrestricted, isCurrent: () -> Bool) async -> String? {
+    private func readNfcPaymentRequest(isCurrent: () -> Bool) async -> String? {
         do {
             let request = try await nfcReader.readPaymentRequest(alertMessage: t("other__nfc_alert"))
-            let uri = ScannedPaymentRequest.normalized(request, addresslessBolt11Only: scope == .onchainPayments)
-            // A QR code with a required parameter still goes to the decoder; core handles those after its bump (#1344).
+            let uri = request.trimmingCharacters(in: .whitespacesAndNewlines)
+            // bitkit-core refuses a required parameter too; a tag with one gets the NFC read error instead.
             guard !ScannedPaymentRequest.hasRequiredParameter(uri) else { throw NfcReadError.noPaymentRequest }
             return uri
         } catch let error as NfcReadError {

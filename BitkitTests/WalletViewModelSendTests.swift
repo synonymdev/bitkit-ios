@@ -171,16 +171,52 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertEqual(fixedSelections, 1)
     }
 
+    func testCoinsPickedBeforeThisRunsSyncAreMarkedUntilPickedAgain() async throws {
+        let wallet = WalletViewModel()
+        wallet.sendAmountSats = 10000
+        wallet.selectedFeeRateSatsPerVByte = 1
+        let coin = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
+        let select: (UInt64, UInt32, CoinSelectionAlgorithm) async throws -> [SpendableUtxo] = { _, _, _ in [coin] }
+
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: select)
+        XCTAssertTrue(wallet.selectionPredatesSync)
+
+        wallet.hasSyncedOnchainSinceStart = true
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: select)
+        XCTAssertFalse(wallet.selectionPredatesSync)
+
+        wallet.hasSyncedOnchainSinceStart = false
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: select)
+        // A manual pick or a cleared selection is no longer the stored-coins pick
+        wallet.selectedUtxos = [coin]
+        XCTAssertFalse(wallet.selectionPredatesSync)
+    }
+
+    func testCoinsPickedWhileThisRunsSyncLandsStillPredateIt() async throws {
+        let wallet = WalletViewModel()
+        wallet.sendAmountSats = 10000
+        wallet.selectedFeeRateSatsPerVByte = 1
+        let coin = SpendableUtxo(outpoint: OutPoint(txid: String(repeating: "a", count: 64), vout: 0), valueSats: 60000)
+
+        try await wallet.setUtxoSelection(coinSelectionAlgorythm: .branchAndBound, selectForAmount: { _, _, _ in
+            // The sync lands while the stored coins are being picked, so it did not see them
+            wallet.hasSyncedOnchainSinceStart = true
+            return [coin]
+        })
+
+        XCTAssertTrue(wallet.selectionPredatesSync, "Coins picked before the sync landed would never be picked again")
+    }
+
     func testFeeRateLoadRetriesAFailedFetchAndRecovers() async throws {
         let wallet = WalletViewModel()
         var attempts = 0
 
-        try await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1)) { _ in
+        try await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1), fetch: { _ in
             attempts += 1
             if attempts == 1 {
                 throw FeeFetchError()
             }
-        }
+        })
 
         XCTAssertEqual(attempts, 2)
         XCTAssertFalse(wallet.feeRateLoadFailed)
@@ -191,10 +227,10 @@ final class WalletViewModelSendTests: XCTestCase {
         var attempts = 0
 
         do {
-            try await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1)) { _ in
+            try await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1), fetch: { _ in
                 attempts += 1
                 throw FeeFetchError()
-            }
+            })
             XCTFail("Expected the fee rate load to fail")
         } catch {
             XCTAssertTrue(error is FeeFetchError)
@@ -208,15 +244,25 @@ final class WalletViewModelSendTests: XCTestCase {
         XCTAssertFalse(wallet.feeRateLoadFailed)
     }
 
+    func testAReplacedFeeRateLoadLeavesTheNewSendsFailureFlag() async {
+        let wallet = WalletViewModel()
+        var isCurrent = true
+        _ = try? await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1), isCurrentSend: { isCurrent }, fetch: { _ in
+            isCurrent = false // the payer went Back and opened another send meanwhile
+            throw FeeFetchError()
+        })
+        XCTAssertFalse(wallet.feeRateLoadFailed)
+    }
+
     func testFeeRateLoadRetryClearsAPreviousFailureBeforeFetching() async throws {
         let wallet = WalletViewModel()
-        _ = try? await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1)) { _ in throw FeeFetchError() }
+        _ = try? await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1), fetch: { _ in throw FeeFetchError() })
         XCTAssertTrue(wallet.feeRateLoadFailed)
 
         var flagWhileFetching: Bool?
-        try await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1)) { _ in
+        try await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1), fetch: { _ in
             flagWhileFetching = wallet.feeRateLoadFailed
-        }
+        })
 
         XCTAssertEqual(flagWhileFetching, false)
         XCTAssertFalse(wallet.feeRateLoadFailed)
@@ -227,10 +273,10 @@ final class WalletViewModelSendTests: XCTestCase {
         var attempts = 0
 
         do {
-            try await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1)) { _ in
+            try await wallet.loadFeeRateWithRetry(speed: .normal, retryDelay: .milliseconds(1), fetch: { _ in
                 attempts += 1
                 throw CancellationError()
-            }
+            })
             XCTFail("Expected cancellation")
         } catch {
             XCTAssertTrue(error is CancellationError)

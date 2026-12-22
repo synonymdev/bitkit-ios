@@ -194,6 +194,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
 
     private let lock = NSLock()
     private var plan: PaykitPaymentPlan?
+    private var isPreview = false
     private var isPaying = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
@@ -201,8 +202,22 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         lock.withLock { plan }
     }
 
+    /// Whether Paykit only asks where a payment would go: no plan is staged then, so nothing is paid.
+    var isPreviewing: Bool {
+        lock.withLock { isPreview }
+    }
+
     /// Throws `CancellationError`, paying nothing, for a payment cancelled while it waited its turn.
     func during<T>(_ plan: PaykitPaymentPlan, _ body: () async throws -> T) async throws -> T {
+        try await inTurn({ self.plan = plan }, body)
+    }
+
+    /// Runs `body`, which previews a payment, while no other payment or preview runs.
+    func previewing<T>(_ body: () async throws -> T) async throws -> T {
+        try await inTurn({ isPreview = true }, body)
+    }
+
+    private func inTurn<T>(_ stage: () -> Void, _ body: () async throws -> T) async throws -> T {
         await withCheckedContinuation { turn in
             lock.withLock {
                 if isPaying {
@@ -215,7 +230,8 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         }
         defer {
             lock.withLock {
-                self.plan = nil
+                plan = nil
+                isPreview = false
                 if waiting.isEmpty {
                     isPaying = false
                 } else {
@@ -224,7 +240,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
             }
         }
         try Task.checkCancellation()
-        lock.withLock { self.plan = plan }
+        lock.withLock { stage() }
         return try await body()
     }
 }

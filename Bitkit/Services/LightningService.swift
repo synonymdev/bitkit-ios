@@ -112,7 +112,7 @@ protocol NodeLifecycleService: AnyObject {
     /// A restart asked of the service itself (a server change) has not finished; it builds a node outside the caller's lock.
     var hasPendingRestart: Bool { get }
     func setup(walletIndex: Int, electrumServerUrl: String?, rgsServerUrl: String?, channelMigration: ChannelDataMigration?) async throws
-    func start(onEvent: ((Event) -> Void)?) async throws
+    func start(onEvent: (@MainActor (Event) -> Void)?) async throws
     func stop(clearEventCallback: Bool) async throws
     func isNodeRunning() async -> Bool
     func hasStoppedNode() async -> Bool
@@ -255,12 +255,14 @@ class LightningService: NodeLifecycleService {
 
     /// Guards the event callback and the rail events waiting for it, which the node and the rail set from different threads.
     private let eventCallbackLock = NSLock()
-    private var storedEventCallback: ((Event) -> Void)?
+    private var storedEventCallback: (@MainActor (Event) -> Void)?
     /// Rail events that arrived before the node's event callback was set, delivered once it is.
     private var pendingChannelFreeRailEvents: [Event] = []
     /// The rail each payment hash's latest attempt went out on, so a stale failure from the other rail can't settle a
     /// retry of the same invoice.
     private var attemptRails: [String: LightningPaymentRail] = [:]
+    /// Why the node's latest attempt to pay a hash failed, from the node's own event.
+    private var nodeFailureReasons: [String: PaymentFailureReason] = [:]
     /// Payment hashes inside a rail send, which Spark lists only once it returns.
     private var railSendsInFlight: Set<String> = []
     /// How many rail sends of each invoice started, so a check can tell one started since it read.
@@ -623,7 +625,7 @@ class LightningService: NodeLifecycleService {
 
     /// Pass onEvent when being used in the background to listen for payments, channels, closes, etc
     /// - Parameter onEvent: Triggered on any LDK node event
-    func start(onEvent: ((Event) -> Void)? = nil) async throws {
+    func start(onEvent: (@MainActor (Event) -> Void)? = nil) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
@@ -637,13 +639,13 @@ class LightningService: NodeLifecycleService {
             resetOnchainSyncs()
         }
 
-        guard let startedLoop = listenForEvents(for: node, onEvent: eventCallbackLock.withLock { storedEventCallback }) else {
+        guard let startedLoop = listenForEvents(for: node) else {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
         Logger.debug("Starting node...")
         do {
-            try await ServiceQueue.background(.ldk) { [self] in
+            try await Self.afterWalletSyncs { [self] in
                 defer { setupLock.withLock { startTriedNode = node } }
                 try node.start()
             }
@@ -736,7 +738,7 @@ class LightningService: NodeLifecycleService {
                 return true
             }
             do {
-                try Self.stopReleasingFinishedNode(node.stop)
+                try Self.stopAfterWalletSync(node.stop)
             } catch {
                 if wasStartTried {
                     setupLock.withLock { startTriedNode = node }
@@ -767,6 +769,30 @@ class LightningService: NodeLifecycleService {
         await releaseClearingStatus(node)
 
         Logger.info("Node stopped")
+    }
+
+    /// Wallet syncs run on their own queue, so a send waits for every sync requested before it to spend from the synced wallet.
+    /// Like a sync, it queues there from the LDK queue, so the LDK queue's order is the sync queue's order.
+    static func waitForWalletSync() async throws {
+        await withCheckedContinuation { continuation in
+            ServiceQueue.ServiceTypes.ldk.queue.async {
+                ServiceQueue.ServiceTypes.ldkSync.queue.async { continuation.resume() }
+            }
+        }
+    }
+
+    /// Runs `body` on the LDK queue once every wallet sync requested before it has ended, with no sync running alongside it.
+    static func afterWalletSyncs<T>(_ body: @escaping () throws -> T) async throws -> T {
+        try await ServiceQueue.background(.ldk) {
+            try ServiceQueue.ServiceTypes.ldkSync.queue.sync(execute: body)
+        }
+    }
+
+    /// Wallet syncs run on their own queue, and ldk-node's `stop()` does not wait for a running sync, so the stop waits for it there.
+    static func stopAfterWalletSync(_ stop: () throws -> Void) throws {
+        try ServiceQueue.ServiceTypes.ldkSync.queue.sync {
+            try stopReleasingFinishedNode(stop)
+        }
     }
 
     /// ldk-node's `stop()` fails with `NotRunning` for a node whose `start()` failed, which leaves it built but not running, so
@@ -972,9 +998,22 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.debug("Syncing LDK...")
-        try await ServiceQueue.background(.ldk) {
-            try node.syncWallets()
-            // try? self.setMaxDustHtlcExposureForCurrentChannels()
+        // The sync queues on the sync queue from the LDK queue: it runs after a start queued before it, and a stop, send or
+        // address type change queued later on the LDK queue waits for it.
+        let syncing = SyncingNode(node: node)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            ServiceQueue.ServiceTypes.ldk.queue.async {
+                ServiceQueue.ServiceTypes.ldkSync.queue.async {
+                    do {
+                        try syncing.node.syncWallets()
+                        continuation.resume()
+                    } catch {
+                        let appError = AppError(error: error)
+                        Logger.error("\(appError.message) [\(appError.debugMessage ?? "")]", context: "ServiceQueue: ldkSync")
+                        continuation.resume(throwing: appError)
+                    }
+                }
+            }
         }
         Logger.info("LDK synced")
 
@@ -1496,25 +1535,26 @@ class LightningService: NodeLifecycleService {
 
     @MainActor
     private func canSendWithChannels(amountSats: UInt64) -> Bool {
-        guard let channels else {
+        guard let channels, channels.contains(where: \.isUsable) else {
             return false
         }
 
-        let usableChannels = channels.filter(\.isUsable)
-        guard !usableChannels.isEmpty else {
-            return false
-        }
-
-        let totalNextOutboundHtlcLimitSats = usableChannels
-            .map(\.nextOutboundHtlcLimitMsat)
-            .reduce(0, +) / 1000
-
-        guard totalNextOutboundHtlcLimitSats > amountSats else {
-            Logger.warn("canSend: insufficient capacity: \(totalNextOutboundHtlcLimitSats) < \(amountSats)", context: "LightningService")
+        guard Self.channelsCover(amountSats: amountSats, channels: channels) else {
+            Logger.warn(
+                "canSend: insufficient capacity: \(Self.usableOutboundSats(channels)) < \(amountSats)", context: "LightningService"
+            )
             return false
         }
 
         return true
+    }
+
+    nonisolated static func channelsCover(amountSats: UInt64, channels: [ChannelDetails]) -> Bool {
+        usableOutboundSats(channels) > amountSats
+    }
+
+    private nonisolated static func usableOutboundSats(_ channels: [ChannelDetails]) -> UInt64 {
+        channels.filter(\.isUsable).map(\.nextOutboundHtlcLimitMsat).reduce(0, +) / 1000
     }
 
     private static func convertVByteToKwu(satsPerVByte: UInt32) -> FeeRate {
@@ -1539,6 +1579,7 @@ class LightningService: NodeLifecycleService {
         }
 
         Logger.info("Sending \(sats) sats to \(address) with fee rate \(satsPerVbyte) sats/vbyte (isMaxAmount: \(isMaxAmount))")
+        try await Self.waitForWalletSync()
 
         do {
             return try await ServiceQueue.background(.ldk, wrapErrors: false) {
@@ -1569,12 +1610,15 @@ class LightningService: NodeLifecycleService {
         }
     }
 
+    /// Returns the hash of an invoice an earlier send already paid without sending it again. `onAdmitted` runs only for a
+    /// send that goes out itself, right before it is submitted; one that throws there sends nothing.
     func send(
         bolt11: String,
         sats: UInt64? = nil,
         params: RouteParametersConfig? = nil,
         recheckBeforeSubmission: @escaping () async throws -> Void = {},
-        beforeSubmission: @escaping () throws -> Void = {}
+        beforeSubmission: @escaping () throws -> Void = {},
+        onAdmitted: @escaping () throws -> Void = {}
     ) async throws -> PaymentHash {
         let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         let paymentHash = invoice.map { String($0.paymentHash()) }
@@ -1639,6 +1683,7 @@ class LightningService: NodeLifecycleService {
                             isRefusedAtAdmission = true
                             throw error
                         }
+                        try onAdmitted()
                         // Noted once admitted, so a refused attempt never takes the place of the one that went out.
                         self?.noteAttempt(on: .channelFree, bolt11: bolt11)
                         self?.recordRailAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
@@ -1712,6 +1757,7 @@ class LightningService: NodeLifecycleService {
                 guard let self else { return }
                 try admitSend(paymentHash: sendKey, on: .ldk, since: mark)
                 isAdmitted = true
+                try onAdmitted()
                 noteAttempt(on: .ldk, bolt11: bolt11)
                 recordLdkAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
             }) {
@@ -2588,6 +2634,7 @@ class LightningService: NodeLifecycleService {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
+        try await Self.waitForWalletSync()
 
         return try await ServiceQueue.background(.ldk) {
             try node.openChannel(
@@ -2898,7 +2945,7 @@ extension LightningService {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
-        return try await ServiceQueue.background(.ldk) {
+        return try await Self.afterWalletSyncs {
             try node.getBalanceForAddressType(addressType: addressType)
         }
     }
@@ -2913,7 +2960,7 @@ extension LightningService {
         let passphraseRaw = try? Keychain.loadString(key: .bip39Passphrase(index: currentWalletIndex))
         let passphrase = passphraseRaw?.isEmpty == true ? nil : passphraseRaw
 
-        try await ServiceQueue.background(.ldk) {
+        try await Self.afterWalletSyncs {
             try node.addAddressTypeToMonitorWithMnemonic(addressType: addressType, mnemonic: mnemonic, passphrase: passphrase)
         }
     }
@@ -2923,7 +2970,7 @@ extension LightningService {
             throw AppError(serviceError: .nodeNotSetup)
         }
 
-        try await ServiceQueue.background(.ldk) {
+        try await Self.afterWalletSyncs {
             try node.removeAddressTypeFromMonitor(addressType: addressType)
         }
     }
@@ -2943,7 +2990,8 @@ extension LightningService {
         let passphraseRaw = try? Keychain.loadString(key: .bip39Passphrase(index: currentWalletIndex))
         let passphrase = passphraseRaw?.isEmpty == true ? nil : passphraseRaw
 
-        try await ServiceQueue.background(.ldk) {
+        // A sync in flight would apply its result to the new type and skip that type's first full scan.
+        try await Self.afterWalletSyncs {
             try node.setPrimaryAddressTypeWithMnemonic(addressType: addressType, mnemonic: mnemonic, passphrase: passphrase)
         }
     }
@@ -3022,13 +3070,23 @@ extension LightningService {
 extension LightningService {
     /// Delivers a channel-free rail's payment as an LDK event, so flows that wait on node events cover both rails.
     /// Sets the callback node and rail events are delivered to, and delivers the rail events that arrived before it.
-    func setEventCallback(_ onEvent: @escaping (Event) -> Void) {
+    func setEventCallback(_ onEvent: @escaping @MainActor (Event) -> Void) {
         let pending = eventCallbackLock.withLock {
             storedEventCallback = onEvent
             defer { pendingChannelFreeRailEvents = [] }
             return pendingChannelFreeRailEvents
         }
-        pending.forEach(onEvent)
+        Self.deliverOnMainActor(pending, to: onEvent)
+    }
+
+    /// The node's event callback runs on the main actor; rail events from elsewhere hop there, in order.
+    private static func deliverOnMainActor(_ events: [Event], to callback: @escaping @MainActor (Event) -> Void) {
+        guard !events.isEmpty else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { events.forEach(callback) }
+        } else {
+            Task { @MainActor in events.forEach(callback) }
+        }
     }
 
     /// Drops the event callback and the rail events waiting for it.
@@ -3067,7 +3125,9 @@ extension LightningService {
             }
             return storedEventCallback
         }
-        callback?(event)
+        if let callback {
+            Self.deliverOnMainActor([event], to: callback)
+        }
     }
 
     /// Passes `event` to the app without settling any hold, as for a send whose hold already ended.
@@ -3078,11 +3138,26 @@ extension LightningService {
             }
             return storedEventCallback
         }
-        callback?(event)
+        if let callback {
+            Self.deliverOnMainActor([event], to: callback)
+        }
     }
 
     func noteAttempt(on rail: LightningPaymentRail, paymentHash: String) {
-        eventCallbackLock.withLock { attemptRails[paymentHash.lowercased()] = rail }
+        eventCallbackLock.withLock {
+            attemptRails[paymentHash.lowercased()] = rail
+            nodeFailureReasons[paymentHash.lowercased()] = nil
+        }
+    }
+
+    func noteNodeFailure(_ event: Event) {
+        guard case let .paymentFailed(paymentId, paymentHash, reason) = event, let hash = paymentHash ?? paymentId else { return }
+        eventCallbackLock.withLock { nodeFailureReasons[hash.lowercased()] = reason }
+    }
+
+    /// Why the node's latest attempt to pay `paymentHash` failed, nil when it gave no reason since launch.
+    func nodeFailureReason(paymentHash: String) -> PaymentFailureReason? {
+        eventCallbackLock.withLock { nodeFailureReasons[paymentHash.lowercased()] }
     }
 
     private func noteAttempt(on rail: LightningPaymentRail, bolt11: String) {
@@ -3163,7 +3238,7 @@ extension LightningService {
         return []
     }
 
-    func deliverEvent(_ event: Event, onEvent: ((Event) -> Void)?) async -> OnchainActivityCompletion? {
+    func deliverEvent(_ event: Event, onEvent: (@MainActor (Event) -> Void)?) async -> OnchainActivityCompletion? {
         let completion: OnchainActivityCompletion? = switch event {
         case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
              .onchainTransactionReorged, .onchainTransactionEvicted:
@@ -3172,7 +3247,7 @@ extension LightningService {
         default:
             nil
         }
-        onEvent?(event)
+        await onEvent?(event)
         return completion
     }
 
@@ -3185,7 +3260,7 @@ extension LightningService {
     /// the stopped node, its runtime and this loop alive. The loop ends once `node` is no longer the current node.
     /// Returns the loop it started, or nil when `node` is no longer the configured node.
     @discardableResult
-    private func listenForEvents(for node: Node, onEvent: ((Event) -> Void)? = nil) -> Task<Void, Never>? {
+    private func listenForEvents(for node: Node) -> Task<Void, Never>? {
         // Taken in the order `configuredNode` takes them on a node change, so a start that lost its node to a newer one cannot
         // replace that node's loop.
         setupLock.lock()
@@ -3232,12 +3307,15 @@ extension LightningService {
                     continue
                 }
 
+                self.noteNodeFailure(event)
+
                 // Recorded before the app handles the event, which reads it.
                 if case let .syncCompleted(syncType, syncedBlockHeight) = event, OnchainSyncTracker.isOnchain(syncType) {
                     self.recordOnchainSync(syncType, height: syncedBlockHeight, hasAdditionalWallets: node.listOnchainWalletAccounts().count > 1)
                 }
 
-                let onchainActivityCompletion = await deliverEvent(event, onEvent: onEvent)
+                // Read per event, so a callback set or cleared after the loop started applies to the next event.
+                let onchainActivityCompletion = await deliverEvent(event, onEvent: self.eventCallbackLock.withLock { self.storedEventCallback })
 
                 switch event {
                 case let .paymentSuccessful(paymentId, paymentHash, _, feePaidMsat):
@@ -3580,6 +3658,7 @@ extension LightningService {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
+        try await Self.waitForWalletSync()
 
         return try await ServiceQueue.background(.ldk) {
             try node.onchainPayment()
@@ -3594,6 +3673,7 @@ extension LightningService {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
+        try await Self.waitForWalletSync()
 
         return try await ServiceQueue.background(.ldk) {
             try node.onchainPayment()
@@ -3758,4 +3838,9 @@ struct AttemptMark {
     let records: Int
     let railInFlight: Set<String>
     let ldkInFlight: Set<String>
+}
+
+/// Carries the node into the sync queue's closures; ldk-node's `Node` can be called from any thread.
+private struct SyncingNode: @unchecked Sendable {
+    let node: Node
 }

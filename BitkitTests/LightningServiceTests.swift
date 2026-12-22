@@ -1,5 +1,6 @@
 @testable import Bitkit
 import LDKNode
+import os
 import XCTest
 
 final class LightningServiceTests: XCTestCase {
@@ -20,6 +21,89 @@ final class LightningServiceTests: XCTestCase {
 
     func testStopKeepsANodeWhoseStopFailedOtherwise() {
         XCTAssertThrowsError(try Bitkit.LightningService.stopReleasingFinishedNode { throw NodeError.ConnectionFailed(message: "") })
+    }
+
+    func testAWalletSyncLeavesTheLdkQueueFreeAndAStopWaitsForIt() async throws {
+        let releaseSync = DispatchSemaphore(value: 0)
+        defer { releaseSync.signal() }
+        let syncStarted = expectation(description: "sync started")
+        let sync = Task {
+            try await Bitkit.ServiceQueue.background(.ldkSync) {
+                syncStarted.fulfill()
+                releaseSync.wait()
+            }
+        }
+        await fulfillment(of: [syncStarted], timeout: 5)
+
+        let queued = try await Bitkit.ServiceQueue.background(.ldk) { 1 }
+        XCTAssertEqual(queued, 1)
+
+        let didStop = OSAllocatedUnfairLock(initialState: false)
+        let stop = Task {
+            try await Bitkit.ServiceQueue.background(.ldk) {
+                try Bitkit.LightningService.stopAfterWalletSync { didStop.withLock { $0 = true } }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(didStop.withLock { $0 })
+
+        releaseSync.signal()
+        try await sync.value
+        try await stop.value
+        XCTAssertTrue(didStop.withLock { $0 })
+    }
+
+    func testASendWaitsForAWalletSyncInProgress() async throws {
+        let releaseSync = DispatchSemaphore(value: 0)
+        defer { releaseSync.signal() }
+        let syncStarted = expectation(description: "sync started")
+        let sync = Task {
+            try await Bitkit.ServiceQueue.background(.ldkSync) {
+                syncStarted.fulfill()
+                releaseSync.wait()
+            }
+        }
+        await fulfillment(of: [syncStarted], timeout: 5)
+
+        let didWait = OSAllocatedUnfairLock(initialState: false)
+        let send = Task {
+            try await Bitkit.LightningService.waitForWalletSync()
+            didWait.withLock { $0 = true }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(didWait.withLock { $0 })
+
+        releaseSync.signal()
+        try await sync.value
+        try await send.value
+        XCTAssertTrue(didWait.withLock { $0 })
+    }
+
+    func testAnAddressTypeChangeWaitsForAWalletSyncInProgress() async throws {
+        let releaseSync = DispatchSemaphore(value: 0)
+        defer { releaseSync.signal() }
+        let syncStarted = expectation(description: "sync started")
+        let sync = Task {
+            try await Bitkit.ServiceQueue.background(.ldkSync) {
+                syncStarted.fulfill()
+                releaseSync.wait()
+            }
+        }
+        await fulfillment(of: [syncStarted], timeout: 5)
+
+        let didChange = OSAllocatedUnfairLock(initialState: false)
+        let change = Task {
+            try await Bitkit.LightningService.afterWalletSyncs {
+                didChange.withLock { $0 = true }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(didChange.withLock { $0 })
+
+        releaseSync.signal()
+        try await sync.value
+        try await change.value
+        XCTAssertTrue(didChange.withLock { $0 })
     }
 
     func testAStartFailingBecauseTheNodeRunsIsRecognizedThroughTheQueueWrapper() {
