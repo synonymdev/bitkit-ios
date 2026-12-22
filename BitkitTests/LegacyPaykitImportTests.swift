@@ -457,4 +457,61 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         await assertLists(saved: [Self.robin], blocked: [])
     }
+
+    // MARK: - The names on screen and the Shop
+
+    private func manager(_ profiles: [String: Bitkit.PubkyProfile] = [:], shop: ShopContactImporter? = nil) -> ContactsManager {
+        ContactsManager(
+            contactsHost: contacts, deletedContacts: DeletedContacts(defaults: defaults), fetchRemoteProfile: { profiles[$0] },
+            shopContactImporter: shop ?? ShopContactImporter(
+                listPage: { _, _, _ in [] },
+                fetchFile: { _, _ in Data() },
+                saveContacts: { _, _, _ in false }
+            ),
+            legacyPaykitImport: start()
+        )
+    }
+
+    func testAContactWithoutAPublicNameShowsItsOldOne() async throws {
+        func profile(_ key: String, name: String) -> Bitkit.PubkyProfile {
+            Bitkit.PubkyProfile(publicKey: "pubky\(key)", name: name, bio: "Bio", imageUrl: nil, links: [], status: nil)
+        }
+        state = .success(old([contact(Self.alex, "Alex"), contact(Self.robin, "Robin"), contact(Self.seller, "Sal"), contact(Self.blocked, nil)]))
+        let manager = manager(["pubky\(Self.robin)": profile(Self.robin, name: " "), "pubky\(Self.seller)": profile(Self.seller, name: "Public")])
+
+        try await manager.importSavedContacts(for: "pubky\(Self.owner)") { true }
+        await manager.waitForProfileRefreshForTesting()
+
+        let shown = Dictionary(uniqueKeysWithValues: manager.contacts.map { (String($0.publicKey.dropFirst(5)), $0.displayName) })
+        XCTAssertEqual(shown, [
+            Self.alex: "Alex", Self.robin: "Robin", Self.seller: "Public",
+            Self.blocked: Bitkit.PubkyProfile.placeholder(publicKey: "pubky\(Self.blocked)").name,
+        ])
+        XCTAssertEqual(manager.contacts.first { $0.displayName == "Robin" }?.profile.bio, "Bio")
+    }
+
+    func testTheShopsSellersWaitForTheBlocks() async throws {
+        var pages = 0
+        let shop = ShopContactImporter(
+            listPage: { _, _, _ in
+                pages += 1
+                return []
+            }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }
+        )
+        state = .success(current)
+        await wallet.fail([Self.blocked])
+        let manager = manager(shop: shop)
+
+        do {
+            try await manager.importSavedContacts(for: Self.owner) { true }
+            XCTFail("The failed block is reported")
+        } catch {}
+        try await manager.importSavedContacts(for: Self.owner) { true }
+        XCTAssertEqual(pages, 0)
+
+        await wallet.fail([])
+        now += 61
+        try await manager.importSavedContacts(for: Self.owner) { true }
+        XCTAssertEqual(pages, 1)
+    }
 }
