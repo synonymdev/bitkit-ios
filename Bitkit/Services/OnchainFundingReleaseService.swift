@@ -8,16 +8,19 @@ actor OnchainFundingReleaseService {
 
     private let attemptService: OnchainSendAttemptService
     private let sparkExit: @Sendable (OnchainSendAttempt) async -> SparkExitFundingRelease.Exit?
+    private let legacyPaykit: LegacyPaykitWalletBackup.Storage
     private var isReleasing = false
 
     init(
         attemptService: OnchainSendAttemptService = .shared,
         sparkExit: @escaping @Sendable (OnchainSendAttempt) async -> SparkExitFundingRelease.Exit? = {
             SparkExitFundingRelease.storedExit(for: $0)
-        }
+        },
+        legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain
     ) {
         self.attemptService = attemptService
         self.sparkExit = sparkExit
+        self.legacyPaykit = legacyPaykit
     }
 
     /// Whether the funding behind an unresolved payment is no longer needed: Blocktank no longer sells channels, so an
@@ -90,6 +93,12 @@ actor OnchainFundingReleaseService {
     private func finishRelease(_ attempt: OnchainSendAttempt, context: OnchainSendPendingContext) async throws {
         guard try await attemptService.pendingAttempt(context: context) == attempt else { throw OnchainSendAttemptError.unresolved }
         try await attemptService.abandonUnbroadcast(attempt)
+        do {
+            try LegacyPaykitWalletBackup.retireProof(of: attempt, in: legacyPaykit)
+        } catch {
+            // The backup leaves out a proof whose attempt is gone, so this one only stays on the phone.
+            Logger.warn("Failed to drop the proof of a released payment: \(error)", context: "OnchainFundingRelease")
+        }
         Logger.info("Released funding \(attempt.txid ?? "") through \(attempt.releaseTxid ?? "")", context: "OnchainFundingRelease")
     }
 }

@@ -938,8 +938,8 @@ class BackupService {
             additions.reservedReceiveIndexCeilings,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
-        if !additions.legacyPaykitState.isEmpty {
-            try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, to: legacyPaykit)
+        if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
+            try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, to: legacyPaykit)
         }
         let accountIndexes = additions.highestWatchOnlyAccountIndexes
         if !accountIndexes.isEmpty {
