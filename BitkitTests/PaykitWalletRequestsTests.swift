@@ -1138,7 +1138,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         balances.set(100_000, forKey: PaykitLivePaymentRails.lightningSendableKey)
         balances.set(100_000, forKey: PaykitLivePaymentRails.onchainSendableKey)
         let method = PaykitWalletPaymentMethod(
-            rails: PaykitLivePaymentRails(balances: balances, plans: plans), journal: PaykitMethodJournal(store: journalStore)
+            rails: PaykitLivePaymentRails(balances: balances, plans: plans, isNodeOn: { true }),
+            journal: PaykitMethodJournal(store: journalStore)
         )
         let candidates = [
             EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz"),

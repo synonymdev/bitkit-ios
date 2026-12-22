@@ -43,7 +43,7 @@ final class PaykitLightningRailTests: XCTestCase {
             service.now = now
         }
         plans = PaykitPaymentPlans()
-        rails = PaykitLivePaymentRails(plans: plans)
+        rails = PaykitLivePaymentRails(plans: plans, isNodeOn: { true })
         store = PaykitMemoryJournalStore()
     }
 
@@ -158,7 +158,7 @@ final class PaykitLightningRailTests: XCTestCase {
 
     func testAPaymentsTagsAreKeptUnlessItSentNothing() async throws {
         let tags = MemoryPaymentTags()
-        let rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam)
+        let rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam, isNodeOn: { true })
         func pay(tags: [String] = ["Rent"]) async throws {
             _ = try await rails.payLightning(
                 bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: tags

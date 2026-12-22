@@ -6,6 +6,8 @@ import Paykit
 
 /// The wallet's rails as the Paykit payment method uses them. The synchronous reads answer from local state only.
 protocol PaykitPaymentRails: Sendable {
+    /// Whether the node runs. While it doesn't, no payment is made and none is judged.
+    func isNodeRunning() -> Bool
     /// What each rail can send now, read from a cache with no network.
     func spendableSats() -> (lightning: UInt64, onchain: UInt64)
     /// The choice the user made for the payment Paykit is about to make, if one is staged.
@@ -437,6 +439,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         if let preview = rails.preview() {
             return SelectedEndpoints(payable: endpoints(for: preview, of: candidates, amount: amount), failures: [])
         }
+        guard rails.isNodeRunning() else {
+            return SelectedEndpoints(
+                payable: [], failures: candidates.map { EndpointFailure(id: $0.id, error: .NotSubmitted(reason: Self.nodeIsOff)) }
+            )
+        }
         let plan = rails.stagedPlan()
         var payable: [(id: UInt32, rank: Int)] = []
         var failures: [EndpointFailure] = []
@@ -560,6 +567,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     // MARK: Paying
 
     func pay(payment: MethodPayment) async throws -> MethodOutcome {
+        // Nothing new is paid, nor journaled, while the node is off. An attempt journaled before may have gone out.
+        guard rails.isNodeRunning() else {
+            throw try isJournaled(payment.attemptId) ? MethodError.Unknown(reason: Self.nodeIsOff) : .NotSubmitted(reason: Self.nodeIsOff)
+        }
         if payment.endpoint == PaykitUsdt.identifier {
             return try await payUsdt(payment)
         }
@@ -763,13 +774,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         // The user may have turned USDT off since the request was reviewed; a fresh attempt is then neither saved nor sent.
         // A retry of one already journaled may have sent while USDT was on, so its record answers it.
         guard usdt.isTurnedOn() else {
-            let journaled: PaykitMethodAttempt?
-            do {
-                journaled = try journal.attempt(payment.attemptId)
-            } catch {
-                throw MethodError.Unknown(reason: "journal unavailable")
-            }
-            guard journaled != nil else { throw MethodError.NotSubmitted(reason: "usdt is off") }
+            guard try isJournaled(payment.attemptId) else { throw MethodError.NotSubmitted(reason: "usdt is off") }
             return await lookUpAfterPay(payment.attemptId)
         }
         let plan = rails.stagedPlan()
@@ -850,6 +855,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return .pending
     }
 
+    private func isJournaled(_ attemptId: String) throws -> Bool {
+        do {
+            return try journal.attempt(attemptId) != nil
+        } catch {
+            throw MethodError.Unknown(reason: "journal unavailable")
+        }
+    }
+
     private static func giveUpLightningPlace(_ attempt: inout PaykitMethodAttempt) {
         attempt.lightningSendOrder = nil
     }
@@ -925,12 +938,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     /// Fails an attempt from a lookup, only when no other `pay` of it ran here from the lookup's start until now: one
-    /// that did may have sent after the rail was read. Otherwise the attempt stays pending.
+    /// that did may have sent after the rail was read. Nor once the node stopped meanwhile, as then nothing is judged.
+    /// Otherwise the attempt stays pending.
     private func lookupFailed(
         _ attempt: PaykitMethodAttempt, reason: String, since mark: PayingMark?,
         with change: (inout PaykitMethodAttempt) -> Void = { _ in }
     ) throws -> MethodOutcome {
-        guard let mark, payingMark(attempt.attemptId, ownPays: mark.ownPays) == mark else { return .pending }
+        guard rails.isNodeRunning(), let mark, payingMark(attempt.attemptId, ownPays: mark.ownPays) == mark else { return .pending }
         return try markFailed(attempt, reason: reason, with: change)
     }
 
@@ -939,8 +953,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         try lookupFailed(attempt, reason: "never sent", since: mark, with: Self.giveUpLightningPlace)
     }
 
+    /// Unknown while the node is off, also for an attempt the journal lacks: nil or Failed would let Paykit pay it again.
     func payment(attemptId: String) async throws -> MethodOutcome? {
-        try await lookUp(attemptId)
+        guard rails.isNodeRunning() else { throw MethodError.Unknown(reason: Self.nodeIsOff) }
+        return try await lookUp(attemptId)
     }
 
     /// The attempt's outcome, or nil when the journal has none. Every lookup marks the attempt's `pay` calls first, then
@@ -1130,6 +1146,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     private static let needsTheUser = "needs the user"
     private static let balanceTooLow = "balance too low"
+    private static let nodeIsOff = "the node is off"
     private static let signedForAnother = "signed transaction pays something else"
 
     static func rail(of identifier: String) -> PaykitMethodAttempt.Rail? {

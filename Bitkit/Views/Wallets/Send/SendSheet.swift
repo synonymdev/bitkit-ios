@@ -507,7 +507,8 @@ struct SendSheet: View {
             isLightningPayment: isLightningPayment,
             hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
             hasUsableChannels: wallet.hasUsableChannels,
-            sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount)
+            sparkCanPay: sparkCanPayScannedInvoice || (route == .amount && sparkTakesScannedAmount),
+            isPaykitPayment: app.contactPaymentContext != nil
         )
     }
 
@@ -816,13 +817,14 @@ struct SendSheet: View {
         invoiceSats == 0 && isReady && ChannelFreeRailFees.sendableSats(balanceSats: balanceSats) > 0
     }
 
-    /// A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and a Lightning
-    /// payment over channels waits for a usable one. With no channels at all there is nothing to sync into, so
-    /// validation reports the missing capacity instead.
+    /// A Lightning payment Spark can pay goes ahead without the node, unless it is made through Paykit, which pays nothing
+    /// before the node runs. Otherwise the node must run, and a Lightning payment over channels waits for a usable one.
+    /// With no channels at all there is nothing to sync into, so validation reports the missing capacity instead.
     static func waitsForNode(
-        isNodeRunning: Bool, isLightningPayment: Bool, hasAnyChannels: Bool, hasUsableChannels: Bool, sparkCanPay: Bool
+        isNodeRunning: Bool, isLightningPayment: Bool, hasAnyChannels: Bool, hasUsableChannels: Bool, sparkCanPay: Bool,
+        isPaykitPayment: Bool = false
     ) -> Bool {
-        if isLightningPayment, sparkCanPay {
+        if isLightningPayment, sparkCanPay, isNodeRunning || !isPaykitPayment {
             return false
         }
         guard isNodeRunning else { return true }

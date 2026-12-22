@@ -147,26 +147,19 @@ final class PubkySessionServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testSignInStartsThePaykitWalletOnlyWhileTheNodeRuns() async throws {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+    func testSignInStartsThePaykitWalletWhetherOrNotTheNodeRuns() async throws {
         let savedStart = PubkyProfileManager.startPaykitWallet
-        defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
-            PubkyProfileManager.startPaykitWallet = savedStart
-        }
+        defer { PubkyProfileManager.startPaykitWallet = savedStart }
         var starts = 0
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        XCTAssertFalse(LightningService.shared.isRunning)
         let service = PubkySessionService(backend: .stub(
             signIn: { _ in Self.grantSession(secret: "new-secret") },
-            startPaykitWallet: { await PubkyProfileManager.startPaykitWalletIfNodeRunning() }
+            startPaykitWallet: { await PubkyProfileManager.startPaykitWallet() }
         ))
 
-        PubkyProfileManager.isNodeRunning = { false }
         _ = try await service.signIn(secretKeyHex: "secret-key")
-        XCTAssertEqual(starts, 0)
 
-        PubkyProfileManager.isNodeRunning = { true }
-        _ = try await service.signIn(secretKeyHex: "secret-key")
         XCTAssertEqual(starts, 1)
     }
 
@@ -1165,7 +1158,7 @@ private extension PubkySessionService.Backend {
             revoke: revoke,
             startRepublish: { _ in },
             activateCachedIdentity: activateCachedIdentity,
-            startPaykitWalletIfNodeRunning: startPaykitWallet,
+            startPaykitWallet: startPaykitWallet,
             joinedClientSetup: joinedClientSetup,
             queuedSignInChange: queuedSignInChange
         )

@@ -29,6 +29,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     /// The savings wallet's journal of sends, and the node that makes them.
     private let savingsSends: OnchainSendAttemptService
     private let savingsNode: any OnchainSending
+    private let isNodeOn: @Sendable () -> Bool
 
     init(
         lightning: LightningService = .shared,
@@ -40,7 +41,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         swaps: PaykitSwaps? = nil,
         paymentTags: PaykitPaymentTags = .live,
         savingsSends: OnchainSendAttemptService = .shared,
-        savingsNode: (any OnchainSending)? = nil
+        savingsNode: (any OnchainSending)? = nil,
+        isNodeOn: (@Sendable () -> Bool)? = nil
     ) {
         self.lightning = lightning
         self.balances = balances
@@ -52,9 +54,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         self.paymentTags = paymentTags
         self.savingsSends = savingsSends
         self.savingsNode = savingsNode ?? lightning
+        self.isNodeOn = isNodeOn ?? { lightning.isRunning }
     }
 
     // MARK: Local reads
+
+    func isNodeRunning() -> Bool {
+        isNodeOn()
+    }
 
     func spendableSats() -> (lightning: UInt64, onchain: UInt64) {
         (
