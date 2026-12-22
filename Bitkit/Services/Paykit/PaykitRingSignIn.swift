@@ -185,8 +185,16 @@ actor PaykitRingSignIn {
         deleteState()
         if run != nil || acknowledging != nil || requestId != nil || state != nil {
             _ = await withDeadline(PubkySessionService.signOutDeadline()) {
-                async let cancelled: Void = { if let requestId { await calls.cancelGrant(requestId) } }()
-                async let revoked: Void = { if let session = state?.unusedSession { await Self.revoke(session, calls) } }()
+                async let cancelled: Void = {
+                    if let requestId {
+                        await calls.cancelGrant(requestId)
+                    }
+                }()
+                async let revoked: Void = {
+                    if let session = state?.unusedSession {
+                        await Self.revoke(session, calls)
+                    }
+                }()
                 _ = await (cancelled, revoked, run?.value, acknowledging?.value)
             }
         }
