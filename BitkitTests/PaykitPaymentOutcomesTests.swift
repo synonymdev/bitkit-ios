@@ -241,7 +241,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
             payee: BitkitCore.pubkyPublicKeyToBytes(value: payee), requestHash: Data([1]), period: nil,
             allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: .finished,
-            restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            commitPending: false, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
         var attempt = PaykitMethodAttempt(
             attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015", rail: .lightning, createdAtMs: 1
@@ -309,7 +309,8 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
             payee: BitkitCore.pubkyPublicKeyToBytes(value: BitkitCore.normalizePubkyPublicKey(value: payee)), requestHash: nil, period: nil,
             allowance: nil, amount: PaykitBitcoin.amount(sats: 1000),
-            endpoint: "bitcoin-p2wpkh", stage: .finished, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            endpoint: "bitcoin-p2wpkh", stage: .finished, commitPending: false, restored: false, paidByMethod: true, recordHeld: false,
+            paid: nil, rate: nil, receipt: nil
         )
 
         try await effects.apply(failed, payment: entry, attempt: signed, isShown: false)
