@@ -503,7 +503,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         calls.append(call)
     }
 
-    func approval(secretKeyHex: String) -> PaykitAppApproval {
+    func approval(secretKeyHex: String?) -> PaykitAppApproval {
         var approval = PaykitAppApproval()
         approval.secretKeyHex = { secretKeyHex }
         approval.host = { self.isOpen ? self : nil }
