@@ -26,6 +26,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let sats: UInt64
             let satsPerVbyte: UInt32
             let viaSpending: Bool
+            let swapProvider: String?
             let maxFeeSats: UInt64?
             let attemptId: String
             let savings: PaykitSavingsChoice
@@ -339,6 +340,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             sats: UInt64,
             satsPerVbyte: UInt32,
             viaSpending: Bool,
+            swapProvider: String?,
             maxFeeSats: UInt64?,
             attemptId: String,
             savings: PaykitSavingsChoice,
@@ -350,8 +352,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             }
             let result: Result<String, Error> = locked {
                 _onchainSends.append(OnchainSend(
-                    address: address, sats: sats, satsPerVbyte: satsPerVbyte, viaSpending: viaSpending, maxFeeSats: maxFeeSats,
-                    attemptId: attemptId, savings: savings, tags: tags, journaled: journaled
+                    address: address, sats: sats, satsPerVbyte: satsPerVbyte, viaSpending: viaSpending, swapProvider: swapProvider,
+                    maxFeeSats: maxFeeSats, attemptId: attemptId, savings: savings, tags: tags, journaled: journaled
                 ))
                 return _onchainResult
             }
@@ -2443,6 +2445,20 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(send.journaled?.state, .submitting)
         XCTAssertEqual(send.journaled?.satsPerVbyte, 7)
         XCTAssertEqual(store.saved.first?.txid, txid)
+    }
+
+    func testASwapReachesTheRailWithTheReviewedProvider() async throws {
+        rails.plan = PaykitPaymentPlan(
+            rail: .onchain, amountSats: 1500, viaSpending: true, spendingFeeCapSats: 300, swapProvider: "provider"
+        )
+        rails.onchainResult = .success(txid)
+
+        _ = try await method().pay(payment: payment(p2wpkh, payload: address))
+
+        let send = try XCTUnwrap(rails.onchainSends.first)
+        XCTAssertEqual(send.swapProvider, "provider")
+        XCTAssertEqual(send.maxFeeSats, 300)
+        XCTAssertEqual(send.journaled?.swapProvider, "provider", "A payment picked up after a restart keeps to it too")
     }
 
     func testAnOnchainSendNothingLeftFailsAndAnUnansweredOneIsLookedUpByItsKeyOnly() async throws {

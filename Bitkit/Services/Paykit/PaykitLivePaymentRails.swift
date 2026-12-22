@@ -301,6 +301,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         sats: UInt64,
         satsPerVbyte: UInt32,
         viaSpending: Bool,
+        swapProvider: String?,
         maxFeeSats: UInt64?,
         attemptId: String,
         savings: PaykitSavingsChoice,
@@ -316,15 +317,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         // It may be this very payment, tried earlier, so a swap doesn't pay it either.
         guard !spark.isWithdrawalSettling else { throw PaykitRailError.notSent(PaykitPaymentRefusal.withdrawalSettling.rawValue) }
         guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
-        if spark.balanceSats >= sats {
-            do {
-                return try await sendThroughSpark(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId, tags: tags)
-            } catch let error as PaykitRailError where Self.fallsBackToSwap(error, swapsEnabled: swaps.isEnabled()) {
-                // Spark sent nothing, so a swap can't pay twice.
-            }
+        // Only the reviewed way pays: neither stands in for the other, so the user reviews another one first.
+        guard let swapProvider else {
+            guard spark.balanceSats >= sats else { throw PaykitRailError.notSent(PaykitPaymentRefusal.routeChanged.rawValue) }
+            return try await sendThroughSpark(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId, tags: tags)
         }
-        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
-        return try await sendThroughSwap(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId, tags: tags)
+        return try await sendThroughSwap(
+            address: address, sats: sats, provider: swapProvider, maxFeeSats: maxFeeSats, attemptId: attemptId, tags: tags
+        )
     }
 
     /// Spends the coins the user picked, else those the wallet's coin selection picks, as the review quoted, and never more
@@ -479,41 +479,38 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return sent
     }
 
-    /// Whether a spending payment Spark did not send goes through a swap instead: only while swaps are on, and never for a
-    /// cancelled payment, such as one a wipe stopped.
-    static func fallsBackToSwap(_ error: PaykitRailError, swapsEnabled: Bool) -> Bool {
-        guard swapsEnabled, case let .notSent(reason) = error else { return false }
-        return reason != "cancelled"
-    }
-
     /// Why a Spark withdrawal that ended in `error` paid nothing, or nil when it may still pay: Spark refuses one that
     /// never left as `SparkWithdrawalNotSent`, while any other answer, such as one still pending, can still go out. That
     /// one is in doubt, so the journal settles it and the same payment is never sent again.
     static func sparkRefusal(_ error: Error) -> String? {
         guard let refused = error as? SparkWithdrawalNotSent else { return nil }
-        return PaykitRailCancellation.stoppedBeforeDispatch(refused) ? "cancelled" : "spark withdrawal refused"
+        if PaykitRailCancellation.stoppedBeforeDispatch(refused) {
+            return "cancelled"
+        }
+        if refused.underlying is SparkWithdrawalFeeIncreased {
+            return feeAboveReviewed
+        }
+        return SparkManager.isShortBalance(refused.underlying) ? PaykitPaymentRefusal.routeChanged.rawValue : "spark withdrawal refused"
     }
 
     private func sendThroughSwap(
-        address: String, sats: UInt64, maxFeeSats: UInt64?, attemptId: String, tags: [String]
+        address: String, sats: UInt64, provider: String, maxFeeSats: UInt64?, attemptId: String, tags: [String]
     ) async throws -> String {
         guard swaps.isEnabled() else {
-            throw PaykitRailError.notSent("no spending route")
+            throw PaykitRailError.notSent(PaykitPaymentRefusal.routeChanged.rawValue)
         }
         // Kept before the quote is committed, and again with its swap before the hold invoice is paid, so a crash in between
         // reads as unsent: only that invoice's payment moves money.
         var send = PaykitRailOnchainSend(route: .swap, address: address, sats: sats, startedAt: Self.nowSeconds())
         try persist(attemptId, send)
+        let quote = try await swapQuote(address: address, sats: sats, provider: provider, attemptId: attemptId)
+        guard maxFeeSats.map({ PubkySwapsRouteService.reviewedFeeSats(sats: sats, debitSats: quote.debitSat) <= $0 }) ?? true else {
+            throw notSent(attemptId, Self.feeAboveReviewed)
+        }
+        // The hold invoice's routing fee is part of the reviewed fee: it may spend what the swap's own fee leaves of it.
+        let routingLimitSats = maxFeeSats.map { $0 - (quote.debitSat - sats) }
         let payment: PubkySwapRoutePayment
-        let routingLimitSats: UInt64?
         do {
-            // The hold invoice's routing fee is part of the reviewed fee: it may spend what the swap's own fee leaves of it.
-            guard let quote = try await swaps.quote(address, sats, spendableSats().lightning),
-                  maxFeeSats.map({ PubkySwapsRouteService.reviewedFeeSats(sats: sats, debitSats: quote.debitSat) <= $0 }) ?? true
-            else {
-                throw notSent(attemptId, "no swap route")
-            }
-            routingLimitSats = maxFeeSats.map { $0 - (quote.debitSat - sats) }
             try Task.checkCancellation()
             payment = try await swaps.commit(quote.quoteId)
         } catch {
@@ -548,6 +545,20 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             sends.update(attemptId) { $0.txid = txid }
         }
         throw PaykitRailInDoubt()
+    }
+
+    private func swapQuote(address: String, sats: UInt64, provider: String, attemptId: String) async throws -> PubkySwapRouteQuote {
+        do {
+            if let quote = try await swaps.quote(address, sats, spendableSats().lightning, provider) {
+                return quote
+            }
+        } catch {
+            if error is CancellationError || Task.isCancelled {
+                throw notSent(attemptId, "cancelled")
+            }
+            Logger.warn("The reviewed Pubky Swaps provider gave no quote for a Paykit payment: \(error)", context: "PaykitRails")
+        }
+        throw notSent(attemptId, PaykitPaymentRefusal.routeChanged.rawValue)
     }
 
     func onchainSend(attemptId: String) async throws -> PaykitRailOnchainStatus {
@@ -1133,7 +1144,8 @@ struct PaykitPaymentTags: Sendable {
 /// How `PaykitLivePaymentRails` pays an address from spending through a Pubky Swap.
 struct PaykitSwaps: Sendable {
     var isEnabled: @Sendable () -> Bool
-    var quote: @Sendable (_ address: String, _ sats: UInt64, _ lightningSats: UInt64) async throws -> PubkySwapRouteQuote?
+    /// Asks only `provider`, or without one every provider of the user.
+    var quote: @Sendable (_ address: String, _ sats: UInt64, _ lightningSats: UInt64, _ provider: String?) async throws -> PubkySwapRouteQuote?
     /// Moves no money: the swap is paid only through the hold invoice this returns.
     var commit: @Sendable (_ quoteId: String) async throws -> PubkySwapRoutePayment
     var payHoldInvoice: @Sendable (_ bolt11: String, _ maxFeeSats: UInt64?) async throws -> Void
@@ -1143,7 +1155,7 @@ struct PaykitSwaps: Sendable {
     static func live(_ lightning: LightningService) -> Self {
         Self(
             isEnabled: { PubkySwapsRouteService.isEnabled },
-            quote: { try await PaykitSpendingQuote.swap(address: $0, sats: $1, lightningSats: $2) },
+            quote: { try await PaykitSpendingQuote.swap(address: $0, sats: $1, lightningSats: $2, provider: $3) },
             commit: { try await PubkySwapsRouteService.commit(quoteId: $0) },
             payHoldInvoice: { bolt11, maxFeeSats in
                 _ = try await lightning.send(

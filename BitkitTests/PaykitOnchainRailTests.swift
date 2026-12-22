@@ -256,7 +256,7 @@ final class PaykitOnchainRailTests: XCTestCase {
 
         await assertNotSent(PaykitPaymentRefusal.withdrawalSettling.rawValue, isRecorded: false) {
             _ = try await self.rails().sendOnchain(
-                address: self.address, sats: 1500, satsPerVbyte: 2, viaSpending: true, maxFeeSats: 300, attemptId: "attempt-1",
+                address: self.address, sats: 1500, satsPerVbyte: 2, viaSpending: true, swapProvider: nil, maxFeeSats: 300, attemptId: "attempt-1",
                 savings: PaykitSavingsChoice(), tags: []
             )
         }
@@ -311,8 +311,11 @@ final class PaykitOnchainRailTests: XCTestCase {
 
     func testASwapThatIsNotPaidEndsAsNotSent() async {
         let refusals: [(String, (FakeSwaps) -> Void)] = [
-            ("no swap route", { $0.debitSats = nil }),
-            ("no swap route", { $0.debitSats = 1801 }),
+            ("spending route changed", { $0.debitSats = nil }),
+            ("spending route changed", { $0.quoteError = URLError(.timedOut) }),
+            ("cancelled", { $0.quoteError = CancellationError() }),
+            ("fee above the reviewed fee", { $0.debitSats = 1801 }),
+            ("fee above the reviewed fee", { $0.debitSats = 1750 }),
             ("no swap route", { $0.commitError = URLError(.timedOut) }),
             ("cancelled", { $0.commitError = CancellationError() }),
             ("swap pays another amount or address", { $0.deliveredSats = 1499 }),
@@ -332,8 +335,37 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(swaps.maxFeeSats, 67, "233 sats for the swap and at most 67 for its hold invoice's routing make the 300 reviewed")
 
         swaps.debitSats = 1734
-        await assertNotSent("no swap route", attemptId: "attempt-2") { _ = try await self.swap(swaps, attemptId: "attempt-2") }
+        await assertNotSent(PaykitLivePaymentRails.feeAboveReviewed, attemptId: "attempt-2") {
+            _ = try await self.swap(swaps, attemptId: "attempt-2")
+        }
         XCTAssertEqual(swaps.steps.suffix(2), ["pay", "quote"], "The dearer quote is never committed")
+    }
+
+    func testAReviewedSwapAsksOnlyItsProvider() async {
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+
+        await assertInDoubt { _ = try await self.swap(swaps, provider: "reviewed") }
+
+        XCTAssertEqual(swaps.providers, ["reviewed"])
+    }
+
+    func testNoSwapStandsInForAReviewedSparkWithdrawal() async {
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+
+        await assertNotSent(PaykitPaymentRefusal.routeChanged.rawValue, isRecorded: false) {
+            _ = try await self.swap(swaps, provider: nil)
+        }
+
+        XCTAssertEqual(swaps.steps, [])
+    }
+
+    func testAReviewedSwapIsNotPaidOnceSwapsAreOff() async {
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+        swaps.isEnabled = false
+
+        await assertNotSent(PaykitPaymentRefusal.routeChanged.rawValue, isRecorded: false) { _ = try await self.swap(swaps) }
+
+        XCTAssertEqual(swaps.steps, [])
     }
 
     // MARK: Hardware wallet
@@ -446,15 +478,17 @@ final class PaykitOnchainRailTests: XCTestCase {
 
     private func send(_ savings: PaykitSavingsChoice, attemptId: String = "attempt-1", tags: [String] = []) async throws -> String {
         try await rails().sendOnchain(
-            address: address, sats: 1500, satsPerVbyte: 7, viaSpending: false, maxFeeSats: 300, attemptId: attemptId, savings: savings,
-            tags: tags
+            address: address, sats: 1500, satsPerVbyte: 7, viaSpending: false, swapProvider: nil, maxFeeSats: 300, attemptId: attemptId,
+            savings: savings, tags: tags
         )
     }
 
-    /// From spending without Spark, which isn't running here.
-    private func swap(_ swaps: FakeSwaps, attemptId: String = "attempt-1", tags: [String] = ["Rent"]) async throws -> String {
+    /// From spending by the swap of `provider` the user reviewed; Spark isn't running here.
+    private func swap(
+        _ swaps: FakeSwaps, provider: String? = "provider", attemptId: String = "attempt-1", tags: [String] = ["Rent"]
+    ) async throws -> String {
         try await rails(swaps).sendOnchain(
-            address: address, sats: 1500, satsPerVbyte: 2, viaSpending: true, maxFeeSats: 300, attemptId: attemptId,
+            address: address, sats: 1500, satsPerVbyte: 2, viaSpending: true, swapProvider: provider, maxFeeSats: 300, attemptId: attemptId,
             savings: PaykitSavingsChoice(), tags: tags
         )
     }
@@ -542,6 +576,9 @@ private final class FakeSwaps: @unchecked Sendable {
     private var _steps: [(name: String, record: PaykitRailOnchainSend?)] = []
     /// What the quote takes in all; nil for no quote.
     var debitSats: UInt64? = 1600
+    var quoteError: Error?
+    var isEnabled = true
+    var providers: [String?] = []
     var deliveredSats: UInt64
     var commitError: Error?
     var holdInvoice = "hold"
@@ -570,12 +607,16 @@ private final class FakeSwaps: @unchecked Sendable {
 
     var swaps: PaykitSwaps {
         PaykitSwaps(
-            isEnabled: { true },
-            quote: { [self] address, sats, _ in
+            isEnabled: { [self] in isEnabled },
+            quote: { [self] address, sats, _, provider in
                 step("quote")
+                providers.append(provider)
+                if let quoteError {
+                    throw quoteError
+                }
                 return debitSats.map {
                     PubkySwapRouteQuote(
-                        providerPubky: "", quoteId: "quote-1", endpoint: PaykitEndpoint(methodId: "", value: address), deliveredSat: sats,
+                        providerPubky: provider ?? "", quoteId: "quote-1", endpoint: PaykitEndpoint(methodId: "", value: address), deliveredSat: sats,
                         lockSat: sats, debitSat: $0, serviceFeeSat: 0, providerOnchainFeeSat: 0, claimFeeSat: 0, totalFeeSat: 0, atomicity: "",
                         validUntilUnix: 0, providersQuoted: 1
                     )

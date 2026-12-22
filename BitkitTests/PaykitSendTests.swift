@@ -309,7 +309,7 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Swaps
 
-    func testASwapIsPaidForAtMostTheFeeShown() throws {
+    func testASwapIsPaidByItsReviewedProviderForAtMostTheFeeShown() throws {
         let swap = swapRoute(sats: 20000, swapFeeSats: 100)
         XCTAssertEqual(swap.reviewedFeeSats, 351, "100 for the swap, 201 and 50 to route its hold invoice")
 
@@ -319,6 +319,23 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(plan.amountSats, 20000)
         XCTAssertTrue(plan.viaSpending)
         XCTAssertEqual(plan.spendingFeeCapSats, 351)
+        XCTAssertEqual(plan.swapProvider, "provider")
+    }
+
+    func testOnlyAPaymentThatSentNothingAsReviewedIsReviewedAgain() {
+        func isOutdated(_ reason: String?, viaSpending: Bool = true, state: PaykitMethodAttempt.State = .failed) -> Bool {
+            var attempt = attempt(.onchain)
+            attempt.viaSpending = viaSpending
+            attempt.state = state
+            attempt.failureReason = reason
+            return send(contact).isSpendingOutdated(PaykitPayment(result: .outcome(.failed(attemptId: "a1", reason: "")), attempt: attempt))
+        }
+
+        XCTAssertTrue(isOutdated(PaykitPaymentRefusal.routeChanged.rawValue))
+        XCTAssertTrue(isOutdated(PaykitLivePaymentRails.feeAboveReviewed))
+        XCTAssertFalse(isOutdated(PaykitLivePaymentRails.feeAboveReviewed, viaSpending: false), "Savings approves its fee on its own")
+        XCTAssertFalse(isOutdated(PaykitPaymentRefusal.withdrawalSettling.rawValue), "No other way pays it meanwhile")
+        XCTAssertFalse(isOutdated(nil, state: .submitting), "It may still go out")
     }
 
     // MARK: Warnings

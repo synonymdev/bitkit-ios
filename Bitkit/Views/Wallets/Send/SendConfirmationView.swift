@@ -1150,6 +1150,9 @@ struct SendConfirmationView: View {
                 // Resets the swipe, so the actual fee gets its own swipe, warnings and authentication.
                 throw CancellationError()
             }
+            if send.isSpendingOutdated(payment), await reviewSpendingAgain(context, plan: plan) {
+                throw CancellationError()
+            }
             let isSwap = app.paykitSwapRoute != nil
             let route = await send.route(
                 after: payment, retryRoute: isSwap ? .amount : .confirm, routingCacheResetAttempted: routingCacheResetAttempted
@@ -1187,6 +1190,8 @@ struct SendConfirmationView: View {
             try Self.checkLightningAmount(invoiceAmountSats: invoice.amountSatoshis, reviewedAmountSats: sats)
             plan = try send.plan(rail: .lightning, sats: sats, destination: destination)
         } else {
+            // Spending picked on this screen may still wait for its route, and Savings never stands in for it.
+            guard app.selectedWalletToPayFrom == .onchain else { throw CancellationError() }
             let sats = wallet.sendAmountSats ?? app.scannedOnchainInvoice?.amountSatoshis ?? 0
             plan = try send.plan(rail: .onchain, sats: sats, destination: destination)
             plan.satsPerVbyte = wallet.selectedFeeRateSatsPerVByte
@@ -1813,12 +1818,48 @@ struct SendConfirmationView: View {
             wallet.sendAmountSats = reapproval.recipientAmountSats
         }
         showDetails = true
+        showFeeIncreasedToast(feeSats: reapproval.miningFeeSats)
+    }
+
+    private func showFeeIncreasedToast(feeSats: UInt64) {
         app.toast(
             type: .info,
             title: t("wallet__send_fee_increased_title"),
-            description: t("wallet__send_fee_increased", variables: ["amount": currency.primaryAmountText(sats: reapproval.miningFeeSats)]),
+            description: t("wallet__send_fee_increased", variables: ["amount": currency.primaryAmountText(sats: feeSats)]),
             accessibilityIdentifier: "SendFeeIncreasedToast"
         )
+    }
+
+    /// Shows how Spending pays the contact now in place of the way the refused swipe approved, for a swipe, warnings and
+    /// authentication of its own. False when it can't pay any more.
+    private func reviewSpendingAgain(_ context: ContactPaymentContext, plan: PaykitPaymentPlan) async -> Bool {
+        let isRouted = await app.rerouteSpending(
+            context,
+            amountSats: plan.amountSats,
+            lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: .spending, maxSendLightningSats: wallet.maxSendLightningSats),
+            savingsSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
+            contacts: contactsManager.contacts
+        )
+        // A payment closed meanwhile has no review to go back to.
+        guard app.ownsContactPaymentContext(context) else { return true }
+        guard isRouted else { return false }
+        showDetails = true
+        let feeSats = app.paykitSwapRoute?.reviewedFeeSats ?? app.paykitRoute?.totalFeeSat
+        if let feeSats, let reviewedFeeSats = plan.spendingFeeCapSats, feeSats > reviewedFeeSats {
+            showFeeIncreasedToast(feeSats: feeSats)
+        } else {
+            let isRequest = context.incomingPaymentRequest != nil
+            app.toast(
+                type: .error,
+                title: t(isRequest ? "wallet__payment_request" : "slashtags__error_pay_title"),
+                description: t(isRequest ? "wallet__payment_request_refused" : "wallet__contact_pay_refused"),
+                accessibilityIdentifier: "PaymentRequestRefusedToast"
+            )
+        }
+        if app.scannedLightningInvoice == nil, app.lnurlPayData != nil, app.paykitSwapRoute == nil, app.paykitRoute?.serviceLeg == nil {
+            navigationPath.append(.lnurlPayConfirm)
+        }
+        return true
     }
 
     private func validatePayment() async -> [WarningType] {

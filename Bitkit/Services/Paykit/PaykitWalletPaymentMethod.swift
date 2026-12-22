@@ -49,13 +49,15 @@ protocol PaykitPaymentRails: Sendable {
     /// Whether this wallet's own history shows a payment to `address`, also from before it was restored.
     func hasPaid(address: String) async throws -> Bool
     /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte` as `savings` says, or
-    /// with `viaSpending` from the spending balance (a Spark withdrawal, else a Pubky Swaps route), for at most
-    /// `maxFeeSats` in fees. The payment's activity gets `tags`. Throws `PaykitRailError.notSent` only when nothing went out.
+    /// with `viaSpending` from the spending balance (a Pubky Swap of `swapProvider`, or a Spark withdrawal without one), for
+    /// at most `maxFeeSats` in fees. The payment's activity gets `tags`. Throws `PaykitRailError.notSent` only when nothing
+    /// went out.
     func sendOnchain(
         address: String,
         sats: UInt64,
         satsPerVbyte: UInt32,
         viaSpending: Bool,
+        swapProvider: String?,
         maxFeeSats: UInt64?,
         attemptId: String,
         savings: PaykitSavingsChoice,
@@ -155,6 +157,8 @@ enum PaykitPaymentRefusal: String {
     case earlierSendOpen = "another on-chain send is unresolved"
     /// An earlier withdrawal from spending may still settle, and Spark takes one at a time.
     case withdrawalSettling = "withdrawal settling"
+    /// Spending can't pay it the way the user reviewed any more: Spark, or the swap of that provider.
+    case routeChanged = "spending route changed"
     /// The invoice may have been paid by this wallet before it was restored.
     case restoredInvoice = "restored invoice"
     /// What the node gave as the reason of a Lightning payment that failed.
@@ -188,7 +192,7 @@ enum PaykitPaymentRefusal: String {
         case .routeNotFound: .routeNotFound
         case .unknownRequiredFeatures: .unknownRequiredFeatures
         case .invoiceInvalid, .invoiceExpired, .invoiceAmountDiffers, .belowMinimum, .aboveMaximum, .invoiceAlreadyPaid,
-             .requestExpired, .requestClosed, .addressAlreadyPaid, .earlierSendOpen, .withdrawalSettling, .restoredInvoice: nil
+             .requestExpired, .requestClosed, .addressAlreadyPaid, .earlierSendOpen, .withdrawalSettling, .routeChanged, .restoredInvoice: nil
         }
     }
 
@@ -206,6 +210,7 @@ enum PaykitPaymentRefusal: String {
         case .addressAlreadyPaid: "wallet__payment_request_refused"
         case .earlierSendOpen: "wallet__onchain_send_unresolved"
         case .withdrawalSettling: "wallet__send_paykit_withdrawal_settling__description"
+        case .routeChanged: "wallet__contact_pay_refused"
         case .restoredInvoice: "wallet__payment_restored_invoice"
         case .recipientRejected, .abandoned, .retriesExhausted, .paymentExpired, .routeNotFound, .unknownRequiredFeatures:
             PaymentFailureReason.userMessageKey(for: nodeReason)
@@ -280,6 +285,9 @@ struct PaykitPaymentPlan: Equatable {
     var viaSpending = false
     /// The most an on-chain payment from spending may pay in fees, as the user reviewed it.
     var spendingFeeCapSats: UInt64?
+    /// The provider of the Pubky Swap the user reviewed for an on-chain payment from spending, the only one that may pay
+    /// it; nil for a Spark withdrawal, which no swap stands in for.
+    var swapProvider: String?
     /// The most an on-chain payment from savings may pay in mining fees, as the user reviewed it.
     var savingsFeeCapSats: UInt64?
     /// The USDT amount in atomic units.
@@ -581,7 +589,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         var fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
-            spendingFeeCapSats: plan?.spendingFeeCapSats, savingsFeeCapSats: plan?.savingsFeeCapSats
+            spendingFeeCapSats: plan?.spendingFeeCapSats, swapProvider: plan?.swapProvider, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
         fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
@@ -731,8 +739,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             } else {
                 txid = try await rails.sendOnchain(
                     address: attempt.payload, sats: sats, satsPerVbyte: attempt.satsPerVbyte ?? 0, viaSpending: attempt.viaSpending,
-                    maxFeeSats: attempt.viaSpending ? attempt.spendingFeeCapSats : attempt.savingsFeeCapSats, attemptId: attempt.attemptId,
-                    savings: PaykitSavingsChoice(coins: attempt.coins, sendMax: attempt.sendMax == true), tags: attempt.tags ?? []
+                    swapProvider: attempt.swapProvider, maxFeeSats: attempt.viaSpending ? attempt.spendingFeeCapSats : attempt.savingsFeeCapSats,
+                    attemptId: attempt.attemptId, savings: PaykitSavingsChoice(coins: attempt.coins, sendMax: attempt.sendMax == true),
+                    tags: attempt.tags ?? []
                 )
             }
         } catch let PaykitRailError.notSent(reason) {

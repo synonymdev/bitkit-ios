@@ -79,15 +79,17 @@ enum PaykitSpendingQuote: Equatable {
         return isShort ? .balanceShort : .noRoute
     }
 
-    /// A Pubky Swap that delivers exactly `sats` to `address`, funded over Lightning; nil when there is none.
-    static func swap(address: String, sats: UInt64, lightningSats: UInt64) async throws -> PubkySwapRouteQuote? {
+    /// A Pubky Swap that delivers exactly `sats` to `address`, funded over Lightning, by any of the user's providers or only
+    /// by `provider`; nil when there is none.
+    static func swap(address: String, sats: UInt64, lightningSats: UInt64, provider: String? = nil) async throws -> PubkySwapRouteQuote? {
         guard PubkySwapsRouteService.isEnabled, let identifier = PaykitBitcoin.onchainIdentifier(address: address) else { return nil }
         let route = try await PubkySwapsRouteService.quote(
             amountSats: sats,
             endpoint: BitkitCore.PaykitEndpoint(methodId: identifier, value: address),
             lightningSpendableSats: lightningSats,
             onchainSpendableSats: 0,
-            contacts: PubkySwapsRouteService.savedContacts()
+            contacts: provider == nil ? PubkySwapsRouteService.savedContacts() : [],
+            provider: provider
         )
         guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.endpoint.value == address, quote.debitSat >= sats else {
             // Only the route's kind: its payload names addresses and swap IDs.

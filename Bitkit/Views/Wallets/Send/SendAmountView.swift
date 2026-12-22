@@ -647,11 +647,7 @@ struct SendAmountView: View {
             else { return false }
             switch paykitRoute {
             case let .swap(quote):
-                var quoted = route
-                quoted.quote = quote
-                quoted.providerName = contactsManager.contacts
-                    .first { PubkyPublicKeyFormat.matches($0.publicKey, quote.providerPubky) }?.displayName
-                app.paykitSwapRoute = quoted
+                app.paykitSwapRoute = route.quoted(quote, contacts: contactsManager.contacts)
                 return true
             case let .none(reason):
                 app.toast(type: .error, title: t("slashtags__error_pay_title"), description: reason)
