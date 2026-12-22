@@ -6,9 +6,8 @@ struct Header: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
-
-    @State private var requests: [PaykitIncomingRequest] = []
-    @State private var payableRequestCounts = 0
+    @EnvironmentObject private var sheets: SheetViewModel
+    @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     /// When true, shows the widget edit button (only on the widgets tab).
     var showWidgetEditButton: Bool = false
@@ -18,10 +17,6 @@ struct Header: View {
     init(showWidgetEditButton: Bool = false, isEditingWidgets: Binding<Bool> = .constant(false)) {
         self.showWidgetEditButton = showWidgetEditButton
         _isEditingWidgets = isEditingWidgets
-    }
-
-    private var payableRequests: Int {
-        requests.filter(\.isPayable).count
     }
 
     var body: some View {
@@ -42,14 +37,12 @@ struct Header: View {
                     }
                 )
 
-                // The list holds sent requests and history too, so it stays reachable with nothing to pay; the count is
-                // only read out.
-                if PaykitFeatureFlags.isUIEnabled {
+                if PaykitFeatureFlags.isUIEnabled, !paymentRequests.pending.isEmpty {
                     Button {
                         if dismissCalculatorIfNeeded() {
                             return
                         }
-                        navigation.navigate(.paymentRequests)
+                        sheets.showSheet(.paymentRequests)
                     } label: {
                         Image("bell")
                             .resizable()
@@ -62,9 +55,7 @@ struct Header: View {
                     }
                     .accessibilityLabel(t("wallet__payment_requests"))
                     .accessibilityValue(
-                        payableRequests > 0
-                            ? t("wallet__payment_requests_pending_count", variables: ["count": "\(payableRequests)"])
-                            : ""
+                        t("wallet__payment_requests_pending_count", variables: ["count": "\(paymentRequests.pending.count)"])
                     )
                     .accessibilityIdentifier("PaymentRequestsBell")
                 }
@@ -113,23 +104,6 @@ struct Header: View {
         .onTapGesture {
             _ = dismissCalculatorIfNeeded()
         }
-        .task { await countPayableRequests() }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: RunLoop.main)) { _ in
-            // A request being paid counts no more at once: the read waits for its payment to end.
-            let beingPaid = PaykitWalletRequests.shared.requestsBeingPaid
-            requests = requests.map { $0.shown(beingPaid: beingPaid) }
-            Task { await countPayableRequests() }
-        }
-    }
-
-    private func countPayableRequests() async {
-        guard PaykitFeatureFlags.isUIEnabled else { return }
-        payableRequestCounts += 1
-        let count = payableRequestCounts
-        let requests = await (try? PaykitWalletRequests.shared.incomingRequests()) ?? []
-        // An older count that ends later leaves the newer one.
-        guard count == payableRequestCounts else { return }
-        self.requests = requests
     }
 
     private var profileButton: some View {

@@ -1,4 +1,5 @@
 import Foundation
+import Paykit
 
 enum PaykitAsset: String, Codable, CaseIterable {
     case btc
@@ -73,6 +74,10 @@ struct PaykitAmount: Codable, Hashable {
 
     var value: String {
         NSDecimalNumber(decimal: Decimal(atomic) / Self.scale(asset)).stringValue
+    }
+
+    var wire: Amount {
+        Amount(asset: asset.rawValue, value: value)
     }
 
     var inputValue: String {

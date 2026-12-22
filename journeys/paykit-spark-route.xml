@@ -15,7 +15,7 @@
     by its 20 000 sat output and the time of Pay.
   </description>
   <actions>
-    <action>On the payee, open the payer's contact, tap Request (tag "ContactRequest"), enter 20000 and continue (tag "PaymentRequestAmountContinue")</action>
+    <action>On the payee, open the payer's contact, tap Pay (tag "ContactPay"), then Request (tag "RequestOrPayRequest"), enter 20000 and continue (tag "PaymentRequestAmountContinue")</action>
     <action>On the details step, turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
     <action>Verify the incoming request sheet (tag "PaymentRequestSheet") opens by itself, or open it from the Home bell (tag "PaymentRequestsBell") and the request's Pay (tag "PaymentRequestPay-" followed by its request hash)</action>

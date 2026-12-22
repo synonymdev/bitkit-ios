@@ -114,18 +114,11 @@ struct ContactDetailView: View {
 
     private var contactActions: some View {
         HStack(spacing: 16) {
-            if PaykitFeatureFlags.isUIEnabled, PaykitFeatureFlags.canPayWithoutRequest {
-                GradientCircleButton(icon: "paper-plane-tilt", accessibilityLabel: t("common__pay")) {
-                    sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: publicKey))
+            if PaykitFeatureFlags.isUIEnabled {
+                GradientCircleButton(icon: "coins", accessibilityLabel: t("wallet__send")) {
+                    sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: publicKey)))
                 }
                 .accessibilityIdentifier("ContactPay")
-            }
-
-            if PaykitFeatureFlags.isUIEnabled {
-                GradientCircleButton(icon: "coins", accessibilityLabel: t("wallet__payment_request_request")) {
-                    navigation.navigate(.createPaymentRequest(publicKey: publicKey))
-                }
-                .accessibilityIdentifier("ContactRequest")
             }
 
             GradientCircleButton(icon: "activity-regular", accessibilityLabel: t("wallet__activity")) {

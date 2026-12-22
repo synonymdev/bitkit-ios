@@ -8,13 +8,13 @@
     <action>On the payer, without leaving Home, verify the Payment Request sheet (id "PaymentRequestSheet") appears with From (id "PaymentRequestFrom") showing the requester's contact name, 21,000 sats and For (id "PaymentRequestFor") showing "First request"</action>
     <action>Close the sheet without paying</action>
     <action>Background and reopen the payer app; verify the request does not open again by itself</action>
-    <action>Tap the Payment Requests bell (id "PaymentRequestsBell"), verify "First request" is listed under PAYMENT REQUESTS, and tap its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
-    <action>Verify the same Payment Request sheet opens with the same sender, amount and note, then close it without paying</action>
+    <action>Tap the Payment Requests bell (id "PaymentRequestsBell"), verify the Payment Requests sheet (id "PaymentRequestsSheet") lists "First request", and tap its Pay (id "PaymentRequestPay-&lt;requestHash&gt;")</action>
+    <action>Verify the list closes and the same Payment Request sheet opens with the same sender, amount and note, then close it without paying</action>
     <action>On the payer, open Receive and leave its sheet open</action>
     <action>On the requester, send the payer contact another Payment Request for 5,000 sats with the note "Second request"</action>
     <action>On the payer, verify Receive stays open and no Payment Request sheet replaces it</action>
     <action>Close Receive; verify the Payment Request sheet appears by itself with 5,000 sats and For shows "Second request"; close it without paying</action>
-    <action>Open the bell and verify "First request" and "Second request" each appear once with their original amounts and remain unpaid</action>
+    <action>Tap the bell and verify "First request" and "Second request" each appear once with their original amounts; tap See All (id "PaymentRequestsSeeAll") and verify the Payment Requests screen (id "PaymentRequestsScreen") lists both under PAYMENT REQUESTS, still unpaid</action>
     <action>On the requester, send a Payment Request above the payer's available balance with the note "Unaffordable request"</action>
     <action>On the payer, when its sheet appears, verify it cannot be paid: Pay (id "PaymentRequestConfirmPay") is disabled, or tapping it shows an error toast; record which, and verify no payment was made</action>
     <action>Terminate and relaunch the payer; verify none of the requests shown before opens by itself again after unlock</action>

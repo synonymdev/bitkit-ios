@@ -181,6 +181,14 @@ struct MainNavView: View {
     private var navigationWithPaykitSheets: some View {
         navigationWithGeneralSheets
             .sheet(
+                item: $sheets.paymentRequestsSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.paymentRequests, reason: "Payment requests sheet dismissed")
+                }
+            ) {
+                config in PaymentRequestsSheet(config: config)
+            }
+            .sheet(
                 item: $sheets.paymentRequestSheetItem,
                 // By presentation, so a late dismissal never closes the next request shown in its place.
                 onDismiss: { sheets.hideDismissedSheet(reason: "Payment request sheet dismissed") },
@@ -559,7 +567,7 @@ struct MainNavView: View {
         switch route {
         case .contacts, .contactsIntro, .contactDetail, .contactSaved, .contactActivity, .assignActivityContact,
              .contactImportOverview, .contactImportSelect, .addContact, .editContact, .profile, .profileIntro,
-             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .createPaymentRequest:
+             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .paymentRequestDetail:
             contactsDestination(route)
         case .settings, .support, .languageSettings, .currencySettings, .unitSettings, .transactionSpeedSettings,
              .quickpay, .quickpayIntro, .customSpeedSettings, .tagSettings, .widgetsSettings, .notifications,
@@ -748,10 +756,10 @@ struct MainNavView: View {
                     paykitDisabledRedirectView
                 }
             })
-        case let .createPaymentRequest(publicKey):
+        case let .paymentRequestDetail(id):
             return AnyView(Group {
                 if PaykitFeatureFlags.isUIEnabled {
-                    CreatePaymentRequestView(publicKey: publicKey)
+                    PaymentRequestDetailView(id: id)
                 } else {
                     paykitDisabledRedirectView
                 }

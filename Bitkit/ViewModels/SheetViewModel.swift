@@ -14,6 +14,7 @@ enum SheetID: String, CaseIterable {
     case pubkyAuthApproval
     case notifications
     case paymentRequest
+    case paymentRequests
     case contactPayment
     case quickpay
     case nfcIntro
@@ -410,6 +411,18 @@ class SheetViewModel: ObservableObject {
                   let request = config.data as? PaykitIncomingRequest
             else { return nil }
             return PaymentRequestSheetItem(request: request, presentationID: config.presentationID)
+        }
+        set {
+            if newValue == nil {
+                activeSheetConfiguration = nil
+            }
+        }
+    }
+
+    var paymentRequestsSheetItem: PaymentRequestsSheetItem? {
+        get {
+            guard let config = activeSheetConfiguration, config.id == .paymentRequests else { return nil }
+            return PaymentRequestsSheetItem()
         }
         set {
             if newValue == nil {
