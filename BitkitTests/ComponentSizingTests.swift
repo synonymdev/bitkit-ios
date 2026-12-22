@@ -92,17 +92,24 @@ final class ComponentSizingTests: XCTestCase {
             let pad = try whitePixels(of: NumberPad(type: .integer) { _ in }.frame(width: 343), size: size)
             let keyHeight = pad.height / 4
             let key = pad.points.filter { $0.x < pad.width / 3 && $0.y >= pad.height - keyHeight }
-            let digits = Set(key.map(\.x)).sorted().reduce(into: [ClosedRange<Int>]()) { digits, x in
-                if let last = digits.last, last.upperBound == x - 1 {
-                    digits[digits.count - 1] = last.lowerBound ... x
-                } else {
-                    digits.append(x ... x)
-                }
-            }
+            let digits = runs(of: key.map(\.x))
 
             XCTAssertEqual(digits.count, 3, "The key reads 000 at \(size)")
             let widths = digits.map(\.count)
             XCTAssertLessThanOrEqual((widths.max() ?? 0) - (widths.min() ?? 0), 2, "All three are zeros at \(size)")
+        }
+    }
+
+    func testAnAmountShowsAllItsDigitsWithLargeText() throws {
+        for value in ["1 234 567", "12 345 678"] {
+            let glyphs = try [DynamicTypeSize.large, .accessibility5].map { size in
+                let amount = NumberPadAmountText(value: value, symbol: "").frame(width: 343, alignment: .leading)
+                    .environment(\.colorScheme, .dark)
+                return try runs(of: whitePixels(of: amount, size: size).points.map(\.x)).count
+            }
+
+            XCTAssertEqual(glyphs.last, glyphs.first, value)
+            XCTAssertEqual(glyphs.first, value.filter(\.isNumber).count, value)
         }
     }
 
@@ -116,6 +123,17 @@ final class ComponentSizingTests: XCTestCase {
                 XCTAssertEqual(pixels.height, 28)
                 XCTAssertGreaterThanOrEqual(try XCTUnwrap(rows.min()), 3, "The text is cut off at the top at \(size)")
                 XCTAssertLessThanOrEqual(try XCTUnwrap(rows.max()), 24, "The text is cut off at the bottom at \(size)")
+            }
+        }
+    }
+
+    /// The stretches of neighboring `positions`.
+    private func runs(of positions: [Int]) -> [ClosedRange<Int>] {
+        Set(positions).sorted().reduce(into: []) { runs, x in
+            if let last = runs.last, last.upperBound == x - 1 {
+                runs[runs.count - 1] = last.lowerBound ... x
+            } else {
+                runs.append(x ... x)
             }
         }
     }
