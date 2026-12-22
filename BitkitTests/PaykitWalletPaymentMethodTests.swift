@@ -2964,6 +2964,21 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(onlyUnconfirmed, "Too little is confirmed so far")
     }
 
+    func testAPaymentThatCoversTheAmountPaidItAlone() async throws {
+        let address = "bcrt1qrequest"
+        let (part, whole): (Int64, Int64) = (2222, 10000)
+        // The node lists a block's transactions in any order, and a part may be of an earlier block too.
+        for (partId, wholeId, partHeight) in [("aa", "bb", 200), ("bb", "aa", 200), ("aa", "bb", 100)] as [(String, String, UInt32)] {
+            let rails = onchainRails([(partId, partHeight, [(address, part)]), (wholeId, 200, [(address, whole)])])
+
+            let received = try await rails.receivedOnchain(address: address, sats: 10000)
+            let split = try await rails.receivedOnchain(address: address, sats: 12222)
+
+            XCTAssertEqual(received, PaykitOnchainReceived(confirmedAtMs: 2_000_000, txids: [wholeId]))
+            XCTAssertEqual(split?.txids.sorted(), ["aa", "bb"], "Only together do they pay this much")
+        }
+    }
+
     func testAPaymentSpentSinceStillCounts() async throws {
         // The spend is listed too and pays someone else: what the address holds now never counts, only what it received.
         let rails = onchainRails([("aa", 100, [("bcrt1qrequest", 1500)]), ("bb", 200, [("bcrt1qsomeone", 1400)])])
