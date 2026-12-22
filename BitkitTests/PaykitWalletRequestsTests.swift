@@ -1739,6 +1739,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(options.last?.confirmedRefusals.first === new)
     }
 
+    func testAPaymentPastTheRequestsDeadlineSaysThatItExpired() async throws {
+        await wallet.set(payResult: PaymentResult(
+            decision: .error(error: .Permanent(failure: PaykitFakeFailure(code: "deadline_passed", refusal: PaykitFakeRefusal(.deadlinePassed)))),
+            publicFailures: []
+        ))
+
+        let result = try await host().pay(requestId, plan: lightningPlan).result
+
+        XCTAssertEqual(result, .refused(code: "deadline_passed"))
+        XCTAssertEqual(PaymentRequestDisplay.refusalKey("deadline_passed", otherwise: "other"), "wallet__payment_request_expired")
+        XCTAssertEqual(PaymentRequestObstacle(refusal: "deadline_passed"), .expired)
+    }
+
     func testAnyOtherRefusalPaysNothingAndIsNeverConfirmed() async throws {
         let refusals: [(PaymentRefusal, String)] = [
             (PaykitFakeRefusal(.blocked(payee: Data([7]), request: requestId, period: nil, amount: PaykitBitcoin.amount(sats: 1500))), "blocked"),
