@@ -1544,6 +1544,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.receiptState, .sent)
     }
 
+    func testAProofForARequestThatReadsCancelledIsCreditedAndShowsPaid() async {
+        let order = sentOrder()
+        await start(order, .cancelled)
+        let host = host()
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.shownStatus(), .cancelled)
+
+        await wallet.set(activity: [
+            [payee(1, hash: order.requestHash, status: .proofReceived)], [payee(1, hash: order.requestHash, status: .receipted)],
+        ])
+        await wallet.set(receiptMsgId: "receipt")
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
+        await host.afterReceive(wallet)
+
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed, [Data([1])])
+        XCTAssertEqual(orders.saved.first?.shownStatus(), .paid)
+        XCTAssertEqual(orders.saved.first?.receiptState, .sent)
+    }
+
     func testARequestThatExpiredOrHasItsProofIsNotCancelled() async {
         let later = paidAt.addingTimeInterval(2 * 60 * 60)
         let paid = UInt64(paidAt.timeIntervalSince1970 * 1000)
