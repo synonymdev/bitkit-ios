@@ -201,6 +201,23 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.needsCheck, .failed])
     }
 
+    func testAPaymentOfAnInvoiceAlreadyPaidSaysSo() async throws {
+        let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+        let notices = NoticeRecorder()
+        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.00001", rail: .lightning, createdAtMs: 1
+        )
+
+        attempt.failureReason = PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue
+        try await effects.apply(failed, payment: nil, attempt: attempt)
+        attempt.failureReason = "no route"
+        try await effects.apply(failed, payment: nil, attempt: attempt)
+
+        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed])
+        XCTAssertEqual(PaykitPaymentRefusal.invoiceAlreadyPaid.messageKey, "wallet__send_quickpay__already_paid")
+    }
+
     func testAnUnreadableChecksFileIsNeverWrittenOver() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

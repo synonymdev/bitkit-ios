@@ -13,8 +13,15 @@ protocol PaykitPaymentRails: Sendable {
     func paymentHash(bolt11: String) -> String?
     /// The invoice an LNURL-pay endpoint gives for `amountMsats`, after checking the amount fits its limits.
     func invoice(lnurl: String, amountMsats: UInt64) async throws -> String
-    /// Submits the invoice under the attempt's key. Throws `PaykitRailError.notSent` only when nothing went out.
-    func payLightning(bolt11: String, amountMsats: UInt64, attemptId: String) async throws -> PaykitLightningRail?
+    /// Submits the invoice under the attempt's key. Throws `PaykitRailError.notSent` only when nothing went out, also for
+    /// an invoice an earlier payment already paid. `onAdmitted` runs right before this send is submitted; when it throws,
+    /// nothing is.
+    func payLightning(
+        bolt11: String,
+        amountMsats: UInt64,
+        attemptId: String,
+        onAdmitted: @escaping @Sendable () throws -> Void
+    ) async throws -> PaykitLightningRail?
     /// The newest outbound attempt of `paymentHash` on any Lightning rail, nil when none is known.
     func lightningPayment(paymentHash: String) async throws -> PaykitRailPayment?
     /// How many outbound attempts of `paymentHash` Spark lists; nil when Spark can't be read now.
@@ -68,6 +75,17 @@ enum PaykitRailOnchainStatus: Equatable {
 enum PaykitRailError: Error, Equatable {
     /// Nothing went out, and nothing will for this call.
     case notSent(String)
+}
+
+/// Why a payment sent nothing, where the user is told more than that it didn't go through.
+enum PaykitPaymentRefusal: String {
+    case invoiceAlreadyPaid = "invoice already paid"
+
+    var messageKey: String {
+        switch self {
+        case .invoiceAlreadyPaid: "wallet__send_quickpay__already_paid"
+        }
+    }
 }
 
 /// The user's choice for the next payment Paykit makes: which rail, for on-chain the fee rate, for USDT the fee cap.
@@ -331,13 +349,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard begun?.state == .submitting else { return .failed }
         let sentOn: PaykitLightningRail?
         do {
-            sentOn = try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId)
+            sentOn = try await rails.payLightning(bolt11: bolt11, amountMsats: msats, attemptId: attempt.attemptId) { [journal] in
+                try journal.admitLightningSend(attempt.attemptId)
+            }
         } catch let PaykitRailError.notSent(reason) {
             // Nothing went out, so this attempt gives up its place, in the same save that fails it, and an earlier
             // sender's failure stays its own.
-            let givesUpItsPlace: (inout PaykitMethodAttempt) -> Void = { $0.lightningSendOrder = nil }
-            try failIfCancelled(attempt, reason: reason, with: givesUpItsPlace)
-            return try markFailed(attempt, reason: reason, with: givesUpItsPlace)
+            try failIfCancelled(attempt, reason: reason, with: Self.giveUpLightningPlace)
+            return try markFailed(attempt, reason: reason, with: Self.giveUpLightningPlace)
         } catch {
             throw MethodError.Unknown(reason: "lightning send unanswered")
         }
@@ -475,6 +494,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return .pending
     }
 
+    private static func giveUpLightningPlace(_ attempt: inout PaykitMethodAttempt) {
+        attempt.lightningSendOrder = nil
+    }
+
     /// Nothing went out yet, so a cancelled payment fails its attempt as every other abort before sending does, and says so.
     /// A step that ended in `CancellationError`, or a rail that sent nothing because it was cancelled, counts as cancelled,
     /// as a wallet wipe stops one without cancelling the task.
@@ -546,14 +569,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// Fails an attempt from a lookup, only when no other `pay` of it ran here from the lookup's start until now: one
     /// that did may have sent after the rail was read. Otherwise the attempt stays pending.
-    private func lookupFailed(_ attempt: PaykitMethodAttempt, reason: String, since mark: PayingMark?) throws -> MethodOutcome {
+    private func lookupFailed(
+        _ attempt: PaykitMethodAttempt, reason: String, since mark: PayingMark?,
+        with change: (inout PaykitMethodAttempt) -> Void = { _ in }
+    ) throws -> MethodOutcome {
         guard let mark, payingMark(attempt.attemptId, ownPays: mark.ownPays) == mark else { return .pending }
-        return try markFailed(attempt, reason: reason)
+        return try markFailed(attempt, reason: reason, with: change)
     }
 
     /// Fails an attempt that sent nothing, under the same rule as `lookupFailed`.
     private func neverSent(_ attempt: PaykitMethodAttempt, since mark: PayingMark?) throws -> MethodOutcome {
-        try lookupFailed(attempt, reason: "never sent", since: mark)
+        try lookupFailed(attempt, reason: "never sent", since: mark, with: Self.giveUpLightningPlace)
     }
 
     func payment(attemptId: String) async throws -> MethodOutcome? {
@@ -596,8 +622,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         case .usdt:
             return try await usdtOutcome(of: attempt, since: mark)
         case .lightning:
-            // The hash is saved before anything is submitted, so an attempt without one sent nothing.
-            guard let paymentHash = attempt.paymentHash else { return try neverSent(attempt, since: mark) }
+            // The hash is saved before anything is submitted, and the rail's admission right before that, so an attempt
+            // without either sent nothing, whatever the rail shows of an earlier payment of the invoice.
+            guard let paymentHash = attempt.paymentHash, attempt.awaitsLightningAdmission != true else {
+                return try neverSent(attempt, since: mark)
+            }
             guard let payment = try? await rails.lightningPayment(paymentHash: paymentHash) else { return .pending }
             switch payment.status {
             case .pending:
@@ -612,6 +641,12 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 else { return .pending }
                 return try lookupFailed(attempt, reason: "lightning payment failed", since: mark)
             case .succeeded:
+                switch try? journal.payer(ofInvoiceSentBy: attempt) {
+                case .thisAttempt: break
+                case .anotherAttempt:
+                    return try lookupFailed(attempt, reason: PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue, since: mark)
+                case .undecided, nil: return .pending
+                }
                 guard let preimage = payment.preimage else { return .pending }
                 let paid = try save(attempt.attemptId) {
                     $0.preimage = preimage
@@ -761,6 +796,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         try save(attempt.attemptId) {
             change(&$0)
             $0.state = .failed
+            $0.failureReason = reason
         }
         Logger.info("Paykit method attempt failed before sending: \(reason)", context: "PaykitPaymentMethod")
         return .failed

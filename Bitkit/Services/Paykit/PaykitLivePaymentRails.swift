@@ -67,7 +67,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     /// `LightningService` keys a send by its payment hash on both rails, so the journal's hash is the attempt's key.
-    func payLightning(bolt11: String, amountMsats: UInt64, attemptId _: String) async throws -> PaykitLightningRail? {
+    func payLightning(
+        bolt11: String,
+        amountMsats: UInt64,
+        attemptId _: String,
+        onAdmitted: @escaping @Sendable () throws -> Void
+    ) async throws -> PaykitLightningRail? {
         guard let invoice = try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11) else { throw PaykitRailError.notSent("invalid invoice") }
         let sats: UInt64?
         if let invoiceMsats = invoice.amountMilliSatoshis() {
@@ -77,10 +82,15 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             guard amountMsats % 1000 == 0 else { throw PaykitRailError.notSent("fraction of a sat") }
             sats = amountMsats / 1000
         }
+        let admitted = SubmissionMark()
         let paymentHash: String
         do {
             paymentHash = try await lightning.send(
-                bolt11: bolt11, sats: sats, recheckBeforeSubmission: { try PaykitRailCancellation.check() }
+                bolt11: bolt11, sats: sats, recheckBeforeSubmission: { try PaykitRailCancellation.check() },
+                onAdmitted: {
+                    try onAdmitted()
+                    admitted.set()
+                }
             )
         } catch {
             // The check runs only before this send submits (a Spark retry swallows its refusal), so its refusal means this
@@ -88,10 +98,17 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             if PaykitRailCancellation.stoppedBeforeDispatch(error) {
                 throw PaykitRailError.notSent("cancelled")
             }
-            guard Self.sentNothing(error) else { throw error }
+            let isDuplicate = Self.isDuplicatePayment(error)
+            guard !admitted.isSet || isDuplicate || Self.sentNothing(error) else { throw error }
             Logger.info("Paykit Lightning send refused before submission: \(error)", context: "PaykitRails")
+            let hash = String(invoice.paymentHash())
+            if isDuplicate, await (try? lightningPayment(paymentHash: hash))?.status == .succeeded {
+                throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
+            }
             throw PaykitRailError.notSent("lightning send refused")
         }
+        // The hash of an earlier payment of the invoice: this send never went out.
+        guard admitted.isSet else { throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue) }
         return switch lightning.attemptRail(paymentHash: paymentHash) {
         case .ldk: .ldk
         case .channelFree: .spark
@@ -559,6 +576,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         default:
             return false
         }
+    }
+
+    /// Whether a send was refused for an earlier one of the same invoice, paid or still pending: it sent nothing itself.
+    static func isDuplicatePayment(_ error: Error) -> Bool {
+        guard case .DuplicatePayment = ((error as? AppError)?.underlyingError ?? error) as? LDKNode.NodeError else { return false }
+        return true
     }
 
     /// Whether an LNURL-pay endpoint takes exactly `amountMsats`, checked in millisats so no rounding widens its limits.

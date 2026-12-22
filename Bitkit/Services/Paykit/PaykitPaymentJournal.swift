@@ -46,11 +46,16 @@ struct PaykitMethodAttempt: Codable, Equatable {
     /// This attempt's place among the attempts that sent its invoice, saved just before its send: a rail keeps one
     /// status per invoice, so its failure is only the latest sender's.
     var lightningSendOrder: UInt64?
+    /// Set with the invoice, until a rail admits this attempt's send just before it submits it. An attempt that still
+    /// waits for that sent nothing, also after a restart.
+    var awaitsLightningAdmission: Bool?
     /// How many attempts of the invoice Spark listed just before this attempt's send, nil when Spark couldn't be read:
     /// a Spark failure is this send's only once Spark lists more.
     var sparkAttemptsBefore: Int?
     /// The rail this attempt's send went out on, saved once the send returned.
     var lightningSentOn: PaykitLightningRail?
+    /// Why the attempt failed.
+    var failureReason: String?
 }
 
 /// The Lightning rail a Paykit attempt's send went out on.
@@ -130,10 +135,43 @@ final class PaykitMethodJournal: @unchecked Sendable {
             attempts[index].paymentHash = paymentHash
             attempts[index].lightningSendOrder = latest.map { $0 + 1 } ?? 0
             attempts[index].sparkAttemptsBefore = sparkAttemptsBefore
+            attempts[index].awaitsLightningAdmission = true
             attempts[index].lightningSentOn = nil
             try store.save(attempts)
             return attempts[index]
         }
+    }
+
+    /// Saves that a rail admitted `attemptId`'s send. Throws, so nothing goes out, when that can't be saved or the attempt
+    /// was closed or removed meanwhile.
+    func admitLightningSend(_ attemptId: String) throws {
+        let admitted = try update(attemptId) {
+            if $0.state == .submitting {
+                $0.awaitsLightningAdmission = nil
+            }
+        }
+        guard admitted?.state == .submitting else { throw PaykitRailError.notSent("attempt closed") }
+    }
+
+    /// Whose payment it is when a rail shows an attempt's invoice paid.
+    enum InvoicePayer {
+        case thisAttempt, anotherAttempt
+        /// A later attempt sent the invoice too and isn't settled yet.
+        case undecided
+    }
+
+    /// An invoice is paid once, and a rail admits a send only while no earlier one is pending or paid, so its payment is
+    /// that of the last attempt a rail admitted.
+    func payer(ofInvoiceSentBy attempt: PaykitMethodAttempt) throws -> InvoicePayer {
+        guard let hash = attempt.paymentHash else { return .undecided }
+        let others = try attempts().filter {
+            $0.attemptId != attempt.attemptId && Self.isSameHash($0.paymentHash, hash) && $0.awaitsLightningAdmission != true
+        }
+        if others.contains(where: { $0.state == .paid }) {
+            return .anotherAttempt
+        }
+        let order = attempt.lightningSendOrder ?? 0
+        return others.contains { $0.state == .submitting && ($0.lightningSendOrder ?? 0) > order } ? .undecided : .thisAttempt
     }
 
     /// Whether `attempt` is the latest to send its invoice: its send returned, and no attempt sent the invoice after it.

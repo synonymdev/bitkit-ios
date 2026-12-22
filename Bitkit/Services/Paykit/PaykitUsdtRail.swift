@@ -24,7 +24,8 @@ enum PaykitUsdtRailError: Error {
     case unavailable
 }
 
-private final class SubmissionMark: @unchecked Sendable {
+/// Set once a send reaches its submission, so an error before that proves nothing went out.
+final class SubmissionMark: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
 

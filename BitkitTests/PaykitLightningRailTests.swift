@@ -1,0 +1,182 @@
+@testable import Bitkit
+import BitkitCore
+import LDKNode
+import os
+import Paykit
+import XCTest
+
+/// The Paykit payment method over the wallet's own Lightning send, with Spark replaced by a fake.
+@MainActor
+final class PaykitLightningRailTests: XCTestCase {
+    private static let invoice = ChannelFreeRailTests.invoice
+    private static let sats: UInt64 = 20000
+
+    private var spark: FakeSpark!
+    private var rails: PaykitLivePaymentRails!
+    private var store: PaykitMemoryJournalStore!
+    private var restore: (() -> Void)!
+
+    override func setUp() {
+        super.setUp()
+        let service = Bitkit.LightningService.shared
+        let (rail, attempts, supported) = (service.channelFreeRail, service.railAttemptsStore, service.channelFreeRailSupported)
+        spark = FakeSpark()
+        service.channelFreeRail = spark
+        service.railAttemptsStore = UserDefaults(suiteName: "PaykitLightningRailTests")!
+        service.channelFreeRailSupported = { true }
+        let forget = {
+            service.forgetRailAttempts()
+            service.forgetLdkAttempts()
+            service.clearSparkRestore()
+        }
+        forget()
+        restore = {
+            forget()
+            service.channelFreeRail = rail
+            service.railAttemptsStore = attempts
+            service.channelFreeRailSupported = supported
+        }
+        rails = PaykitLivePaymentRails(plans: PaykitPaymentPlans())
+        store = PaykitMemoryJournalStore()
+    }
+
+    override func tearDown() {
+        restore()
+        super.tearDown()
+    }
+
+    func testAnInvoiceAnEarlierPaymentPaidEndsTheAttemptAsNotMade() async throws {
+        spark.payments = [Bitkit.ChannelFreeRailPayment(
+            paymentHash: invoiceHash, direction: .outbound, status: .succeeded, preimage: String(repeating: "11", count: 32)
+        )]
+        let method = method()
+
+        let outcome = try await method.pay(payment: payment)
+        let later = try await method.payment(attemptId: "attempt-1")
+
+        XCTAssertEqual(outcome, .failed, "The earlier payment is not this attempt's")
+        XCTAssertEqual(later, .failed)
+        XCTAssertEqual(spark.sends, 0, "And nothing is paid again")
+        XCTAssertEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
+    }
+
+    func testAnInvoiceAnEarlierPaymentMayStillPayEndsTheAttemptAsNotMade() async throws {
+        spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: invoiceHash, direction: .outbound, status: .pending, preimage: nil)]
+
+        let outcome = try await method().pay(payment: payment)
+
+        XCTAssertEqual(outcome, .failed, "This attempt sent nothing, whatever becomes of the earlier payment")
+        XCTAssertEqual(spark.sends, 0)
+        XCTAssertNotEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue, "It isn't paid yet")
+    }
+
+    func testASendThatFailsOnceSubmittedStaysInDoubt() async throws {
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+
+        do {
+            _ = try await method().pay(payment: payment)
+            XCTFail("A send that may have gone out must not read as an outcome")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .Unknown(reason: "lightning send unanswered"))
+        }
+
+        XCTAssertEqual(store.saved.first?.state, .submitting)
+        XCTAssertNil(store.saved.first?.awaitsLightningAdmission, "The rail had admitted it")
+    }
+
+    func testASendIsAdmittedOnceAndNamesTheRailItWentOutOn() async throws {
+        let admissions = OSAllocatedUnfairLock(initialState: 0)
+
+        let rail = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, attemptId: "attempt-1") {
+            admissions.withLock { $0 += 1 }
+        }
+
+        XCTAssertEqual(rail, .spark)
+        XCTAssertEqual(spark.sends, 1)
+        XCTAssertEqual(admissions.withLock { $0 }, 1)
+    }
+
+    func testASendWhoseAdmissionCannotBeSavedSendsNothingAndHoldsNothing() async throws {
+        struct Unsaved: Error {}
+        do {
+            _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, attemptId: "attempt-1") { throw Unsaved() }
+            XCTFail("A send whose admission isn't saved must not go out")
+        } catch {
+            XCTAssertEqual(error as? PaykitRailError, .notSent("lightning send refused"))
+        }
+        XCTAssertEqual(spark.sends, 0)
+
+        _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, attemptId: "attempt-2") {}
+        XCTAssertEqual(spark.sends, 1, "The refused send must not hold the invoice")
+    }
+
+    private var invoiceHash: String {
+        rails.paymentHash(bolt11: Self.invoice) ?? ""
+    }
+
+    private var payment: MethodPayment {
+        MethodPayment(
+            endpoint: PaykitBitcoin.lightningBolt11, payload: Self.invoice, amount: PaykitBitcoin.amount(sats: Self.sats),
+            attemptId: "attempt-1", paymentReference: nil
+        )
+    }
+
+    private func method() -> PaykitWalletPaymentMethod {
+        PaykitWalletPaymentMethod(
+            rails: rails, usdt: PaykitUsdtLiveRail(manager: { nil }), journal: PaykitMethodJournal(store: store), now: { 1000 }
+        )
+    }
+}
+
+private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
+    var isReady = true
+    var balanceSats: UInt64 = 100_000
+    var payments: [Bitkit.ChannelFreeRailPayment] = []
+    /// Thrown after a send was submitted, as when the connection drops.
+    var errorAfterSubmission: Error?
+    var sends = 0
+
+    func receive(amountSats _: UInt64?, description _: String, expirySecs _: UInt32) async throws -> String {
+        "lnbcrt1fake"
+    }
+
+    func send(
+        bolt11: String,
+        sats _: UInt64?,
+        maxFeeSats _: UInt64?,
+        recheckBeforeSubmission: @escaping () async throws -> Void,
+        beforeSubmission: @escaping () throws -> Void
+    ) async throws -> PaymentHash {
+        try await recheckBeforeSubmission()
+        try beforeSubmission()
+        if let errorAfterSubmission {
+            throw errorAfterSubmission
+        }
+        sends += 1
+        return try String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash())
+    }
+
+    func estimateRoutingFees(bolt11 _: String, amountSats _: UInt64?) async throws -> UInt64 {
+        0
+    }
+
+    func lightningPayments() async throws -> [Bitkit.ChannelFreeRailPayment] {
+        payments
+    }
+
+    func hasSynced(after _: UInt64?) async -> Bool {
+        true
+    }
+
+    func lightningSendStatus(bolt11 _: String) async throws -> LDKNode.PaymentStatus? {
+        nil
+    }
+
+    func mayPayBySparkTransfer(bolt11 _: String, sats _: UInt64?) async throws -> Bool {
+        false
+    }
+
+    func hasKeyedSend(paymentHash _: String) -> Bool {
+        false
+    }
+}

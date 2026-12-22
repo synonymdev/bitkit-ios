@@ -1569,12 +1569,15 @@ class LightningService: NodeLifecycleService {
         }
     }
 
+    /// Returns the hash of an invoice an earlier send already paid without sending it again. `onAdmitted` runs only for a
+    /// send that goes out itself, right before it is submitted; one that throws there sends nothing.
     func send(
         bolt11: String,
         sats: UInt64? = nil,
         params: RouteParametersConfig? = nil,
         recheckBeforeSubmission: @escaping () async throws -> Void = {},
-        beforeSubmission: @escaping () throws -> Void = {}
+        beforeSubmission: @escaping () throws -> Void = {},
+        onAdmitted: @escaping () throws -> Void = {}
     ) async throws -> PaymentHash {
         let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         let paymentHash = invoice.map { String($0.paymentHash()) }
@@ -1639,6 +1642,7 @@ class LightningService: NodeLifecycleService {
                             isRefusedAtAdmission = true
                             throw error
                         }
+                        try onAdmitted()
                         // Noted once admitted, so a refused attempt never takes the place of the one that went out.
                         self?.noteAttempt(on: .channelFree, bolt11: bolt11)
                         self?.recordRailAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
@@ -1712,6 +1716,7 @@ class LightningService: NodeLifecycleService {
                 guard let self else { return }
                 try admitSend(paymentHash: sendKey, on: .ldk, since: mark)
                 isAdmitted = true
+                try onAdmitted()
                 noteAttempt(on: .ldk, bolt11: bolt11)
                 recordLdkAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
             }) {

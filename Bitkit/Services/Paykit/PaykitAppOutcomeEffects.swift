@@ -8,6 +8,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     enum Notice: Equatable {
         case paid
         case failed
+        /// Failed for a reason the user is told.
+        case refused(PaykitPaymentRefusal)
         case needsCheck
     }
 
@@ -78,7 +80,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             await notify(.paid)
         case .failed:
             try checks.clear(attemptId: attemptId)
-            await notify(.failed)
+            let refusal = attempt?.failureReason.flatMap(PaykitPaymentRefusal.init(rawValue:))
+            await notify(refusal.map(Notice.refused) ?? .failed)
         case .needsCheck:
             // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
             try checks.save(PaykitPaymentCheck(
@@ -135,13 +138,9 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 accessibilityIdentifier: "PaymentRequestPaidToast"
             ))
         case .failed:
-            Haptics.notify(.error)
-            ToastWindowManager.shared.showToast(Toast(
-                type: .error,
-                title: t("wallet__payment_request"),
-                description: t("wallet__payment_request_failed"),
-                accessibilityIdentifier: "PaymentRequestFailedToast"
-            ))
+            showFailure(t("wallet__payment_request_failed"))
+        case let .refused(refusal):
+            showFailure(t(refusal.messageKey))
         case .needsCheck:
             Haptics.notify(.warning)
             ToastWindowManager.shared.showToast(Toast(
@@ -151,6 +150,17 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 accessibilityIdentifier: "PaymentRequestNeedsCheckToast"
             ))
         }
+    }
+
+    @MainActor
+    private static func showFailure(_ description: String) {
+        Haptics.notify(.error)
+        ToastWindowManager.shared.showToast(Toast(
+            type: .error,
+            title: t("wallet__payment_request"),
+            description: description,
+            accessibilityIdentifier: "PaymentRequestFailedToast"
+        ))
     }
 }
 

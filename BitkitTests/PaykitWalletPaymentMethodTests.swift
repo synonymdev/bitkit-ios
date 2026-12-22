@@ -14,6 +14,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let amountMsats: UInt64
             let attemptId: String
             let journaled: PaykitMethodAttempt?
+            /// The attempt as saved once the rail admitted its send; nil for one never admitted.
+            var admitted: PaykitMethodAttempt?
         }
 
         struct OnchainSend {
@@ -113,7 +115,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             set { locked { _sparkAttemptsGate = newValue } }
         }
 
-        /// Runs inside `payLightning` once the send is recorded, before it answers.
+        /// Runs inside `payLightning` once the send is admitted, before it answers.
         var lightningGate: (@Sendable () async -> Void)? {
             get { locked { _lightningGate } }
             set { locked { _lightningGate = newValue } }
@@ -192,11 +194,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             return invoice
         }
 
-        func payLightning(bolt11: String, amountMsats: UInt64, attemptId: String) async throws -> PaykitLightningRail? {
+        func payLightning(
+            bolt11: String,
+            amountMsats: UInt64,
+            attemptId: String,
+            onAdmitted: @escaping @Sendable () throws -> Void
+        ) async throws -> PaykitLightningRail? {
             let journaled = try? journal.attempt(attemptId)
             let (error, sentOn): (Error?, PaykitLightningRail?) = locked {
                 _lightningSends.append(LightningSend(bolt11: bolt11, amountMsats: amountMsats, attemptId: attemptId, journaled: journaled))
                 return (_lightningSendError, _sentOn)
+            }
+            // A send that ends as not sent was never admitted.
+            if !(error is PaykitRailError) {
+                do {
+                    try onAdmitted()
+                } catch {
+                    throw PaykitRailError.notSent("not admitted")
+                }
+                let admitted = try? journal.attempt(attemptId)
+                locked { _lightningSends[_lightningSends.count - 1].admitted = admitted }
             }
             if let gate = lightningGate {
                 await gate()
@@ -917,6 +934,78 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(cutShort, .pending, "A send cut short may never have reached the rail, so the failure may be an earlier one")
         XCTAssertEqual(returned, .failed)
+    }
+
+    func testTheRailsAdmissionIsSavedBeforeTheSendGoesOut() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.lightningSendError = Unanswered()
+
+        _ = try? await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+        let send = try XCTUnwrap(rails.lightningSends.first)
+        XCTAssertEqual(send.journaled?.awaitsLightningAdmission, true)
+        XCTAssertNotNil(send.admitted)
+        XCTAssertNil(send.admitted?.awaitsLightningAdmission)
+    }
+
+    func testAnAttemptClosedBeforeTheRailAdmitsItSendsNothing() throws {
+        store = PaykitMemoryJournalStore([sender("attempt-0", order: 0, state: .failed)])
+        journal = PaykitMethodJournal(store: store)
+
+        XCTAssertThrowsError(try journal.admitLightningSend("attempt-0"), "A lookup closed it as never sent")
+        XCTAssertThrowsError(try journal.admitLightningSend("attempt-1"), "A reset removed it")
+        XCTAssertEqual(store.saved.first?.state, .failed)
+    }
+
+    func testAnAppEndedBeforeTheRailAdmittedTheSendNeverSentItWhateverTheInvoicesPaymentSays() async throws {
+        var ended = sender("attempt-1", order: 0)
+        ended.awaitsLightningAdmission = true
+        store = PaykitMemoryJournalStore([ended])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        rails.lightningPaymentStatus = lightningPaid()
+
+        let outcome = try await method().payment(attemptId: "attempt-1")
+
+        XCTAssertEqual(outcome, .failed, "The invoice was paid by another payment, as this one never reached a rail")
+        XCTAssertNil(store.saved.first?.lightningSendOrder, "It gives up its place among the invoice's senders")
+        XCTAssertNil(store.saved.first?.preimage)
+    }
+
+    func testAPaidInvoiceIsOneAttemptsPaymentOnly() async throws {
+        store = PaykitMemoryJournalStore([sender("attempt-0", order: 0), sender("attempt-1", order: 1)])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        rails.lightningPaymentStatus = lightningPaid()
+
+        let undecided = try await method().payment(attemptId: "attempt-0")
+        let latest = try await method().payment(attemptId: "attempt-1")
+        let earlier = try await method().payment(attemptId: "attempt-0")
+
+        XCTAssertEqual(undecided, .pending, "The later sender isn't settled yet")
+        XCTAssertEqual(latest, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+        XCTAssertEqual(earlier, .failed, "One payment settles one attempt")
+        XCTAssertEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
+        XCTAssertNil(store.saved.first?.preimage)
+    }
+
+    func testAPaidInvoiceIsTheEarlierSendersWhenTheLaterOneSentNothing() async throws {
+        store = PaykitMemoryJournalStore([sender("attempt-0", order: 0), sender("attempt-1", order: nil, state: .failed)])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        rails.lightningPaymentStatus = lightningPaid()
+
+        let outcome = try await method().payment(attemptId: "attempt-0")
+
+        XCTAssertEqual(outcome, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+    }
+
+    /// An attempt a rail admitted as a sender of the invoice `lnbcrt1`.
+    private func sender(_ attemptId: String, order: UInt64?, state: PaykitMethodAttempt.State = .submitting) -> PaykitMethodAttempt {
+        PaykitMethodAttempt(
+            attemptId: attemptId, endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+            rail: .lightning, createdAtMs: 1, state: state, paymentHash: "hash-1", lightningSendOrder: order, lightningSentOn: .ldk
+        )
     }
 
     func testAFailureOnOneRailIsFinalOnlyWhenTheOtherCantStillPay() throws {
