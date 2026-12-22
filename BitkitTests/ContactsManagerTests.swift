@@ -479,9 +479,11 @@ final class ContactsManagerTests: XCTestCase {
                 manager.contacts.append(makeContact(publicKey: carolKey))
                 expected = [aliceKey, bobKey, carolKey]
             }
-            await host.resumeRead(with: expected)
+            await host.resumeStaleRead(saving: expected)
             try await load.value
-            XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), Set(expected), "A change made during the read reads the list again")
+            let reads = await host.reads
+            XCTAssertEqual(reads, 2, "A change made during the read reads the list again")
+            XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), Set(expected), "The list from before the change is never shown")
             XCTAssertTrue(manager.hasLoaded)
             XCTAssertFalse(manager.isLoading)
         }
@@ -1909,6 +1911,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private var failingRemovals: Set<String> = []
     private var pausesNextRead = false
     private var pausedRead: CheckedContinuation<Void, Never>?
+    private var staleRead: [String]?
     private var isHoldingSaves = false
     private var heldSaveContinuations: [CheckedContinuation<Void, Never>] = []
     private var isHoldingRemovals = false
@@ -1940,6 +1943,12 @@ private actor FakeContactsHost: PaykitContactsHost {
         savedKeys = keys
         pausedRead?.resume()
         pausedRead = nil
+    }
+
+    /// Saves `keys`, which every later read returns; the paused one returns the list it began with.
+    func resumeStaleRead(saving keys: [String]) {
+        staleRead = savedKeys
+        resumeRead(with: keys)
     }
 
     func failReads(with error: Error?) {
@@ -1988,7 +1997,8 @@ private actor FakeContactsHost: PaykitContactsHost {
         if let readError {
             throw readError
         }
-        return savedKeys.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+        defer { staleRead = nil }
+        return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
     func saveContact(publicKey: String) async throws {
