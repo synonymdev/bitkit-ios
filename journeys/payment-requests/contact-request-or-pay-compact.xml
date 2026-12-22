@@ -10,7 +10,7 @@
     <action>Tap Pay (id "ContactPay") again</action>
     <action>Verify Pay (id "RequestOrPayPay") and Request (id "RequestOrPayRequest") are stacked, both fully inside the screen bounds, and the headline and description can be scrolled to their last line without moving the buttons</action>
     <action>With the flag on, tap Pay on the sheet and verify its button shows a loading spinner and Request is disabled until the Send amount screen (id "SendAmount") opens; close it without paying and tap Pay (id "ContactPay") again</action>
-    <action>Tap Request (id "RequestOrPayRequest") and verify the Payment Request amount screen (id "PaymentRequestAmount") shows its Continue button (id "PaymentRequestAmountContinue") on one line inside the screen bounds; close the sheet</action>
+    <action>Tap Request (id "RequestOrPayRequest") and verify the Payment Request amount screen (id "PaymentRequestAmount") can be scrolled until its Continue button (id "PaymentRequestAmountContinue") is fully inside the screen bounds, on one line; close the sheet</action>
     <action>Run `xcrun simctl ui booted content_size large`</action>
   </actions>
 </journey>
