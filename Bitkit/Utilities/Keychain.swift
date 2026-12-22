@@ -27,6 +27,7 @@ enum KeychainEntryType {
     case pubkySecretKey
     case paykitEnrollment
     case legacyPaykitWalletBackup
+    case paykitWalletBackup
     case connectionRecovery
 
     var storageKey: String {
@@ -56,6 +57,7 @@ enum KeychainEntryType {
         case .pubkySecretKey: "pubky_secret_key"
         case .paykitEnrollment: "paykit_enrollment"
         case .legacyPaykitWalletBackup: "legacy_paykit_wallet_backup"
+        case .paykitWalletBackup: "paykit_wallet_backup"
         case .connectionRecovery: "connection_recovery"
         }
     }

@@ -50,13 +50,13 @@ struct PaykitIncomingRequest: Identifiable {
         isPayable || status == .blocked
     }
 
-    /// When the payee sent the request. Paykit doesn't tell yet, so the screens leave the date and time out.
+    /// When the payee sent the request. Not read from Paykit yet, so the screens leave the date and time out.
     var createdAt: Date? {
         nil
     }
 
     /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
-    /// the request was paid. Paykit doesn't tell yet.
+    /// the request was paid. Not read from Paykit yet.
     var stopReason: String? {
         nil
     }

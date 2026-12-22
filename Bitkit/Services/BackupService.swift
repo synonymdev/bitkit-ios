@@ -930,6 +930,7 @@ class BackupService {
         _ additions: BackupMerge.WalletAdditions,
         transfers: TransferStorage = .shared,
         reservations: ReceiveAddressReservationStore = .shared,
+        paykitWallet: PaykitWalletBackupStore = .keychain,
         defaults: UserDefaults = .standard
     ) async throws {
         guard !additions.isEmpty else { return }
@@ -945,6 +946,7 @@ class BackupService {
             additions.reservedReceiveIndexCeilings,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
+        try paykitWallet.update { $0.add(additions.paykitWallet) }
         let accountIndexes = additions.highestWatchOnlyAccountIndexes
         if !accountIndexes.isEmpty {
             // UserDefaults is thread safe; the main actor serializes this write with the account manager's own.
@@ -1101,6 +1103,9 @@ class BackupService {
                     try await OnchainSendAttemptService.shared.restoreBackup(paymentState.activeOnchainAttempt?.restored(wallet: backupWallet))
                 }
                 try LegacyPaykitWalletBackup(payload).save()
+                if let paykitWallet = payload.paykitWallet {
+                    try PaykitWalletBackupStore.keychain.update { $0.add(paykitWallet) }
+                }
                 try TransferStorage.shared.upsertList(payload.transfers)
                 await ReceiveAddressReservationStore.shared.restoreBackup(
                     payload.privatePaykitHighestReservedReceiveIndexByAddressType,
@@ -1732,6 +1737,7 @@ class BackupService {
                     usdtSnapshot = nil
                 }
                 let activeOnchainAttempt = try await OnchainSendAttemptService.shared.backupSnapshot(wallet: attemptWallet)
+                let paykitWallet = try PaykitWalletBackupStore.keychain.current()
                 let payload = try WalletBackupV1(
                     version: 1,
                     createdAt: UInt64(Date().timeIntervalSince1970 * 1000),
@@ -1742,7 +1748,8 @@ class BackupService {
                     privatePaykitHighestReservedReceiveIndexByAddressType: reservedReceiveIndexes,
                     paykitSdkBackupState: legacyPaykit.paykitSdkBackupState,
                     paykitPaymentState: legacyPaykit.paymentState(activeOnchainAttempt: activeOnchainAttempt),
-                    publicPaykitLegacyAddresses: legacyPublicAddresses
+                    publicPaykitLegacyAddresses: legacyPublicAddresses,
+                    paykitWallet: paykitWallet.isEmpty ? nil : paykitWallet
                 )
                 let data = try JSONEncoder().encode(payload)
                 try walletRestoreGate.requireReplacementBackupAllowed()
@@ -2369,6 +2376,7 @@ final class WalletBackupChangeTracker {
             OnchainSendAttemptStore.walletBackupDataChangedPublisher,
             UsdtWalletManager.walletBackupDataChangedPublisher,
             WatchOnlyAccountStore.walletBackupDataChangedPublisher,
+            PaykitWalletBackupStore.walletBackupDataChangedPublisher,
         ]).eraseToAnyPublisher()
     }
 

@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import CryptoKit
+import os
 import Paykit
 import XCTest
 
@@ -149,9 +150,10 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         case begin, prepare, approve, restoreSigner, accept, complete, load
     }
 
-    /// The identity's account, which one installation at a time signs for.
+    /// The identity's account, which one installation at a time signs for, and its signer's ID.
     private final class Account {
         var signer: UUID?
+        var signerId = Data([1])
     }
 
     private struct Killed: Error {}
@@ -215,12 +217,15 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             onApprove()
             account.signer = account.signer ?? installation
             guard isSigner else { throw WalletError.SignerRestoreRequired }
-            return SelfEnrollmentApproval(identity: Data([3]), claim: Data([4]), caps: "")
+            return SelfEnrollmentApproval(identity: Data([3]), claim: Data([4]), caps: "", signerId: account.signerId)
         }
 
-        func restoreOwnSigner(identitySecret _: Data) async throws {
+        func restoreOwnSigner(identitySecret _: Data, signerId: Data) async throws -> Data {
             try run(.restoreSigner)
+            guard signerId == account.signerId else { throw WalletError.NotSigner }
             account.signer = installation
+            account.signerId = Data([signerId[0] + 1])
+            return account.signerId
         }
 
         func accept(reference: Data, identity _: Data, claim _: Data) async throws {
@@ -261,12 +266,30 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
     }
 
-    private func flow(_ steps: FakeSteps, _ stateStore: MemoryStateStore, identity: String = "pubkyA") -> PaykitEnrollmentFlow<FakeSteps> {
+    /// The identity's wallet backup: phones restored from it share the signer ID it keeps.
+    private final class Backup {
+        var signerId: Data?
+        private(set) var saved: [Data] = []
+
+        var signerIds: PaykitSignerIdStore {
+            PaykitSignerIdStore(load: { self.signerId }, save: {
+                self.signerId = $0
+                self.saved.append($0)
+            })
+        }
+    }
+
+    private func flow(
+        _ steps: FakeSteps, _ stateStore: MemoryStateStore, _ backup: Backup = Backup(), identity: String = "pubkyA"
+    ) -> PaykitEnrollmentFlow<FakeSteps> {
         var counter: UInt8 = 0
-        return PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: identity, random: { count in
+        let signerIds = backup.signerIds
+        return PaykitEnrollmentFlow(
+            steps: steps, stateStore: stateStore, signerIds: signerIds, clientId: "bitkit.to", identity: identity
+        ) { count in
             counter += 1
             return Data(repeating: counter, count: count)
-        })
+        }
     }
 
     private func open(_ flow: PaykitEnrollmentFlow<FakeSteps>, attempt: PaykitOpenAttempt = PaykitOpenAttempt()) async throws -> String {
@@ -313,7 +336,9 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let steps = FakeSteps()
         let attempt = PaykitOpenAttempt()
         let stateStore = PaykitAttemptStateStore(base: MemoryStateStore(), attempt: attempt)
-        let flow = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyA")
+        let flow = PaykitEnrollmentFlow(
+            steps: steps, stateStore: stateStore, signerIds: Backup().signerIds, clientId: "bitkit.to", identity: "pubkyA"
+        )
         steps.onComplete = { attempt.end() }
 
         do {
@@ -326,29 +351,74 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
     /// As after a reinstall, on a restored wallet and on a second phone.
     func testAnIdentityWhoseSignerIsNotHereRestoresItOnceAndEnrolls() async throws {
-        let account = Account()
-        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore()))
+        let (account, backup) = (Account(), Backup())
+        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore(), backup))
         let steps = FakeSteps(account: account)
 
-        let wallet = try await open(flow(steps, MemoryStateStore()))
+        let wallet = try await open(flow(steps, MemoryStateStore(), backup))
 
         XCTAssertEqual(wallet, "wallet")
         XCTAssertEqual(steps.calls, [.begin, .prepare, .approve, .restoreSigner, .approve, .accept, .complete])
         XCTAssertEqual(steps.references.count, 1)
+        XCTAssertEqual(backup.saved, [Data([1]), Data([2]), Data([2])], "Each ID Paykit gives is kept as soon as it gives it")
+    }
+
+    func testAWalletWithoutASavedSignerIdTakesNoSignerOver() async throws {
+        let account = Account()
+        let other = FakeSteps(account: account)
+        _ = try await open(flow(other, MemoryStateStore()))
+        let steps = FakeSteps(account: account)
+
+        do {
+            _ = try await open(flow(steps, MemoryStateStore()))
+            XCTFail("expected the open to fail")
+        } catch WalletError.SignerRestoreRequired {}
+
+        XCTAssertEqual(steps.calls, [.begin, .prepare, .approve])
+        XCTAssertTrue(other.isSigner)
+    }
+
+    func testAnIdentityAnotherInstallationSignsForStaysWithIt() async throws {
+        let (account, old) = (Account(), Backup())
+        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore(), old))
+        account.signerId = Data([9])
+        let steps = FakeSteps(account: account)
+
+        do {
+            _ = try await open(flow(steps, MemoryStateStore(), old))
+            XCTFail("expected the open to fail")
+        } catch WalletError.NotSigner {}
+
+        XCTAssertEqual(steps.calls, [.begin, .prepare, .approve, .restoreSigner])
+        XCTAssertEqual(old.signerId, Data([1]))
+    }
+
+    func testAnEndedAttemptKeepsNoSignerId() throws {
+        let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
+        let store = PaykitWalletBackupStore(load: { saved.withLock { $0 } }, save: { data in saved.withLock { $0 = data } })
+        let attempt = PaykitOpenAttempt()
+        let signerIds = PaykitSignerIdStore.backedUp(attempt, in: store)
+
+        try signerIds.save(Data([0x0A, 0xFF]))
+        attempt.end()
+
+        XCTAssertThrowsError(try signerIds.save(Data([2])))
+        XCTAssertEqual(try signerIds.load(), Data([0x0A, 0xFF]))
+        XCTAssertEqual(try store.current().parts, ["signerId": .string("0aff")])
     }
 
     func testOfTwoPhonesTheOneSetUpLastKeepsSigningHoweverOftenEitherOpens() async throws {
-        let account = Account()
+        let (account, backup) = (Account(), Backup())
         let (first, second) = (FakeSteps(account: account), FakeSteps(account: account))
         let (firstStore, secondStore) = (MemoryStateStore(), MemoryStateStore())
-        _ = try await open(flow(first, firstStore))
-        _ = try await open(flow(second, secondStore))
+        _ = try await open(flow(first, firstStore, backup))
+        _ = try await open(flow(second, secondStore, backup))
         (first.calls, second.calls) = ([], [])
 
         // A relaunch, a resume and a retry all open through this call.
         for _ in 0 ..< 3 {
-            _ = try await open(flow(first, firstStore))
-            _ = try await open(flow(second, secondStore))
+            _ = try await open(flow(first, firstStore, backup))
+            _ = try await open(flow(second, secondStore, backup))
         }
 
         XCTAssertEqual(first.calls, [.load, .load, .load], "The first phone goes on as an app and takes nothing back")
@@ -357,14 +427,14 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     }
 
     func testPhonesThatCannotFinishEnrollingRestoreOnceEachUntilTheUserRetries() async throws {
-        let account = Account()
+        let (account, backup) = (Account(), Backup())
         let phones = [FakeSteps(account: account), FakeSteps(account: account)]
         let stores = [MemoryStateStore(), MemoryStateStore()]
         let attempts = [PaykitOpenAttempt(), PaykitOpenAttempt()]
         func openBoth() async {
             for index in 0 ..< 2 {
                 phones[index].killAt = .accept
-                _ = try? await open(flow(phones[index], stores[index]), attempt: attempts[index])
+                _ = try? await open(flow(phones[index], stores[index], backup), attempt: attempts[index])
             }
         }
         func restores() -> [Int] {
@@ -379,7 +449,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         attempts[0].allowSignerRestore()
         phones[0].killAt = nil
-        let wallet = try await open(flow(phones[0], stores[0]), attempt: attempts[0])
+        let wallet = try await open(flow(phones[0], stores[0], backup), attempt: attempts[0])
 
         XCTAssertEqual(wallet, "wallet")
         XCTAssertLessThanOrEqual(restores()[0], 2)
@@ -387,51 +457,51 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     }
 
     func testAnEnrollmentCutShortAfterItsRestoreFinishesWithoutAnotherOne() async throws {
-        let account = Account()
-        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore()))
+        let (account, backup) = (Account(), Backup())
+        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore(), backup))
         let steps = FakeSteps(account: account)
         let stateStore = MemoryStateStore()
         steps.killAt = .accept
         do {
-            _ = try await open(flow(steps, stateStore))
+            _ = try await open(flow(steps, stateStore, backup))
             XCTFail("expected the kill")
         } catch is Killed {}
 
-        _ = try await open(flow(steps, stateStore))
+        _ = try await open(flow(steps, stateStore, backup))
 
         XCTAssertEqual(steps.calls.count { $0 == .restoreSigner }, 1)
     }
 
     func testAFailedRestoreFailsTheOpenAndTheUsersRetryRestoresAgain() async throws {
-        let account = Account()
-        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore()))
+        let (account, backup) = (Account(), Backup())
+        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore(), backup))
         let steps = FakeSteps(account: account)
         let stateStore = MemoryStateStore()
         let attempt = PaykitOpenAttempt()
         steps.killAt = .restoreSigner
 
         do {
-            _ = try await open(flow(steps, stateStore), attempt: attempt)
+            _ = try await open(flow(steps, stateStore, backup), attempt: attempt)
             XCTFail("expected the restore to fail")
         } catch is Killed {}
         attempt.allowSignerRestore()
-        let wallet = try await open(flow(steps, stateStore), attempt: attempt)
+        let wallet = try await open(flow(steps, stateStore, backup), attempt: attempt)
 
         XCTAssertEqual(wallet, "wallet")
         XCTAssertEqual(steps.references.count, 1)
     }
 
     func testASignOutDuringTheApprovalRestoresNoSigner() async throws {
-        let account = Account()
+        let (account, backup) = (Account(), Backup())
         let other = FakeSteps(account: account)
-        _ = try await open(flow(other, MemoryStateStore()))
+        _ = try await open(flow(other, MemoryStateStore(), backup))
         let steps = FakeSteps(account: account)
         let attempt = PaykitOpenAttempt()
         // A sign-out, a wipe and a change of identity all end the attempt first.
         steps.onApprove = { attempt.end() }
 
         do {
-            _ = try await open(flow(steps, MemoryStateStore()), attempt: attempt)
+            _ = try await open(flow(steps, MemoryStateStore(), backup), attempt: attempt)
             XCTFail("expected the ended attempt to stop the enrollment")
         } catch is CancellationError {}
 
@@ -447,10 +517,12 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         stateStore.state = nil
         var counter: UInt8 = 100
-        let fresh = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyA", random: { count in
+        let fresh = PaykitEnrollmentFlow(
+            steps: steps, stateStore: stateStore, signerIds: Backup().signerIds, clientId: "bitkit.to", identity: "pubkyA"
+        ) { count in
             counter += 1
             return Data(repeating: counter, count: count)
-        })
+        }
         _ = try await open(fresh)
 
         XCTAssertNotEqual(stateStore.state?.reference, firstReference)
@@ -465,10 +537,12 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         stateStore.state?.appId = nil
 
         var counter: UInt8 = 100
-        let other = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyB", random: { count in
+        let other = PaykitEnrollmentFlow(
+            steps: steps, stateStore: stateStore, signerIds: Backup().signerIds, clientId: "bitkit.to", identity: "pubkyB"
+        ) { count in
             counter += 1
             return Data(repeating: counter, count: count)
-        })
+        }
         _ = try await open(other)
 
         XCTAssertNotEqual(stateStore.state?.reference, firstReference)
@@ -502,10 +576,12 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         stateStore.state?.appId = nil
 
         var counter: UInt8 = 100
-        let current = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyA", random: { count in
+        let current = PaykitEnrollmentFlow(
+            steps: steps, stateStore: stateStore, signerIds: Backup().signerIds, clientId: "bitkit.to", identity: "pubkyA"
+        ) { count in
             counter += 1
             return Data(repeating: counter, count: count)
-        })
+        }
         _ = try await open(current)
 
         XCTAssertNotEqual(stateStore.state?.reference, firstReference)

@@ -63,7 +63,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var receipt: PaykitSentReceipt?
 
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
-    /// whether the request was paid. Paykit doesn't tell yet.
+    /// whether the request was paid. Not read from Paykit yet.
     var stopReason: String? {
         nil
     }
