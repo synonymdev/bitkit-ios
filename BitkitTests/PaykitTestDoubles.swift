@@ -291,13 +291,13 @@ extension OneTimeRequest {
     /// A request with none of the terms this wallet only shows.
     init(
         id: RequestId, record: Data, amount: Amount, paymentReference: String, label: String?, proposalExpiresAtMs: UInt64?,
-        createdAtMs: UInt64 = 1_700_000_000_000, paymentDeadlineMs: UInt64? = nil, status: OneTimeRequestStatus, stopReason: String? = nil,
-        held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
+        createdAtMs: UInt64 = 1_700_000_000_000, paymentDeadlineMs: UInt64? = nil, metadataJson: Data? = nil,
+        status: OneTimeRequestStatus, stopReason: String? = nil, held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
     ) {
         self.init(
             id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
             proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: createdAtMs, paymentDeadlineMs: paymentDeadlineMs,
-            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: nil, status: status, stopReason: stopReason, held: held,
+            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: metadataJson, status: status, stopReason: stopReason, held: held,
             manualOnly: manualOnly, divergent: divergent, receipt: receipt, allowance: nil
         )
     }
