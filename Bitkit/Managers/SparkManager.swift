@@ -1283,6 +1283,22 @@ final class SparkManager: ChannelFreeLightningRail {
         return try Self.sentWithdrawalId(response.payment)
     }
 
+    /// Whether Spark lists a withdrawal to `address`; false while it can't be asked, so a payment from savings never waits
+    /// for Spark.
+    func hasWithdrawn(to address: String) async -> Bool {
+        guard isReady, let payments = try? await requireSdk().listPayments(request: ListPaymentsRequest(sortAscending: false)).payments else {
+            return false
+        }
+        return Self.hasWithdrawn(to: address, in: payments)
+    }
+
+    nonisolated static func hasWithdrawn(to address: String, in payments: [Payment]) -> Bool {
+        payments.contains { payment in
+            guard payment.status != .failed, case let .withdraw(_, _, destination) = payment.details else { return false }
+            return destination == address
+        }
+    }
+
     /// Whether a withdrawal to a contact is being sent or may still settle.
     var isContactWithdrawalSettling: Bool {
         Self.pendingContactWithdrawal != nil || isWithdrawingToContact

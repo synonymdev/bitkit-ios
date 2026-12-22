@@ -212,6 +212,22 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     // MARK: On-chain
 
+    /// Savings by the node's own transactions; spending and hardware wallets by what else the wallet lists. A transaction
+    /// the node no longer holds was replaced or dropped, so it paid nothing.
+    func hasPaid(address: String) async throws -> Bool {
+        if try await onchainReads.hasSentElsewhere(address) {
+            return true
+        }
+        guard let payments = await onchainReads.payments() else { throw PaykitRailUnavailable() }
+        for payment in payments where payment.direction == .outbound && payment.status != .failed {
+            guard case let .onchain(txid, _) = payment.kind, let outputs = await onchainReads.outputs(txid) else { continue }
+            if Self.paidSats(outputs, to: address) > 0 {
+                return true
+            }
+        }
+        return false
+    }
+
     func sendOnchain(
         address: String,
         sats: UInt64,
@@ -951,11 +967,19 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
 struct PaykitOnchainReads: Sendable {
     var payments: @Sendable () async -> [LDKNode.PaymentDetails]?
     var outputs: @Sendable (_ txid: String) async -> [LDKNode.TxOutput]?
+    /// Whether Spark or the activity, a hardware wallet's too, shows a payment to `address`.
+    var hasSentElsewhere: @Sendable (_ address: String) async throws -> Bool = { _ in false }
 
     static func live(_ lightning: LightningService) -> Self {
         Self(
             payments: { await lightning.listPayments() },
-            outputs: { await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.outputs }
+            outputs: { await lightning.getTransactionDetails(txid: $0, walletIndex: lightning.currentWalletIndex)?.outputs },
+            hasSentElsewhere: { address in
+                if try await CoreService.shared.activity.hasSentOnchain(to: address) {
+                    return true
+                }
+                return await SparkManager.shared.hasWithdrawn(to: address)
+            }
         )
     }
 }

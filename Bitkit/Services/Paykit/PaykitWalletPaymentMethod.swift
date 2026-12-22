@@ -38,6 +38,8 @@ protocol PaykitPaymentRails: Sendable {
     func isOwnLightningFailure(paymentHash: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool
     /// Why the node's own payment of `paymentHash` failed; nil when it gave no reason, as Spark never does.
     func lightningFailureReason(paymentHash: String) async -> PaymentFailureReason?
+    /// Whether this wallet's own history shows a payment to `address`, also from before it was restored.
+    func hasPaid(address: String) async throws -> Bool
     /// Sends on-chain under the attempt's key and returns the txid: from savings at `satsPerVbyte` as `savings` says, or
     /// with `viaSpending` from the spending balance (a Spark withdrawal, else a Pubky Swaps route), for at most
     /// `maxFeeSats` in fees. Throws `PaykitRailError.notSent` only when nothing went out.
@@ -603,9 +605,22 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             ? attempt.spendingFeeCapSats != nil
             : attempt.satsPerVbyte != nil && attempt.savingsFeeCapSats != nil)
         guard isReviewed else { return try markFailed(attempt, reason: Self.needsTheUser) }
-        // The proof of an on-chain payment names the address it paid, so a payee credits one request or period by it.
-        if attempt.paysFor != nil, try hasPaidAddress(of: attempt) {
-            return try markFailed(attempt, reason: PaykitPaymentRefusal.addressAlreadyPaid.rawValue)
+        // The proof of an on-chain payment names the address it paid, so a payee credits one request or period by it. An
+        // invoice needs no such check, as a rail never pays one twice.
+        if attempt.paysFor != nil {
+            do {
+                // The journal also knows a send still in doubt, the history also one from before a restore.
+                var isPaid = try journal.hasPaidAddress(of: attempt)
+                if !isPaid {
+                    isPaid = try await rails.hasPaid(address: attempt.payload)
+                }
+                guard !isPaid else { return try markFailed(attempt, reason: PaykitPaymentRefusal.addressAlreadyPaid.rawValue) }
+            } catch let error as MethodError {
+                throw error
+            } catch {
+                try failIfCancelled(attempt, error: error)
+                return try markFailed(attempt, reason: "payment history unavailable")
+            }
         }
         guard attempt.coins?.isEmpty != true else { return try markFailed(attempt, reason: "no coins picked") }
         let txid: String
@@ -725,14 +740,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             throw MethodError.Unknown(reason: "usdt send unanswered")
         }
         return .pending
-    }
-
-    private func hasPaidAddress(of attempt: PaykitMethodAttempt) throws -> Bool {
-        do {
-            return try journal.hasPaidAddress(of: attempt)
-        } catch {
-            throw MethodError.NotSubmitted(reason: "journal unavailable")
-        }
     }
 
     private static func giveUpLightningPlace(_ attempt: inout PaykitMethodAttempt) {

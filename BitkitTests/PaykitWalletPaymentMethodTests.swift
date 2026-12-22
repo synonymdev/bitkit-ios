@@ -44,6 +44,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _sentOn: PaykitLightningRail? = .ldk
         private var _sparkAttempts: Int? = 0
         private var _onchainResult: Result<String, Error> = .success("")
+        private var _paidAddresses: Result<Set<String>, Error> = .success([])
         private var _onchainLookup: PaykitRailOnchainStatus = .pending
         private var _onchainGate: (@Sendable () async -> Void)?
         private var _lightningGate: (@Sendable () async -> Void)?
@@ -117,6 +118,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var onchainResult: Result<String, Error> {
             get { locked { _onchainResult } }
             set { locked { _onchainResult = newValue } }
+        }
+
+        /// The addresses the wallet's own history shows a payment to.
+        var paidAddresses: Result<Set<String>, Error> {
+            get { locked { _paidAddresses } }
+            set { locked { _paidAddresses = newValue } }
+        }
+
+        func hasPaid(address: String) async throws -> Bool {
+            try paidAddresses.get().contains(address)
         }
 
         /// Runs inside `sparkAttempts`, before the pay records its send.
@@ -871,6 +882,27 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             }
             XCTAssertEqual(rails.onchainSends.count, 1, name)
         }
+    }
+
+    func testAnAddressTheHistoryShowsPaidIsNotPaidForARequest() async throws {
+        // As after a restore, when the journal knows nothing of the earlier payment.
+        rails.paidAddresses = .success([address])
+        rails.onchainResult = .success(txid)
+        rails.plan = savingsPlan { $0.paysFor = "request-1" }
+        let paidBefore = try await method().pay(payment: payment(p2wpkh, payload: address))
+        XCTAssertEqual(paidBefore, .failed)
+        XCTAssertEqual(try journal.attempt("attempt-1")?.refusal, .addressAlreadyPaid)
+
+        rails.paidAddresses = .failure(PaykitRailUnavailable())
+        let unreadable = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: "attempt-2"))
+        XCTAssertEqual(unreadable, .failed, "Nobody can tell whether it was paid")
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+
+        rails.paidAddresses = .success([address])
+        rails.plan = savingsPlan { _ in }
+        let contact = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: "attempt-3"))
+        XCTAssertNotEqual(contact, .failed, "A contact is paid at one address as often as the user wants")
+        XCTAssertEqual(rails.onchainSends.count, 1)
     }
 
     func testARequestIsTriedAgainAtItsAddressAfterAnAttemptThatSentNothing() async throws {
@@ -2654,7 +2686,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     /// The node's payments of one wallet, each confirmed at its block, with what it paid to each address.
     private func onchainRails(
         _ transactions: [(txid: String, height: UInt32?, outputs: [(address: String, sats: Int64)]?)],
-        direction: LDKNode.PaymentDirection = .inbound
+        direction: LDKNode.PaymentDirection = .inbound,
+        hasSentElsewhere: @escaping @Sendable (String) async throws -> Bool = { _ in false }
     ) -> PaykitLivePaymentRails {
         let payments = transactions.map { transaction in
             LDKNode.PaymentDetails(
@@ -2670,7 +2703,28 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 LDKNode.TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: $0.address, value: $0.sats, n: 0)
             })
         })
-        return PaykitLivePaymentRails(onchainReads: PaykitOnchainReads(payments: { payments }, outputs: { outputs[$0] ?? nil }))
+        return PaykitLivePaymentRails(onchainReads: PaykitOnchainReads(
+            payments: { payments }, outputs: { outputs[$0] ?? nil }, hasSentElsewhere: hasSentElsewhere
+        ))
+    }
+
+    func testTheHistoryShowsWhichAddressesTheWalletPaid() async throws {
+        let sent = onchainRails([("aa", nil, [("bcrt1qpaid", 1500), ("bcrt1qchange", 900)]), ("bb", nil, nil)], direction: .outbound)
+        let isPaid = try await sent.hasPaid(address: "bcrt1qpaid")
+        XCTAssertTrue(isPaid, "Also while it is unconfirmed")
+        let isOther = try await sent.hasPaid(address: "bcrt1qother")
+        XCTAssertFalse(isOther, "A transaction the node dropped paid nothing")
+
+        let isReceived = try await onchainRails([("aa", 123, [("bcrt1qpaid", 1500)])]).hasPaid(address: "bcrt1qpaid")
+        XCTAssertFalse(isReceived)
+        let isPaidElsewhere = try await onchainRails([], hasSentElsewhere: { $0 == "bcrt1qpaid" }).hasPaid(address: "bcrt1qpaid")
+        XCTAssertTrue(isPaidElsewhere, "From spending or a hardware wallet")
+
+        do {
+            _ = try await PaykitLivePaymentRails(onchainReads: PaykitOnchainReads(payments: { nil }, outputs: { _ in nil }))
+                .hasPaid(address: "bcrt1qpaid")
+            XCTFail("A node that can't be asked proves nothing")
+        } catch is PaykitRailUnavailable {}
     }
 
     func testAnAddressCountsOnlyWhatPaidIt() async throws {
