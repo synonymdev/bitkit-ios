@@ -441,7 +441,7 @@ private final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var refusal: WalletError?
     var askedPublic: [Bool] = []
 
-    func destinations(ofContact _: String, amount _: Amount, isPublic: Bool) async throws -> [PaykitDestination] {
+    func destinations(ofContact _: String, amount _: Amount, isEntered _: Bool, isPublic: Bool) async throws -> [PaykitDestination] {
         askedPublic.append(isPublic)
         if let refusal {
             throw refusal

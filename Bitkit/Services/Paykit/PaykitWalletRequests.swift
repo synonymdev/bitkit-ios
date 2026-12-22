@@ -66,13 +66,15 @@ enum PaykitRequestsError: LocalizedError {
     case walletUnavailable
     case invalidPublicKey
     case unknownRequest
+    /// The payment names no destination the user reviewed.
+    case unnamedDestination
     case contactCantReceive
     case noteTooLong
 
     var errorDescription: String? {
         switch self {
         case .walletUnavailable: t("contacts__error_unavailable")
-        case .invalidPublicKey, .unknownRequest: t("common__error")
+        case .invalidPublicKey, .unknownRequest, .unnamedDestination: t("common__error")
         case .contactCantReceive: t("wallet__payment_request_recipient_unavailable")
         case .noteTooLong: t("wallet__payment_request_note_too_long")
         }
@@ -121,6 +123,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let plans: PaykitPaymentPlans
     private let effects: @Sendable () -> PaykitOutcomeEffects?
     private let destinationWallet: @Sendable () async -> PaykitDestinationWallet?
+    private let canPayWithoutRequest: @Sendable () -> Bool
+    private let lnurl: PaykitLnurlPay
     private let received: PaykitReceivedPayments
     private let now: @Sendable () -> Date
     private let lock = NSLock()
@@ -162,13 +166,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         ledger: PaykitOutcomeLedgerStoring = PaykitOutcomeLedgerFile.live,
         plans: PaykitPaymentPlans = .shared,
         effects: @escaping @Sendable () -> PaykitOutcomeEffects? = { PaykitOutcomeEffectsRegistry.shared.effects },
-        destinationWallet: @escaping @Sendable () async -> PaykitDestinationWallet? = { nil },
+        destinationWallet: @escaping @Sendable () async -> PaykitDestinationWallet? = { await PaykitWalletService.shared.nativeWallet },
+        canPayWithoutRequest: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.canPayWithoutRequest },
+        lnurl: PaykitLnurlPay = .live,
         received: PaykitReceivedPayments = .live,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
         self.now = now
         self.destinationWallet = destinationWallet
+        self.canPayWithoutRequest = canPayWithoutRequest
+        self.lnurl = lnurl
         self.wallet = wallet
         self.orders = orders
         self.journal = journal
@@ -247,8 +255,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination] {
         let payer = try await openDestinations()
-        return try await preview(confirming: held.map { [$0] } ?? []) { confirmations in
-            try await payer.requestDestinations(id: id, options: Self.options(confirming: confirmations))
+        return try await destinations(confirming: held.map { [$0] } ?? []) {
+            try await payer.requestDestinationPreview(id: id, options: $0)
         }
     }
 
@@ -275,6 +283,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private func payNow(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         let wallet = try await openWallet()
+        guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
         let request = try await wallet.requests().first { $0.id == id }
         let reviewed = PaykitReviewedRequest(expiresAtMs: request?.proposalExpiresAtMs)
         lock.withLock {
@@ -285,21 +294,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         plan.reviewedReference = request?.paymentReference
         plan.paysFor = id.requestHash.hex
         plan.request = reviewed
-        return try await paying(plan, wallet: wallet) { try await wallet.payRequest(id: id, options: Self.options(paying: plan.destination)) }
+        return try await paying(plan, wallet: wallet) { try await wallet.payRequest(id: id, options: Self.options(paying: destination)) }
     }
 
-    func destinations(ofContact publicKey: String, amount: Amount, isPublic: Bool) async throws -> [PaykitDestination] {
+    func destinations(
+        ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool
+    ) async throws -> [PaykitDestination] {
         let payee = try Self.peer(publicKey)
         let payer = try await openContactPay()
-        let destinations = try await preview(confirming: []) { confirmations in
-            try await payer.contactDestinations(
-                payee: payee, amount: amount, options: Self.options(confirming: confirmations, isPublic: isPublic)
-            )
-        }
-        return destinations.map {
-            var destination = $0
-            destination.isPublic = isPublic
-            return destination
+        return try await destinations(judgesAmount: isEntered, isPublic: isPublic) {
+            try await payer.contactDestinationPreview(payee: payee, amount: amount, options: $0)
         }
     }
 
@@ -308,46 +312,88 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let payee = try Self.peer(publicKey)
             let payer = try await openContactPay()
             let wallet = try await openWallet()
-            let amount = plan.rail == .usdt ? PaykitUsdt.amount(units: plan.usdtUnits ?? 0) : PaykitBitcoin.amount(sats: plan.amountSats)
+            guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
             return try await paying(plan, wallet: wallet) {
-                try await payer.payWithoutRequest(payee: payee, amount: amount, options: Self.options(paying: plan.destination))
+                try await payer.payWithoutRequest(payee: payee, amount: destination.amount, options: Self.options(paying: destination))
             }
         }
     }
 
-    /// Asks for the destinations. A price a rate made comes back as a refusal first, which the review answers by showing
-    /// the exact amount, so it is asked again with that refusal confirmed.
-    private func preview(
-        confirming shown: [PaymentRefusal], _ ask: ([PaymentRefusal]) async throws -> [PaykitDestination]
+    /// Every way to pay, the wallet's first choice first. Paykit shows one destination at a time, so the payment method then
+    /// answers each other endpoint it was offered alone. One Paykit refuses is left out.
+    private func destinations(
+        judgesAmount: Bool = true, isPublic: Bool = false, confirming shown: [PaymentRefusal] = [],
+        _ ask: (PaymentOptions) async throws -> ShownDestination
     ) async throws -> [PaykitDestination] {
-        var confirmations = shown
-        let destinations: [PaykitDestination]
-        do {
-            destinations = try await plans.previewing { try await ask(confirmations) }
-        } catch let error as WalletError {
-            guard let failure = Self.failure(of: error), failure.code() == "priced_by_rate", let price = failure.refusal() else { throw error }
-            confirmations.append(price)
-            destinations = try await plans.previewing { try await ask(confirmations) }
+        var preview = PaykitPreview(judgesAmount: judgesAmount)
+        let (first, offered) = try await destination(preview, isPublic: isPublic, confirming: shown, ask)
+        var destinations: [PaykitDestination] = []
+        for endpoint in offered {
+            guard endpoint != PaykitPreview.Endpoint(identifier: first.endpoint, payload: first.payload) else {
+                destinations.append(first)
+                continue
+            }
+            preview.only = endpoint
+            do {
+                try await destinations.append(destination(preview, isPublic: isPublic, confirming: shown, ask).0)
+            } catch let error as WalletError {
+                guard let failure = Self.failure(of: error) else { throw error }
+                Logger.info("Paykit left out \(endpoint.identifier): code=\(failure.code())", context: Self.context)
+            }
         }
         // An amount in another currency than the endpoint takes has no rate, so nothing says what to pay there.
-        return destinations.filter { $0.units != nil }.map {
-            var destination = $0
-            destination.confirmations = confirmations
-            return destination
+        return await withoutRefusingLnurls(destinations.filter { $0.units != nil }, judgesAmount: judgesAmount)
+    }
+
+    /// One destination, and the endpoints the wallet pays of those it was picked from. A price a rate made comes back as a
+    /// refusal first, which the review answers by showing the exact amount, so it is asked again with that refusal confirmed.
+    private func destination(
+        _ preview: PaykitPreview, isPublic: Bool, confirming shown: [PaymentRefusal],
+        _ ask: (PaymentOptions) async throws -> ShownDestination
+    ) async throws -> (PaykitDestination, offered: [PaykitPreview.Endpoint]) {
+        func answer(_ confirmations: [PaymentRefusal]) async throws -> (PaykitDestination, offered: [PaykitPreview.Endpoint]) {
+            try await plans.previewing(preview) {
+                let shown = try await ask(PaymentOptions(
+                    endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false,
+                    confirmedRefusals: confirmations
+                ))
+                let destination = PaykitDestination(
+                    appId: shown.appId, endpoint: shown.identifier, payload: shown.payload, payloadHash: shown.payloadHash,
+                    amount: shown.amount, isPublic: isPublic, confirmations: confirmations
+                )
+                return (destination, plans.offeredEndpoints)
+            }
+        }
+        do {
+            return try await answer(shown)
+        } catch let error as WalletError {
+            guard let failure = Self.failure(of: error), failure.code() == "priced_by_rate", let price = failure.refusal() else { throw error }
+            return try await answer(shown + [price])
         }
     }
 
-    private static func options(confirming refusals: [PaymentRefusal], isPublic: Bool = false) -> PaymentOptions {
-        PaymentOptions(
-            endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false, confirmedRefusals: refusals
-        )
+    /// Leaves out an LNURL that can't be read or doesn't take the amount, while there is another way to pay.
+    private func withoutRefusingLnurls(_ destinations: [PaykitDestination], judgesAmount: Bool) async -> [PaykitDestination] {
+        guard destinations.count > 1 else { return destinations }
+        var payable: [PaykitDestination] = []
+        for destination in destinations {
+            if destination.kind == .lnurl {
+                guard let limits = try? await lnurl.limits(destination.payload) else { continue }
+                if judgesAmount, let msats = PaykitBitcoin.msats(destination.amount), limits.refusal(amountMsats: msats) != nil {
+                    continue
+                }
+            }
+            payable.append(destination)
+        }
+        return payable.isEmpty ? destinations : payable
     }
 
-    /// Names the destination the user approved, so Paykit pays that one or nothing.
-    private static func options(paying destination: PaykitDestination?) -> PaymentOptions {
+    /// Names the destination the user approved and its amount, so Paykit pays exactly that or nothing.
+    private static func options(paying destination: PaykitDestination) -> PaymentOptions {
         PaymentOptions(
-            endpoint: destination?.endpoint, listApp: destination?.appId, publicEndpointsConfirmed: destination?.isPublic ?? false,
-            unconfirmedIdentityConfirmed: false, confirmedRefusals: destination?.confirmations ?? []
+            endpoint: destination.endpoint, listApp: destination.appId, publicEndpointsConfirmed: destination.isPublic,
+            unconfirmedIdentityConfirmed: false, confirmedRefusals: destination.confirmations,
+            expectedPayloadHash: destination.payloadHash, expectedAmount: destination.amount
         )
     }
 
@@ -881,7 +927,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func openContactPay() async throws -> PaykitDestinationWallet {
-        guard PaykitFeatureFlags.canPayWithoutRequest else { throw PaykitRequestsError.walletUnavailable }
+        guard canPayWithoutRequest() else { throw PaykitRequestsError.walletUnavailable }
         return try await openDestinations()
     }
 

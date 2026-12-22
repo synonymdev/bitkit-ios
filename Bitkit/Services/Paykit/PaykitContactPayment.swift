@@ -49,7 +49,7 @@ enum PaykitContactPayment: Equatable {
         var refusal: WalletError?
         for amount in amounts {
             do {
-                destinations += try await host.destinations(ofContact: publicKey, amount: amount, isPublic: isPublic)
+                destinations += try await host.destinations(ofContact: publicKey, amount: amount, isEntered: false, isPublic: isPublic)
             } catch let error as WalletError {
                 refusal = refusal ?? error
             }

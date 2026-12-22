@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import Foundation
 import Paykit
 
@@ -299,6 +300,24 @@ extension MethodPayment {
         self.init(
             endpoint: endpoint, payload: payload, amount: amount, attemptId: attemptId, paymentReference: paymentReference,
             userStarted: true, allowanceRecordKey: nil
+        )
+    }
+}
+
+extension PaykitLnurlPay {
+    /// Takes `limits` in millisats, or can't be read without any.
+    static func fake(limits: (min: UInt64, max: UInt64)?, invoice: @escaping @Sendable (UInt64, String?) throws -> String = { _, _ in
+        throw URLError(.badServerResponse)
+    }) -> PaykitLnurlPay {
+        PaykitLnurlPay(
+            decode: { lnurl in
+                guard let limits else { throw URLError(.badServerResponse) }
+                return .lnurlPay(data: LnurlPayData(
+                    uri: lnurl, callback: "", minSendable: limits.min, maxSendable: limits.max, metadataStr: "", commentAllowed: 100,
+                    allowsNostr: false, nostrPubkey: nil
+                ))
+            },
+            invoice: { _, msats, comment in try invoice(msats, comment) }
         )
     }
 }

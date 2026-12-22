@@ -76,8 +76,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         plans.began(attemptId: attemptId)
     }
 
-    func isPreviewing() -> Bool {
-        plans.isPreviewing
+    func preview() -> PaykitPreview? {
+        plans.preview
+    }
+
+    func offers(_ endpoints: [PaykitPreview.Endpoint]) {
+        plans.offers(endpoints)
     }
 
     func estimatedSats(_ amount: Amount) -> UInt64? {
@@ -1080,6 +1084,8 @@ struct PaykitOnchainReads: Sendable {
 
 /// How `PaykitLivePaymentRails.invoice` asks an LNURL-pay endpoint.
 struct PaykitLnurlPay: Sendable {
+    struct NotPayable: Error {}
+
     var decode: @Sendable (_ lnurl: String) async throws -> BitkitCore.Scanner
     var invoice: @Sendable (_ data: LnurlPayData, _ amountMsats: UInt64, _ comment: String?) async throws -> String
 
@@ -1087,6 +1093,11 @@ struct PaykitLnurlPay: Sendable {
         decode: { try await BitkitCore.decode(invoice: $0) },
         invoice: { try await getLnurlInvoiceForPayData(data: $0, amountMsats: $1, comment: $2) }
     )
+
+    func limits(_ lnurl: String) async throws -> PaykitLnurlLimits {
+        guard case let .lnurlPay(data) = try await decode(lnurl) else { throw NotPayable() }
+        return PaykitLnurlLimits(minMsats: data.minSendable, maxMsats: data.maxSendable)
+    }
 }
 
 /// How `PaykitLivePaymentRails` keeps the tags of a Lightning payment until the activity lists it.

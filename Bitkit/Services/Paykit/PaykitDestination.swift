@@ -68,11 +68,6 @@ struct PaykitDestination {
         return kind == .usdt ? PaykitUsdt.units(amount) == PaykitUsdt.units(other) : PaykitBitcoin.msats(amount) == PaykitBitcoin.msats(other)
     }
 
-    /// Whether `payment` is this destination's.
-    func isPaid(by payment: MethodPayment) -> Bool {
-        payment.endpoint == endpoint && payment.payload == payload
-    }
-
     /// The payment request the scanner reads the destinations from: an address with its invoice, else the first one.
     static func paymentRequest(from destinations: [PaykitDestination]) -> String {
         let onchain = destinations.first { $0.kind == .onchain }

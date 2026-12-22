@@ -112,14 +112,31 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 }
 
 /// The wallet calls that show where a payment would go before the user approves it, and that pay a contact without a
-/// request. `NativeWallet` takes them on in the next Paykit releases; until then nothing provides them.
+/// request.
 protocol PaykitDestinationWallet: Sendable {
-    /// Where paying the request would go now. Refuses what paying it would, and pays nothing.
-    func requestDestinations(id: RequestId, options: PaymentOptions) async throws -> [PaykitDestination]
+    /// Where paying the request would go now: the first endpoint the payment method answers that can be paid. Refuses what
+    /// paying it would, and pays nothing.
+    func requestDestinationPreview(id: RequestId, options: PaymentOptions) async throws -> ShownDestination
     /// Where paying the contact `amount` would go now: to its private list, or to its public endpoints once `options`
     /// confirms them.
-    func contactDestinations(payee: Data, amount: Amount, options: PaymentOptions) async throws -> [PaykitDestination]
+    func contactDestinationPreview(payee: Data, amount: Amount, options: PaymentOptions) async throws -> ShownDestination
     func payWithoutRequest(payee: Data, amount: Amount, options: PaymentOptions) async throws -> PaymentResult
+}
+
+extension NativeWallet: PaykitDestinationWallet {}
+
+/// What the payment method answers while Paykit only shows where a payment would go.
+struct PaykitPreview: Equatable {
+    /// An endpoint as Paykit offers it to the method.
+    struct Endpoint: Equatable {
+        let identifier: String
+        let payload: String
+    }
+
+    /// False while the user hasn't entered the amount: then no endpoint is left out for the amounts it takes.
+    var judgesAmount = true
+    /// The only endpoint the method answers, so Paykit shows that one; nil for every one the wallet pays.
+    var only: Endpoint?
 }
 
 /// The payer and payee calls the request flows make on the open Paykit wallet.
@@ -146,7 +163,8 @@ protocol PaykitRequestsHost: Sendable {
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
     /// The ways a contact can be paid `amount` now without a request: from its private list, or at its public endpoints.
-    func destinations(ofContact publicKey: String, amount: Amount, isPublic: Bool) async throws -> [PaykitDestination]
+    /// Until the user entered the amount, `isEntered` is false and none is left out for the amounts it takes.
+    func destinations(ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination]
     /// Pays a contact without a request exactly as the user approved it.
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment
 }
@@ -160,7 +178,7 @@ extension PaykitRequestsHost {
         throw PaykitRequestsError.walletUnavailable
     }
 
-    func destinations(ofContact _: String, amount _: Amount, isPublic _: Bool) async throws -> [PaykitDestination] {
+    func destinations(ofContact _: String, amount _: Amount, isEntered _: Bool, isPublic _: Bool) async throws -> [PaykitDestination] {
         throw PaykitRequestsError.walletUnavailable
     }
 
@@ -176,7 +194,8 @@ final class PaykitPaymentPlans: @unchecked Sendable {
 
     private let lock = NSLock()
     private var plan: PaykitPaymentPlan?
-    private var isPreview = false
+    private var shownPreview: PaykitPreview?
+    private var offered: [PaykitPreview.Endpoint] = []
     private var begunAttemptId: String?
     private var isPaying = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -194,9 +213,18 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         lock.withLock { begunAttemptId = attemptId }
     }
 
-    /// Whether Paykit only asks where a payment would go: no plan is staged then, so nothing is paid.
-    var isPreviewing: Bool {
-        lock.withLock { isPreview }
+    /// Set while Paykit only asks where a payment would go: no plan is staged then, so nothing is paid.
+    var preview: PaykitPreview? {
+        lock.withLock { shownPreview }
+    }
+
+    /// The endpoints the wallet pays of those Paykit offers the method during a preview, its first choice first.
+    var offeredEndpoints: [PaykitPreview.Endpoint] {
+        lock.withLock { offered }
+    }
+
+    func offers(_ endpoints: [PaykitPreview.Endpoint]) {
+        lock.withLock { offered += endpoints.filter { !offered.contains($0) } }
     }
 
     /// Throws `CancellationError`, paying nothing, for a payment cancelled while it waited its turn.
@@ -205,8 +233,8 @@ final class PaykitPaymentPlans: @unchecked Sendable {
     }
 
     /// Runs `body`, which previews a payment, while no other payment or preview runs.
-    func previewing<T>(_ body: () async throws -> T) async throws -> T {
-        try await inTurn({ isPreview = true }, body)
+    func previewing<T>(_ preview: PaykitPreview = PaykitPreview(), _ body: () async throws -> T) async throws -> T {
+        try await inTurn({ shownPreview = preview }, body)
     }
 
     private func inTurn<T>(_ stage: () -> Void, _ body: () async throws -> T) async throws -> T {
@@ -223,7 +251,8 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         defer {
             lock.withLock {
                 plan = nil
-                isPreview = false
+                shownPreview = nil
+                offered = []
                 begunAttemptId = nil
                 if waiting.isEmpty {
                     isPaying = false

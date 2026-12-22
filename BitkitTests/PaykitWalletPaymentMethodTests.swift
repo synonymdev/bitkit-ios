@@ -40,6 +40,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _hashes: [String: String] = [:]
         private var _lnurlInvoice: String?
         private var _invoiceRefusals: [String: PaykitPaymentRefusal] = [:]
+        private var _invoiceMsats: [String: UInt64] = [:]
         private var _lnurlLimits: [String: PaykitLnurlLimits] = [:]
         private var _invoiceError: Error?
         private var _lightningSendError: Error?
@@ -93,8 +94,17 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             set { locked { _lnurlLimits = newValue } }
         }
 
-        func invoiceRefusal(bolt11: String, amountMsats _: UInt64?) -> PaykitPaymentRefusal? {
-            invoiceRefusals[bolt11]
+        /// The amounts of the invoices that ask for one of their own.
+        var invoiceMsats: [String: UInt64] {
+            get { locked { _invoiceMsats } }
+            set { locked { _invoiceMsats = newValue } }
+        }
+
+        func invoiceRefusal(bolt11: String, amountMsats: UInt64?) -> PaykitPaymentRefusal? {
+            if let amountMsats, let asked = invoiceMsats[bolt11], asked != amountMsats {
+                return .invoiceAmountDiffers
+            }
+            return invoiceRefusals[bolt11]
         }
 
         func lnurlLimits(_ lnurl: String) -> PaykitLnurlLimits? {
@@ -237,12 +247,17 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             locked { _begun.append(attemptId) }
         }
 
-        private var _isPreview = false
+        private var _preview: PaykitPreview?
+        private var _offered: [PaykitPreview.Endpoint] = []
         private var _estimate: UInt64?
 
-        var isPreview: Bool {
-            get { locked { _isPreview } }
-            set { locked { _isPreview = newValue } }
+        var previewed: PaykitPreview? {
+            get { locked { _preview } }
+            set { locked { _preview = newValue } }
+        }
+
+        var offered: [PaykitPreview.Endpoint] {
+            locked { _offered }
         }
 
         /// What any amount in another currency is in sats.
@@ -251,8 +266,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             set { locked { _estimate = newValue } }
         }
 
-        func isPreviewing() -> Bool {
-            isPreview
+        func preview() -> PaykitPreview? {
+            previewed
+        }
+
+        func offers(_ endpoints: [PaykitPreview.Endpoint]) {
+            locked { _offered = endpoints }
         }
 
         func estimatedSats(_: Amount) -> UInt64? {
@@ -719,7 +738,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testAPreviewOffersEveryEndpointThisWalletPaysAlsoWithoutTheBalance() throws {
         rails.plan = nil
-        rails.isPreview = true
+        rails.previewed = PaykitPreview()
         let candidates = [
             candidate(0, p2wpkh), candidate(1, PaykitBitcoin.lightningLnurl), candidate(2, PaykitBitcoin.lightningBolt11),
             candidate(3, "eur-sepa-iban"), EndpointCandidate(id: 4, identifier: p2wpkh, payload: "no address"),
@@ -742,7 +761,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testAPreviewPutsUsdtFirstWhenThePriceIsInItOrInDollarsAndItsBalanceCoversIt() throws {
         rails.plan = nil
-        rails.isPreview = true
+        rails.previewed = PaykitPreview()
         rails.balances = (5000, 0)
         rails.estimate = 5000
         let usdt = FakeUsdt()
@@ -783,7 +802,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
     func testARunningPreviewPaysNothing() async throws {
         rails.plan = nil
-        rails.isPreview = true
+        rails.previewed = PaykitPreview()
         rails.balances = (1_000_000, 1_000_000)
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.onchainResult = .success(txid)
@@ -808,7 +827,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testAPreviewOffersAnOnchainEndpointOnlyWithAnAddressOfItsKindAndNetwork() throws {
-        rails.isPreview = true
+        rails.previewed = PaykitPreview()
         let endpoint = "btc-regtest-p2wpkh"
         let candidates = [
             EndpointCandidate(id: 1, identifier: endpoint, payload: "bcrt1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0scjhmyt"),
@@ -1163,7 +1182,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(transfer(lnurl, "not asked yet"))
 
         rails.plan = nil
-        rails.isPreview = true
+        rails.previewed = PaykitPreview()
         let offered = try method().selectEndpoints(
             candidates: [
                 EndpointCandidate(id: 0, identifier: bolt11, payload: "old"), EndpointCandidate(id: 1, identifier: lnurl, payload: "small"),
@@ -1172,6 +1191,48 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             amount: PaykitBitcoin.amount(sats: 1500)
         )
         XCTAssertEqual(offered.payable, [2, 3], "The review shows the next endpoint instead")
+    }
+
+    func testAPreviewShowsEachWayToPayByItselfWhenAsked() throws {
+        rails.plan = nil
+        rails.previewed = PaykitPreview()
+        let candidates = [
+            candidate(0, p2wpkh), EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"),
+            EndpointCandidate(id: 2, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt2"), candidate(3, "unknown"),
+        ]
+        let amount = PaykitBitcoin.amount(sats: 1500)
+
+        let all = try method().selectEndpoints(candidates: candidates, amount: amount).payable
+
+        XCTAssertEqual(all, [1, 2, 0])
+        XCTAssertEqual(rails.offered.map(\.payload), ["lnbcrt1", "lnbcrt2", candidates[0].payload])
+        for (endpoint, id) in zip(rails.offered, all) {
+            rails.previewed?.only = endpoint
+            XCTAssertEqual(try method().selectEndpoints(candidates: candidates, amount: amount).payable, [id])
+        }
+    }
+
+    func testBeforeTheAmountIsEnteredNoEndpointIsLeftOutForTheAmountsItTakes() throws {
+        let bolt11 = PaykitBitcoin.lightningBolt11
+        let lnurl = PaykitBitcoin.lightningLnurl
+        rails.plan = nil
+        rails.invoiceMsats = ["own-amount": 1_500_000]
+        rails.invoiceRefusals = ["old": .invoiceExpired]
+        rails.lnurlLimits = ["large": PaykitLnurlLimits(minMsats: 1_500_001, maxMsats: 9_000_000)]
+        let candidates = [
+            EndpointCandidate(id: 0, identifier: bolt11, payload: "own-amount"), EndpointCandidate(id: 1, identifier: lnurl, payload: "large"),
+            EndpointCandidate(id: 2, identifier: bolt11, payload: "old"), candidate(3, p2wpkh),
+        ]
+        let sat = PaykitBitcoin.amount(sats: 1)
+
+        rails.previewed = PaykitPreview(judgesAmount: false)
+        XCTAssertEqual(try method().selectEndpoints(candidates: candidates, amount: sat).payable, [0, 1, 3])
+        XCTAssertNoThrow(try method().transfer(endpoint: bolt11, payload: "own-amount", amount: sat))
+        XCTAssertNoThrow(try method().transfer(endpoint: lnurl, payload: "large", amount: sat))
+        XCTAssertThrowsError(try method().transfer(endpoint: bolt11, payload: "old", amount: sat))
+
+        rails.previewed = PaykitPreview()
+        XCTAssertEqual(try method().selectEndpoints(candidates: candidates, amount: sat).payable, [3], "The entered amount counts")
     }
 
     func testAnAmountOutsideTheLnurlLimitsEndsThePaymentWithItsReason() async throws {

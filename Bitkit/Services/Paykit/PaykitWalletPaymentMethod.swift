@@ -13,7 +13,9 @@ protocol PaykitPaymentRails: Sendable {
     /// Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name.
     func began(attemptId: String)
     /// Whether Paykit only asks where a payment would go, before the user made that choice. Nothing is paid then.
-    func isPreviewing() -> Bool
+    func preview() -> PaykitPreview?
+    /// Told of the endpoints the wallet pays of those a preview offers, its first choice first.
+    func offers(_ endpoints: [PaykitPreview.Endpoint])
     /// About what `amount` in another currency is in sats at this wallet's own cached rate; nil when unknown. Never paid.
     func estimatedSats(_ amount: Amount) -> UInt64?
     /// The payment hash of a BOLT11 invoice, read locally; nil for a malformed one.
@@ -406,8 +408,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     // MARK: Selection
 
     func selectEndpoints(candidates: [EndpointCandidate], amount: Amount?) throws -> SelectedEndpoints {
-        if rails.isPreviewing() {
-            return SelectedEndpoints(payable: preview(candidates, amount: amount), failures: [])
+        if let preview = rails.preview() {
+            return SelectedEndpoints(payable: endpoints(for: preview, of: candidates, amount: amount), failures: [])
         }
         let sats = amount.flatMap(PaykitBitcoin.satsRoundedUp)
         let balances = rails.spendableSats()
@@ -472,7 +474,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Where a payment can go before the user chose how to pay: every endpoint this wallet pays, also one its balances
     /// don't cover, as a hardware wallet may pay it. Lightning comes first while spending covers it, then on-chain. USDT
     /// comes last, unless the payment is priced in it, or in dollars, and its balance covers that.
-    private func preview(_ candidates: [EndpointCandidate], amount: Amount?) -> [UInt32] {
+    private func endpoints(for preview: PaykitPreview, of candidates: [EndpointCandidate], amount: Amount?) -> [UInt32] {
         let sats = amount.flatMap { PaykitBitcoin.satsRoundedUp($0) ?? rails.estimatedSats($0) }
         let units = amount.flatMap { [PaykitUsdt.asset, PaykitUsdt.pegged].contains($0.asset) ? PaykitUsdt.units(ofValue: $0.value) : nil }
         let isSpendingEnough = sats.map { $0 <= rails.spendableSats().lightning } ?? false
@@ -484,14 +486,16 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             default: 2
             }
         }
-        return candidates.filter { isPayable($0, amount: amount) }
+        let payable = candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
             .sorted { (order($0), Self.rank($0.identifier)) < (order($1), Self.rank($1.identifier)) }
-            .map(\.id)
+            .map { (id: $0.id, endpoint: PaykitPreview.Endpoint(identifier: $0.identifier, payload: $0.payload)) }
+        rails.offers(payable.map(\.endpoint))
+        return payable.filter { preview.only == nil || preview.only == $0.endpoint }.map(\.id)
     }
 
     /// Whether this wallet pays `amount` to the endpoint, whatever its balances. One priced in another currency is
     /// payable by the rate its request agreed, which Paykit applies; without a rate `transfer` refuses it.
-    private func isPayable(_ candidate: EndpointCandidate, amount: Amount?) -> Bool {
+    private func isPayable(_ candidate: EndpointCandidate, amount: Amount?, judgesAmount: Bool) -> Bool {
         let isBitcoin = amount?.asset == PaykitBitcoin.asset
         let isUsdt = amount?.asset == PaykitUsdt.asset
         if candidate.identifier == PaykitUsdt.identifier {
@@ -503,7 +507,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return (!isBitcoin || amount.flatMap(PaykitBitcoin.sats) != nil) && PaykitBitcoin.isAddress(candidate.payload, of: candidate.identifier)
         }
         let msats = isBitcoin ? amount.flatMap(PaykitBitcoin.msats) : nil
-        return (!isBitcoin || msats != nil) && lightningRefusal(candidate.identifier, payload: candidate.payload, msats: msats) == nil
+        return (!isBitcoin || msats != nil)
+            && lightningRefusal(candidate.identifier, payload: candidate.payload, msats: judgesAmount ? msats : nil) == nil
     }
 
     /// Why a Lightning endpoint can't be paid `msats`, as far as the wallet knows without asking anyone; nil also while
@@ -537,7 +542,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         else {
             throw MethodError.NotSubmitted(reason: "unsupported amount")
         }
-        if rail == .lightning, let refusal = lightningRefusal(endpoint, payload: payload, msats: msats) {
+        let judged = rails.preview()?.judgesAmount == false ? nil : msats
+        if rail == .lightning, let refusal = lightningRefusal(endpoint, payload: payload, msats: judged) {
             throw MethodError.NotSubmitted(reason: refusal.rawValue)
         }
         return try MethodTransfer(amount: amount)
