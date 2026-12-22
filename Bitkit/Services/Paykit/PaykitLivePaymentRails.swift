@@ -1,6 +1,7 @@
 import BitkitCore
 import Foundation
 import LDKNode
+import struct Paykit.Amount
 
 /// The wallet's real rails under the Paykit payment method: Lightning through `LightningService` (channels, else Spark),
 /// LNURL-pay through bitkit-core, on-chain through `OnchainSendAttemptService` from savings, or from spending as a Spark
@@ -57,6 +58,18 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     func stagedPlan() -> PaykitPaymentPlan? {
         plans.current
+    }
+
+    func isPreviewing() -> Bool {
+        plans.isPreviewing
+    }
+
+    func estimatedSats(_ amount: Amount) -> UInt64? {
+        let currency = CurrencyService.shared
+        guard let rate = currency.loadCachedRates().flatMap({ currency.getCurrentRate(for: amount.asset.uppercased(), from: $0) }),
+              let value = Double(amount.value)
+        else { return nil }
+        return CurrencyViewModel.sats(fiatAmount: value, rate: rate.rate)
     }
 
     func paymentHash(bolt11: String) -> String? {

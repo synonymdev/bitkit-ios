@@ -186,6 +186,28 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             plan
         }
 
+        private var _isPreview = false
+        private var _estimate: UInt64?
+
+        var isPreview: Bool {
+            get { locked { _isPreview } }
+            set { locked { _isPreview = newValue } }
+        }
+
+        /// What any amount in another currency is in sats.
+        var estimate: UInt64? {
+            get { locked { _estimate } }
+            set { locked { _estimate = newValue } }
+        }
+
+        func isPreviewing() -> Bool {
+            isPreview
+        }
+
+        func estimatedSats(_: Amount) -> UInt64? {
+            estimate
+        }
+
         func paymentHash(bolt11: String) -> String? {
             locked { _hashes[bolt11] }
         }
@@ -414,8 +436,15 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             turnedOn
         }
 
+        private var _spendable: UInt64? = 10_000_000
+
+        var spendable: UInt64? {
+            get { lock.withLock { _spendable } }
+            set { lock.withLock { _spendable = newValue } }
+        }
+
         func spendableUnits() -> UInt64? {
-            10_000_000
+            spendable
         }
 
         func ownAddress() async throws -> String {
@@ -542,7 +571,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     // MARK: Selection
 
     func testSelectionRanksLightningFirstThenOnchainInTheWalletsOrder() throws {
-        rails.plan = nil
+        rails.plan = .spending(sats: 1000, onchainFeeCapSats: 300)
         rails.balances = (1_000_000, 1_000_000)
         let onchain = PaykitBitcoin.onchainIdentifiers()
         let candidates = [
@@ -573,7 +602,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     }
 
     func testSelectionFailsWhatTheBalanceCantCoverRoundingUpToWholeSatsAndOnchainForAFractionOfASat() throws {
-        rails.plan = nil
+        rails.plan = .spending(sats: 1000, onchainFeeCapSats: 300)
         rails.balances = (999, 5000)
         let candidates = [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)]
         let amount = Amount(asset: PaykitBitcoin.asset, value: "0.00000999001")
@@ -615,8 +644,112 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(short.failures, [EndpointFailure(id: 1, error: .NotSubmitted(reason: "balance too low"))])
     }
 
-    func testSelectionFailsUnknownEndpointsAndAmountsItCantRead() throws {
+    func testNothingIsOfferedWithoutAPlan() throws {
         rails.plan = nil
+        rails.balances = (1_000_000, 1_000_000)
+
+        let selected = try method().selectEndpoints(
+            candidates: [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)], amount: PaykitBitcoin.amount(sats: 1000)
+        )
+
+        let refused = MethodError.NotSubmitted(reason: "needs the user")
+        XCTAssertEqual(selected.payable, [])
+        XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: refused), EndpointFailure(id: 2, error: refused)])
+    }
+
+    private let usdtAddress = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+
+    func testAPreviewOffersEveryEndpointThisWalletPaysAlsoWithoutTheBalance() throws {
+        rails.plan = nil
+        rails.isPreview = true
+        let candidates = [
+            candidate(0, p2wpkh), candidate(1, PaykitBitcoin.lightningLnurl), candidate(2, PaykitBitcoin.lightningBolt11),
+            candidate(3, "eur-sepa-iban"), EndpointCandidate(id: 4, identifier: p2wpkh, payload: "no address"),
+            EndpointCandidate(id: 5, identifier: PaykitUsdt.identifier, payload: usdtAddress),
+        ]
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+
+        rails.balances = (1000, 0)
+        var offered = try subject.selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1000))
+        XCTAssertEqual(offered.payable, [2, 1, 0])
+        XCTAssertEqual(offered.failures, [], "A failure keeps Paykit from asking the payee for endpoints this wallet pays")
+
+        rails.balances = (999, 0)
+        offered = try subject.selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1000))
+        XCTAssertEqual(offered.payable, [0, 2, 1], "A hardware wallet may still pay it")
+
+        let fraction = try subject.selectEndpoints(candidates: candidates, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00000999001"))
+        XCTAssertEqual(fraction.payable, [2, 1], "On-chain takes whole sats only")
+    }
+
+    func testAPreviewPutsUsdtFirstWhenThePriceIsInItOrInDollarsAndItsBalanceCoversIt() throws {
+        rails.plan = nil
+        rails.isPreview = true
+        rails.balances = (5000, 0)
+        rails.estimate = 5000
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let candidates = [
+            candidate(0, p2wpkh), candidate(1, PaykitBitcoin.lightningBolt11),
+            EndpointCandidate(id: 2, identifier: PaykitUsdt.identifier, payload: usdtAddress),
+            EndpointCandidate(id: 3, identifier: PaykitUsdt.identifier, payload: "no address"),
+        ]
+        func offered(_ asset: String, _ value: String = "5.00") throws -> [UInt32] {
+            try subject.selectEndpoints(candidates: candidates, amount: Amount(asset: asset, value: value)).payable
+        }
+
+        usdt.spendable = 5_000_000
+        XCTAssertEqual(try offered("usd"), [2, 1, 0])
+        XCTAssertEqual(try offered(PaykitUsdt.asset, "5"), [2])
+
+        usdt.spendable = 4_999_999
+        XCTAssertEqual(try offered("usd"), [1, 0, 2])
+        XCTAssertEqual(try offered(PaykitUsdt.asset, "5"), [2])
+
+        rails.estimate = nil
+        XCTAssertEqual(try offered("eur"), [0, 1, 2], "Without a rate of its own the wallet can't tell whether spending covers it")
+        for id in [0, 1, 2] {
+            XCTAssertThrowsError(
+                try subject.transfer(
+                    endpoint: candidates[id].identifier,
+                    payload: candidates[id].payload,
+                    amount: Amount(asset: "usd", value: "5.00")
+                ),
+                "Without a rate its request agreed, no endpoint takes the payment"
+            )
+        }
+
+        usdt.turnedOn = false
+        XCTAssertEqual(try offered("usd"), [0, 1])
+    }
+
+    func testARunningPreviewPaysNothing() async throws {
+        rails.plan = nil
+        rails.isPreview = true
+        rails.balances = (1_000_000, 1_000_000)
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.onchainResult = .success(txid)
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+
+        for payment in [
+            payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "bolt11"),
+            payment(p2wpkh, payload: address, attemptId: "onchain"),
+            MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: usdtAddress, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "usdt",
+                paymentReference: nil
+            ),
+        ] {
+            let outcome = try await subject.pay(payment: payment)
+            XCTAssertEqual(outcome, .failed, payment.attemptId)
+        }
+
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+        XCTAssertTrue(usdt.sent.isEmpty)
+    }
+
+    func testSelectionFailsUnknownEndpointsAndAmountsItCantRead() throws {
         rails.balances = (1_000_000, 1_000_000)
         let unsupported = MethodError.NotSubmitted(reason: "unsupported endpoint")
         let wrongNetwork = try method().selectEndpoints(

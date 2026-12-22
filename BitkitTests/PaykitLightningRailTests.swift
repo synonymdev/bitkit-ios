@@ -9,7 +9,8 @@ import XCTest
 @MainActor
 final class PaykitLightningRailTests: XCTestCase {
     private static let invoice = ChannelFreeRailTests.invoice
-    private static let sats: UInt64 = 20000
+    /// The invoice's own amount.
+    private static let sats: UInt64 = 20
 
     private var spark: FakeSpark!
     private var plans: PaykitPaymentPlans!
@@ -133,21 +134,36 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.requestClosed.rawValue)
     }
 
-    func testAutomaticLightningRoutingFeeIsCappedAtOnePercent() async throws {
-        let cap = Self.sats * 10
-        spark.routingFeeSats = cap / 1000 + 1
+    func testAPreviewStagesNothingAPaymentCouldUse() async throws {
+        let method = method()
+        let invoice = EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningBolt11, payload: Self.invoice)
+
+        let (offered, outcome) = try await plans.previewing {
+            try await (method.selectEndpoints(candidates: [invoice], amount: payment.amount), method.pay(payment: payment))
+        }
+        let later = try method.selectEndpoints(candidates: [invoice], amount: payment.amount)
+
+        XCTAssertEqual(offered.payable, [1])
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(spark.sends, 0)
+        XCTAssertEqual(later.payable, [], "The preview is over")
+    }
+
+    func testARoutingFeeAboveThePaymentsLimitSendsNothing() async throws {
+        let limit: UInt64 = 5000
+        spark.routingFeeSats = 6
         do {
-            _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: cap, attemptId: "attempt-1") {}
+            _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: limit, attemptId: "attempt-1") {}
             XCTFail("A payment whose routing costs more than its limit must not go out")
         } catch {
             XCTAssertEqual(error as? PaykitRailError, .notSent("lightning send refused"))
         }
         XCTAssertEqual(spark.sends, 0)
 
-        spark.routingFeeSats = cap / 1000
-        _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: cap, attemptId: "attempt-2") {}
+        spark.routingFeeSats = 5
+        _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: limit, attemptId: "attempt-2") {}
         XCTAssertEqual(spark.sends, 1)
-        XCTAssertEqual(spark.sentFeeLimitSats, cap / 1000, "Spark keeps its own quote within the limit too")
+        XCTAssertEqual(spark.sentFeeLimitSats, 5, "Spark keeps its own quote within the limit too")
     }
 
     /// The user's choice to pay the invoice from spending.
