@@ -8,8 +8,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     enum Notice: Equatable {
         case paid
         case failed
-        /// Failed for a reason the user is told, with the least amount the endpoint takes when the payment was below it.
-        case refused(PaykitPaymentRefusal, minimumSats: UInt64? = nil)
+        /// Failed for a reason the user is told.
+        case refused(PaykitPaymentRefusal)
         case needsCheck
     }
 
@@ -91,7 +91,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     static func notice(for outcome: PaymentOutcome, attempt: PaykitMethodAttempt?) -> Notice? {
         switch PaykitOutcomeRank(outcome) {
         case .paid: .paid
-        case .failed: attempt?.refusal.map { .refused($0, minimumSats: attempt?.minimumSats) } ?? .failed
+        case .failed: attempt?.refusal.map { .refused($0) } ?? .failed
         case .needsCheck: .needsCheck
         case .open: nil
         }
@@ -166,8 +166,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             ))
         case .failed:
             showFailure(t("wallet__payment_request_failed"))
-        case let .refused(refusal, minimumSats):
-            showFailure(t(refusal.messageKey, variables: ["amount": CurrencyFormatter.formatSats(minimumSats ?? 0)]))
+        case let .refused(refusal):
+            showFailure(t(refusal.messageKey))
         case .needsCheck:
             Haptics.notify(.warning)
             ToastWindowManager.shared.showToast(Toast(

@@ -23,10 +23,6 @@ protocol PaykitPaymentRails: Sendable {
     /// Why this wallet can't pay `amountMsats` to a BOLT11 invoice, read from the invoice alone; nil when it can. Without
     /// an amount only the rest is checked.
     func invoiceRefusal(bolt11: String, amountMsats: UInt64?) -> PaykitPaymentRefusal?
-    /// The amounts an LNURL-pay endpoint takes, once `invoice` asked it since the app started.
-    func lnurlLimits(_ lnurl: String) -> PaykitLnurlLimits?
-    /// The invoice an LNURL-pay endpoint gives for `amountMsats`, sent `comment`. An amount outside its limits asks for none.
-    func invoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String
     /// Submits the invoice under the attempt's key. Throws `PaykitRailError.notSent` only when nothing went out, also for
     /// an invoice an earlier payment already paid. The payment's activity gets `tags`. `onAdmitted` runs right before this
     /// send is submitted; when it throws, nothing is.
@@ -291,6 +287,9 @@ struct PaykitPaymentPlan: Equatable {
     var tags: [String] = []
     /// What the user writes to the payee of an LNURL, sent as its invoice is asked for.
     var lnurlComment: String?
+    /// The invoice an LNURL gave for exactly this payment, asked for before Paykit pays, as nothing else runs in the wallet
+    /// until the payment method returns.
+    var lnurlInvoice: String?
     /// The USDT quote the user reviewed, the only one sent; nil to quote the transfer as it is paid.
     var usdtQuoteId: String?
     /// The payment as the user's hardware wallet signed it: paying only broadcasts it.
@@ -514,10 +513,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Why a Lightning endpoint can't be paid `msats`, as far as the wallet knows without asking anyone; nil also while
     /// the amount in sats isn't known, for what depends on it.
     private func lightningRefusal(_ identifier: String, payload: String, msats: UInt64?) -> PaykitPaymentRefusal? {
-        guard identifier == PaykitBitcoin.lightningLnurl else {
-            return rails.invoiceRefusal(bolt11: payload, amountMsats: msats)
-        }
-        return msats.flatMap { rails.lnurlLimits(payload)?.refusal(amountMsats: $0) }
+        identifier == PaykitBitcoin.lightningLnurl ? nil : rails.invoiceRefusal(bolt11: payload, amountMsats: msats)
     }
 
     private func usdtFailure(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> String? {
@@ -583,7 +579,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
         fresh.sendMax = plan?.sendMax
         fresh.tags = plan?.tags
-        fresh.lnurlComment = plan?.lnurlComment
         fresh.signedTransaction = plan?.signedTransaction
         if plan != nil {
             rails.began(attemptId: payment.attemptId)
@@ -608,32 +603,20 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return await lookUpAfterPay(payment.attemptId)
         }
         // Only the user, or an allowance the user set, chooses a payment, so one nobody chose is not made.
-        guard plan != nil else { return try markFailed(begun.attempt, reason: Self.needsTheUser) }
-        return try await PaykitRailCancellation.$request.withValue(plan?.request) {
+        guard let plan else { return try markFailed(begun.attempt, reason: Self.needsTheUser) }
+        let bolt11 = payment.endpoint == PaykitBitcoin.lightningLnurl ? plan.lnurlInvoice : payment.payload
+        return try await PaykitRailCancellation.$request.withValue(plan.request) {
             switch rail {
-            case .lightning: try await payLightning(begun.attempt, msats: msats)
+            case .lightning: try await payLightning(begun.attempt, bolt11: bolt11, msats: msats)
             case .onchain: try await payOnchain(begun.attempt, msats: msats)
             case .usdt: throw MethodError.NotSubmitted(reason: "unsupported endpoint")
             }
         }
     }
 
-    private func payLightning(_ attempt: PaykitMethodAttempt, msats: UInt64) async throws -> MethodOutcome {
+    private func payLightning(_ attempt: PaykitMethodAttempt, bolt11: String?, msats: UInt64) async throws -> MethodOutcome {
         try failIfCancelled(attempt)
-        let bolt11: String
-        do {
-            bolt11 = attempt.endpoint == PaykitBitcoin.lightningLnurl
-                ? try await rails.invoice(lnurl: attempt.payload, amountMsats: msats, comment: attempt.lnurlComment)
-                : attempt.payload
-        } catch let PaykitRailError.notSent(reason) {
-            try failIfCancelled(attempt)
-            let minimumSats = rails.lnurlLimits(attempt.payload)?.minimumSats
-            return try markFailed(attempt, reason: reason) { $0.minimumSats = minimumSats }
-        } catch {
-            try failIfCancelled(attempt, error: error)
-            return try markFailed(attempt, reason: "invoice unavailable")
-        }
-        try failIfCancelled(attempt)
+        guard let bolt11 else { return try markFailed(attempt, reason: "no invoice of the LNURL") }
         guard let paymentHash = rails.paymentHash(bolt11: bolt11) else {
             return try markFailed(attempt, reason: PaykitPaymentRefusal.invoiceInvalid.rawValue)
         }

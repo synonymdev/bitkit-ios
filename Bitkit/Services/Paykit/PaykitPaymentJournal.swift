@@ -46,8 +46,6 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var sendMax: Bool?
     /// The tags the payment gets in the activity.
     var tags: [String]?
-    /// What the user wrote to the payee of an LNURL.
-    var lnurlComment: String?
     /// The transaction a hardware wallet signed for this payment, the only one it is ever made with.
     var signedTransaction: PaykitSignedTransaction?
     /// The most a USDT payment may pay in fees, in atomic units, as the user reviewed it.
@@ -72,8 +70,6 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var lightningSentOn: PaykitLightningRail?
     /// Why the attempt failed.
     var failureReason: String?
-    /// The least amount the endpoint takes, when it refused a smaller one.
-    var minimumSats: UInt64?
 
     /// Why it failed, when the user is told more than that it did.
     var refusal: PaykitPaymentRefusal? {

@@ -7,6 +7,9 @@ import Paykit
 import XCTest
 
 final class PaykitWalletRequestsTests: XCTestCase {
+    /// An invoice for 20 sats.
+    private static let invoice = ChannelFreeRailTests.invoice
+
     private struct SendFailed: Error {}
 
     private actor FakeWallet: PaykitRequestsWallet, PaykitContactsWallet {
@@ -152,6 +155,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult {
             await beforePaying?()
+            calls.append("pay")
             payCalls.append(PayCall(id: id, options: options, stagedPlan: plans.current))
             if holdsPay {
                 isPaying = true
@@ -247,7 +251,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return outcomes
         }
 
-        func catchUp() async throws {}
+        /// The feed reads and payments, in the order they came.
+        private(set) var calls: [String] = []
+        private var catchUpError: Error?
+
+        func set(catchUpError: Error?) {
+            self.catchUpError = catchUpError
+        }
+
+        func catchUp() async throws {
+            calls.append("receive")
+            if let catchUpError {
+                throw catchUpError
+            }
+        }
 
         func allowList() async throws -> AllowList {
             AllowList(peers: [], deny: Array(blocked), flagged: [], inviteCodes: [])
@@ -1136,6 +1153,79 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(paid.map(\.options.expectedAmount), [PaykitBitcoin.amount(sats: 1500)])
             XCTAssertEqual(paid.map(\.options.publicEndpointsConfirmed), [isPublic])
         }
+    }
+
+    func testAnLnurlIsAskedForItsInvoiceOnceBeforeTheRequestIsPaid() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let asked = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let host = host(lnurl: .fake(limits: (1000, 9_000_000)) { msats, comment in
+            asked.withLock { $0.append("\(msats) \(comment ?? "")") }
+            return Self.invoice
+        })
+        var plan = PaykitPaymentPlan(rail: .lightning, amountSats: 20)
+        plan.destination = destination(PaykitBitcoin.lightningLnurl, amount: PaykitBitcoin.amount(sats: 20), payload: "lnurl1xyz")
+        plan.lnurlComment = "For rent"
+        let invoicesBeforePaying = OSAllocatedUnfairLock(initialState: 0)
+        await wallet.set(beforePaying: { invoicesBeforePaying.withLock { $0 = asked.withLock(\.count) } })
+
+        _ = try await host.pay(requestId, plan: plan)
+
+        XCTAssertEqual(asked.withLock { $0 }, ["20000 For rent"])
+        XCTAssertEqual(invoicesBeforePaying.withLock { $0 }, 1)
+        let (calls, payCalls) = await (wallet.calls, wallet.payCalls)
+        XCTAssertEqual(calls, ["receive", "pay"], "The feed is read once the slow work is done")
+        XCTAssertEqual(payCalls.first?.stagedPlan?.lnurlInvoice, Self.invoice)
+    }
+
+    func testAnLnurlThatGivesNoInvoiceForTheAmountPaysNothing() async throws {
+        let onlyMore = PaykitLnurlPay.fake(limits: (20001, 9_000_000)) { _, _ in Self.invoice }
+        let onlyLess = PaykitLnurlPay.fake(limits: (1, 19999)) { _, _ in Self.invoice }
+        let another = PaykitLnurlPay.fake(limits: (1, 9_000_000)) { _, _ in Self.invoice }
+        let cases: [(lnurl: PaykitLnurlPay, sats: UInt64, reason: String?)] = [
+            (onlyMore, 20, PaykitPaymentRefusal.belowMinimum.rawValue), (onlyLess, 20, PaykitPaymentRefusal.aboveMaximum.rawValue),
+            (another, 21, PaykitPaymentRefusal.invoiceAmountDiffers.rawValue), (.fake(limits: nil), 20, nil),
+        ]
+        for (lnurl, sats, reason) in cases {
+            var plan = PaykitPaymentPlan(rail: .lightning, amountSats: sats)
+            plan.destination = destination(PaykitBitcoin.lightningLnurl, amount: PaykitBitcoin.amount(sats: sats), payload: "lnurl1xyz")
+            do {
+                _ = try await host(lnurl: lnurl).pay(requestId, plan: plan)
+                XCTFail("\(reason ?? "No invoice")")
+            } catch {
+                XCTAssertEqual((error as? PaykitSendRefused)?.reason, reason)
+            }
+        }
+        let calls = await wallet.payCalls
+        XCTAssertTrue(calls.isEmpty, "A refused invoice uses up no attempt")
+    }
+
+    func testAPaymentReadsTheFeedFirstUnlessItWasJustRead() async throws {
+        let time = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1000))
+        let host = host(now: { time.withLock { $0 } })
+        let wallet = try XCTUnwrap(wallet)
+        let cases: [(age: TimeInterval?, reads: Bool)] = [(nil, true), (0, false), (4, false), (5, true), (-1, true)]
+        for (age, reads) in cases {
+            if let age {
+                await host.afterReceive(wallet)
+                time.withLock { $0 += age }
+            }
+            let before = await wallet.calls.count
+
+            _ = try await host.pay(requestId, plan: lightningPlan)
+
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), reads ? ["receive", "pay"] : ["pay"], "\(String(describing: age))")
+        }
+    }
+
+    func testAFeedThatCantBeReadDoesntStopAPayment() async throws {
+        await wallet.set(catchUpError: URLError(.timedOut))
+
+        let result = try await host().pay(requestId, plan: lightningPlan).result
+
+        XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")))
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["receive", "pay"])
     }
 
     func testAPaymentThatNamesNoDestinationIsNotMade() async throws {

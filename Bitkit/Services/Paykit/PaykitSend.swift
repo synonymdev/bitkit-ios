@@ -13,6 +13,15 @@ struct PaykitSendRefused: LocalizedError, Equatable {
     }
 }
 
+extension PaykitSendRefused {
+    /// `minimumSats` is the least amount the endpoint takes, which only `belowMinimum` names.
+    init(_ refusal: PaykitPaymentRefusal, minimumSats: UInt64 = 0) {
+        self.init(
+            reason: refusal.rawValue, message: t(refusal.messageKey, variables: ["amount": CurrencyFormatter.formatSats(minimumSats)])
+        )
+    }
+}
+
 /// Pays the request or the contact Send shows through Paykit, once per approval, and finds the screen that follows.
 @MainActor
 struct PaykitSend {
@@ -112,8 +121,7 @@ struct PaykitSend {
             guard let refusal = payment.attempt?.refusal, refusal.nodeReason == nil else {
                 return AppError(paymentFailureReason: payment.attempt?.refusal?.nodeReason)
             }
-            let minimum = CurrencyFormatter.formatSats(payment.attempt?.minimumSats ?? 0)
-            return PaykitSendRefused(reason: refusal.rawValue, message: t(refusal.messageKey, variables: ["amount": minimum]))
+            return PaykitSendRefused(refusal)
         }
     }
 

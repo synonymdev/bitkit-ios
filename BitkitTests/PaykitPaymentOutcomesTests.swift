@@ -215,11 +215,10 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
         attempt.failureReason = "no route"
         try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
-        attempt.failureReason = PaykitPaymentRefusal.belowMinimum.rawValue
-        attempt.minimumSats = 2001
+        attempt.failureReason = PaykitPaymentRefusal.invoiceExpired.rawValue
         try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
 
-        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed, .refused(.belowMinimum, minimumSats: 2001)])
+        XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed, .refused(.invoiceExpired)])
         XCTAssertEqual(PaykitPaymentRefusal.invoiceAlreadyPaid.messageKey, "wallet__send_quickpay__already_paid")
     }
 
