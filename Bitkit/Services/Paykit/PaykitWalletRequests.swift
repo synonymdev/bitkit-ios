@@ -592,6 +592,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             if case .mayBePaid = (refusal?.attemptedFailure() ?? refusal)?.kind() {
                 return .mayBePaid
             }
+            // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
+            if case .destination = refusal?.attemptedFailure()?.kind() {
+                return .refused(code: "destination_changed")
+            }
             return .refused(code: failure.code())
         }
     }

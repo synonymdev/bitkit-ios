@@ -1600,11 +1600,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(calls.allSatisfy(\.options.confirmedRefusals.isEmpty))
     }
 
+    func testDetailsReplacedAtTheLastCheckAreReviewedAgain() async throws {
+        await wallet.set(payResult: refusing(
+            PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.destination)), code: "attempt_failed"
+        ))
+
+        let result = try await host().pay(requestId, plan: lightningPlan).result
+
+        XCTAssertEqual(result, .refused(code: "destination_changed"))
+    }
+
     func testAnyOtherRefusalPaysNothingAndIsNeverConfirmed() async throws {
         let refusals: [(PaymentRefusal, String)] = [
             (PaykitFakeRefusal(.blocked(payee: Data([7]), request: requestId, period: nil, amount: PaykitBitcoin.amount(sats: 1500))), "blocked"),
             (PaykitFakeRefusal(.heldAfterRestore(record: Data([3]))), "held_after_restore"),
             (PaykitFakeRefusal(.attemptFailed), "attempt_failed"),
+            (PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.notFound)), "attempt_failed"),
             (PaykitFakeRefusal(.notFound), "not_found"),
         ]
         for (refusal, code) in refusals {
