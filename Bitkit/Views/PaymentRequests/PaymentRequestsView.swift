@@ -54,6 +54,7 @@ struct PaymentRequestCard: View {
     var isHighlighted = true
     var showsPaymentDirection = false
     var amountStatus: String?
+    var isActionDisabled = false
     var onOpen: (() -> Void)?
     var onPay: (() -> Void)?
     var onReject: (() async -> Void)?
@@ -120,6 +121,7 @@ struct PaymentRequestCard: View {
                             variant: .secondary,
                             size: .small,
                             icon: Image("x-mark").resizable().frame(width: 16, height: 16),
+                            isDisabled: isActionDisabled,
                             isLoading: isRejecting,
                             shouldExpand: true
                         ) {
@@ -136,7 +138,7 @@ struct PaymentRequestCard: View {
                             title: t("common__pay"),
                             size: .small,
                             icon: Image("coins").resizable().frame(width: 16, height: 16),
-                            isDisabled: isRejecting,
+                            isDisabled: isActionDisabled || isRejecting,
                             shouldExpand: true
                         ) {
                             onPay()
@@ -469,6 +471,7 @@ struct PaymentRequestsView: View {
         if let request = entry.actionable {
             PaymentRequestCard(
                 request: entry,
+                isActionDisabled: paymentRequests.isOpening(request.id),
                 onOpen: { navigation.navigate(.paymentRequestDetail(entry.id)) },
                 onPay: entry.canPay ? { paymentRequests.pay(request, app: app, sheets: sheets) } : nil,
                 onReject: { await paymentRequests.dismiss(entry, app: app, isShown: { isShown }) }
@@ -511,10 +514,11 @@ extension PaymentRequestsModel {
         }
     }
 
-    /// Declines the request; false when that failed, which a toast says unless the wallet or the screen went away.
+    /// Declines the request, but not one that is opening to be paid; false when that failed, which a toast says unless the
+    /// wallet or the screen went away.
     @discardableResult
     func dismiss(_ entry: PaymentRequestEntry, app: AppViewModel, isShown: () -> Bool) async -> Bool {
-        guard let request = entry.actionable else { return false }
+        guard let request = entry.actionable, !isOpening(request.id) else { return false }
         do {
             try await decline(request)
             return true
@@ -543,6 +547,10 @@ struct PaymentRequestDetailView: View {
         paymentRequests.entry(id)
     }
 
+    private var isOpening: Bool {
+        request?.actionable.map { paymentRequests.isOpening($0.id) } ?? false
+    }
+
     private var contact: PubkyContact? {
         guard let request else { return nil }
         return contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, request.counterparty) }
@@ -562,6 +570,7 @@ struct PaymentRequestDetailView: View {
                         counterparty(request)
                         if request.canPay {
                             tags
+                                .disabled(isOpening)
                         }
                         if let reason = request.stopReason {
                             VStack(alignment: .leading, spacing: 8) {
@@ -709,7 +718,8 @@ struct PaymentRequestDetailView: View {
             CustomButton(
                 title: t("wallet__payment_request_dismiss"),
                 variant: .secondary,
-                icon: Image("x-mark").resizable().frame(width: 16, height: 16)
+                icon: Image("x-mark").resizable().frame(width: 16, height: 16),
+                isDisabled: isOpening
             ) {
                 if await paymentRequests.dismiss(request, app: app, isShown: { isShown }), isShown {
                     navigation.navigateBack()
@@ -720,7 +730,8 @@ struct PaymentRequestDetailView: View {
             if request.canPay {
                 CustomButton(
                     title: t("common__pay"),
-                    icon: Image("coins").resizable().frame(width: 16, height: 16)
+                    icon: Image("coins").resizable().frame(width: 16, height: 16),
+                    isLoading: isOpening
                 ) {
                     tagManager.preserveSelectedTags(for: actionable.id)
                     paymentRequests.pay(actionable, app: app, sheets: sheets)

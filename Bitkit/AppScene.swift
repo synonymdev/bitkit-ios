@@ -390,8 +390,8 @@ struct AppScene: View {
             }
             .onChange(of: pubkyProfile.automaticPaykitSession) { presentIfReady() }
             .onChange(of: paymentRequests.opening?.id) {
-                guard let opening = paymentRequests.opening else { return }
-                openPaymentRequest(opening.request)
+                guard let opening = paymentRequests.opening, !openPaymentRequest(opening.request, openingId: opening.id) else { return }
+                paymentRequests.endOpening(opening.id)
             }
             .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
                 guard isInvalid, let paymentRequestPreparation else { return }
@@ -1348,16 +1348,20 @@ struct AppScene: View {
     }
 
     /// Shows the request in Send at once, which turns into its review once the ways to pay it are known. Only one the user
-    /// opened, so without `destinations`, says why it can't be paid now; one that opened by itself tries again later.
-    private func openPaymentRequest(_ request: PaykitIncomingRequest, destinations: [PaykitDestination]? = nil) {
-        guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return }
+    /// opened, so without `destinations`, says why it can't be paid now; one that opened by itself tries again later. Returns
+    /// whether Send shows it.
+    @discardableResult
+    private func openPaymentRequest(
+        _ request: PaykitIncomingRequest, openingId: PaymentRequestsModel.Opening.ID? = nil, destinations: [PaykitDestination]? = nil
+    ) -> Bool {
+        guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return false }
         if let obstacle = paymentRequests.obstacle(toPaying: request.id) {
             if destinations == nil {
                 obstacle.toast(in: app)
             }
-            return
+            return false
         }
-        let preparation = PaymentRequestPreparation(request: request, session: pubkyProfile.currentSession)
+        let preparation = PaymentRequestPreparation(request: request, session: pubkyProfile.currentSession, openingId: openingId)
         paymentRequestPreparation = preparation
         sheets.showSheet(.send, data: SendConfig(
             view: .confirm,
@@ -1366,13 +1370,17 @@ struct AppScene: View {
         ))
         Task {
             let obstacle = await prepare(request, for: preparation, destinations: destinations)
-            guard preparation.resolvedRoute == nil else { return }
+            guard preparation.resolvedRoute == nil else {
+                paymentRequests.endOpening(preparation.openingId)
+                return
+            }
             let wasCurrent = isCurrent(preparation)
             endPaymentRequestPreparation(preparation)
             if wasCurrent, destinations == nil {
                 obstacle?.toast(in: app)
             }
         }
+        return true
     }
 
     /// Resolves the request to its review. Returns why it can't be paid now, or nil when it can or the user was told already.
@@ -1452,6 +1460,7 @@ struct AppScene: View {
         if paymentRequestPreparation === preparation {
             paymentRequestPreparation = nil
         }
+        paymentRequests.endOpening(preparation.openingId)
     }
 
     /// Says that a request expired before the user opened it.

@@ -260,6 +260,33 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.history.first?.statusText, t("wallet__payment_request_status_paid"))
     }
 
+    func testARequestThatIsOpeningToBePaidIsNotDismissedUntilThatOpeningEnds() async throws {
+        host.incoming = [received(1), received(2)]
+        await model.load()
+        let app = AppViewModel()
+        let request = try XCTUnwrap(model.incoming.first { $0.id == received(1).id })
+        let entry = PaymentRequestEntry.incoming(request, needsCheck: false)
+
+        model.open(request)
+        let first = try XCTUnwrap(model.opening?.id)
+        XCTAssertTrue(model.isOpening(request.id))
+        XCTAssertFalse(model.isOpening(received(2).id), "The other request keeps its buttons")
+        var isDismissed = await model.dismiss(entry, app: app, isShown: { true })
+        XCTAssertFalse(isDismissed)
+        XCTAssertEqual(host.declined, [])
+
+        // Opened again, as Retry does, before the first opening is over.
+        model.open(request)
+        model.endOpening(first)
+        model.endOpening(nil)
+        XCTAssertTrue(model.isOpening(request.id), "The end of an earlier opening leaves the new one")
+        model.endOpening(model.opening?.id)
+        XCTAssertFalse(model.isOpening(request.id))
+        isDismissed = await model.dismiss(entry, app: app, isShown: { true })
+        XCTAssertTrue(isDismissed)
+        XCTAssertEqual(host.declined, [request.id])
+    }
+
     func testASentRequestOfferedBothWaysShowsTheOneThatPaidIt() throws {
         var order = PaykitSentRequest(
             id: UUID(), payer: "pubkypayer", sats: 20000, note: "", createdAt: start, expiresAt: nil, invoice: ChannelFreeRailTests.invoice,
