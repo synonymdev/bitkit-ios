@@ -655,7 +655,11 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
 
             do {
-                let balance = if let balance { try await balance(type) } else { try await getBalanceForAddressType(type) }
+                let balance = if let balance {
+                    try await balance(type)
+                } else {
+                    try await getBalanceForAddressType(type)
+                }
                 if balance == 0 {
                     newMonitored.removeAll { $0 == type }
                     changed = true
