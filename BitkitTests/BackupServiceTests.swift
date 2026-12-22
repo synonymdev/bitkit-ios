@@ -952,7 +952,7 @@ final class BackupServiceTests: XCTestCase {
         let service = BackupService(defaults: defaults, backupData: { _ in
             captures += 1
             if captures == 1 {
-                throw PaykitError.SharedStateBusy(code: "shared_state_busy", context: "temporarily unavailable")
+                throw PubkyError.ConcurrentUpdate(reason: "lock held")
             }
             return Data("signed-recovery".utf8)
         }, uploadBackup: { _, _ in }, waitForBackupDelay: {}, waitForTemporaryFailureDelay: { _ in })
