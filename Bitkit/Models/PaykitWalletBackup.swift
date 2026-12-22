@@ -7,12 +7,29 @@ import Foundation
 struct PaykitWalletBackup: Codable, Equatable {
     private enum Part {
         static let signerIds = "signerIds"
+        static let usdtContacts = "usdtContacts"
+        static let receipts = "receipts"
+        static let sentRequests = "sentRequests"
     }
 
     private(set) var parts: [String: JSONValue]
 
     init(parts: [String: JSONValue] = [:]) {
         self.parts = parts
+    }
+
+    /// The parts that hold something, with the requests `identity` sent by their IDs.
+    init(usdtContacts: [String: String], receipts: [String], sentRequests: [String: JSONValue], identity: Data?) {
+        parts = [:]
+        if !usdtContacts.isEmpty {
+            parts[Part.usdtContacts] = .object(usdtContacts.mapValues { .string($0) })
+        }
+        if !receipts.isEmpty {
+            parts[Part.receipts] = .array(receipts.map { .string($0) })
+        }
+        if let identity, !sentRequests.isEmpty {
+            parts[Part.sentRequests] = .object([identity.hex: .object(sentRequests)])
+        }
     }
 
     init(from decoder: Decoder) throws {
@@ -49,6 +66,21 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.signerIds]?.object ?? [:]
     }
 
+    /// The public key of the contact each USDT transfer went to or came from, by transfer ID.
+    var usdtContacts: [String: String] {
+        (parts[Part.usdtContacts]?.object ?? [:]).compactMapValues(\.string)
+    }
+
+    /// The received payments whose receipt was sent, by payment hash, transaction ID or USDT transfer ID.
+    var receipts: [String] {
+        (parts[Part.receipts]?.array ?? []).compactMap(\.string)
+    }
+
+    /// The requests `identity` sent, by their IDs.
+    func sentRequests(of identity: Data) -> [String: JSONValue] {
+        parts[Part.sentRequests]?.object?[identity.hex]?.object ?? [:]
+    }
+
     /// When a signer ID was saved, in Unix milliseconds; 0 for one saved without its time.
     private static func savedAt(_ signerId: JSONValue) -> Int64 {
         if signerId == .null {
@@ -58,14 +90,19 @@ struct PaykitWalletBackup: Codable, Equatable {
         return time
     }
 
-    /// Takes the parts of `other` that are missing here; what is here already stays. Signer IDs are compared identity by
-    /// identity, and the one saved later stays.
+    /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
+    /// one saved later stays. USDT contacts and sent requests are added entry by entry and field by field, and a part this
+    /// version doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
             parts[name] = switch (name, own, theirs) {
             case let (Part.signerIds, .object(own), .object(theirs)):
                 .object(own.merging(theirs) { Self.savedAt($1) > Self.savedAt($0) ? $1 : $0 })
+            case let (Part.receipts, .array(own), .array(theirs)):
+                .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
+            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _):
+                own.addingMissing(from: theirs)
             default:
                 own == .null ? theirs : own
             }

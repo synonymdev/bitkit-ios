@@ -105,6 +105,25 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(again.isEmpty, "Nothing is missing once both phones' signer IDs are here")
     }
 
+    func testAnotherPhonesRecordsAreAddedOneByOneAndOnlyWhenMissing() throws {
+        let own = #"{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"#
+        let stored =
+            #"{"usdtContacts":{"shared":"theirs","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"#
+        let both = #"{"usdtContacts":{"shared":"mine","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}"#
+        func backup(_ json: String) throws -> PaykitWalletBackup {
+            try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(json.utf8))
+        }
+        func additions(_ local: String) throws -> PaykitWalletBackup {
+            try BackupMerge.walletAdditions(merged: wallet(local), local: wallet(local), stored: wallet(stored)).paykitWallet
+        }
+        var merged = try backup(own)
+        try merged.add(backup(stored))
+
+        XCTAssertEqual(merged, try backup(both))
+        XCTAssertEqual(try additions(own), try backup(stored))
+        XCTAssertTrue(try additions(both).isEmpty)
+    }
+
     /// Two phones, one wallet: the new phone took signing over, then the old one writes the shared backup again.
     func testTheOldPhonesBackupKeepsTheSignerIdOfThePhoneThatSignsNow() async throws {
         func phone() -> PaykitWalletBackupStore {

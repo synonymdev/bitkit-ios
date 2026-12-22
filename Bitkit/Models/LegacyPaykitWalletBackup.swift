@@ -1,7 +1,7 @@
 import Foundation
 
 /// A JSON value kept as read, for backup data this app version does not interpret but must write back unchanged.
-enum JSONValue: Codable, Equatable {
+enum JSONValue: Codable, Hashable {
     case null
     case bool(Bool)
     case int(Int64)
@@ -68,6 +68,12 @@ enum JSONValue: Codable, Equatable {
         } else {
             nil
         }
+    }
+
+    /// Adds the fields of `other` that are missing here, at every level; what is here already stays.
+    func addingMissing(from other: JSONValue) -> JSONValue {
+        guard case let .object(own) = self, case let .object(theirs) = other else { return self == .null ? other : self }
+        return .object(own.merging(theirs) { $0.addingMissing(from: $1) })
     }
 }
 
