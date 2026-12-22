@@ -24,6 +24,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let sends: PaykitRailOnchainSends
     private let onchainReads: PaykitOnchainReads
     private let signedSends: PaykitSignedSends
+    private let swaps: PaykitSwaps
     private let lnurlPay: PaykitLnurlPay
     /// The savings wallet's journal of sends, and the node that makes them.
     private let savingsSends: OnchainSendAttemptService
@@ -38,6 +39,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         sends: PaykitRailOnchainSends = .shared,
         onchainReads: PaykitOnchainReads? = nil,
         signedSends: PaykitSignedSends = .live,
+        swaps: PaykitSwaps? = nil,
         lnurlPay: PaykitLnurlPay = .live,
         savingsSends: OnchainSendAttemptService = .shared,
         savingsNode: (any OnchainSending)? = nil
@@ -48,6 +50,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         self.sends = sends
         self.onchainReads = onchainReads ?? .live(lightning)
         self.signedSends = signedSends
+        self.swaps = swaps ?? .live(lightning)
         self.lnurlPay = lnurlPay
         self.savingsSends = savingsSends
         self.savingsNode = savingsNode ?? lightning
@@ -284,7 +287,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if spark.balanceSats >= sats {
             do {
                 return try await sendThroughSpark(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
-            } catch let error as PaykitRailError where Self.fallsBackToSwap(error, swapsEnabled: PubkySwapsRouteService.isEnabled) {
+            } catch let error as PaykitRailError where Self.fallsBackToSwap(error, swapsEnabled: swaps.isEnabled()) {
                 // Spark sent nothing, so a swap can't pay twice.
             }
         }
@@ -451,42 +454,42 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     private func sendThroughSwap(address: String, sats: UInt64, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
-        guard PubkySwapsRouteService.isEnabled else {
+        guard swaps.isEnabled() else {
             throw PaykitRailError.notSent("no spending route")
         }
+        // Kept before the quote is committed, and again with its swap before the hold invoice is paid, so a crash in between
+        // reads as unsent: only that invoice's payment moves money.
+        var send = PaykitRailOnchainSend(route: .swap, address: address, sats: sats, startedAt: Self.nowSeconds())
+        try persist(attemptId, send)
         let payment: PubkySwapRoutePayment
         let routingLimitSats: UInt64?
         do {
             // The hold invoice's routing fee is part of the reviewed fee: it may spend what the swap's own fee leaves of it.
-            guard let quote = try await PaykitSpendingQuote.swap(address: address, sats: sats, lightningSats: spendableSats().lightning),
+            guard let quote = try await swaps.quote(address, sats, spendableSats().lightning),
                   maxFeeSats.map({ quote.debitSat <= sats.saturatingAdd($0) }) ?? true
             else {
-                throw PaykitRailError.notSent("no swap route")
+                throw notSent(attemptId, "no swap route")
             }
             routingLimitSats = maxFeeSats.map { $0 - (quote.debitSat - sats) }
             try Task.checkCancellation()
-            payment = try await PubkySwapsRouteService.commit(quoteId: quote.quoteId)
+            payment = try await swaps.commit(quote.quoteId)
         } catch {
             if error is CancellationError || Task.isCancelled {
-                throw PaykitRailError.notSent("cancelled")
+                throw notSent(attemptId, "cancelled")
             }
             Logger.warn("No Pubky Swaps route for a Paykit payment: \(error)", context: "PaykitRails")
-            throw PaykitRailError.notSent("no swap route")
+            throw notSent(attemptId, "no swap route")
         }
         // The committed swap is paid only through its hold invoice, so a payment cancelled now leaves it to expire.
-        guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
+        guard !Task.isCancelled else { throw notSent(attemptId, "cancelled") }
         guard payment.deliveredSat == sats, payment.destinationAddress == address else {
-            throw PaykitRailError.notSent("swap pays another amount or address")
+            throw notSent(attemptId, "swap pays another amount or address")
         }
-        try persist(attemptId, PaykitRailOnchainSend(
-            route: .swap, address: address, sats: sats, startedAt: Self.nowSeconds(), swapId: payment.swapId,
-            holdHash: paymentHash(bolt11: payment.invoice)
-        ))
+        send.swapId = payment.swapId
+        send.holdHash = paymentHash(bolt11: payment.invoice)
+        try persist(attemptId, send)
         do {
-            _ = try await lightning.send(
-                bolt11: payment.invoice, params: routingLimitSats.map(PubkySwapsRouteService.routeParameters),
-                recheckBeforeSubmission: { try PaykitRailCancellation.check() }
-            )
+            try await swaps.payHoldInvoice(payment.invoice, routingLimitSats)
         } catch {
             if PaykitRailCancellation.stoppedBeforeDispatch(error) {
                 throw notSent(attemptId, "cancelled")
@@ -496,8 +499,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         // The claim can take minutes, so the payment answers pending and a later look-up reads the claim's txid.
         let sends = sends
-        PubkySwapsRouteService.inBackground {
-            guard let txid = try? await PubkySwapsRouteService.awaitClaim(swapId: payment.swapId) else { return }
+        swaps.claimInBackground(payment.swapId) { txid in
             sends.update(attemptId) { $0.txid = txid }
         }
         throw PaykitRailInDoubt()
@@ -587,9 +589,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     private func swapStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
-        guard let swapId = send.swapId else { return .pending }
+        // Kept before the hold invoice is paid: without it, nothing reached that.
+        guard let swapId = send.swapId else { return .unsent }
         do {
-            return try await PubkySwapsRouteService.claimTxid(swapId: swapId).map { .sent(txid: $0) } ?? .pending
+            return try await swaps.claimTxid(swapId).map { .sent(txid: $0) } ?? .pending
         } catch PubkySwapClaimError.failed {
             return .failed
         }
@@ -1027,6 +1030,38 @@ struct PaykitLnurlPay: Sendable {
         decode: { try await BitkitCore.decode(invoice: $0) },
         invoice: { try await getLnurlInvoiceForPayData(data: $0, amountMsats: $1, comment: nil) }
     )
+}
+
+/// How `PaykitLivePaymentRails` pays an address from spending through a Pubky Swap.
+struct PaykitSwaps: Sendable {
+    var isEnabled: @Sendable () -> Bool
+    var quote: @Sendable (_ address: String, _ sats: UInt64, _ lightningSats: UInt64) async throws -> PubkySwapRouteQuote?
+    /// Moves no money: the swap is paid only through the hold invoice this returns.
+    var commit: @Sendable (_ quoteId: String) async throws -> PubkySwapRoutePayment
+    var payHoldInvoice: @Sendable (_ bolt11: String, _ maxFeeSats: UInt64?) async throws -> Void
+    var claimTxid: @Sendable (_ swapId: String) async throws -> String?
+    var claimInBackground: @Sendable (_ swapId: String, _ onClaimed: @escaping @Sendable (_ txid: String) -> Void) -> Void
+
+    static func live(_ lightning: LightningService) -> Self {
+        Self(
+            isEnabled: { PubkySwapsRouteService.isEnabled },
+            quote: { try await PaykitSpendingQuote.swap(address: $0, sats: $1, lightningSats: $2) },
+            commit: { try await PubkySwapsRouteService.commit(quoteId: $0) },
+            payHoldInvoice: { bolt11, maxFeeSats in
+                _ = try await lightning.send(
+                    bolt11: bolt11, params: maxFeeSats.map(PubkySwapsRouteService.routeParameters),
+                    recheckBeforeSubmission: { try PaykitRailCancellation.check() }
+                )
+            },
+            claimTxid: { try await PubkySwapsRouteService.claimTxid(swapId: $0) },
+            claimInBackground: { swapId, onClaimed in
+                PubkySwapsRouteService.inBackground {
+                    guard let txid = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) else { return }
+                    onClaimed(txid)
+                }
+            }
+        )
+    }
 }
 
 /// How `PaykitLivePaymentRails.sendSigned` broadcasts a hardware wallet's transaction and finds it again.
