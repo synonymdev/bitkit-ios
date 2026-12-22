@@ -49,12 +49,25 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var status: Status = .sending
     /// A USDT request's amount in atomic units; `sats` is then 0.
     var usdtUnits: UInt64?
+    /// A price in US dollars, in cents. `sats` is then what its invoice and address expect at the rate its terms fix, 0 when
+    /// it takes no bitcoin.
+    var usdCents: UInt64?
+    /// Whether a one-time request for another asset can be paid in USDT too.
+    var acceptsUsdt: Bool?
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
     /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
     var paidAtMs: UInt64?
     /// The receipt sent for its payment. A paid order without one had its receipt sent before a restore.
     var receipt: PaykitSentReceipt?
+
+    /// What it asks for, in the smallest unit of its asset.
+    var price: PaykitAmount {
+        if let usdCents {
+            return PaykitAmount(asset: .usd, atomic: usdCents)
+        }
+        return usdtUnits.map { PaykitAmount(asset: .usdt, atomic: $0) } ?? PaykitAmount(asset: .btc, atomic: sats)
+    }
 
     /// The payment hash of its invoice.
     var paymentHash: String? {
@@ -132,6 +145,8 @@ protocol PaykitRequestsHost: Sendable {
     ) async throws -> PaykitSentRequest
     /// Sends a request to `payer` for `usdtUnits` of USDT, payable to this wallet's USDT address, and keeps the order.
     func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
+    /// Sends a request to `payer` for what `offer` asks, and keeps the order.
+    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date) async throws -> PaykitSentRequest
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
@@ -164,6 +179,10 @@ extension PaykitRequestsHost {
     }
 
     func sendRequest(to _: String, usdtUnits _: UInt64, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
+    func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable
     }
 }

@@ -40,7 +40,7 @@ enum PaymentRequestEntry: Identifiable {
     var amount: Amount {
         switch self {
         case let .incoming(request, _): request.amount
-        case let .sent(request): request.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: request.sats)
+        case let .sent(request): request.price.wire
         }
     }
 
@@ -135,14 +135,13 @@ enum PaymentRequestEntry: Identifiable {
         case let .incoming(request, _):
             return request.isUsdt ? .usdt : nil
         case let .sent(request):
-            if request.usdtUnits != nil {
-                return .usdt
-            }
-            switch (request.invoice, request.address) {
-            case (_?, nil): return .spending
-            case (nil, _?): return .savings
-            default: return nil
-            }
+            let options: [PaykitPaymentOption?] = [
+                request.address == nil ? nil : .savings,
+                request.invoice == nil ? nil : .spending,
+                request.usdtUnits != nil || request.acceptsUsdt == true ? .usdt : nil,
+            ]
+            let offered = options.compactMap { $0 }
+            return offered.count == 1 ? offered.first : nil
         }
     }
 

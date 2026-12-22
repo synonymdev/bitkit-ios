@@ -64,12 +64,16 @@ enum PaykitRequestsError: LocalizedError {
     case walletUnavailable
     case invalidPublicKey
     case unknownRequest
+    case requestUnavailable
+    case requestExpired
     case contactCantReceive
 
     var errorDescription: String? {
         switch self {
         case .walletUnavailable: t("contacts__error_unavailable")
         case .invalidPublicKey, .unknownRequest: t("common__error")
+        case .requestUnavailable: t("wallet__payment_request_unavailable")
+        case .requestExpired: t("wallet__payment_request_expired")
         case .contactCantReceive: t("wallet__payment_request_recipient_unavailable")
         }
     }
@@ -306,6 +310,27 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return try await send(order, amount: PaykitBitcoin.amount(sats: sats), endpoints: endpoints)
     }
 
+    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date) async throws -> PaykitSentRequest {
+        let price = offer.price
+        guard price.atomic > 0, !offer.endpoints.isEmpty else { throw PaykitRequestsError.requestUnavailable }
+        guard expiresAt > now() else { throw PaykitRequestsError.requestExpired }
+        var order = PaykitSentRequest(
+            id: UUID(), payer: payer, sats: price.asset == .btc ? price.atomic : offer.sats, note: note, createdAt: now(), expiresAt: expiresAt,
+            invoice: offer.endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload,
+            address: offer.endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload
+        )
+        order.usdCents = price.asset == .usd ? price.atomic : nil
+        order.usdtUnits = price.asset == .usdt ? price.atomic : nil
+        order.acceptsUsdt = offer.endpoints.contains { $0.identifier == PaykitUsdt.identifier }
+        // A fixed rate holds until the request expires. Without a rate no deadline is set: a payment made in time can confirm
+        // on-chain after it, and Paykit credits none dated later than a deadline.
+        return try await send(
+            order, amount: price.wire, endpoints: offer.endpoints,
+            paymentDeadline: offer.rates.isEmpty ? nil : expiresAt,
+            conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
+        )
+    }
+
     func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest {
         let address = try await usdtAddress()
         let order = PaykitSentRequest(
@@ -317,11 +342,31 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         )
     }
 
-    private func send(_ order: PaykitSentRequest, amount: Amount, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {
-        try await orderWork { try await sendNow(order, amount: amount, endpoints: endpoints) }
+    private func send(
+        _ order: PaykitSentRequest,
+        amount: Amount,
+        endpoints: [ListEndpoint],
+        paymentDeadline: Date? = nil,
+        conversion: RequestConversion? = nil
+    ) async throws -> PaykitSentRequest {
+        let draft = RequestDraft(
+            amount: amount,
+            destination: .endpoints(endpoints: endpoints),
+            paymentReference: PaykitPaymentReference.make(note: order.note, orderId: order.id),
+            proposalExpiresAtMs: order.expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) },
+            paymentDeadlineMs: paymentDeadline.map { UInt64($0.timeIntervalSince1970 * 1000) },
+            acceptedEndpointIdentifiers: nil,
+            conversion: conversion,
+            recurrence: nil,
+            periodDeadlineS: nil,
+            perPeriodEndpoints: false,
+            metadataJson: nil,
+            inviteCode: nil
+        )
+        return try await orderWork { try await sendNow(order, draft: draft) }
     }
 
-    private func sendNow(_ order: PaykitSentRequest, amount: Amount, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {
+    private func sendNow(_ order: PaykitSentRequest, draft: RequestDraft) async throws -> PaykitSentRequest {
         var order = order
         let peer: Data
         do {
@@ -337,20 +382,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             sendsInFlight.insert(order.id)
         }
         defer { lock.withLock { _ = sendsInFlight.remove(order.id) } }
-        let draft = RequestDraft(
-            amount: amount,
-            destination: .endpoints(endpoints: endpoints),
-            paymentReference: PaykitPaymentReference.make(note: order.note, orderId: order.id),
-            proposalExpiresAtMs: order.expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) },
-            paymentDeadlineMs: nil,
-            acceptedEndpointIdentifiers: nil,
-            conversion: nil,
-            recurrence: nil,
-            periodDeadlineS: nil,
-            perPeriodEndpoints: false,
-            metadataJson: nil,
-            inviteCode: nil
-        )
         let sent: SentRequest
         do {
             sent = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
@@ -672,9 +703,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// payment reference, so two such orders can't be told apart and both stay unlinked rather than risk swapping.
     static func unlinkedRecord(of order: PaykitSentRequest, in records: [PayeeRequest], orders: [PaykitSentRequest]) -> Data? {
         guard let peer = try? PaykitWalletContacts.peer(order.payer) else { return nil }
-        let amount = Self.amount(of: order)
+        let amount = order.price.wire
         let isTwin = { (other: PaykitSentRequest) in
-            other.id != order.id && other.requestHash == nil && Self.amount(of: other) == amount
+            other.id != order.id && other.requestHash == nil && other.price.wire == amount
                 && PubkyPublicKeyFormat.matches(other.payer, order.payer)
         }
         guard !orders.contains(where: isTwin) else { return nil }
@@ -683,10 +714,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             $0.payer == peer && $0.amount == amount && !$0.recurring && $0.requestHash.map { !linked.contains($0) } == true
         }
         return matches.count == 1 ? matches[0].requestHash : nil
-    }
-
-    private static func amount(of order: PaykitSentRequest) -> Amount {
-        order.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: order.sats)
     }
 
     /// A sent request's status from its delivery: requested once the payer's inbox accepted it, failed once delivery
