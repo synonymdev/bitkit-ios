@@ -383,6 +383,15 @@ final class OnchainSendAttemptServiceTests: XCTestCase {
         XCTAssertTrue(OnchainSendAttemptService.isOnchainSync(1_800_000_000, after: 1_800_000_000, requestedSyncSucceeded: true))
     }
 
+    func testAttemptChangesNotifyWalletBackup() throws {
+        defer { try? Keychain.delete(key: .onchainSendAttempts) }
+        var changes = 0
+        let observation = OnchainSendAttemptStore.walletBackupDataChangedPublisher.sink { changes += 1 }
+        defer { observation.cancel() }
+        try OnchainSendAttemptStore().save([])
+        XCTAssertEqual(changes, 1)
+    }
+
     func testPublishedPreparedSendNativeEntryPointsRequireRunningNode() async throws {
         try await ServiceQueue.background(.ldk, wrapErrors: false) {
             let storage = FileManager.default.temporaryDirectory.appendingPathComponent("bi717-rc69-native-\(UUID().uuidString)")
