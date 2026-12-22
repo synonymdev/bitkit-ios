@@ -92,6 +92,28 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
         XCTAssertEqual(reloaded.tags, ["friend", "work"])
     }
 
+    func testATagChangeNeverWritesBackAProfileChangedElsewhere() async throws {
+        for (current, message) in [(nil, "Deleted elsewhere"), (snapshot(revision: "r1", name: "Alicia"), "Renamed elsewhere")] {
+            let io = ProfileIOStub(copy: .success(copy), pubkyProfile: snapshot(revision: "r0"))
+            let store = PubkyAppProfileStore(profileIO: io.profileIO(signedIn: publicKey))
+            let loaded = try await store.load(publicKey: publicKey)
+            var form = PubkyProfileData.from(profile: loaded)
+            form.baseRevision = loaded.revision
+            form.tags.append("work")
+
+            await io.changeElsewhere(to: current)
+            do {
+                try await store.save(form, expectedIdentity: publicKey)
+                XCTFail("\(message): expected changedElsewhere")
+            } catch PubkyAppProfileError.changedElsewhere {}
+
+            let copyWrites = await io.copyWrites
+            XCTAssertFalse(copyWrites.contains { $0.name == "Alice" }, message)
+            let published = await io.published
+            XCTAssertTrue(published.isEmpty, message)
+        }
+    }
+
     func testTagChangeTheCopyRefusesIsReportedAndKeepsStoredTags() async throws {
         let io = ProfileIOStub(
             copy: .success(copy),
@@ -408,6 +430,10 @@ private actor ProfileIOStub {
 
     func currentCopy() throws -> PubkyProfileData? {
         try copy.get()
+    }
+
+    func changeElsewhere(to profile: PubkyProfileSnapshot?) {
+        pubkyProfile = profile
     }
 
     /// Makes the store's next read of the copy fail with `error`.

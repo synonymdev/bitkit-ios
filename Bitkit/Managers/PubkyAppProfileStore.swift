@@ -271,7 +271,12 @@ actor PubkyAppProfileStore {
         let published: PubkyProfile
         let revision: String
         if let base, let baseRevision = data.baseRevision, Self.isEmpty(update) {
-            // Nothing pubky.app holds changed, as for a tag change, so only Bitkit's copy is written.
+            // Nothing pubky.app holds changed, as for a tag change, so only Bitkit's copy is written. It holds the whole
+            // profile, so it is written only while pubky.app still has the revision the form was built from.
+            guard try await profileIO.fetchPubkyProfile(key)?.revision == baseRevision else {
+                _ = try? await load(publicKey: key)
+                throw PubkyAppProfileError.changedElsewhere
+            }
             published = base
             revision = baseRevision
         } else {
