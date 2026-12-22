@@ -446,10 +446,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 }
                 continue
             }
-            let fromSpending = rail == .lightning || plan.viaSpending
-            let fee = rail == .onchain ? (fromSpending ? plan.spendingFeeCapSats : plan.savingsFeeCapSats) ?? 0 : 0
-            let (needed, overflow) = sats.addingReportingOverflow(fee)
-            guard !overflow, (fromSpending ? balances.lightning : balances.onchain) >= needed else {
+            // The quote the user reviewed weighed a payment from spending to an address against what can carry it, Spark's
+            // balance or a swap; the Lightning limit is neither.
+            if rail == .onchain, plan.viaSpending {
+                payable.append((candidate.id, Self.rank(candidate.identifier)))
+                continue
+            }
+            let (needed, overflow) = sats.addingReportingOverflow(rail == .onchain ? plan.savingsFeeCapSats ?? 0 : 0)
+            guard !overflow, (rail == .onchain ? balances.onchain : balances.lightning) >= needed else {
                 failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: "balance too low")))
                 continue
             }

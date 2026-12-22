@@ -72,7 +72,7 @@ struct SpendingQuoteKey: Equatable {
         address = wallet.onchainAddress
         // An emergency exit refuses every Spark withdrawal, so a quote leaves Spark out.
         isSparkReady = spark.isReady && !spark.isExiting
-        sparkSats = spark.sendableSats
+        sparkSats = spark.balanceSats
         lightningSats = wallet.maxSendLightningSats
     }
 }

@@ -277,17 +277,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 address: address, sats: sats, satsPerVbyte: satsPerVbyte, maxFeeSats: maxFeeSats, attemptId: attemptId, choice: savings
             )
         }
-        // An emergency exit refuses every Spark withdrawal, so the payment goes through a swap.
-        let spark = await MainActor.run {
-            (
-                isReady: SparkManager.shared.isReady && !SparkManager.shared.isExiting, sendableSats: SparkManager.shared.sendableSats,
-                isWithdrawalSettling: SparkManager.shared.isContactWithdrawalSettling
-            )
-        }
+        let spark = await PaykitSpendingQuote.Spark.live
         // It may be this very payment, tried earlier, so a swap doesn't pay it either.
         guard !spark.isWithdrawalSettling else { throw PaykitRailError.notSent(PaykitPaymentRefusal.withdrawalSettling.rawValue) }
         guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
-        if spark.isReady, spark.sendableSats >= sats {
+        if spark.balanceSats >= sats {
             do {
                 return try await sendThroughSpark(address: address, sats: sats, maxFeeSats: maxFeeSats, attemptId: attemptId)
             } catch let error as PaykitRailError where Self.fallsBackToSwap(error, swapsEnabled: PubkySwapsRouteService.isEnabled) {

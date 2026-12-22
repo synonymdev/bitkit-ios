@@ -662,8 +662,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertThrowsError(try method().transfer(endpoint: p2wpkh, payload: address, amount: amount))
     }
 
-    func testOnchainFromSpendingIsWeighedAgainstTheSpendingBalance() throws {
-        rails.balances = (2000, 0)
+    func testOnchainFromSpendingIsHeldToNeitherTheLightningLimitNorSavings() throws {
+        rails.balances = (1000, 0)
         let candidates = [candidate(1, p2wpkh)]
 
         rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, viaSpending: true, spendingFeeCapSats: 300)
