@@ -208,7 +208,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
 
     /// Whether 3.2 settles this proof only through its on-chain attempt: a started one of the node wallet not yet seen
     /// accepted.
-    static func needsAttempt(_ proof: JSONValue) -> Bool {
+    private static func needsAttempt(_ proof: JSONValue) -> Bool {
         guard let fields = proof.object, fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
               fields["onchainAcceptanceVerified"] != .bool(true)
         else { return false }
@@ -268,10 +268,21 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         let fields = try remote.map { try JSONDecoder().decode(RemoteFields.self, from: $0) }
         let retained = try Self(
             paykitSdkBackupState: fields?.paykitSdkBackupState,
-            paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState?.filter { $0.key != "activeOnchainAttempt" })
+            paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState.map(withoutSend))
         )
         try retained.save(to: storage)
         return retained
+    }
+
+    /// The `paykitPaymentState` of an uploaded copy without its on-chain attempt and that one's proof: the attempt isn't
+    /// applied here, and may have ended on this device.
+    static func withoutSend(_ state: [String: JSONValue]) -> [String: JSONValue] {
+        var state = state
+        state["activeOnchainAttempt"] = nil
+        if let proofs = state["pendingProofs"]?.array {
+            state["pendingProofs"] = .array(proofs.filter { !needsAttempt($0) })
+        }
+        return state
     }
 
     /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
@@ -322,6 +333,9 @@ extension LegacyPaykitWalletBackup {
         case union(by: [String] = [], inBoth: MergeRule? = nil)
         /// The allowance journal's entry from the copy where its payment got further.
         case furtherPayment
+        /// The proof or USDT attempt whose payment got further. A started on-chain proof of this device's own send stays: that
+        /// send, still under way, settles it.
+        case furtherProof
         case greater
         case perKey(MergeRule)
         case fields([String: MergeRule])
@@ -329,8 +343,10 @@ extension LegacyPaykitWalletBackup {
 
     private static let mergeRules = MergeRule.fields([
         "subscriptions": .perKey(.fields(["acceptances": .union(by: ["id"]), "presentedProposalIds": .union()])),
-        "pendingProofs": .union(by: ["identity", "requestId"]),
-        "usdt": .fields(["attempts": .union(by: ["wallet", "quoteId"]), "receipts": .union(by: ["wallet", "paymentId"])]),
+        "pendingProofs": .union(by: ["identity", "requestId"], inBoth: .furtherProof),
+        "usdt": .fields([
+            "attempts": .union(by: ["wallet", "quoteId"], inBoth: .furtherProof), "receipts": .union(by: ["wallet", "paymentId"]),
+        ]),
         "acceptedOneTimeRequests": .perKey(.union()),
         "allowances": .perKey(.fields([
             "groups": .union(by: ["id"], inBoth: .fields(["allowanceIds": .union()])),
@@ -362,6 +378,8 @@ extension LegacyPaykitWalletBackup {
             }
         case .furtherPayment:
             return journalStage(other) > journalStage(own) ? other : own
+        case .furtherProof:
+            return proofStage(other) > proofStage(own) && !needsAttempt(own) ? other : own
         case .greater:
             return isGreater(other, than: own) ? other : own
         case let .perKey(entryRule):
@@ -393,6 +411,19 @@ extension LegacyPaykitWalletBackup {
     private static func journalStage(_ entry: JSONValue) -> Int {
         let stages = ["prepared", "submitted", "sending", "unknown", "sent", "failed", "succeeded"]
         return (entry.object?["stage"]?.string).flatMap(stages.firstIndex) ?? 3
+    }
+
+    /// How far the payment of a proof or a USDT attempt got: started, proven, its proof handed over.
+    private static func proofStage(_ entry: JSONValue) -> Int {
+        guard let fields = entry.object else { return 0 }
+        if fields["proofQueued"] == .bool(true) {
+            return 3
+        }
+        let isAccepted = fields["kind"] != .string("bitcoin-onchain-txid") || fields["onchainAcceptanceVerified"] == .bool(true)
+        if fields["proofData"] ?? fields["proof"] ?? .null != .null, isAccepted {
+            return 2
+        }
+        return fields["paymentStarted"] == .bool(true) ? 1 : 0
     }
 
     private static func isGreater(_ lhs: JSONValue, than rhs: JSONValue) -> Bool {
