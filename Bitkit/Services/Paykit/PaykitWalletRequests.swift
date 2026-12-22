@@ -900,24 +900,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard await wallet() != nil, let saved = try? lock.withLock({ try orders.load() }) else { return }
         // A payment can still arrive after the expiry, so an expired request is watched for another day.
         let watchedUntil = now().addingTimeInterval(-24 * 60 * 60)
-        var paidAt: [UUID: UInt64] = [:]
+        var payments: [UUID: PaykitReceivedPayment] = [:]
         var isOwed = false
         for order in saved where order.paidAtMs == nil && order.status != .paid {
             let isOver = order.expiresAt.map { $0 < watchedUntil } ?? false
             guard !isOver || !lock.withLock({ receivedChecked.contains(order.id) }) else { continue }
             do {
-                paidAt[order.id] = try await received.paidAt(order)
+                payments[order.id] = try await received.payment(order)
                 lock.withLock { _ = receivedChecked.insert(order.id) }
             } catch {
                 isOwed = true
             }
         }
         lock.withLock { isReceivedCheckOwed = isOwed }
-        guard !paidAt.isEmpty else { return }
+        guard !payments.isEmpty else { return }
         do {
             try mutateOrders { orders in
-                for index in orders.indices where paidAt[orders[index].id] != nil {
-                    orders[index].paidAtMs = paidAt[orders[index].id]
+                for index in orders.indices {
+                    guard let payment = payments[orders[index].id] else { continue }
+                    orders[index].paidAtMs = payment.paidAtMs
+                    orders[index].paidWith = payment.rail
                 }
             }
             notifyChanged()

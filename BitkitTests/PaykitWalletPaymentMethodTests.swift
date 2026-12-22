@@ -3082,6 +3082,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertTrue(try PaykitOnchainReads.hasWithdrawn(true, isSparkUnread: false))
     }
 
+    func testAPaymentFoundForARequestSaysWhichWayItCame() async throws {
+        let order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: ChannelFreeRailTests.invoice,
+            address: "bcrt1qrequest"
+        )
+        let received = PaykitReceivedPayments(rails: rails)
+        let unpaid = try await received.payment(order)
+        XCTAssertNil(unpaid)
+
+        rails.setReceivedOnchain(address: "bcrt1qrequest", paidSats: 1500, at: 2000)
+        let onchain = try await received.payment(order)
+        XCTAssertEqual(onchain?.rail, .onchain)
+        XCTAssertEqual(onchain?.paidAtMs, 2000)
+
+        try rails.setReceivedLightning(XCTUnwrap(order.paymentHash), at: 1000)
+        let lightning = try await received.payment(order)
+        XCTAssertEqual(lightning?.rail, .lightning)
+        XCTAssertEqual(lightning?.paidAtMs, 1000)
+    }
+
     func testAnAddressCountsOnlyWhatPaidIt() async throws {
         func received(_ sats: Int64) async throws -> UInt64? {
             try await onchainRails([("aa", 123, [("bcrt1qrequest", sats), ("bcrt1qother", 7500)])])

@@ -59,6 +59,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var msgId: String?
     /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
     var paidAtMs: UInt64?
+    /// How that amount arrived, nil while it hasn't.
+    var paidWith: PaykitMethodAttempt.Rail?
     /// The receipt sent for its payment.
     var receipt: PaykitSentReceipt?
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about

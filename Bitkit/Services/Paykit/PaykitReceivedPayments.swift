@@ -1,16 +1,23 @@
 import Foundation
 import LDKNode
 
-/// When the money for a sent request arrived, read from this wallet's own payments. A request's invoice and address
+/// How and when the full amount of a sent request arrived.
+struct PaykitReceivedPayment {
+    let rail: PaykitMethodAttempt.Rail
+    /// When it was confirmed or settled, in Unix milliseconds.
+    let paidAtMs: UInt64
+}
+
+/// The payment that paid a sent request, read from this wallet's own payments. A request's invoice and address
 /// belong to it alone, so it was paid whoever paid it: another wallet or an exchange sends no Paykit proof.
 struct PaykitReceivedPayments: Sendable {
-    /// In Unix milliseconds, nil while the full amount isn't confirmed or settled. Throws when the wallet can't say.
-    var paidAt: @Sendable (PaykitSentRequest) async throws -> UInt64?
+    /// nil while the full amount isn't confirmed or settled. Throws when the wallet can't say.
+    var payment: @Sendable (PaykitSentRequest) async throws -> PaykitReceivedPayment?
 
     static let live = PaykitReceivedPayments(rails: PaykitLivePaymentRails(onchainReads: .keepingOutputs(.live(.shared))))
 
-    init(paidAt: @escaping @Sendable (PaykitSentRequest) async throws -> UInt64?) {
-        self.paidAt = paidAt
+    init(payment: @escaping @Sendable (PaykitSentRequest) async throws -> PaykitReceivedPayment?) {
+        self.payment = payment
     }
 
     init(rails: PaykitPaymentRails) {
@@ -21,13 +28,13 @@ struct PaykitReceivedPayments: Sendable {
             var unanswered: Error?
             do {
                 if let hash = order.paymentHash, let at = try await rails.receivedLightning(paymentHash: hash, msats: order.sats * 1000) {
-                    return at
+                    return PaykitReceivedPayment(rail: .lightning, paidAtMs: at)
                 }
             } catch {
                 unanswered = error
             }
             if let address = order.address, let payment = try await rails.receivedOnchain(address: address, sats: order.sats) {
-                return payment.confirmedAtMs
+                return PaykitReceivedPayment(rail: .onchain, paidAtMs: payment.confirmedAtMs)
             }
             if let unanswered {
                 throw unanswered

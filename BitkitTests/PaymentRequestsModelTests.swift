@@ -273,6 +273,12 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, .savings)
         order.receipt = PaykitSentReceipt(msgId: "receipt", payments: nil)
         XCTAssertNil(PaymentRequestEntry.sent(order).paymentOption)
+
+        order.receipt = nil
+        order.paidWith = .lightning
+        XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, .spending, "Paid without a proof, over Lightning")
+        order.paidWith = .onchain
+        XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, .savings)
     }
 
     func testTheRailOfASentRequestShowsOnlyWhenItOfferedOne() {

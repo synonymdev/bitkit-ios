@@ -2637,13 +2637,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testARequestPaidWithoutAProofShowsPaidAndIsCancelledAtThePayerAnHourLater() async {
         await start(sentOrder(), .requested)
         let clock = TestClock(paidAt.addingTimeInterval(60 * 60 - 1))
-        let paid = UInt64(paidAt.timeIntervalSince1970 * 1000)
+        let paid = PaykitReceivedPayment(rail: .lightning, paidAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
         let host = host(received: PaykitReceivedPayments { _ in paid }, now: { clock.date })
 
         await host.afterReceive(wallet)
 
         XCTAssertEqual(orders.saved.first?.shownStatus(), .paid)
         XCTAssertNil(orders.saved.first?.receiptState, "Paykit makes no receipt without a proof")
+        XCTAssertEqual(orders.saved.first?.paidWith, .lightning)
         var cancelled = await wallet.cancelledRecords
         XCTAssertEqual(cancelled, [], "A proof may still follow")
 
@@ -2705,7 +2706,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testARequestThatExpiredOrHasItsProofIsNotCancelled() async {
         let later = paidAt.addingTimeInterval(2 * 60 * 60)
-        let paid = UInt64(paidAt.timeIntervalSince1970 * 1000)
+        let paid = PaykitReceivedPayment(rail: .lightning, paidAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
         for (order, status) in [
             (sentOrder(expiresAt: later), PayeeStatus.requested), (sentOrder(), .proofReceived), (sentOrder(), .receipted), (sentOrder(), .rejected),
         ] {
