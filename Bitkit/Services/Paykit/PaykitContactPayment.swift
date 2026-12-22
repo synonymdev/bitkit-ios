@@ -9,10 +9,10 @@ enum PaykitContactPayment: Equatable {
         _ publicKey: String, includesUsdt: Bool, host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> PaykitContactPayment {
         do {
-            let destinations = try await privateFirst {
+            let found = try await privateFirst {
                 try await destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: $0, host: host)
             }
-            return destinations.isEmpty ? .failure(messageKey: "slashtags__error_pay_not_opened_msg") : .open(destinations)
+            return found.isEmpty ? .failure(messageKey: "slashtags__error_pay_not_opened_msg") : .open(found)
         } catch let error as WalletError where PaykitWalletRequests.failure(of: error) != nil {
             return .failure(messageKey: sharedNoDetails(error) ? "slashtags__error_pay_empty_msg" : messageKey(for: error))
         } catch is PaykitSendRefused {
