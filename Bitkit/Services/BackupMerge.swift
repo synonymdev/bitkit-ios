@@ -238,10 +238,9 @@ enum BackupMerge {
 extension BackupMerge {
     /// What a WALLET copy merged by the shared client's rules adds to this device's own copy, limited to the fields those
     /// rules merge, the Paykit parts missing here and the records of a device still on 3.2, which this device's own copy
-    /// keeps from then on. Everything else in the merged copy, the Paykit SDK state, the USDT export and the payment state
-    /// another device keeps for itself, is never applied here. That includes an active on-chain attempt and its proof the
-    /// rules hand over: a copy can still hold an attempt its own device has resolved since, which would block sends here
-    /// again with no new transaction left to clear it.
+    /// keeps from then on. Everything else in the merged copy, the USDT export and the payment state another device keeps
+    /// for itself, is never applied here. That includes an active on-chain attempt and its proof: a copy can still hold an
+    /// attempt that was resolved since, which would block sends here again with no new transaction left to clear it.
     struct WalletAdditions {
         var transfers: [Transfer] = []
         var reservedReceiveIndexCeilings: [String: UInt32] = [:]
@@ -250,13 +249,17 @@ extension BackupMerge {
         /// The Paykit parts this device has none of.
         var paykitWallet = PaykitWalletBackup()
 
-        /// The other device's Paykit v0.1 payment state without its on-chain attempt and proofs, when it holds an entry
-        /// this device lacks.
+        /// The other device's Paykit v0.1 payment state without its on-chain attempt and that one's proof, when it holds an
+        /// entry this device lacks.
         var legacyPaykitState: [String: JSONValue] = [:]
+        /// The other device's Paykit v0.1 SDK state, when it isn't this device's. Only 3.2 changes that state, so another one
+        /// is newer.
+        var legacyPaykitSdkState: String?
 
         var isEmpty: Bool {
             transfers.isEmpty && reservedReceiveIndexCeilings.isEmpty && legacyPublicAddresses.isEmpty
                 && highestWatchOnlyAccountIndexes.isEmpty && paykitWallet.isEmpty && legacyPaykitState.isEmpty
+                && legacyPaykitSdkState == nil
         }
     }
 
@@ -286,20 +289,19 @@ extension BackupMerge {
         if LegacyPaykitWalletBackup.merged(local.legacyPaykitState, with: stored.legacyPaykitState) != local.legacyPaykitState {
             additions.legacyPaykitState = stored.legacyPaykitState
         }
+        additions.legacyPaykitSdkState = stored.legacyPaykitSdkState == local.legacyPaykitSdkState ? nil : stored.legacyPaykitSdkState
         additions.legacyPublicAddresses = merged.legacyPublicAddresses.filter { !local.legacyPublicAddresses.contains($0) }
         additions.highestWatchOnlyAccountIndexes = raised(merged.highestWatchOnlyAccountIndexes, over: local.highestWatchOnlyAccountIndexes)
         return additions
     }
 
-    /// Puts this device's own values back into a WALLET copy merged for upload, where carrying the other copy's would undo
-    /// a change made here: the active on-chain attempt (none included) with this device's own proofs, and the Paykit SDK
-    /// state, which signing out clears. No device applies another's attempt, so a carried one would pass between the two
+    /// Puts this device's own active on-chain attempt, none included, back into a WALLET copy merged for upload, with its own
+    /// proofs, which the other's joined. No device applies another's attempt, so a carried one would pass between the two
     /// devices' uploads for good, and a restore would install a finished one.
     static func keepingOwnWalletState(merged: Data, local: Data) throws -> Data {
         guard merged != local, var copy = try JSONSerialization.jsonObject(with: merged) as? [String: Any],
               let own = try JSONSerialization.jsonObject(with: local) as? [String: Any]
         else { return merged }
-        copy["paykitSdkBackupState"] = present(own["paykitSdkBackupState"])
         if var state = copy["paykitPaymentState"] as? [String: Any] {
             let ownState = own["paykitPaymentState"] as? [String: Any]
             state["activeOnchainAttempt"] = present(ownState?["activeOnchainAttempt"])
@@ -341,10 +343,11 @@ extension BackupMerge {
         let highestWatchOnlyAccountIndexes: [String: UInt32]
         let paykitWallet: PaykitWalletBackup
         let legacyPaykitState: [String: JSONValue]
+        let legacyPaykitSdkState: String?
 
         private enum CodingKeys: String, CodingKey {
             case transfers, privatePaykitHighestReservedReceiveIndexByAddressType, publicPaykitLegacyAddresses
-            case watchOnlyAccountAllocationState, paykitWallet, paykitPaymentState
+            case watchOnlyAccountAllocationState, paykitWallet, paykitPaymentState, paykitSdkBackupState
         }
 
         private struct AllocationState: Decodable {
@@ -370,8 +373,13 @@ extension BackupMerge {
             highestWatchOnlyAccountIndexes = (try? container.decodeIfPresent(AllocationState.self, forKey: .watchOnlyAccountAllocationState))?
                 .highestAccountIndexByWallet ?? [:]
             paykitWallet = (try? container.decodeIfPresent(PaykitWalletBackup.self, forKey: .paykitWallet)) ?? PaykitWalletBackup()
-            legacyPaykitState = ((try? container.decodeIfPresent([String: JSONValue].self, forKey: .paykitPaymentState)) ?? [:])
-                .filter { !["activeOnchainAttempt", "pendingProofs"].contains($0.key) }
+            var paykitState = (try? container.decodeIfPresent([String: JSONValue].self, forKey: .paykitPaymentState)) ?? [:]
+            paykitState["activeOnchainAttempt"] = nil
+            if let proofs = paykitState["pendingProofs"]?.array {
+                paykitState["pendingProofs"] = .array(proofs.filter { !LegacyPaykitWalletBackup.needsAttempt($0) })
+            }
+            legacyPaykitState = paykitState
+            legacyPaykitSdkState = try? container.decodeIfPresent(String.self, forKey: .paykitSdkBackupState)
         }
     }
 }

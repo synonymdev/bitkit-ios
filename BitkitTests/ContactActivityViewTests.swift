@@ -1,4 +1,5 @@
 @testable import Bitkit
+import BitkitCore
 import Combine
 import XCTest
 
@@ -37,5 +38,24 @@ final class ContactActivityViewTests: XCTestCase {
         manager.contacts = [PubkyContact(publicKey: rawKey, profile: .forDisplay(publicKey: rawKey, name: "Satoshi", imageUrl: nil))]
 
         XCTAssertEqual(names, ["Satoshi"], "The renamed contact shows at once, not one update late")
+    }
+
+    @MainActor
+    func testABoostFeeRowIsNoPaymentWithTheContact() {
+        let contact = PubkyContact(publicKey: rawKey, profile: .forDisplay(publicKey: rawKey, name: "Satoshi", imageUrl: nil))
+        let payment = OnchainActivity(
+            walletId: WalletScope.default, id: "tx", txType: .sent, txId: "tx", value: 1000, fee: 100, feeRate: 1, address: "",
+            confirmed: true, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false, doesExist: true,
+            confirmTimestamp: 1, channelId: nil, transferTxId: nil, contact: rawKey, createdAt: 1, updatedAt: 1, seenAt: nil
+        )
+
+        for (isCpfpChild, title, avatar) in [(true, t("wallet__activity_boost_fee"), nil), (false, "Sent to Satoshi", rawKey)] {
+            let row = ActivityRowOnchain(
+                item: payment, feeEstimates: nil, contact: contact, titleOverride: "Sent to Satoshi", isCpfpChild: isCpfpChild
+            )
+
+            XCTAssertEqual(row.status, title)
+            XCTAssertEqual(row.contact?.publicKey, avatar)
+        }
     }
 }
