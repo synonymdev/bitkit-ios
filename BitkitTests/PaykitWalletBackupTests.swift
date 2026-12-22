@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Combine
 import os
+import Paykit
 import VssRustClientFfi
 import XCTest
 
@@ -152,6 +153,24 @@ final class PaykitWalletBackupTests: XCTestCase {
 
         backup.addLegacyContacts([:], blocked: ["a", "b"], of: identity)
         XCTAssertTrue(backup.isEmpty, "Nothing left to say writes no part")
+    }
+
+    func testAPaymentOf32AnotherVersionWroteIsCarriedOnAndNotShown() throws {
+        func payment(_ id: String, _ kind: LegacyPaykitPayment.Kind) -> LegacyPaykitPayment {
+            LegacyPaykitPayment(id: id, contact: "pubkya", amount: Amount(asset: "usd", value: "1"), at: 5, kind: kind)
+        }
+        let rows = #"{"1":{"contact":"pubkya","value":"1","asset":"usd","at":5,"kind":"pending"},"2":{"contact":"pubkya","kind":"later"}}"#
+        let stored = try JSONDecoder().decode(
+            PaykitWalletBackup.self, from: Data(#"{"legacyImport":{"\#(identity.hex)":{"rows":\#(rows)}}}"#.utf8)
+        )
+        XCTAssertEqual(stored.legacyPayments(of: identity), [payment("1", .pending)])
+
+        var backup = PaykitWalletBackup()
+        backup.addLegacyPayments([payment("1", .paid)], of: identity)
+        backup.add(stored)
+
+        XCTAssertEqual(backup.legacyPayments(of: identity), [payment("1", .paid)], "What is here stays")
+        XCTAssertNotNil(backup.parts["legacyImport"]?.object?[identity.hex]?.object?["rows"]?.object?["2"])
     }
 
     /// Two phones, one wallet: the new phone took signing over, then the old one writes the shared backup again.

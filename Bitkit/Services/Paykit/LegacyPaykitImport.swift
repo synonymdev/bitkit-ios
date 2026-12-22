@@ -10,8 +10,8 @@ protocol LegacyPaykitImportHost: Sendable {
 }
 
 /// Takes over, once for each identity, what Bitkit 3.2 kept in Paykit v0.1: the people the user deleted there, which blocked
-/// them, the contacts with their names, and whom each USDT payment went to or came from. What the user did here since stands.
-/// It only reads the old data, and sends, accepts and pays nothing.
+/// them, the contacts with their names, the payments for the requests' history, and whom each USDT payment went to or came
+/// from. What the user did here since stands. It only reads the old data, and sends, accepts and pays nothing.
 @MainActor
 final class LegacyPaykitImport {
     private nonisolated static let context = "LegacyPaykitImport"
@@ -147,7 +147,9 @@ final class LegacyPaykitImport {
         // Without those the user added here: a later run could take them for contacts of 3.2 and block them.
         try saved.update {
             $0.addLegacyContacts(names.filter { new.contains($0.key) || taken[$0.key] != nil }, blocked: here.blocked, of: identity)
+            $0.addLegacyPayments(LegacyPaykitPayment.payments(in: old), of: identity)
         }
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         for (index, contact) in new.enumerated() {
             try check()
             _ = try await host.saveContactUnlessBlocked(publicKey: contact, isDeleted: { [deleted] in deleted.contains(contact, of: publicKey) })
@@ -160,7 +162,7 @@ final class LegacyPaykitImport {
         if isAll {
             try saved.update { $0.setLegacyImportDone(of: identity) }
         }
-        Logger.info("Took over the Paykit v0.1 contacts, all: \(isAll)", context: Self.context)
+        Logger.info("Took over what Paykit v0.1 left, all: \(isAll)", context: Self.context)
     }
 
     private func walletBackup() async -> LegacyPaykitWalletBackup? {

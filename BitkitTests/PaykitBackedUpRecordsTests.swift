@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Combine
 import os
+import Paykit
 import XCTest
 
 /// `Fixtures/paykit-wallet-backup.json` is the same file in bitkit-android, with entries of both apps and a later one.
@@ -78,14 +79,31 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
             "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady", "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo"
         )
         var backup = PaykitWalletBackup()
+        let payments = [
+            LegacyPaykitPayment(
+                id: "ccccdddd-1111-4222-8333-000000000001", contact: alice, amount: Amount(asset: "usd", value: "12.34"), at: 1_782_133_200_000,
+                kind: .paid
+            ),
+            LegacyPaykitPayment(
+                id: "ccccdddd-1111-4222-8333-000000000002", contact: nameless, amount: Amount(asset: "btc", value: "0.00015"),
+                at: 1_782_203_400_250, kind: .pending
+            ),
+            LegacyPaykitPayment(
+                id: "ddddaabb-1111-4222-8333-000000000003", contact: alice, amount: Amount(asset: "usdt", value: "5"), at: 1_782_324_309_000,
+                kind: .received
+            ),
+        ]
 
         backup.addLegacyContacts([alice: "Alice", nameless: ""], blocked: [], of: identity)
+        backup.addLegacyPayments(payments, of: identity)
         backup.setLegacyImportDone(of: identity)
 
         XCTAssertEqual(backup.parts["legacyImport"]?.object?[identity.hex], sample.parts["legacyImport"]?.object?[identity.hex])
         XCTAssertEqual(sample.legacyContactNames(of: identity), [alice: "Alice", nameless: ""])
+        XCTAssertEqual(sample.legacyPayments(of: identity).sorted { $0.at < $1.at }, payments)
         XCTAssertTrue(sample.isLegacyImportDone(of: identity))
         XCTAssertEqual(sample.legacyContactNames(of: otherIdentity), [alice: "Bob"], "Each identity has its own")
+        XCTAssertEqual(sample.legacyPayments(of: otherIdentity), [])
         XCTAssertFalse(sample.isLegacyImportDone(of: otherIdentity))
     }
 

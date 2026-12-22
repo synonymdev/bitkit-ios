@@ -105,6 +105,19 @@ struct PaykitWalletBackup: Codable, Equatable {
         setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
     }
 
+    /// The payments made and received on Bitkit 3.2, but for one this version doesn't know.
+    func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
+        (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
+    }
+
+    /// Adds payments taken over, each in place of the one with its ID, as a later run can read a newer state.
+    mutating func addLegacyPayments(_ payments: [LegacyPaykitPayment], of identity: Data) {
+        guard !payments.isEmpty else { return }
+        let new = Dictionary(payments.map { ($0.id, $0.json) }) { first, _ in first }
+        let kept = legacyImport(of: identity)["rows"]?.object ?? [:]
+        setLegacyImport("rows", to: .object(kept.merging(new) { _, new in new }), of: identity)
+    }
+
     mutating func setLegacyImportDone(of identity: Data) {
         setLegacyImport("done", to: .bool(true), of: identity)
     }
