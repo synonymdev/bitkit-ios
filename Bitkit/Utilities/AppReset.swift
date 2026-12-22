@@ -59,17 +59,33 @@ final class AppReset: WipeStepExecutor {
             TrezorUiHandler.shared.allowPinRequests()
             TrezorTransport.shared.allowPairingCodeRequests()
         }
-        try await Self.withPubkySessionsHeld(
-            PubkySessionService.shared, contacts: Self.liveContacts,
-            removeV01Endpoints: { [remoteCleanup] in
-                await remoteCleanup.run { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
+        try await Self.withConnectionRecoveryPaused(recovery: .shared) {
+            try await Self.withPubkySessionsHeld(
+                PubkySessionService.shared, contacts: Self.liveContacts,
+                removeV01Endpoints: { [remoteCleanup] in
+                    await remoteCleanup.run { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
+                }
+            ) {
+                try await steps()
             }
-        ) {
-            // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
-            defer { SettingsViewModel.shared.endServerSettingsWipe() }
-            try await Self.bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
-            try await steps()
         }
+    }
+
+    static func withConnectionRecoveryPaused(
+        recovery: ConnectionRecoveryService,
+        timeout: Duration = waitTimeout,
+        operation: () async throws -> Void
+    ) async throws {
+        let connectionWipe = try await recovery.beginWipe(timeout: timeout)
+        defer { recovery.endWipe(connectionWipe) }
+        // A server switch restarts the node, so one under way finishes first, and no new one starts until the wipe ends.
+        defer { SettingsViewModel.shared.endServerSettingsWipe() }
+        try await bounded("server settings") { await SettingsViewModel.shared.beginServerSettingsWipe() }
+        try await operation()
+    }
+
+    func withLocalStateWipeScope(_ steps: () async throws -> Void) async throws {
+        try await VssBackupClient.shared.withSuspendedClients(steps)
     }
 
     /// No Pubky session activates while `body` runs, and the hold ends before this returns, so a sign-in right after the
@@ -112,7 +128,7 @@ final class AppReset: WipeStepExecutor {
     func run(_ step: WipeStep) async throws {
         switch step {
         case .quiesce:
-            await BackupService.shared.stopObservingBackups()
+            try await Self.bounded("backup uploads") { await BackupService.shared.stopObservingBackups() }
             try await Self.bounded("migration sync") { [app] in await app.cancelMigrationSyncForWipe() }
         case .stopNode:
             try await wallet.stopForWipe()
@@ -120,7 +136,6 @@ final class AppReset: WipeStepExecutor {
             // Before the keychain wipe, which deletes the device secret it needs.
             await remoteCleanup.run { _ in await WakeManager.shared.unregister() }
         case .resetLocalServices:
-            await VssBackupClient.shared.reset()
             VssStoreIdProvider.shared.clearCache()
             OnChainHwService.shared.stopAllWatchers()
             // Before the paired devices are wiped, so a reconnect still running cannot save one back.

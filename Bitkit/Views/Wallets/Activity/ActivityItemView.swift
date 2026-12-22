@@ -168,12 +168,14 @@ struct ActivityItemView: View {
         }
     }
 
-    /// Changes with the activity and once Spark is ready, so its USDT delivery is read again when either does.
+    /// Changes with the activity, its stored delivery and once Spark is ready, so its USDT delivery is read again when
+    /// any does, as when Orchestra's delivered amount or transaction land after the order ended.
     private var crossChainReloadKey: String? {
         guard case let .lightning(activity) = viewModel.activity, activity.txType == .sent, activity.invoice.hasPrefix("ethereum:") else {
             return nil
         }
-        return "\(activity.id)-\(activity.status)-\(activity.updatedAt ?? 0)-\(SparkManager.shared.isReady)"
+        let delivery = activity.crossChain.map { "\($0.status)-\($0.deliveredAmount ?? "")-\($0.txHash ?? "")" } ?? ""
+        return "\(activity.id)-\(activity.status)-\(activity.updatedAt ?? 0)-\(delivery)-\(SparkManager.shared.isReady)"
     }
 
     /// Reads the USDT delivery of a Spending payment to a USDT address, and again while it is delivering or waiting for

@@ -16,6 +16,8 @@ class WalletViewModel: ObservableObject {
     @AppStorage("totalOnchainSats") var totalOnchainSats: Int = 0 // The total balance of our on-chain wallet
     @AppStorage("totalLightningSats") var totalLightningSats: Int = 0 // Combined LN
     @AppStorage("spendableOnchainBalanceSats") var spendableOnchainBalanceSats: Int = 0 // The spendable balance of our on-chain wallet
+    /// Last reported channel limit, seeded from the legacy Spending limit before the first separate snapshot.
+    @AppStorage("maxSendChannelSats") private var maxSendChannelSats: Int = -1
     @AppStorage("maxSendLightningSats") var maxSendLightningSats: Int = 0 // Maximum amount that can be sent via lightning (outbound capacity)
     @AppStorage("channelFundableBalanceSats") var channelFundableBalanceSats: Int = 0 // Balance usable for channel funding (excludes Legacy UTXOs)
 
@@ -33,6 +35,15 @@ class WalletViewModel: ObservableObject {
     }
 
     private let receiveSessionIsCurrent: OSAllocatedUnfairLock<Bool>
+    /// A request another device's reservations replaced, kept until the request that replaces it is saved with its tags.
+    private var replacedReceiveRequest: ReplacedReceiveRequest?
+
+    private struct ReplacedReceiveRequest {
+        let id = UUID()
+        let invoice: String
+        let address: String
+    }
+
     @Published private var receiveAddressTypeChange = ReceiveAddressTypeChange.ready(UUID())
     private var pendingReceiveAddress: ReceiveAddressAllocation?
 
@@ -67,7 +78,13 @@ class WalletViewModel: ObservableObject {
     @Published private(set) var feeRateLoadFailed = false
     @Published var selectedSpeed: TransactionSpeed = .normal
     private var feeRateChoice: UUID?
-    @Published var selectedUtxos: [SpendableUtxo]?
+    @Published var selectedUtxos: [SpendableUtxo]? {
+        didSet { selectionPredatesSync = false }
+    }
+
+    /// Whether the automatic coin selection was made from stored coins before this run's on-chain sync, which can miss
+    /// a deposit or a spend made while the app was closed; Confirm selects again once the sync lands.
+    private(set) var selectionPredatesSync = false
     @Published var availableUtxos: [SpendableUtxo] = []
     @Published var isMaxAmountSend: Bool = false
     /// Cached Lightning routing fee estimate for the active send (confirmation, fee picker instant row).
@@ -89,8 +106,33 @@ class WalletViewModel: ObservableObject {
     var invoiceAmountSats: UInt64 = 0
     var invoiceNote: String = ""
 
-    @Published var nodeLifecycleState: NodeLifecycleState = .stopped
+    @Published var nodeLifecycleState: NodeLifecycleState = .stopped {
+        didSet {
+            if nodeLifecycleState != .running {
+                hasSyncedOnchainSinceStart = false
+            }
+        }
+    }
+
+    /// Until the node's on-chain wallet syncs after it starts, its Savings balance can predate a deposit.
+    @Published var hasSyncedOnchainSinceStart = false
     @Published var nodeStatus: NodeStatus?
+
+    /// Whether the running node knows the wallet's coins, from a sync of this run or an earlier one: ldk-node keeps the time
+    /// of its last on-chain sync across restarts. False for a new or restored wallet until its first sync ends.
+    var hasSavingsHistory: Bool {
+        Self.hasSavingsHistory(
+            isNodeRunning: nodeLifecycleState == .running,
+            hasSyncedSinceStart: hasSyncedOnchainSinceStart,
+            latestOnchainSyncTimestamp: nodeStatus?.latestOnchainWalletSyncTimestamp
+        )
+    }
+
+    nonisolated static func hasSavingsHistory(isNodeRunning: Bool, hasSyncedSinceStart: Bool, latestOnchainSyncTimestamp: UInt64?) -> Bool {
+        // The flag resets whenever the node stops; a cached status can outlive the node it came from
+        hasSyncedSinceStart || (isNodeRunning && latestOnchainSyncTimestamp != nil)
+    }
+
     @Published var nodeId: String?
     @Published var balanceDetails: BalanceDetails?
     @Published var peers: [PeerDetails]?
@@ -218,6 +260,37 @@ class WalletViewModel: ObservableObject {
         lightningService.onchainTransactionReceived = { await onchainObservation($0, false) }
         lightningService.onchainTransactionConfirmed = { await onchainObservation($0, true) }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
+        // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
+        // reserved, so both are dropped and the request is built again.
+        let reservations = ObjectIdentifier(receiveAddressReservations)
+        ReceiveAddressReservationStore.receiveAddressInvalidatedPublisher
+            .filter { $0.store == reservations }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] cleared in
+                guard let self, isReceiveWorkAvailable else { return }
+                // The store cleared the cached request before sending this, so the request is taken from what it cleared.
+                let shownInvoice = bolt11
+                let shownAddress = URLComponents(string: cleared.bip21 ?? "")
+                    .flatMap { $0.scheme?.lowercased() == "bitcoin" ? $0.path : nil }
+                    .flatMap { $0.isEmpty ? nil : $0 } ?? cleared.address ?? ""
+                // Whichever refresh commits the replacement takes this request's tags, until they are saved with it. A request
+                // still held, whose tags were never saved, stays.
+                if replacedReceiveRequest == nil, !shownInvoice.isEmpty || !shownAddress.isEmpty {
+                    replacedReceiveRequest = ReplacedReceiveRequest(invoice: shownInvoice, address: shownAddress)
+                }
+                // Work still running may commit an address the other device reserved, so it stops, and the request goes.
+                invalidateReceiveAddressWork()
+                invalidateReceiveInvoice()
+                onchainAddress = ""
+                bip21 = ""
+                // As Receive does: a failed invoice still commits a new on-chain address. A refresh started meanwhile builds it.
+                let refreshID = receiveRefreshID
+                Task { @MainActor in
+                    guard self.receiveRefreshID == refreshID, self.isReceiveWorkAvailable else { return }
+                    _ = try? await self.refreshReceiveRequest(forceRefreshBolt11: false, reportsError: false, allowsBitcoinFallback: true)
+                }
+            }
+            .store(in: &cancellables)
         // A Spark funding whose outcome was unknown resolves later, from the pending screen or once the chain shows it.
         OnchainSendAttemptService.localResolutionPublisher
             .sink { resolution in
@@ -388,77 +461,79 @@ class WalletViewModel: ObservableObject {
                 )
             }
             try await nodeLifecycle.start(onEvent: { event in
-                Task { @MainActor in
-                    self.notifyEventHandlers(event)
+                self.notifyEventHandlers(event)
 
-                    // Handle specific events for targeted UI updates
-                    switch event {
-                    case let .probeSuccessful(paymentId, paymentHash: paymentHash, routeFeeMsat: routeFeeMsat):
-                        self.cacheProbeOutcome(
-                            success: true,
-                            paymentId: paymentId,
-                            paymentHash: paymentHash,
-                            shortChannelId: nil,
-                            routeFeeMsat: routeFeeMsat
-                        )
-                    case let .probeFailed(paymentId, paymentHash: paymentHash, shortChannelId: shortChannelId, routeFeeMsat: routeFeeMsat):
-                        self.cacheProbeOutcome(
-                            success: false,
-                            paymentId: paymentId,
-                            paymentHash: paymentHash,
-                            shortChannelId: shortChannelId.map(String.init),
-                            routeFeeMsat: routeFeeMsat
-                        )
-                    case .paymentReceived:
-                        self.invalidateReceiveInvoice()
-                        Task {
-                            await self.refreshAfterPaymentReceived()
-                        }
-                    case .channelReady:
-                        self.invalidateReceiveInvoice()
-                        Task {
-                            await self.refreshAfterChannelAvailabilityChanged()
-                            try? await Task.sleep(nanoseconds: Self.channelUsabilityRefreshDelay)
-                            guard !Task.isCancelled else { return }
-                            await self.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
-                        }
-
-                    case let .channelClosed(channelId, _, _, reason):
-                        self.invalidateReceiveInvoice()
-                        Task {
-                            await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
-                        }
-
-                    // MARK: Onchain Transaction Events
-
-                    case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
-                         .onchainTransactionReorged, .onchainTransactionEvicted:
-                        Task {
-                            await self.refreshAndSyncState()
-                        }
-
-                    // MARK: Sync Events
-
-                    case let .syncProgress(syncType, progressPercent, syncCurrentBlockHeight, _):
-                        self.applySyncProgress(syncType, blockHeight: syncCurrentBlockHeight)
-                        Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
-
-                    case let .syncCompleted(syncType, syncedBlockHeight):
-                        self.applySyncCompleted(syncType, blockHeight: syncedBlockHeight)
-                        Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
-                        Task {
-                            await self.refreshAndSyncState()
-                        }
-
-                    // MARK: Balance Events
-
-                    case .balanceChanged:
-                        Task {
-                            await self.refreshAndSyncState()
-                        }
-                    default:
-                        break
+                // Handle specific events for targeted UI updates
+                switch event {
+                case let .probeSuccessful(paymentId, paymentHash: paymentHash, routeFeeMsat: routeFeeMsat):
+                    self.cacheProbeOutcome(
+                        success: true,
+                        paymentId: paymentId,
+                        paymentHash: paymentHash,
+                        shortChannelId: nil,
+                        routeFeeMsat: routeFeeMsat
+                    )
+                case let .probeFailed(paymentId, paymentHash: paymentHash, shortChannelId: shortChannelId, routeFeeMsat: routeFeeMsat):
+                    self.cacheProbeOutcome(
+                        success: false,
+                        paymentId: paymentId,
+                        paymentHash: paymentHash,
+                        shortChannelId: shortChannelId.map(String.init),
+                        routeFeeMsat: routeFeeMsat
+                    )
+                case .paymentReceived:
+                    self.invalidateReceiveInvoice()
+                    Task {
+                        await self.refreshAfterPaymentReceived()
                     }
+                case .channelReady:
+                    self.invalidateReceiveInvoice()
+                    Task {
+                        await self.refreshAfterChannelAvailabilityChanged()
+                        try? await Task.sleep(nanoseconds: Self.channelUsabilityRefreshDelay)
+                        guard !Task.isCancelled else { return }
+                        await self.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
+                    }
+
+                case let .channelClosed(channelId, _, _, reason):
+                    self.invalidateReceiveInvoice()
+                    Task {
+                        await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
+                    }
+
+                // MARK: Onchain Transaction Events
+
+                case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
+                     .onchainTransactionReorged, .onchainTransactionEvicted:
+                    Task {
+                        await self.refreshAndSyncState()
+                    }
+
+                // MARK: Sync Events
+
+                case let .syncProgress(syncType, progressPercent, syncCurrentBlockHeight, _):
+                    self.applySyncProgress(syncType, blockHeight: syncCurrentBlockHeight)
+                    Logger.debug("Sync progress: \(syncType) \(progressPercent)%")
+
+                case let .syncCompleted(syncType, syncedBlockHeight):
+                    self.applySyncCompleted(syncType, blockHeight: syncedBlockHeight)
+                    Logger.info("Sync completed: \(syncType) at height \(syncedBlockHeight)")
+                    Task {
+                        await self.refreshAndSyncState()
+                        // Only once the refresh has published the synced Savings balance
+                        if syncType == .onchainWallet, self.nodeLifecycleState == .running {
+                            self.hasSyncedOnchainSinceStart = true
+                        }
+                    }
+
+                // MARK: Balance Events
+
+                case .balanceChanged:
+                    Task {
+                        await self.refreshAndSyncState()
+                    }
+                default:
+                    break
                 }
             })
         } catch {
@@ -797,9 +872,12 @@ class WalletViewModel: ObservableObject {
     nonisolated static let feeRateRetryDelay: Duration = .seconds(2)
 
     /// Loads the send flow's fee rate, retrying a failed fetch once. Sets `feeRateLoadFailed` when it still fails.
+    /// `isCurrentSend` ties the load to the send that started it: once another send replaces it, the default fetch writes
+    /// no rate and a failure leaves the new send's failure flag alone.
     func loadFeeRateWithRetry(
         speed: TransactionSpeed,
         retryDelay: Duration = WalletViewModel.feeRateRetryDelay,
+        isCurrentSend: @escaping () -> Bool = { true },
         fetch: ((TransactionSpeed) async throws -> Void)? = nil
     ) async throws {
         feeRateLoadFailed = false
@@ -808,11 +886,11 @@ class WalletViewModel: ObservableObject {
                 if let fetch {
                     try await fetch(speed)
                 } else {
-                    try await setFeeRate(speed: speed)
+                    try await setFeeRate(speed: speed, isCurrentSend: isCurrentSend)
                 }
             }
         } catch {
-            if !(error is CancellationError) {
+            if !(error is CancellationError), isCurrentSend() {
                 feeRateLoadFailed = true
             }
             throw error
@@ -862,6 +940,8 @@ class WalletViewModel: ObservableObject {
             "Selecting UTXOs with algorithm: \(coinSelectionAlgorythm), target amount: \(sendAmountSats) sats, fee rate: \(selectedFeeRateSatsPerVByte) sats/vbyte"
         )
 
+        // Read before suspending: a sync that lands while the coins are picked did not see them
+        let predatesSync = !hasSyncedOnchainSinceStart
         let select = selectForAmount ?? { amount, rate, algorithm in
             try await self.lightningService.selectUtxosWithAlgorithm(
                 targetAmountSats: amount, satsPerVbyte: rate, coinSelectionAlgorythm: algorithm, utxos: nil
@@ -876,6 +956,7 @@ class WalletViewModel: ObservableObject {
         }
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         selectedUtxos = utxos
+        selectionPredatesSync = predatesSync
 
         Logger.info("Selected UTXOs: \(String(describing: selectedUtxos))")
     }
@@ -1612,6 +1693,17 @@ class WalletViewModel: ObservableObject {
     }
 
     func updateBalanceState() async {
+        if nodeLifecycleState != .running {
+            // The cache refresh waits on the LDK queue, which a node start holds: Spark's part of the limit is
+            // published first, so Amount does not cap a Spark payment at a stale Spending limit meanwhile
+            let spark = SparkManager.shared
+            maxSendLightningSats = Self.maxSendLightningWithoutNode(
+                channelSats: &maxSendChannelSats,
+                currentSats: maxSendLightningSats,
+                sparkSendableSats: spark.sendableSats,
+                isExiting: spark.isExiting
+            )
+        }
         // Ensure we have fresh data from LDK before computing balance
         await lightningService.refreshCache()
 
@@ -1637,6 +1729,7 @@ class WalletViewModel: ObservableObject {
             totalLightningSats = Int(state.totalLightningSats + sparkBalanceSats)
             totalBalanceSats = Int(state.totalBalanceSats + sparkBalanceSats + spark.pendingDepositSats)
             // A payment goes over one rail, so the larger of the two balances caps it.
+            maxSendChannelSats = Int(state.maxSendLightningSats)
             maxSendLightningSats = Int(max(state.maxSendLightningSats, spark.isExiting ? 0 : spark.sendableSats))
 
             // Update channel fundable balance (excludes Legacy UTXOs and accounts for funding tx fee)
@@ -1658,7 +1751,28 @@ class WalletViewModel: ObservableObject {
             forceCloseClaimableAtHeight = forceCloseTransfer?.claimableAtHeight
         } catch {
             Logger.error("Failed to update balance state: \(error)", context: "WalletViewModel")
+            let spark = SparkManager.shared
+            maxSendLightningSats = Self.maxSendLightningWithoutNode(
+                channelSats: &maxSendChannelSats,
+                currentSats: maxSendLightningSats,
+                sparkSendableSats: spark.sendableSats,
+                isExiting: spark.isExiting
+            )
         }
+    }
+
+    /// The node's balances are unknown until it runs, so its channels count as last reported and Spark as it is now.
+    /// Before the channels were ever stored apart, the stored limit stands in for them.
+    nonisolated static func maxSendLightningWithoutNode(
+        channelSats: inout Int,
+        currentSats: Int,
+        sparkSendableSats: UInt64,
+        isExiting: Bool
+    ) -> Int {
+        if channelSats < 0 {
+            channelSats = currentSats
+        }
+        return max(channelSats, isExiting ? 0 : Int(sparkSendableSats))
     }
 
     var totalInboundLightningSats: UInt64? {
@@ -1927,6 +2041,13 @@ class WalletViewModel: ObservableObject {
             }
         }
 
+        // A new request opened in Receive starts with no tags, so it takes none from a replaced one.
+        if resetTags {
+            replacedReceiveRequest = nil
+        }
+        let replaced = replacedReceiveRequest
+        var tagsSaved = false
+
         do {
             let oldPaymentId = await paymentId()
             var tagsToMigrate = draftTags ?? []
@@ -1945,6 +2066,9 @@ class WalletViewModel: ObservableObject {
                 } else if !committedAddress.isEmpty {
                     tagsToMigrate = await receiveInvoiceTags(paymentId: committedAddress, searchByAddress: true) ?? []
                 }
+            }
+            if draftTags == nil, tagsToMigrate.isEmpty, let replaced {
+                tagsToMigrate = await receiveRequestTags(invoice: replaced.invoice, address: replaced.address) ?? []
             }
 
             try Task.checkCancellation()
@@ -1999,6 +2123,7 @@ class WalletViewModel: ObservableObject {
                 } onCancel: {
                     metadataCancelled.withLock { $0 = true }
                 }
+                tagsSaved = true
             } catch {
                 // Keep an explicit tag draft available for Retry until those tags are stored.
                 if draftTags != nil {
@@ -2008,6 +2133,9 @@ class WalletViewModel: ObservableObject {
             try Task.checkCancellation()
             guard isReceiveRefreshCurrent(refreshID, addressType: addressType),
                   invoice != cachedInvoice || bolt11 == cachedInvoice else { return false }
+            if tagsSaved, let replaced, replacedReceiveRequest?.id == replaced.id {
+                replacedReceiveRequest = nil
+            }
             onchainAddress = address
             pendingReceiveAddress = nil
             bolt11 = invoice
@@ -2064,6 +2192,18 @@ class WalletViewModel: ObservableObject {
     /// While the node is down only the channel-free rail's invoice can be paid, so a cached node invoice is replaced.
     func canKeepInvoiceForNodeState(_ invoice: String) -> Bool {
         nodeLifecycleState == .running || lightningService.isRailInvoice(invoice)
+    }
+
+    /// The tags of the request for `invoice` and `address`, looked up as a refresh looks up the shown request's.
+    private func receiveRequestTags(invoice: String, address: String) async -> [String]? {
+        if let hash = await receiveInvoicePaymentHash(invoice: invoice), let tags = await receiveInvoiceTags(paymentId: hash) {
+            return tags
+        }
+        guard !address.isEmpty else { return nil }
+        if let tags = await receiveInvoiceTags(paymentId: address) {
+            return tags
+        }
+        return await receiveInvoiceTags(paymentId: address, searchByAddress: true)
     }
 
     func receiveInvoiceTags(paymentId: String, searchByAddress: Bool = false) async -> [String]? {
@@ -2152,6 +2292,16 @@ class WalletViewModel: ObservableObject {
         return formatter.string(from: NSNumber(value: btcAmount)) ?? "0"
     }
 
+    /// A recipient picked in an open sheet replaces the send target without resetting the wallet, so the amount entered for
+    /// the earlier recipient, a funding-switch draft, a Max choice and its coins are dropped before the new one opens.
+    func clearAmountForNewRecipient() {
+        sendAmountSats = nil
+        sendAmountDraftGeneration = nil
+        isMaxAmountSend = false
+        selectedUtxos = nil
+        availableUtxos = []
+    }
+
     /// An in-sheet scan can open Confirm directly, so amount and coin choices from an earlier recipient must not carry over.
     func prepareFixedAmountOnchainSend(amountSats: UInt64) {
         sendAmountSats = amountSats
@@ -2159,6 +2309,10 @@ class WalletViewModel: ObservableObject {
         selectedUtxos = nil
         availableUtxos = []
     }
+
+    /// The send whose funding switch saved the typed amount, an explicit clear too: within that send, a scanned BIP21
+    /// amount no longer replaces it. See `SendAmountView.keepsDraft`.
+    var sendAmountDraftGeneration: UUID?
 
     /// Amount restores the scanned amount over an edited one; coins and a Max choice made for the edit no longer fit,
     /// and a Confirm opened directly from the scan keeps them unless they are cleared here.
@@ -2187,6 +2341,7 @@ class WalletViewModel: ObservableObject {
     func resetSendState(speed: TransactionSpeed) {
         feeRateChoice = nil
         sendAmountSats = nil
+        sendAmountDraftGeneration = nil
         selectedFeeRateSatsPerVByte = nil
         feeRateLoadFailed = false
         selectedUtxos = nil
@@ -2301,11 +2456,14 @@ class WalletViewModel: ObservableObject {
         totalOnchainSats = 0
         totalLightningSats = 0
         maxSendLightningSats = 0
-        channelCount = 0
+        maxSendChannelSats = -1
+        // Unknown until the node runs, since a restored wallet may have channels
+        UserDefaults.standard.removeObject(forKey: "channelCount")
 
         onchainAddress = ""
         invalidateReceiveInvoice()
         bip21 = ""
+        replacedReceiveRequest = nil
 
         try? await coreService.activity.removeAll()
 

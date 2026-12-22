@@ -803,14 +803,36 @@ enum SparkExitFundingIndexes {
     /// Writes `backedUp` into `defaults`, keeping the higher of it and a counter already there.
     static func restore(_ backedUp: [String: Int]?, into defaults: UserDefaults) {
         for (key, index) in backedUp ?? [:] {
-            let parts = key.split(separator: "/")
-            guard parts.count == 2, parts[1].hasPrefix("wallet"), let wallet = Int(parts[1].dropFirst("wallet".count)) else { continue }
-            let defaultsKey = defaultsKey(network: String(parts[0]), walletIndex: wallet)
+            guard let parsed = parse(key) else { continue }
+            let (network, wallet) = parsed
+            let defaultsKey = defaultsKey(network: network, walletIndex: wallet)
             let local = defaults.object(forKey: defaultsKey) as? Int ?? 0
             defaults.set(max(local, index), forKey: defaultsKey)
             // The exit then looks once for funding addresses that still hold coins and nothing watches: each one below
             // it, and those a scan forward from it finds used, which also moves the counter past them.
-            defaults.set(true, forKey: recoveryPendingKey(network: String(parts[0]), walletIndex: wallet))
+            defaults.set(true, forKey: recoveryPendingKey(network: network, walletIndex: wallet))
         }
+    }
+
+    /// Raises each counter another device's backup holds above this one's, marking its funding recovery pending as a
+    /// restore does. Returns whether any counter rose.
+    static func raise(_ merged: [String: Int], into defaults: UserDefaults) -> Bool {
+        var raised = false
+        for (key, index) in merged {
+            guard let parsed = parse(key), parsed.walletIndex >= 0 else { continue }
+            let (network, wallet) = parsed
+            let defaultsKey = defaultsKey(network: network, walletIndex: wallet)
+            guard index > defaults.object(forKey: defaultsKey) as? Int ?? 0 else { continue }
+            defaults.set(index, forKey: defaultsKey)
+            defaults.set(true, forKey: recoveryPendingKey(network: network, walletIndex: wallet))
+            raised = true
+        }
+        return raised
+    }
+
+    private static func parse(_ key: String) -> (network: String, walletIndex: Int)? {
+        let parts = key.split(separator: "/")
+        guard parts.count == 2, parts[1].hasPrefix("wallet"), let wallet = Int(parts[1].dropFirst("wallet".count)) else { return nil }
+        return (String(parts[0]), wallet)
     }
 }

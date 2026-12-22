@@ -103,6 +103,89 @@ final class BackupMergeTests: XCTestCase {
         XCTAssertFalse(ActivityService.takesStoredNote(hash, over: ""))
     }
 
+    func testAPendingUsdtSendTakesTheSettledDeliveryAnotherDeviceStored() throws {
+        let stored = usdtSend(status: .succeeded, delivery: .completed, delivered: "9800000", txHash: "0xabc")
+        let local = usdtSend(status: .pending, delivery: .pending)
+
+        let merged = try XCTUnwrap(ActivityService.settledUsdtDelivery(stored: stored, over: local))
+        XCTAssertEqual(merged.status, .succeeded)
+        XCTAssertEqual(merged.crossChain?.status, .completed)
+        XCTAssertEqual(merged.crossChain?.deliveredAmount, "9800000")
+        XCTAssertEqual(merged.crossChain?.txHash, "0xabc")
+        XCTAssertEqual(BackupMerge.settledDeliveries(stored: [.lightning(stored)], local: [.lightning(local)]), [stored])
+    }
+
+    func testASettledUsdtSendNeverTakesAPendingOrOtherDelivery() {
+        let settled = usdtSend(status: .succeeded, delivery: .completed, delivered: "9800000", txHash: "0xabc")
+        let pending = usdtSend(status: .pending, delivery: .pending)
+
+        XCTAssertNil(ActivityService.settledUsdtDelivery(stored: pending, over: settled))
+        XCTAssertNil(ActivityService.settledUsdtDelivery(stored: settled, over: settled))
+        XCTAssertNil(ActivityService.settledUsdtDelivery(stored: settled, over: usdtSend(status: .pending, delivery: .pending, orderId: "other")))
+        XCTAssertEqual(BackupMerge.settledDeliveries(stored: [.lightning(pending)], local: [.lightning(settled)]), [])
+    }
+
+    func testADeliveredUsdtSendStillPendingTakesTheStoredStatusAndTheTransactionItLacks() throws {
+        let stored = usdtSend(status: .succeeded, delivery: .completed, delivered: "9800000", txHash: "0xabc")
+        let local = usdtSend(status: .pending, delivery: .completed, delivered: "9800000")
+
+        let merged = try XCTUnwrap(ActivityService.settledUsdtDelivery(stored: stored, over: local))
+        XCTAssertEqual(merged.status, .succeeded)
+        XCTAssertEqual(merged.crossChain?.txHash, "0xabc")
+        // A later read of the same settled order without its transaction keeps the one stored.
+        XCTAssertEqual(ActivityService.storedCrossChain(local.crossChain, over: merged.crossChain)?.txHash, "0xabc")
+    }
+
+    func testAMissingUsdtSendOffersItsDeliveryForTheRowASyncMayHaveStored() {
+        let send = usdtSend(status: .succeeded, delivery: .completed, delivered: "9800000", txHash: "0xabc")
+        var plain = send
+        plain.crossChain = nil
+
+        XCTAssertEqual(BackupMerge.missingDeliveries([.lightning(send), .lightning(plain)]), [send])
+    }
+
+    private func usdtSend(
+        status: PaymentState,
+        delivery: CrossChainTransferStatus,
+        delivered: String? = nil,
+        txHash: String? = nil,
+        orderId: String = "order-1"
+    ) -> LightningActivity {
+        var activity = LightningActivity(
+            walletId: WalletScope.default,
+            id: "usdt1",
+            txType: .sent,
+            status: status,
+            value: 10000,
+            fee: nil,
+            invoice: "ethereum:0x1111111111111111111111111111111111111111",
+            message: "",
+            timestamp: 1,
+            preimage: nil,
+            contact: nil,
+            createdAt: nil,
+            updatedAt: nil,
+            seenAt: nil
+        )
+        activity.crossChain = CrossChainTransfer(
+            provider: "orchestra",
+            orderId: orderId,
+            quoteId: nil,
+            sourcePubkey: nil,
+            chain: "arbitrum",
+            chainId: "42161",
+            asset: "USDT",
+            assetDecimals: 6,
+            assetContract: nil,
+            recipient: "0x1111111111111111111111111111111111111111",
+            estimatedAmount: "9900000",
+            deliveredAmount: delivered,
+            txHash: txHash,
+            status: delivery
+        )
+        return activity
+    }
+
     private func metadata(
         paymentId: String,
         tags: [String],

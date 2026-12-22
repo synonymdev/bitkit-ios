@@ -43,15 +43,25 @@ struct ScanPaymentState {
     let hasUsableChannels: Bool
     /// Spark sends Lightning without channels.
     var hasChannelFreeRail = false
+    /// Channels known from the last time the node ran, so a wallet without any is known before the node starts.
+    var hasKnownChannels = true
     /// What the channels can send, usable or not, so a channel whose peer is briefly offline is waited for only when it
     /// could pay.
     var channelOutboundSats: UInt64 = 0
+
+    /// The stored count is written each time the node publishes its channels. Before the first such run on this
+    /// install (a fresh install or a restore) it is missing, and the wallet may still have channels.
+    static func mayHaveChannels(publishedChannels: [ChannelDetails]?, storedChannelCount: Int?) -> Bool {
+        publishedChannels?.isEmpty == false || (storedChannelCount ?? 1) > 0
+    }
 }
 
 struct ScanPaymentOperations {
     let state: () -> ScanPaymentState
     let canSendLightning: (_ amountSats: UInt64) -> Bool
     var decodeInvoice: (String) async throws -> BitkitCore.Scanner = decodeScanned
+    /// A QuickPay already tracks this payment hash, so a rescan replays its status.
+    var hasOpenQuickPay: @MainActor (String) -> Bool = { QuickPayPaymentCoordinator.shared.hasOpen($0) }
 
     /// Decodes scanned or pasted text, refusing a request `ScannedPaymentRequest.isRefused` names.
     static func decodeScanned(_ text: String) async throws -> BitkitCore.Scanner {
@@ -72,6 +82,10 @@ struct ScanPaymentOperations {
                     hasChannels: channels?.isEmpty == false,
                     hasUsableChannels: channels?.contains(where: \.isUsable) == true,
                     hasChannelFreeRail: lightningService.channelFreeRail?.isReady == true,
+                    hasKnownChannels: ScanPaymentState.mayHaveChannels(
+                        publishedChannels: channels,
+                        storedChannelCount: UserDefaults.standard.object(forKey: "channelCount") as? Int
+                    ),
                     channelOutboundSats: (channels ?? []).map(\.outboundCapacityMsat).reduce(0, +) / 1000
                 )
             },
@@ -490,8 +504,11 @@ class AppViewModel: ObservableObject {
     }
 
     /// Validates the onchain request amount and balance, showing feedback when invalid.
-    private func validateOnchainBalance(invoiceAmount: UInt64, onchainBalance: UInt64) -> Bool {
+    /// Before the first on-chain sync the Savings balance can predate a deposit, so its refusal is left to the send
+    /// sheet, which decides it once that sync lands.
+    private func validateOnchainBalance(invoiceAmount: UInt64, onchainBalance: UInt64, hasSyncedSavings: Bool = true) -> Bool {
         guard validateIncomingOnchainPaymentRequestAmount(invoiceAmount) else { return false }
+        guard hasSyncedSavings else { return true }
         if invoiceAmount > 0 {
             guard onchainBalance >= invoiceAmount else {
                 didRejectScannedPayment = true
@@ -769,6 +786,7 @@ extension AppViewModel {
         _ uri: String,
         scope: ScanHandlingScope = .unrestricted,
         alternativeOnchainBalanceSats: UInt64 = 0,
+        hasSyncedSavings: Bool = true,
         sendPresentationID: UUID? = nil,
         isCurrentScan: () -> Bool = { true }
     ) async throws {
@@ -787,7 +805,7 @@ extension AppViewModel {
         }
 
         let rawUri = uri
-        let sourceURI = Self.normalizePaymentInput(rawUri, scope: scope)
+        let sourceURI = Self.normalizePaymentInput(rawUri)
         let uri = PubkyAuthRequest.normalizedProtocolURL(sourceURI)
         if PubkyAuthRequest.isProtocolURL(uri), !PubkyAuthRequest.isProtocolURL(rawUri) {
             throw ScanHandlingError.pubkyAuthRequest
@@ -836,6 +854,7 @@ extension AppViewModel {
         if let prevalidatedPaymentRequest {
             data = prevalidatedPaymentRequest
         } else {
+            guard !Self.isRefusedBeforeDecoding(uri, scope: scope) else { throw BitkitCore.DecodingError.InvalidAddress }
             data = try await scanPaymentOperations.decodeInvoice(uri)
             try ensureScannedDataHandlingOwnership(handlingId, isCurrentScan: isCurrentScanGeneration)
         }
@@ -870,13 +889,24 @@ extension AppViewModel {
                     let lnNetwork = NetworkValidationHelper.convertNetworkType(lightningInvoice.networkType)
                     let lnNetworkMatch = !NetworkValidationHelper.isNetworkMismatch(addressNetwork: lnNetwork, currentNetwork: Env.network)
 
+                    // Still being paid over Lightning, so Savings is not offered: it would pay the code a second time.
+                    // Asked before expiry and capacity, since a payment in flight can outlast its invoice and holds its amount.
+                    if lnNetworkMatch, tracksQuickPay(lightningInvoice) {
+                        guard !lightningInvoice.isExpired || replaysQuickPay else {
+                            rejectExpiredInvoiceScan()
+                            return
+                        }
+                        handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice)
+                        return
+                    }
+
                     if lnNetworkMatch, !lightningInvoice.isExpired {
                         let nodeIsRunning = paymentState.isNodeRunning
+                        let lightningAmount = lightningInvoice.amountSatoshis
 
                         if nodeIsRunning {
                             // Node is running → we have fresh balances; validate immediately.
                             // Prefer lightning; if insufficient or no channels/capacity, fall back to onchain.
-                            let lightningAmount = lightningInvoice.amountSatoshis
                             let canSendLightning = scanPaymentOperations.canSendLightning(lightningAmount)
 
                             if canSendLightning {
@@ -903,12 +933,22 @@ extension AppViewModel {
                             )
                             guard validateOnchainBalance(
                                 invoiceAmount: invoice.amountSatoshis,
-                                onchainBalance: onchainBalance
+                                onchainBalance: onchainBalance,
+                                hasSyncedSavings: hasSyncedSavings
                             ) else {
                                 return
                             }
 
                             // Onchain is sufficient → proceed with onchain flow, do not open lightning flow.
+                            handleScannedOnchainInvoice(invoice)
+                            return
+                        }
+
+                        // Without channels only Spark pays Lightning, and the node starting cannot change that
+                        if Self.onlySparkCanPayAndCannot(
+                            paymentState,
+                            canSendLightning: scanPaymentOperations.canSendLightning(lightningAmount)
+                        ), !scanPaymentOperations.hasOpenQuickPay(lightningInvoice.paymentHash.hex) {
                             handleScannedOnchainInvoice(invoice)
                             return
                         }
@@ -933,7 +973,8 @@ extension AppViewModel {
                 )
                 guard validateOnchainBalance(
                     invoiceAmount: invoice.amountSatoshis,
-                    onchainBalance: onchainBalance
+                    onchainBalance: onchainBalance,
+                    hasSyncedSavings: hasSyncedSavings
                 ) else {
                     return
                 }
@@ -953,18 +994,16 @@ extension AppViewModel {
                 return
             }
 
-            guard !invoice.isExpired else {
-                toast(
-                    type: .error,
-                    title: t("other__scan_err_decoding"),
-                    description: t("other__scan__error__expired"),
-                    accessibilityIdentifier: "ExpiredLightningToast"
-                )
+            // A rescan of a payment QuickPay still tracks only replays its status, so neither the invoice's expiry nor the
+            // capacity its own payment holds refuses it
+            let tracksOpenQuickPay = tracksQuickPay(invoice)
+            guard !invoice.isExpired || tracksOpenQuickPay && replaysQuickPay else {
+                rejectExpiredInvoiceScan()
                 return
             }
 
             // If node is running, we can check for channels and validate immediately
-            if paymentState.isNodeRunning {
+            if paymentState.isNodeRunning, !tracksOpenQuickPay {
                 let paymentAmount = invoice.amountSatoshis
                 // If user has no channels at all, they can never pay a pure lightning invoice.
                 // Show insufficient spending toast and do not navigate to the send flow.
@@ -980,6 +1019,16 @@ extension AppViewModel {
                         return
                     }
                 }
+            }
+
+            // Without channels only Spark pays, so its refusal does not wait for the node
+            let paymentAmount = invoice.amountSatoshis
+            if !paymentState.isNodeRunning, Self.onlySparkCanPayAndCannot(
+                paymentState,
+                canSendLightning: scanPaymentOperations.canSendLightning(paymentAmount)
+            ), !scanPaymentOperations.hasOpenQuickPay(invoice.paymentHash.hex) {
+                showInsufficientSpendingToast(invoiceAmount: paymentAmount, spendingBalance: paymentState.totalLightningBalanceSats)
+                return
             }
 
             // Proceed with lightning payment (validation will happen in SendSheet if node not ready)
@@ -1057,6 +1106,25 @@ extension AppViewModel {
         )
     }
 
+    /// Whether QuickPay still tracks a payment to this invoice, so scanning it again must not start another payment.
+    private func tracksQuickPay(_ invoice: LightningInvoice) -> Bool {
+        invoice.amountSatoshis > 0 && scanPaymentOperations.hasOpenQuickPay(invoice.paymentHash.hex)
+    }
+
+    /// Whether a tracked QuickPay payment replays its status here; behind the lock or a suppression it opens for review.
+    private var replaysQuickPay: Bool {
+        !isRoutingDeepLinkFromLock && !isQuickPaySuppressed
+    }
+
+    private func rejectExpiredInvoiceScan() {
+        toast(
+            type: .error,
+            title: t("other__scan_err_decoding"),
+            description: t("other__scan__error__expired"),
+            accessibilityIdentifier: "ExpiredLightningToast"
+        )
+    }
+
     private func handleScannedLightningInvoice(_ invoice: LightningInvoice, bolt11: String, onchainInvoice: OnChainInvoice? = nil) {
         scannedLightningInvoice = invoice
         scannedOnchainInvoice = onchainInvoice // Keep onchain invoice if provided
@@ -1067,6 +1135,12 @@ extension AppViewModel {
         } else {
             Logger.debug("No amount found in invoice, proceeding entering amount manually")
         }
+    }
+
+    /// A wallet without channels pays Lightning only through Spark, which runs without the node. When Spark is ready and
+    /// cannot pay, waiting for the node changes nothing, so the decision is made before it starts.
+    nonisolated static func onlySparkCanPayAndCannot(_ state: ScanPaymentState, canSendLightning: Bool) -> Bool {
+        !state.isNodeRunning && state.hasChannelFreeRail && !state.hasKnownChannels && !canSendLightning
     }
 
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {
@@ -1251,10 +1325,15 @@ extension AppViewModel {
 // MARK: Manual entry validation
 
 extension AppViewModel {
-    private static func normalizePaymentInput(_ input: String, scope: ScanHandlingScope) -> String {
-        let stripped = input.removingLightningSchemes()
-        guard scope == .onchainPayments else { return stripped }
-        return ScannedPaymentRequest.normalized(stripped, addresslessBolt11Only: true).removingLightningSchemes()
+    private static func normalizePaymentInput(_ input: String) -> String {
+        input.removingLightningSchemes()
+    }
+
+    /// Whether a hardware-wallet send refuses `uri` before decoding it: a `bitcoin:` URI without an address whose
+    /// Lightning request is not a BOLT11 invoice, which the decoder would resolve over the network although the send
+    /// cannot pay it.
+    private static func isRefusedBeforeDecoding(_ uri: String, scope: ScanHandlingScope) -> Bool {
+        scope == .onchainPayments && ScannedPaymentRequest.isAddresslessWithoutInvoice(uri)
     }
 
     private static func hardwareSendLightningError(for data: BitkitCore.Scanner) -> ScanHandlingError? {
@@ -1294,6 +1373,18 @@ extension AppViewModel {
         manualEntryInput = ""
         isManualEntryInputValid = false
         manualEntryValidationResult = .empty
+    }
+
+    /// Savings stored from the last run can predate a deposit, so until the node's first on-chain sync manual entry does
+    /// not refuse an address on it: Continue checks Savings after that sync. A hardware send reads its own balance.
+    nonisolated static func manualEntrySavingsSats(
+        storedSats: Int,
+        hardwareSats: Int,
+        hasSyncedSavings: Bool,
+        isHardwareSend: Bool
+    ) -> Int {
+        guard hasSyncedSavings || isHardwareSend else { return Int.max }
+        return max(storedSats, hardwareSats)
     }
 
     /// Queue validation with debounce
@@ -1339,7 +1430,7 @@ extension AppViewModel {
     private func performValidation(_ rawValue: String, savingsBalanceSats: Int, spendingBalanceSats: Int, scope: ScanHandlingScope) async {
         let currentSequence = manualEntryValidationSequence
 
-        let normalized = Self.normalizePaymentInput(normalizeManualEntry(rawValue), scope: scope)
+        let normalized = Self.normalizePaymentInput(normalizeManualEntry(rawValue))
 
         guard !normalized.isEmpty else {
             manualEntryValidationResult = .empty
@@ -1368,7 +1459,9 @@ extension AppViewModel {
             return
         }
 
-        guard let decodedData = try? await scanPaymentOperations.decodeInvoice(normalized) else {
+        guard !Self.isRefusedBeforeDecoding(normalized, scope: scope),
+              let decodedData = try? await scanPaymentOperations.decodeInvoice(normalized)
+        else {
             guard currentSequence == manualEntryValidationSequence else { return }
             manualEntryValidationResult = .invalid
             isManualEntryInputValid = false
@@ -1420,10 +1513,11 @@ extension AppViewModel {
                 break
             }
 
-            // BIP21 with potential lightning parameter
+            // BIP21 with potential lightning parameter. A hardware-wallet send pays on-chain only, so it does not decode
+            // the parameter, which could be an LNURL the decoder resolves over the network.
             var canPayLightning = false
-            if let lnInvoice = invoice.params?["lightning"],
-               case let .lightning(lightningInvoice) = try? await decode(invoice: lnInvoice)
+            if scope != .onchainPayments, let lnInvoice = invoice.params?["lightning"],
+               case let .lightning(lightningInvoice) = try? await scanPaymentOperations.decodeInvoice(lnInvoice)
             {
                 // Check for stale request after async decode
                 guard currentSequence == manualEntryValidationSequence else { return }
