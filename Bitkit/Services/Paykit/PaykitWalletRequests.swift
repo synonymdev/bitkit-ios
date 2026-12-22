@@ -9,6 +9,8 @@ protocol PaykitRequestsWallet: Sendable {
     func cancelRequest(id: RequestId, reason: String?) async throws -> String
     func sendRequest(to: Data, draft: RequestDraft) async throws -> SentRequest
     func payeeActivity() async throws -> [PayeeRequest]
+    /// How many records `payeeActivity` leaves out because this wallet can't open them.
+    func payeeActivityLeftOut() async throws -> UInt64
     func cancelSentRequest(record: Data, reason: String?) async throws -> String
     func confirmPayment(record: Data, details: ReceiptDetails?) async throws -> String?
     func payments() async throws -> [PaymentEntry]
@@ -744,22 +746,23 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// What became of `order`, whose send ended in `error` without saying whether the request went out. Asking again would
-    /// send the payer a second one, so this throws only once the feed shows that there is no first one. While that can't be
-    /// read, the order stays sending, and the feed decides it later.
+    /// send the payer a second one, so this throws only once the wallet's records show that there is no first one. While
+    /// they can't, the order stays sending, and the feed decides it later.
     private func lookedUp(_ order: PaykitSentRequest, after error: Error, wallet: PaykitRequestsWallet) async throws -> PaykitSentRequest {
         if error is CancellationError {
             throw error
         }
         Logger.warn("A Paykit request's send ended unclear: \(PaykitWalletService.describe(error))", context: Self.context)
-        let records: [PayeeRequest]
+        let activity: Activity
         do {
             guard let read = try await activityOfWholeFeed(wallet) else { return order }
-            records = read
+            activity = read
         } catch {
             Logger.warn("A Paykit request's send not looked up: \(PaykitWalletService.describe(error))", context: Self.context)
             return order
         }
-        guard let record = try Self.record(of: order, in: records, orders: lock.withLock { try orders.load() }) else {
+        guard let record = try Self.record(of: order, in: activity.records, orders: lock.withLock { try orders.load() }) else {
+            guard activity.isWhole else { return order }
             try? dropOrder(order.id)
             throw error
         }
@@ -774,11 +777,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return order
     }
 
+    private struct Activity {
+        let records: [PayeeRequest]
+        /// False while the wallet holds records it can't open, any of which may be of a request it sent.
+        let isWhole: Bool
+    }
+
     /// What this wallet sold, once its feed was read to the end; nil while something may still be missing.
-    private func activityOfWholeFeed(_ wallet: PaykitRequestsWallet) async throws -> [PayeeRequest]? {
+    private func activityOfWholeFeed(_ wallet: PaykitRequestsWallet) async throws -> Activity? {
         for _ in 0 ..< Self.maxFeedReads {
             switch try await wallet.catchUp() {
-            case .complete: return try await ownActivity(wallet)
+            case .complete:
+                // Counted first, so a record opened between the two reads is in the activity.
+                let leftOut = try await wallet.payeeActivityLeftOut()
+                return try await Activity(records: ownActivity(wallet), isWhole: leftOut == 0)
             case .incomplete: return nil
             case .more: continue
             }
@@ -804,14 +816,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private func cancelSentRequestNow(_ id: UUID) async throws {
         let wallet = try await openWallet()
+        var undecided: Set<UUID> = []
         if try order(id)?.record == nil {
-            try await decideUnclearSends(wallet)
+            undecided = try await decideUnclearSends(wallet)
             try await followOrders(wallet)
         }
-        // A request whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
-        guard let record = try order(id)?.record else { throw PaykitRequestsError.unknownRequest }
-        _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-            try await wallet.cancelSentRequest(record: record, reason: nil)
+        if let record = try order(id)?.record {
+            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                try await wallet.cancelSentRequest(record: record, reason: nil)
+            }
+        } else if !undecided.contains(id) {
+            // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
+            throw PaykitRequestsError.unknownRequest
         }
         try setCancelled(id)
         notifyChanged()
@@ -1043,23 +1059,29 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Decides the requests whose send ended without an answer, also when the app was closed during it: one with a record
     /// was sent, and one without never was. The feed is read after those sends ended, so none is judged by an older read.
-    private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws {
+    /// Returns those left sending because the wallet holds records it can't open.
+    @discardableResult
+    private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws -> Set<UUID> {
         let unclear = try lock.withLock {
             try orders.load().filter { $0.isSendUnclear && !sendsInFlight.contains($0.id) }.map(\.id)
         }
-        guard !unclear.isEmpty, let records = try await activityOfWholeFeed(wallet) else { return }
+        guard !unclear.isEmpty, let activity = try await activityOfWholeFeed(wallet) else { return [] }
+        var undecided: Set<UUID> = []
         try mutateOrders { orders in
             for index in orders.indices where unclear.contains(orders[index].id) && orders[index].isSendUnclear {
                 // The record found could be the one of a send still under way, so that one takes it first.
                 let isTwinInFlight = orders.contains { sendsInFlight.contains($0.id) && Self.isSameRequest($0, orders[index]) }
                 guard !isTwinInFlight else { continue }
-                if let record = Self.record(of: orders[index], in: records, orders: orders) {
+                if let record = Self.record(of: orders[index], in: activity.records, orders: orders) {
                     orders[index].link(record)
-                } else {
+                } else if activity.isWhole {
                     orders[index].status = .failed
+                } else {
+                    undecided.insert(orders[index].id)
                 }
             }
         }
+        return undecided
     }
 
     /// Keeps what the payment Paykit is about to credit for `attemptId` is known by, for the receipt it sends.
