@@ -116,8 +116,16 @@ struct PaykitIncomingRequest: Identifiable {
 /// A request's `paymentReference` carries the payee's note, but Paykit requires 1-256 characters, so a request without a
 /// note carries `bitkit-` and the order ID's first 8 hex digits, which both apps read back as no note.
 enum PaykitPaymentReference {
+    /// Paykit counts code points, of which one emoji can have several.
+    static func fits(_ note: String) -> Bool {
+        note.unicodeScalars.count <= 256
+    }
+
+    /// Paykit takes no control characters, so a line break becomes a space.
     static func make(note: String, orderId: UUID) -> String {
-        guard note.isEmpty else { return note }
+        guard note.isEmpty else {
+            return String(String.UnicodeScalarView(note.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
+        }
         let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         return "bitkit-\(hex.prefix(8))"
     }

@@ -66,12 +66,14 @@ enum PaykitRequestsError: LocalizedError {
     case invalidPublicKey
     case unknownRequest
     case contactCantReceive
+    case noteTooLong
 
     var errorDescription: String? {
         switch self {
         case .walletUnavailable: t("contacts__error_unavailable")
         case .invalidPublicKey, .unknownRequest: t("common__error")
         case .contactCantReceive: t("wallet__payment_request_recipient_unavailable")
+        case .noteTooLong: t("wallet__payment_request_note_too_long")
         }
     }
 }
@@ -328,7 +330,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func send(_ order: PaykitSentRequest, amount: Amount, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {
-        try await orderWork { try await sendNow(order, amount: amount, endpoints: endpoints) }
+        guard PaykitPaymentReference.fits(order.note) else { throw PaykitRequestsError.noteTooLong }
+        return try await orderWork { try await sendNow(order, amount: amount, endpoints: endpoints) }
     }
 
     private func sendNow(_ order: PaykitSentRequest, amount: Amount, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {
