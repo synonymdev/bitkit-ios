@@ -315,8 +315,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.readEnds = readEnds
         }
 
+        /// Runs while a send's outcome is looked up, as a feed read that lands meanwhile would.
+        private var duringCatchUp: (@Sendable () async -> Void)?
+
+        func set(duringCatchUp: @escaping @Sendable () async -> Void) {
+            self.duringCatchUp = duringCatchUp
+        }
+
         func catchUp() async throws -> PaykitFeedReadEnd {
             calls.append("receive")
+            await duringCatchUp?()
             if let catchUpError {
                 throw catchUpError
             }
@@ -470,12 +478,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
     /// The payee's record of a request sent as `sent`, or of one that differs from it.
     private static func record(
         of sent: (peer: Data, draft: RequestDraft), hash: Data, payer: Data? = nil, reference: String? = nil, amount: Amount? = nil,
-        endpoints: [ListEndpoint]? = nil, label: String? = nil
+        endpoints: [ListEndpoint]? = nil, label: String? = nil, status: PayeeStatus = .requested, attemptId: String? = nil
     ) -> PayeeRequest {
         PayeeRequest(
             record: hash, payer: payer ?? sent.peer, requestHash: hash, paymentReference: reference ?? sent.draft.paymentReference,
             destination: endpoints.map { .endpoints(endpoints: $0) } ?? sent.draft.destination, amount: amount ?? sent.draft.amount, label: label,
-            attemptId: nil, status: .requested, divergent: false, recurring: false, periods: []
+            attemptId: attemptId, status: status, divergent: false, recurring: false, periods: []
         )
     }
 
@@ -2561,6 +2569,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await host.afterReceive(wallet)
         let confirmed = await wallet.confirmedRecords
         XCTAssertEqual(confirmed.count, 2, "A receipt once kept isn't asked for again")
+    }
+
+    func testAReceiptThatCameWhileItsSendWasLookedUpIsKeptOnALaterPass() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        let confirms = Counter()
+        await wallet.set(recordsOfSent: {
+            [Self.record(of: $0, hash: hash, status: confirms.count < 1 ? .proofReceived : .receipted, attemptId: "a1")]
+        })
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: {
+            _ = confirms.next()
+            host.paymentVerified(attemptId: "a1", payments: ["txid"])
+        })
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
+        await wallet.set(duringCatchUp: { await host.afterReceive(wallet) })
+
+        let sent = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        XCTAssertEqual(sent.requestHash, hash)
+        XCTAssertEqual(confirms.count, 1, "Its payment was credited before the order had its record")
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.status, .paid)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(confirms.count, 2, "A receipt once kept isn't asked for again")
     }
 
     /// The feed carries what every app of the identity sold, and a shop credits its own payments.
