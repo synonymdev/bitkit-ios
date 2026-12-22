@@ -1,0 +1,91 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// A payment made or received through Paykit v0.1 on Bitkit 3.2, as the requests' history shows it.
+struct LegacyPaykitPayment: Equatable, Identifiable {
+    enum Kind: String {
+        case paid
+        /// Bitkit 3.2 never learned whether it went through.
+        case pending
+        case received
+    }
+
+    /// The payment attempt's or the receipt's.
+    let id: String
+    let contact: String
+    let amount: Amount
+    /// Unix milliseconds.
+    let at: Int64
+    let kind: Kind
+
+    var date: Date {
+        Date(timeIntervalSince1970: Double(at) / 1000)
+    }
+}
+
+extension LegacyPaykitPayment {
+    /// Reads what `json` wrote; nil for a payment this version doesn't know.
+    init?(id: String, json: JSONValue) {
+        guard let fields = json.object, let contact = fields["contact"]?.string, let value = fields["value"]?.string,
+              let asset = fields["asset"]?.string, case let .int(at) = fields["at"],
+              let kind = fields["kind"]?.string.flatMap(Kind.init)
+        else { return nil }
+        self.init(id: id, contact: contact, amount: Amount(asset: asset, value: value), at: at, kind: kind)
+    }
+
+    var json: JSONValue {
+        .object([
+            "contact": .string(contact), "value": .string(amount.value), "asset": .string(amount.asset), "at": .int(at),
+            "kind": .string(kind.rawValue),
+        ])
+    }
+
+    /// The payments of the old state: each attempt that didn't fail, each receipt made here, and each receipt a payee sent
+    /// for a payment without such an attempt. A payee's receipt also tells that an unresolved attempt went through.
+    static func payments(in old: LegacyPaykitBackup) -> [LegacyPaykitPayment] {
+        let attempts = old.paymentAttempts.filter { $0.outcome != .failed }
+        let attempted = Set(attempts.map(Occasion.init))
+        let receipted = Set(old.receipts.filter { !$0.preparedLocally }.compactMap(Occasion.init))
+        return attempts.compactMap {
+            let isPaid = $0.outcome == .succeeded || receipted.contains(Occasion($0))
+            return Self(
+                id: $0.attemptId, publicKey: $0.counterparty, value: $0.amount, asset: $0.asset, at: $0.admittedAt,
+                kind: isPaid ? .paid : .pending
+            )
+        } + old.receipts.filter { $0.preparedLocally || Occasion($0).map { !attempted.contains($0) } ?? true }.compactMap {
+            Self(
+                id: $0.receiptId, publicKey: $0.counterparty, value: $0.amount, asset: $0.asset, at: $0.recordedAt,
+                kind: $0.preparedLocally ? .received : .paid
+            )
+        }
+    }
+
+    private init?(id: String, publicKey: String, value: String?, asset: String?, at timestamp: String, kind: Kind) {
+        guard let contact = PubkyPublicKeyFormat.normalized(publicKey), let value, let asset, let date = BackupTimestamp.date(timestamp)
+        else { return nil }
+        // Through whole microseconds, as a `Date` can hold a millisecond as a hair less.
+        let at = Int64((date.timeIntervalSince1970 * 1_000_000).rounded()) / 1000
+        self.init(id: id, contact: contact, amount: Amount(asset: asset, value: value), at: at, kind: kind)
+    }
+
+    /// What one payment is for: a request, or one period of a subscription.
+    private struct Occasion: Hashable {
+        let counterparty: String
+        let requestId: String
+        let startsAt: Date?
+
+        init(_ attempt: LegacyPaykitPaymentAttempt) {
+            counterparty = attempt.counterparty
+            requestId = attempt.paymentRequestId
+            startsAt = attempt.periodStartsAt.flatMap(BackupTimestamp.date)
+        }
+
+        init?(_ receipt: LegacyPaykitReceipt) {
+            guard let requestId = receipt.paymentRequestId else { return nil }
+            counterparty = receipt.counterparty
+            self.requestId = requestId
+            startsAt = receipt.periodStartsAt.flatMap(BackupTimestamp.date)
+        }
+    }
+}

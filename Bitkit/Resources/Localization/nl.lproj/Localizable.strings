@@ -1842,6 +1842,7 @@
 "subscriptions__description_placeholder" = "Waar is dit abonnement voor?";
 "subscriptions__empty_description" = "U hebt momenteel geen actieve abonnementen bij aanbieders.";
 "subscriptions__empty_headline" = "Welkom bij\n<accent>abonnementen</accent>";
+"subscriptions__ended_by_update" = "Deze update heeft uw eerdere abonnementen en toelagen beëindigd. Stel ze opnieuw in. Openstaande betaalverzoeken van eerder kunnen niet meer worden betaald.";
 "subscriptions__every_days" = "Elke {count} dagen";
 "subscriptions__every_months" = "Elke {count} maanden";
 "subscriptions__every_weeks" = "Elke {count} weken";

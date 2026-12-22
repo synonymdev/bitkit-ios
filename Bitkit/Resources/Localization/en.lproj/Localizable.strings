@@ -1840,6 +1840,7 @@
 "subscriptions__description_placeholder" = "What is this subscription for?";
 "subscriptions__empty_description" = "At the moment, you don’t have any active subscriptions from any providers.";
 "subscriptions__empty_headline" = "Welcome To\n<accent>Subscriptions</accent>";
+"subscriptions__ended_by_update" = "This update ended your earlier subscriptions and allowances. Please set them up again. Open payment requests from before can no longer be paid.";
 "subscriptions__every_days" = "Every {count} days";
 "subscriptions__every_months" = "Every {count} months";
 "subscriptions__every_weeks" = "Every {count} weeks";
