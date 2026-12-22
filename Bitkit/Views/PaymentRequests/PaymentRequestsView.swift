@@ -376,6 +376,15 @@ struct PaymentRequestsScreen: View {
     }
 }
 
+/// Shown until the first load ends, which waits for whatever the Paykit wallet is doing, such as a payment.
+private struct PaymentRequestsLoadingView: View {
+    var body: some View {
+        ActivityIndicator(size: 32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier("PaymentRequestsLoading")
+    }
+}
+
 struct PaymentRequestsView: View {
     private struct HistorySection: Identifiable {
         let title: String
@@ -398,6 +407,8 @@ struct PaymentRequestsView: View {
             if paymentRequests.active.isEmpty, paymentRequests.history.isEmpty {
                 if paymentRequests.hasLoaded {
                     emptyState
+                } else {
+                    PaymentRequestsLoadingView()
                 }
             } else {
                 LazyVStack(alignment: .leading, spacing: 16) {
@@ -608,7 +619,7 @@ struct PaymentRequestDetailView: View {
                 BodyMText(t("wallet__payment_request_status_unavailable"), textColor: .white64)
                 Spacer()
             } else {
-                Spacer()
+                PaymentRequestsLoadingView()
             }
         }
         .padding(.horizontal, 16)

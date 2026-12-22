@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Foundation
 import Paykit
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -258,6 +259,58 @@ final class PaymentRequestsModelTests: XCTestCase {
         gate.continuation.finish()
         try await change { model.active.isEmpty }
         XCTAssertEqual(model.history.first?.statusText, t("wallet__payment_request_status_paid"))
+    }
+
+    func testTheRequestScreensShowThatTheyLoadUntilTheFirstLoadEnds() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        host.whileReading = { for await _ in gate.stream {} }
+        let loading = Task { await model.load() }
+
+        let screens = [
+            ("list", AnyView(PaymentRequestsScreen())),
+            ("details", AnyView(PaymentRequestDetailView(id: .incoming(received(1).id)))),
+        ]
+        for (name, screen) in screens {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = UIHostingController(rootView: screen
+                .environmentObject(AppViewModel())
+                .environmentObject(NavigationViewModel())
+                .environmentObject(PubkyProfileManager())
+                .environmentObject(ContactsManager())
+                .environmentObject(SheetViewModel())
+                .environmentObject(TagManager())
+                .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+                .environmentObject(SettingsViewModel.shared)
+                .environment(model))
+            window.makeKeyAndVisible()
+            // The spinner fades in over a second.
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertFalse(model.hasLoaded)
+            XCTAssertGreaterThan(try brightPixels(atTheCenterOf: window), 50, "Blank: \(name)")
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        gate.continuation.finish()
+        await loading.value
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    private func brightPixels(atTheCenterOf window: UIWindow) throws -> Int {
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        let image = UIGraphicsImageRenderer(bounds: view.bounds.insetBy(dx: 150, dy: 250)).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let center = try XCTUnwrap(image.cgImage)
+        var pixels = [UInt8](repeating: 0, count: center.width * center.height)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(
+                data: buffer.baseAddress, width: center.width, height: center.height,
+                bitsPerComponent: 8, bytesPerRow: center.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0
+            ))
+            context.draw(center, in: CGRect(x: 0, y: 0, width: center.width, height: center.height))
+        }
+        return pixels.filter { $0 > 64 }.count
     }
 
     func testARequestThatIsOpeningToBePaidIsNotDismissedUntilThatOpeningEnds() async throws {
