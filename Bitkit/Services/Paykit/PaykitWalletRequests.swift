@@ -128,7 +128,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
         orders: PaykitSentRequestStoring = PaykitSentRequestFile.live,
-        journal: PaykitMethodJournal = PaykitMethodJournal(store: PaykitMethodJournalFile.live),
+        journal: PaykitMethodJournal = .live,
         ledger: PaykitOutcomeLedgerStoring = PaykitOutcomeLedgerFile.live,
         plans: PaykitPaymentPlans = .shared,
         effects: @escaping @Sendable () -> PaykitOutcomeEffects? = { PaykitOutcomeEffectsRegistry.shared.effects },

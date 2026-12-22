@@ -818,7 +818,7 @@ struct PaykitSwapHold: Equatable {
 
     static func live(paymentHash: String) -> PaykitSwapHold? {
         guard let (attemptId, send) = PaykitRailOnchainSends.shared.swap(holdHash: paymentHash) else { return nil }
-        let attempt = try? PaykitMethodJournal(store: PaykitMethodJournalFile.live).attempt(attemptId)
+        let attempt = try? PaykitMethodJournal.live.attempt(attemptId)
         return PaykitSwapHold(deliveredSats: send.sats, note: attempt?.note ?? "")
     }
 

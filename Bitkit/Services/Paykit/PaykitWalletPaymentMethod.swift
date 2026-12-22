@@ -328,7 +328,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     init(
         rails: PaykitPaymentRails,
         usdt: PaykitUsdtRail = PaykitUsdtLiveRail.shared,
-        journal: PaykitMethodJournal = PaykitMethodJournal(store: PaykitMethodJournalFile.live),
+        journal: PaykitMethodJournal = .live,
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
         afterLookupRead: (@Sendable () async -> Void)? = nil
     ) {

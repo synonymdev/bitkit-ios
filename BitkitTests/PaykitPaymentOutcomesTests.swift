@@ -285,6 +285,25 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(recorded.withLock { $0.first?.publicKey }, try PaykitWalletContacts.publicKey(entry.payee))
     }
 
+    func testAHardwarePaymentMovesToItsWalletsNewId() throws {
+        func attempt(_ id: String, walletId: String?) -> PaykitMethodAttempt {
+            var attempt = PaykitMethodAttempt(
+                attemptId: id, endpoint: "bitcoin-p2wpkh", payload: "bcrt1q", amountValue: "0.00001", rail: .onchain, createdAtMs: 1
+            )
+            attempt.signedTransaction = walletId.map { PaykitSignedTransaction(txid: "tx", bytes: "00", feeSats: 1, walletId: $0) }
+            return attempt
+        }
+        let store = PaykitMemoryJournalStore([
+            attempt("a1", walletId: "jade:older"), attempt("a2", walletId: "trezor:other"), attempt("a3", walletId: nil),
+        ])
+        let journal = PaykitMethodJournal(store: store)
+
+        XCTAssertEqual(try journal.hardwareWalletIds(), ["jade:older", "trezor:other"])
+        try journal.moveHardwarePayments(fromWalletId: "jade:older", toWalletId: "jade:current")
+
+        XCTAssertEqual(try store.load().map(\.signedTransaction?.walletId), ["jade:current", "trezor:other", nil])
+    }
+
     func testAUsdtPaymentLinksItsTransfer() throws {
         var attempt = PaykitMethodAttempt(
             attemptId: "a1", endpoint: PaykitUsdt.identifier, payload: "0xabc", amountValue: "1", rail: .usdt, createdAtMs: 1

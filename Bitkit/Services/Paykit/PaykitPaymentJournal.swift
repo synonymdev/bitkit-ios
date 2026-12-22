@@ -109,6 +109,9 @@ struct PaykitMethodJournalFile: PaykitMethodJournalStoring {
 
 /// The method's attempts by Paykit attempt ID. Every write reaches the file before it returns.
 final class PaykitMethodJournal: @unchecked Sendable {
+    /// The only one over the wallet's file: a second would have its own lock, and could write over an attempt just saved.
+    static let live = PaykitMethodJournal(store: PaykitMethodJournalFile.live)
+
     private let store: PaykitMethodJournalStoring
     private let lock = NSLock()
 
@@ -191,6 +194,22 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
         let order = attempt.lightningSendOrder ?? 0
         return others.contains { $0.state == .submitting && ($0.lightningSendOrder ?? 0) > order } ? .undecided : .thisAttempt
+    }
+
+    /// The hardware wallets that signed payments it holds.
+    func hardwareWalletIds() throws -> Set<String> {
+        try Set(attempts().compactMap { $0.signedTransaction?.walletId })
+    }
+
+    /// Puts the payments the hardware wallet `fromWalletId` signed under its new ID.
+    func moveHardwarePayments(fromWalletId: String, toWalletId: String) throws {
+        try lock.withLock {
+            var attempts = try store.load()
+            for index in attempts.indices where attempts[index].signedTransaction?.walletId == fromWalletId {
+                attempts[index].signedTransaction?.walletId = toWalletId
+            }
+            try store.save(attempts)
+        }
     }
 
     /// Whether an address with `attempt`'s output script was paid, or may have been, for another request or period.
