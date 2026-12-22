@@ -47,7 +47,6 @@ final class PaykitWalletService: Sendable {
     private static let context = "PaykitWalletService"
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
-    private static let listingDelay: Duration = .seconds(1)
 
     private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
 
@@ -200,9 +199,13 @@ final class PaykitWalletService: Sendable {
 
     private static func runFeed(_ wallet: NativeWallet) async {
         var hasResumedPayments = false
+        var listingPauses = ListingPauses()
         while !Task.isCancelled {
             do {
                 let report = try await wallet.receive()
+                if report.recordsUnlisted == nil {
+                    listingPauses.recordsListed()
+                }
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
@@ -215,7 +218,7 @@ final class PaykitWalletService: Sendable {
                 if step == .readAgain {
                     // A listing that failed reports the same as one with more to read, so it isn't retried at once.
                     if !report.more {
-                        try await Task.sleep(for: listingDelay)
+                        try await Task.sleep(for: listingPauses.next())
                     }
                     continue
                 }
@@ -249,6 +252,22 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
             return false
+        }
+    }
+
+    /// How long the feed waits before it reads again while the records stay unlisted: twice as long each time, up to
+    /// `retryDelay`, so a listing that keeps failing isn't asked for every second.
+    struct ListingPauses {
+        private static let first: Duration = .seconds(1)
+        private var pause = first
+
+        mutating func next() -> Duration {
+            defer { pause = min(pause * 2, PaykitWalletService.retryDelay) }
+            return pause
+        }
+
+        mutating func recordsListed() {
+            pause = Self.first
         }
     }
 
