@@ -17,7 +17,8 @@ private struct AppUpdateRelease: Decodable {
         let minimumSupportedBuild: Int
 
         func update(for currentBuild: Int) -> AppUpdate? {
-            guard currentBuild > 0, !version.isEmpty,
+            guard currentBuild > 0, !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  buildNumber <= Int32.max,
                   minimumSupportedBuild > 0, minimumSupportedBuild <= buildNumber,
                   currentBuild < buildNumber
             else { return nil }

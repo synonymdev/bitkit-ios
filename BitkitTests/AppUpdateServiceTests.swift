@@ -36,7 +36,10 @@ final class AppUpdateServiceTests: XCTestCase {
         await service.checkForAppUpdate(currentBuild: 199) { throw URLError(.notConnectedToInternet) }
         XCTAssertNil(service.availableUpdate)
         let invalid = [
-            manifest(minimum: 202), manifest(minimum: 0), manifest(minimum: -1),
+            manifest(minimum: 202), manifest(minimum: 0), manifest(minimum: -1), manifest(latest: Int(Int32.max) + 1),
+            Data(#"{"platforms":{"ios":{"version":"  ","buildNumber":201,"minimumSupportedBuild":200}}}"#.utf8),
+            Data(#"{"platforms":{"ios":{"version":"3.3.1","buildNumber":201,"minimumSupportedBuild":"200"}}}"#.utf8),
+            Data(#"{"platforms":{"ios":{"version":"3.3.1","buildNumber":"201","minimumSupportedBuild":200}}}"#.utf8),
             Data("{}".utf8), Data("invalid".utf8),
             Data(#"{"platforms":{"ios":{"version":"3.3.1","buildNumber":201,"critical":true}}}"#.utf8),
         ]
