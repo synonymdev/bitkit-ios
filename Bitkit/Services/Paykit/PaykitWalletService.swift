@@ -248,7 +248,11 @@ final class PaykitWalletService: Sendable {
         storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) },
         sharedKey: (String, String) -> String? = SharedPubkyKeychain.loadSecret
     ) -> String? {
-        let key = if let adopted { sharedKey(adopted.sourceApp, adopted.pubky) } else { storedKey() }
+        let key = if let adopted {
+            sharedKey(adopted.sourceApp, adopted.pubky)
+        } else {
+            storedKey()
+        }
         guard let key, !key.isEmpty else { return nil }
         return key
     }
