@@ -606,7 +606,7 @@ struct SendAmountView: View {
             Logger.error(error, context: "Failed to set fee rate or send amount")
             // A request that failed after Back or a new recipient belongs to a screen the payer has left
             guard !(error is CancellationError), ownsVisit() else { return }
-            app.toast(type: .error, title: "Send Error", description: error.localizedDescription)
+            app.toast(type: .error, title: "Send Error", description: AppViewModel.toastDescription(for: error))
         }
     }
 
