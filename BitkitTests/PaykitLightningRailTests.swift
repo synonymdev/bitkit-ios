@@ -223,6 +223,29 @@ final class PaykitLightningRailTests: XCTestCase {
         }
     }
 
+    func testARequestThatExpiresWhileItsSendIsQueuedIsNotPaid() async throws {
+        let sends: [(String, () async throws -> Void)] = [
+            ("invoice", { [rails] in
+                _ = try await rails?.payLightning(
+                    bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: []
+                ) {}
+            }),
+            ("swap hold invoice", { try await PaykitSwaps.live(.shared).payHoldInvoice(Self.invoice, nil) }),
+        ]
+
+        for (name, send) in sends {
+            do {
+                try await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) { try await send() }
+                XCTFail("\(name): it was paid")
+            } catch {
+                XCTAssertTrue(
+                    error as? PaykitRailError == .notSent("cancelled") || PaykitRailCancellation.stoppedBeforeDispatch(error), "\(name): \(error)"
+                )
+            }
+            XCTAssertEqual(spark.sends, 0, name)
+        }
+    }
+
     func testASendWhoseAdmissionCannotBeSavedSendsNothingAndHoldsNothing() async throws {
         struct Unsaved: Error {}
         do {

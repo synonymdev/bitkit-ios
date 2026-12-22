@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Foundation
+import os
 import Paykit
 
 /// In-memory stores and pointer-free FFI fakes shared by the Paykit request and payment tests.
@@ -259,5 +260,18 @@ final class MemoryPaymentTags: @unchecked Sendable {
             save: { [self] tags, hash in lock.withLock { _saved[hash] = tags } },
             drop: { [self] hash in lock.withLock { _saved[hash] = nil } }
         )
+    }
+}
+
+extension PaykitReviewedRequest {
+    /// A request that expires right after a payment first checked it, as while its send waits in a queue.
+    static func expiringAfterOneCheck() -> PaykitReviewedRequest {
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        return PaykitReviewedRequest(expiresAtMs: 2000, now: {
+            checks.withLock {
+                $0 += 1
+                return $0 == 1 ? 2000 : 2001
+            }
+        })
     }
 }

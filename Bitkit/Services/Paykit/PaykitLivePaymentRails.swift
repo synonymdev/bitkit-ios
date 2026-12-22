@@ -165,6 +165,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                     )
                 },
                 recheckBeforeSubmission: { try PaykitRailCancellation.check() },
+                beforeSubmission: PaykitRailCancellation.submissionCheck(),
                 onAdmitted: {
                     try onAdmitted()
                     admitted.set()
@@ -370,6 +371,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 approvedMiningFeeSats: maxFeeSats,
                 // A payment cancelled while its transaction was prepared stops before the broadcast.
                 beforeBroadcastAttempt: { try PaykitRailCancellation.check() },
+                beforeSubmission: PaykitRailCancellation.submissionCheck(),
                 // Kept before the broadcast, so a crash after it resolves by this txid.
                 onPrepared: { [sends] txid in
                     guard sends.update(attemptId, { $0.candidateTxid = txid }) else { throw PaykitRailError.notSent("send record unavailable") }
@@ -399,12 +401,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         // One transaction pays once, so the payment it was first broadcast for is the one it settles.
         guard !sends.holds(signedTxid: transaction.txid) else { throw PaykitRailError.notSent("transaction of another payment") }
         try persist(attemptId, PaykitRailOnchainSend(route: .signed, address: address, sats: sats, startedAt: Self.nowSeconds()))
-        let (sends, request) = (sends, PaykitRailCancellation.request)
+        let (sends, checkRequest) = (sends, PaykitRailCancellation.submissionCheck())
         do {
             try PaykitRailCancellation.check()
             try await signedSends.broadcast(transaction.bytes) {
-                // The broadcast runs outside the payment's task, so the request is handed over.
-                try PaykitRailCancellation.$request.withValue(request) { try PaykitRailCancellation.check() }
+                try checkRequest()
                 // Kept right before the broadcast, so a crash after it resolves by this txid and one before it reads as unsent.
                 guard sends.update(attemptId, { $0.candidateTxid = transaction.txid }) else {
                     throw PaykitRailError.notSent("send record unavailable")
@@ -1117,7 +1118,8 @@ struct PaykitSwaps: Sendable {
             payHoldInvoice: { bolt11, maxFeeSats in
                 _ = try await lightning.send(
                     bolt11: bolt11, params: maxFeeSats.map(PubkySwapsRouteService.routeParameters),
-                    recheckBeforeSubmission: { try PaykitRailCancellation.check() }
+                    recheckBeforeSubmission: { try PaykitRailCancellation.check() },
+                    beforeSubmission: PaykitRailCancellation.submissionCheck()
                 )
             },
             claimTxid: { try await PubkySwapsRouteService.claimTxid(swapId: $0) },
@@ -1169,6 +1171,17 @@ enum PaykitRailCancellation {
     static func check() throws {
         if Task.isCancelled || request?.refusal != nil {
             throw Stopped()
+        }
+    }
+
+    /// The check of the running payment's request for a step outside the payment's task, such as on the node's queue, where
+    /// `request` isn't set. It runs right before the submission, as a request can end while the send is queued.
+    static func submissionCheck() -> @Sendable () throws -> Void {
+        let request = request
+        return {
+            if request?.refusal != nil {
+                throw Stopped()
+            }
         }
     }
 

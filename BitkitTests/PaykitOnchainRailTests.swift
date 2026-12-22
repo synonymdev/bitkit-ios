@@ -76,6 +76,15 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(node.broadcasts, 1)
     }
 
+    func testARequestThatExpiresWhileItsBroadcastIsQueuedIsNotPaid() async {
+        await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) {
+            await assertNotSent("cancelled") { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+        }
+
+        XCTAssertEqual(node.broadcasts, 0)
+        XCTAssertEqual(journal.snapshot().count, 0, "It holds back no later payment")
+    }
+
     func testNothingLeavesSavingsWhileAnEarlierPaymentIsOpen() async throws {
         let earlier = OnchainSendAttempt(
             id: UUID(), walletId: OnchainSendAttemptService.walletId(index: 0), requestId: nil, orderId: nil, address: "bcrt1qoriginal",
