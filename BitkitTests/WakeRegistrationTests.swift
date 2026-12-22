@@ -99,7 +99,7 @@ final class WakeIdentityResolverTests: XCTestCase {
         XCTAssertEqual(select(profilePublicKey: nil, hasStoredIdentity: { throw ReadFailed() }), .skip)
     }
 
-    func testALocalOrRingIdentityAddsPubky() {
+    func testAnIdentityWhoseKeyBitkitHoldsAddsPubky() {
         for profileKey in ["pubky\(pubkyZ32)", pubkyZ32] {
             for derived in ["pubky\(pubkyZ32)", pubkyZ32] {
                 XCTAssertEqual(
@@ -140,6 +140,21 @@ final class WakeIdentityResolverTests: XCTestCase {
 
     func testAKeyForAnotherPubkyIsNotUsed() {
         XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", derivedPublicKey: otherPubkyZ32), .lightningOnly)
+    }
+
+    func testAPubkyAnotherAppHoldsIsNeverSignedFor() throws {
+        try Keychain.delete(key: .pubkySecretKey)
+        let previous = AdoptedPubkyReference.current
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: pubkySecret)
+        SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: pubkySecret)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ownSourceApp, pubky)
+        defer {
+            AdoptedPubkyReference.current = previous
+            SharedPubkyKeychain.removeOwn(pubky: pubky)
+        }
+        XCTAssertNotNil(SharedPubkyKeychain.loadSecret(sourceApp: SharedPubkyKeychain.ownSourceApp, pubky: pubky))
+
+        XCTAssertEqual(WakeIdentityResolver.select(profilePublicKey: pubky), .lightningOnly)
     }
 
     func testIdentitiesAreCanonical() {
