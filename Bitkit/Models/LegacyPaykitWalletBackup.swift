@@ -142,6 +142,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         var save: (Data) throws -> Void
         /// What 3.2.0 recorded on this device, as it stored it.
         var loadProofs: () throws -> Data?
+        var saveProofs: (Data) throws -> Void
         var loadUsdtPayments: () throws -> Data?
         var loadSubscriptions: () throws -> Data?
         var loadAcceptedRequests: () throws -> Data?
@@ -153,6 +154,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             load: { try Keychain.load(key: .legacyPaykitWalletBackup) },
             save: { try Keychain.upsert(key: .legacyPaykitWalletBackup, data: $0) },
             loadProofs: { try Keychain.load(key: .paykitPendingPaymentProofs) },
+            saveProofs: { try Keychain.upsert(key: .paykitPendingPaymentProofs, data: $0) },
             loadUsdtPayments: { try Keychain.load(key: .paykitUsdtPayments) },
             loadSubscriptions: { try Keychain.load(key: .paykitSubscriptionState) },
             loadAcceptedRequests: { try Keychain.load(key: .paykitAcceptedPaymentRequests) },
@@ -277,14 +279,16 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         let remote = try await fetchRemote()
         // A remote backup that can't be read throws rather than counting as one without these fields.
         let fields = try remote.map { try JSONDecoder().decode(RemoteFields.self, from: $0) }
-        let retained = try Self(
-            paykitSdkBackupState: fields?.paykitSdkBackupState.map {
-                keepingUsedPaymentLists(of: storage.loadPaymentLists().flatMap(usedPaymentLists), in: $0)
-            },
-            paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState.map(withoutSend))
-        )
-        try retained.save(to: storage)
-        return retained
+        return try updateLock.withLock {
+            let retained = try Self(
+                paykitSdkBackupState: fields?.paykitSdkBackupState.map {
+                    keepingUsedPaymentLists(of: storage.loadPaymentLists().flatMap(usedPaymentLists), in: $0)
+                },
+                paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState.map(withoutSend))
+            )
+            try retained.save(to: storage)
+            return retained
+        }
     }
 
     /// The `paykitPaymentState` of an uploaded copy without its on-chain attempt and that one's proof: the attempt isn't
@@ -300,41 +304,66 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
 
     /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
     static func add(_ state: [String: JSONValue], sdkState: String? = nil, to storage: Storage = .keychain) throws {
-        try update(storage) { retained in
+        try updateLock.withLock {
+            guard let data = try storage.load() else { return }
+            var retained = try JSONDecoder().decode(Self.self, from: data)
             if let sdkState {
                 retained.paykitSdkBackupState = keepingUsedPaymentLists(of: retained.paykitSdkBackupState, in: sdkState)
             }
             if !state.isEmpty {
                 retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
             }
+            try retained.save(to: storage)
         }
     }
 
     /// Drops the proof of a v0.1 request's send that was released, as nothing sends that proof any more.
     static func retireProof(of attempt: OnchainSendAttempt, in storage: Storage = .keychain) throws {
+        try changeProof(of: attempt, in: storage) { _ in nil }
+    }
+
+    /// Marks the proof of a v0.1 request's accepted send as 3.2 marks a settled one. It then stays in the backup without its
+    /// send, and a 3.2 phone restored from it still knows that the request is paid.
+    static func settleProof(of attempt: OnchainSendAttempt, in storage: Storage = .keychain) throws {
+        guard let txid = attempt.txid?.lowercased() else { return }
+        let settled: [String: JSONValue] = [
+            "paymentIdentifier": .string(txid), "proofData": .string(txid), "onchainAcceptanceVerified": .bool(true),
+        ]
+        try changeProof(of: attempt, in: storage) { $0.merging(settled) { $1 } }
+    }
+
+    /// Changes the proof `attempt` started, or drops it for nil. Until the first upload after an update takes the fields, it
+    /// is still among the records 3.2 kept.
+    private static func changeProof(
+        of attempt: OnchainSendAttempt, in storage: Storage, _ change: ([String: JSONValue]) -> [String: JSONValue]?
+    ) throws {
         guard let request = attempt.requestId.map(OnchainSendAttemptBackup.RequestID.init),
               let payer = attempt.recoveryContext?.paymentIdentity
         else { return }
-        try update(storage) { retained in
-            guard let proofs = retained.paykitPaymentState?["pendingProofs"]?.array else { return }
-            retained.paykitPaymentState?["pendingProofs"] = .array(proofs.filter { entry in
-                guard let fields = entry.object else { return true }
-                return !proof(fields, startedBy: payer, for: request, to: attempt.address, amountSats: String(attempt.amountSats))
-            })
+        func changed(_ proofs: JSONValue?, _ backedUp: ([String: JSONValue]) -> [String: JSONValue]) -> JSONValue? {
+            (proofs?.array).map { .array($0.compactMap { entry in
+                guard let fields = entry.object, proof(
+                    backedUp(fields), startedBy: payer, for: request, to: attempt.address, amountSats: String(attempt.amountSats)
+                ) else { return entry }
+                return change(fields).map(JSONValue.object)
+            }) }
         }
-    }
-
-    private static let updateLock = NSLock()
-
-    /// Changes the fields kept on this device, if any, one change at a time.
-    private static func update(_ storage: Storage, _ change: (inout Self) -> Void) throws {
+        // Fields that can't be read can't be backed up either, so they never hold up the payment.
         try updateLock.withLock {
-            guard let data = try storage.load() else { return }
-            var retained = try JSONDecoder().decode(Self.self, from: data)
-            change(&retained)
-            try retained.save(to: storage)
+            if let data = try storage.load() {
+                guard var retained = try? JSONDecoder().decode(Self.self, from: data) else { return }
+                let proofs = changed(retained.paykitPaymentState?["pendingProofs"]) { $0 }
+                retained.paykitPaymentState?["pendingProofs"] = proofs
+                try retained.save(to: storage)
+            } else if let data = try storage.loadProofs(), var local = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
+                local["proofs"] = changed(local["proofs"], backupProof)
+                try storage.saveProofs(JSONEncoder().encode(local))
+            }
         }
     }
+
+    /// The fields kept on this device change one change at a time.
+    private static let updateLock = NSLock()
 }
 
 // MARK: - Used payment lists
