@@ -36,7 +36,11 @@ struct PaykitWalletContacts: PaykitContactsHost {
     }
 
     func contacts() async throws -> [PaykitContactEntry] {
-        try await Self.contacts(in: allowList(openWallet()))
+        let wallet = try await openWallet()
+        let changes = await lists.contactChanges
+        let entries = try await Self.contacts(in: allowList(wallet))
+        await lists.contactsRead(entries, of: wallet, asOf: changes)
+        return entries
     }
 
     /// The saved contacts the user didn't block.

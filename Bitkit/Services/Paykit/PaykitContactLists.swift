@@ -138,6 +138,8 @@ actor PaykitContactLists {
     static let invoiceExpirySecs: UInt32 = 30 * 24 * 60 * 60
     /// How long a list that didn't arrive stays before a new one uses up another address.
     static let undeliveredPauseSecs: UInt64 = 60 * 60
+    /// How long the contacts as last read are used, which another app of the identity may have changed since.
+    static let contactsReadPauseSecs: UInt64 = 15 * 60
 
     struct Rails: Equatable {
         enum Lightning {
@@ -217,6 +219,10 @@ actor PaykitContactLists {
     /// Ends the running pass: checked after each of its waits, before it gives out or keeps anything.
     private var attempt = PaykitOpenAttempt()
     private var isPassOwed = false
+    /// Who can get a list, as last read; nil when a contact changed here since.
+    private var contacts: (keys: [String], readAt: UInt64)?
+    /// Moves on when a contact is saved or removed here, so a read that began before counts for nothing.
+    private(set) var contactChanges = 0
     /// Contacts being removed, until a read of the contacts no longer lists them.
     private var removed: Set<String> = []
     private var sending: [String: Task<Void, Error>] = [:]
@@ -267,13 +273,27 @@ actor PaykitContactLists {
 
     func contactSaved(_ publicKey: String) {
         removed.remove(Self.key(publicKey))
+        contactsChanged()
         startPass()
+    }
+
+    /// The contacts another part of the app just read from `wallet`, so the next pass needn't. `changes` is `contactChanges`
+    /// from before that read.
+    func contactsRead(_ entries: [PaykitContactEntry], of wallet: PaykitContactsWallet, asOf changes: Int) {
+        guard let own = self.wallet, (own as AnyObject) === (wallet as AnyObject), changes == contactChanges else { return }
+        contacts = (entries.map { Self.key($0.publicKey) }, sources.now())
+    }
+
+    private func contactsChanged() {
+        contacts = nil
+        contactChanges += 1
     }
 
     /// Takes the contact's list back before they are removed. Payments to it still show as theirs.
     func contactRemoved(_ publicKey: String, wallet: PaykitContactsWallet) async {
         let contact = Self.key(publicKey)
         removed.insert(contact)
+        contactsChanged()
         _ = await sending[contact]?.result
         retries[contact] = nil
         // Before the withdrawal, so a removal cut short leaves a contact without a list, who gets a new one.
@@ -289,6 +309,7 @@ actor PaykitContactLists {
         isPassOwed = false
         retries = [:]
         isUnreachable = false
+        contactsChanged()
         let contacts = (try? file.load().lists.keys.sorted()) ?? []
         try? file.update { $0.lists = [:] }
         await passEnded()
@@ -344,7 +365,7 @@ actor PaykitContactLists {
     private func run(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         guard await sources.isReady() else { return }
         let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
-        let contacts = try await PaykitWalletContacts.contacts(in: wallet.allowList()).map { Self.key($0.publicKey) }
+        let contacts = try await readContacts(wallet)
         let waiting = try await wallet.contactsNeedingList()
         try attempt.check()
         removed.formIntersection(contacts)
@@ -471,6 +492,16 @@ actor PaykitContactLists {
     }
 
     // MARK: - Reads
+
+    private func readContacts(_ wallet: PaykitListsWallet) async throws -> [String] {
+        if let contacts, (contacts.readAt ..< contacts.readAt + Self.contactsReadPauseSecs).contains(sources.now()) {
+            return contacts.keys
+        }
+        let changes = contactChanges
+        let entries = try await PaykitWalletContacts.contacts(in: wallet.allowList())
+        contactsRead(entries, of: wallet, asOf: changes)
+        return entries.map { Self.key($0.publicKey) }
+    }
 
     /// The addresses and payment hashes of `lists` this wallet received money to.
     private func paidPayloads(of lists: some Collection<PaykitContactListRecords.List>) async -> Set<String> {

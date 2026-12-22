@@ -33,6 +33,7 @@ final class PaykitContactListsTests: XCTestCase {
         private var failures: [Error] = []
         private var onPublish: (() -> Void)?
         private var heldPublish: CheckedContinuation<Void, Never>?
+        private(set) var allowListReads = 0
         private(set) var tries: [Published] = []
         private(set) var published: [Published] = []
         private(set) var withdrawn: [Data] = []
@@ -70,7 +71,8 @@ final class PaykitContactListsTests: XCTestCase {
         }
 
         func allowList() async throws -> AllowList {
-            AllowList(peers: kept.map { AllowedPeer(pubky: $0, kept: true, reply: nil) }, deny: denied, flagged: [], inviteCodes: [])
+            allowListReads += 1
+            return AllowList(peers: kept.map { AllowedPeer(pubky: $0, kept: true, reply: nil) }, deny: denied, flagged: [], inviteCodes: [])
         }
 
         func publishListTo(recipient: Data, endpoints: [PrivateListEndpoint]) async throws {
@@ -501,9 +503,60 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.addresses }, [])
 
         await wallet.set(contacts: [alice.bytes])
+        source.update { $0.now += PaykitContactLists.contactsReadPauseSecs }
         await receive(lists, wallet)
         let published = await wallet.published
         XCTAssertEqual(published.map(\.recipient), [alice.bytes])
+    }
+
+    func testAPassWithNothingToDoAsksTheServerForNothing() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListRead: { _, _ in }, lists: lists)
+        await receive(lists, wallet)
+        for _ in 0 ..< 3 {
+            source.update { $0.now += 60 }
+            await receive(lists, wallet)
+        }
+        var reads = await wallet.allowListReads
+        XCTAssertEqual(reads, 1, "The contacts are read at the first pass only")
+
+        // Saved by another app of the identity, then listed here by the contacts screen.
+        await wallet.set(contacts: [alice.bytes, bob.bytes])
+        _ = try await contacts.contacts()
+        await receive(lists, wallet)
+        reads = await wallet.allowListReads
+        XCTAssertEqual(reads, 2, "The screen's read is the pass's too")
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes])
+
+        source.update { $0.now += PaykitContactLists.contactsReadPauseSecs - 1 }
+        await receive(lists, wallet)
+        reads = await wallet.allowListReads
+        XCTAssertEqual(reads, 2)
+        source.update { $0.now += 1 }
+        await receive(lists, wallet)
+        reads = await wallet.allowListReads
+        XCTAssertEqual(reads, 3)
+    }
+
+    func testAReadFromBeforeAContactWasSavedDoesNotHideThem() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        let changes = await lists.contactChanges
+        let entries = try await PaykitWalletContacts.contacts(in: wallet.allowList())
+
+        try await wallet.keepPeer(peer: bob.bytes)
+        await lists.contactSaved(bob.publicKey)
+        await lists.contactsRead(entries, of: wallet, asOf: changes)
+        await lists.passEnded()
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes])
     }
 
     func testASavedContactGetsAListAtOnce() async throws {
