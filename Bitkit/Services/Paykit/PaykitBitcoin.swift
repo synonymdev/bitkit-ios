@@ -174,7 +174,7 @@ enum PaykitBitcoin {
         static let onchainType = "bitcoin-onchain-script"
 
         case lightning(preimage: String)
-        /// `txid` only hints at a transaction that paid the script: it may be out of date, so no check reads it.
+        /// `txid` only hints at a transaction that paid the script: it may be out of date, so it isn't read from a proof.
         case onchain(script: String, txid: String?)
 
         private enum CodingKeys: String, CodingKey {
@@ -195,11 +195,7 @@ enum PaykitBitcoin {
                 guard !script.isEmpty, script == script.lowercased(), Data(hex: script) != nil else {
                     throw Swift.DecodingError.dataCorruptedError(forKey: .script, in: fields, debugDescription: "not a script")
                 }
-                let txid = try fields.decodeIfPresent(String.self, forKey: .txid)
-                if let txid, txid.count != 64 || txid != txid.lowercased() || Data(hex: txid) == nil {
-                    throw Swift.DecodingError.dataCorruptedError(forKey: .txid, in: fields, debugDescription: "not a transaction ID")
-                }
-                self = .onchain(script: script, txid: txid)
+                self = .onchain(script: script, txid: nil)
             default:
                 throw Swift.DecodingError.dataCorruptedError(forKey: .type, in: fields, debugDescription: "unknown proof")
             }
