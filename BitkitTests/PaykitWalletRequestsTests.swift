@@ -2284,7 +2284,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let payer = try key(2)
         let refusals: [WalletError] = [
             .RetryLater(failure: PaykitFakeFailure(code: "transport_no_connection")), .NeedsUser(failure: PaykitFakeFailure(code: "blocked")),
-            .Permanent(failure: PaykitFakeFailure(code: "unknown")), .NotSigner,
+            .Permanent(failure: PaykitFakeFailure(code: "unknown")), .NotSigner, .InvalidInput(field: "payment_reference"),
         ]
         for refusal in refusals {
             await wallet.set(sendResult: .failure(refusal))
