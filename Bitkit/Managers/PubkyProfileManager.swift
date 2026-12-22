@@ -690,15 +690,16 @@ class PubkyProfileManager: ObservableObject {
     /// Starts the Paykit wallet again on the user's tap. When it stays closed because another installation signs for a pubky
     /// linked from Pubky Ring, asks Ring to approve Bitkit, as choosing the pubky does.
     func retryPaykitWallet(
+        visit: PaykitOpenAttempt = PaykitOpenAttempt(),
         start: @escaping () async -> Error? = { await PaykitWalletService.shared.start() },
         isRequestOpen: ((String) async -> Bool)? = nil,
-        askRing: (String) async -> PaykitRingSignIn.Ending = { await PaykitWalletService.shared.ringSignIn.signIn(pubky: $0) }
+        askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil
     ) async throws {
         guard isRingAdoptedIdentity, let pubky = AdoptedPubkyReference.current?.pubky else {
             _ = await start()
             return
         }
-        _ = try await signInWithRingIdentity(pubky: pubky, isRequestOpen: isRequestOpen, askRing: askRing) { _ in
+        _ = try await signInWithRingIdentity(pubky: pubky, visit: visit, isRequestOpen: isRequestOpen, askRing: askRing) { _ in
             guard await !PaykitWalletService.isManagedElsewhere(start()) else { throw RingManagesIdentity() }
             return nil
         }

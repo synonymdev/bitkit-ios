@@ -1801,6 +1801,35 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
     }
 
+    @MainActor
+    func testARetryLeavesRingClosedOnceTheUserLeftTheContacts() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        let key = String(repeating: "y", count: 52)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, key)
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky\(key)"
+        let visit = PaykitOpenAttempt()
+
+        do {
+            try await manager.retryPaykitWallet(
+                visit: visit,
+                start: {
+                    visit.end()
+                    return WalletError.NotSigner
+                },
+                isRequestOpen: { _ in false },
+                askRing: { _ in
+                    XCTFail("Ring would open over the next screen")
+                    return .signedIn
+                }
+            )
+            XCTFail("Another installation signs for the pubky")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "Nothing to show")
+        }
+    }
+
     /// Ring answered after a retry whose wait had ended: Bitkit was closed, or the user left Contacts.
     @MainActor
     func testAnApprovalForThePubkySignedInOpensItsWallet() async throws {
