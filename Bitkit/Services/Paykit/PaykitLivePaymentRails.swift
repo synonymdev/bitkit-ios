@@ -217,8 +217,13 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         // An emergency exit refuses every Spark withdrawal, so the payment goes through a swap.
         let spark = await MainActor.run {
-            (isReady: SparkManager.shared.isReady && !SparkManager.shared.isExiting, sendableSats: SparkManager.shared.sendableSats)
+            (
+                isReady: SparkManager.shared.isReady && !SparkManager.shared.isExiting, sendableSats: SparkManager.shared.sendableSats,
+                isWithdrawalSettling: SparkManager.shared.isContactWithdrawalSettling
+            )
         }
+        // It may be this very payment, tried earlier, so a swap doesn't pay it either.
+        guard !spark.isWithdrawalSettling else { throw PaykitRailError.notSent(PaykitPaymentRefusal.withdrawalSettling.rawValue) }
         guard !Task.isCancelled else { throw PaykitRailError.notSent("cancelled") }
         if spark.isReady, spark.sendableSats >= sats {
             do {
@@ -390,21 +395,14 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     private func sendThroughSwap(address: String, sats: UInt64, maxFeeSats: UInt64?, attemptId: String) async throws -> String {
-        guard PubkySwapsRouteService.isEnabled, let identifier = PaykitBitcoin.onchainIdentifier(address: address) else {
+        guard PubkySwapsRouteService.isEnabled else {
             throw PaykitRailError.notSent("no spending route")
         }
         let payment: PubkySwapRoutePayment
         let routingLimitSats: UInt64?
         do {
-            let route = try await PubkySwapsRouteService.quote(
-                amountSats: sats,
-                endpoint: BitkitCore.PaykitEndpoint(methodId: identifier, value: address),
-                lightningSpendableSats: spendableSats().lightning,
-                onchainSpendableSats: 0,
-                contacts: PubkySwapsRouteService.savedContacts()
-            )
             // The hold invoice's routing fee is part of the reviewed fee: it may spend what the swap's own fee leaves of it.
-            guard case let .swap(quote) = route, quote.deliveredSat == sats, quote.endpoint.value == address, quote.debitSat >= sats,
+            guard let quote = try await PaykitSpendingQuote.swap(address: address, sats: sats, lightningSats: spendableSats().lightning),
                   maxFeeSats.map({ quote.debitSat <= sats.saturatingAdd($0) }) ?? true
             else {
                 throw PaykitRailError.notSent("no swap route")

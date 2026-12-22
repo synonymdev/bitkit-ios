@@ -96,6 +96,8 @@ enum PaykitPaymentRefusal: String {
     case requestClosed = "request closed"
     /// The address was paid for another request or period, so its payee could not tell this payment from that one.
     case addressAlreadyPaid = "address already paid"
+    /// An earlier withdrawal from spending may still settle, and Spark takes one at a time.
+    case withdrawalSettling = "withdrawal settling"
 
     var messageKey: String {
         switch self {
@@ -103,6 +105,7 @@ enum PaykitPaymentRefusal: String {
         case .requestExpired: "wallet__payment_request_expired"
         case .requestClosed: "wallet__payment_request_unavailable"
         case .addressAlreadyPaid: "wallet__payment_request_refused"
+        case .withdrawalSettling: "wallet__send_paykit_withdrawal_settling__description"
         }
     }
 }

@@ -71,6 +71,21 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(node.broadcasts, 1)
     }
 
+    // MARK: Spending
+
+    func testNothingLeavesSpendingWhileAnEarlierWithdrawalSettles() async {
+        let earlier = SparkManager.pendingContactWithdrawal
+        defer { SparkManager.pendingContactWithdrawal = earlier }
+        SparkManager.pendingContactWithdrawal = SparkContactWithdrawal(address: address, amountSats: 1500, contact: nil, startedAt: 1)
+
+        await assertNotSent(PaykitPaymentRefusal.withdrawalSettling.rawValue, isRecorded: false) {
+            _ = try await self.rails().sendOnchain(
+                address: self.address, sats: 1500, satsPerVbyte: 2, viaSpending: true, maxFeeSats: 300, attemptId: "attempt-1",
+                savings: PaykitSavingsChoice()
+            )
+        }
+    }
+
     // MARK: Hardware wallet
 
     func testASignedTransactionIsBroadcastAsItIs() async throws {

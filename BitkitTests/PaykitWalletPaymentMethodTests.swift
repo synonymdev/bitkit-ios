@@ -2441,29 +2441,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.state, .failed)
     }
 
-    func testSpendingReviewsSparksFeeElseTheSwapsOwn() async {
-        let spark = await PaykitPaymentChoice.spendingOnchainFeeSats(sparkFee: { 210 }, swapFee: { 900 })
-        XCTAssertEqual(spark, 210)
-        let swap = await PaykitPaymentChoice.spendingOnchainFeeSats(sparkFee: { nil }, swapFee: { 900 })
-        XCTAssertEqual(swap, 900, "Spark can't quote or cover it, so the Lightning-funded swap's fee is reviewed")
-        let none = await PaykitPaymentChoice.spendingOnchainFeeSats(sparkFee: { nil }, swapFee: { nil })
-        XCTAssertNil(none, "Without a quote, Spending pays Lightning endpoints only")
-        let closed = await Task {
-            await PaykitPaymentChoice.spendingOnchainFeeSats(
-                sparkFee: { withUnsafeCurrentTask { $0?.cancel() }; return nil },
-                swapFee: { XCTFail("A closed review asks the swap for no quote"); return 900 }
-            )
-        }.value
-        XCTAssertNil(closed)
-        let closedAfterSpark = await Task {
-            await PaykitPaymentChoice.spendingOnchainFeeSats(
-                sparkFee: { withUnsafeCurrentTask { $0?.cancel() }; return 210 },
-                swapFee: { 900 }
-            )
-        }.value
-        XCTAssertNil(closedAfterSpark, "A fee quoted for a closed review is dropped")
-    }
-
     func testSpendingPaysAnOnchainEndpointWithinTheReviewedFee() async throws {
         rails.balances = (lightning: 1700, onchain: 0)
         rails.plan = .spending(sats: 1500, onchainFeeCapSats: 300)
