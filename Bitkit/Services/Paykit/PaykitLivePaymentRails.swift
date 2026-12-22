@@ -850,10 +850,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    /// The blocks that confirmed the wallet's transactions, in their order, with each transaction once.
+    /// The blocks that confirmed what the wallet received, in their order, with each transaction once. One it sent, also to
+    /// an address of its own, is no payment received.
     static func confirmedBlocks(_ payments: [LDKNode.PaymentDetails]) -> [(confirmedAt: UInt64, txids: [String])] {
         var confirmed: [String: (height: UInt32, at: UInt64)] = [:]
-        for payment in payments {
+        for payment in payments where payment.direction == .inbound {
             if case let .onchain(txid, .confirmed(_, height, timestamp)) = payment.kind {
                 confirmed[txid.lowercased()] = (height, timestamp)
             }
