@@ -2039,8 +2039,12 @@ class BackupService {
 
         let wipeGeneration = try captureWipeGeneration()
         guard let data = try await fetchBackup(BackupCategory.metadata.rawValue) else { return }
-        try requireWipeGeneration(wipeGeneration)
-        try DeletedContacts().merge(JSONDecoder().decode(Stored.self, from: data).pubkyDeletedContacts ?? [:])
+        let deleted = try JSONDecoder().decode(Stored.self, from: data).pubkyDeletedContacts ?? [:]
+        // Written together with the check, so nothing of a wiped wallet comes back after the wipe.
+        try stateQueue.sync {
+            guard !isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+            _ = DeletedContacts().merge(deleted)
+        }
     }
 
     /// Applies the cache fields and hardware wallet names another device's metadata copy adds, by the shared client's
