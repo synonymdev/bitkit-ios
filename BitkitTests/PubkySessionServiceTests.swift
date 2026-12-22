@@ -950,6 +950,31 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "signup-secret")
     }
 
+    func testASignInWhoseKeyCannotBeStoredLeavesTheSessionThatWasThere() async throws {
+        var backend = PubkySessionService.Backend.stub(signUp: { _, _, _ in Self.grantSession(secret: "signup-secret") })
+        backend.saveSecretKey = { _ in throw CocoaError(.fileWriteNoPermission) }
+        let service = PubkySessionService(backend: backend)
+
+        for previous in [nil, "previous-secret"] {
+            if let previous {
+                try Keychain.upsert(key: .paykitSession, data: Data(previous.utf8))
+            }
+            let identity = try await service.registerIdentity(
+                secretKeyHex: "secret-key", homeserverPublicKey: Self.rawPublicKey, signupCode: nil
+            )
+
+            do {
+                try await service.activateRegisteredIdentity(identity)
+                XCTFail("The sign-in must fail")
+            } catch {
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteNoPermission)
+            }
+
+            XCTAssertEqual(try Keychain.loadString(key: .paykitSession), previous, "A session without its key would count as signed in")
+            XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        }
+    }
+
     func testSignUpAndRegisterIdentityConfigureClientFirst() async {
         for useRegisterIdentity in [false, true] {
             let calls = CallLog()
