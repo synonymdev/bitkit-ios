@@ -44,8 +44,10 @@ final class AuthorizedAppsViewTests: XCTestCase {
     /// Only an app with exactly a service's rights is told to be unable to spend.
     func testRightsSayWhatKindOfAppItIs() {
         XCTAssertEqual(app(scopes: serviceScopes).kind, .service)
-        XCTAssertEqual(app(scopes: [.pay, .request, .manageContacts]).kind, .wallet)
-        XCTAssertEqual(app(scopes: serviceScopes + [.pay]).kind, .wallet)
+        XCTAssertEqual(app(scopes: [.pay, .request, .manageContacts, .contacts, .recovery]).kind, .wallet)
+        for part: [AppScope] in [[.pay], [.pay, .request], [.request, .manageContacts], serviceScopes + [.pay]] {
+            XCTAssertEqual(app(scopes: part).kind, .unknown)
+        }
         XCTAssertEqual(app(scopes: serviceScopes + [.other(name: "new")]).kind, .unknown)
         XCTAssertEqual(app(scopes: []).kind, .unknown)
         XCTAssertEqual(app(scopes: nil).kind, .unknown)
@@ -55,7 +57,9 @@ final class AuthorizedAppsViewTests: XCTestCase {
         XCTAssertEqual(
             app(scopes: serviceScopes).disconnectDescription, t("authorized_apps__disconnect_service", variables: ["name": "shop.test"])
         )
-        XCTAssertEqual(app(scopes: [.pay]).disconnectDescription, t("authorized_apps__disconnect_wallet"))
+        XCTAssertEqual(
+            app(scopes: [.pay, .request, .manageContacts]).disconnectDescription, t("authorized_apps__disconnect_wallet")
+        )
         XCTAssertEqual(app(scopes: nil).disconnectDescription, t("authorized_apps__disconnect_wallet"))
     }
 

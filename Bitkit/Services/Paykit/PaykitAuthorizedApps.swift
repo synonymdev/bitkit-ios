@@ -15,7 +15,7 @@ struct PaykitAuthorizedApp: Identifiable, Equatable {
     enum Kind: Equatable {
         /// Requests payments for the user and can't spend.
         case service
-        /// Pays with this identity from its own balance.
+        /// Requests payments, pays with this identity from its own balance and manages its contacts.
         case wallet
         /// This phone doesn't hold the app's certificate, or doesn't know what its rights add up to.
         case unknown
@@ -38,7 +38,8 @@ struct PaykitAuthorizedApp: Identifiable, Equatable {
         if PaykitShopRequest.label(in: scopes) != nil {
             return .service
         }
-        return scopes.contains(.pay) ? .wallet : .unknown
+        // The texts for a wallet name all three.
+        return [.pay, .request, .manageContacts].allSatisfy(scopes.contains) ? .wallet : .unknown
     }
 }
 
