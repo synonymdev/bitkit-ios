@@ -145,7 +145,9 @@ final class PaykitMethodJournal: @unchecked Sendable {
         return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /// Saves the invoice `attemptId` is about to send, ordered after every attempt that sent the same invoice before.
+    /// Saves the invoice `attemptId` is about to send, once it is the only attempt that may: an invoice is paid once, so what
+    /// a rail shows of it is the payment of the one attempt that sent it. Throws `PaykitRailError.notSent` when another
+    /// attempt paid it or still may.
     @discardableResult
     func beginLightningSend(
         _ attemptId: String,
@@ -158,6 +160,13 @@ final class PaykitMethodJournal: @unchecked Sendable {
             guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return nil }
             // An attempt a lookup already closed sends nothing, so it takes no place among the invoice's senders.
             guard attempts[index].state == .submitting else { return attempts[index] }
+            let others = attempts.filter { $0.attemptId != attemptId && $0.state != .failed && Self.isSameHash($0.paymentHash, paymentHash) }
+            guard others.isEmpty else {
+                let isPaid = others.contains { $0.state == .paid }
+                throw PaykitRailError.notSent(
+                    isPaid ? PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue : "invoice being paid by another attempt"
+                )
+            }
             let latest = attempts.filter { Self.isSameHash($0.paymentHash, paymentHash) }.compactMap(\.lightningSendOrder).max()
             attempts[index].bolt11 = bolt11
             attempts[index].paymentHash = paymentHash

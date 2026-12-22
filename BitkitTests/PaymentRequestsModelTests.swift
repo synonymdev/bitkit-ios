@@ -233,6 +233,21 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.history.first?.statusText, t("wallet__payment_request_status_paid"))
     }
 
+    func testASentRequestOfferedBothWaysShowsTheOneThatPaidIt() throws {
+        var order = PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 20000, note: "", createdAt: start, expiresAt: nil, invoice: ChannelFreeRailTests.invoice,
+            address: "bcrt1q", status: .paid
+        )
+        let paymentHash = try XCTUnwrap(order.paymentHash)
+
+        order.receipt = PaykitSentReceipt(msgId: "receipt", payments: [paymentHash.uppercased()])
+        XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, .spending)
+        order.receipt = PaykitSentReceipt(msgId: "receipt", payments: ["txid"])
+        XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, .savings)
+        order.receipt = PaykitSentReceipt(msgId: "receipt", payments: nil)
+        XCTAssertNil(PaymentRequestEntry.sent(order).paymentOption)
+    }
+
     func testTheRailOfASentRequestShowsOnlyWhenItOfferedOne() {
         func option(invoice: String?, address: String?, usdtUnits: UInt64? = nil) -> PaykitPaymentOption? {
             PaymentRequestEntry.sent(PaykitSentRequest(
@@ -255,14 +270,14 @@ final class PaymentRequestsModelTests: XCTestCase {
 
     func testARequestWhoseDeliveryFailedDoesNotReadAsSent() {
         let sent = PaymentRequestSentView.content(for: .requested)
-        XCTAssertEqual(t(sent.title), "Sent")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(sent.title) }, "Sent")
         XCTAssertEqual(sent.image, "check")
 
         let failed = PaymentRequestSentView.content(for: .failed)
-        XCTAssertEqual(t(failed.title), "Payment Request")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.title) }, "Payment Request")
         XCTAssertEqual(failed.image, "cross")
-        XCTAssertEqual(t(failed.headline), "Failed To Send")
-        XCTAssertEqual(t(failed.description), "Unavailable")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.headline) }, "Failed To Send")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.description) }, "Unavailable")
     }
 
     func testTagsChosenOnARequestAreKeptForItsPaymentOnce() {

@@ -1539,7 +1539,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         XCTAssertEqual(retry, .failed, "The retry sent last and its send returned, so the invoice's failure is its own")
         XCTAssertEqual(rails.lightningSends.first?.journaled?.lightningSendOrder, 1, "Ordered after the earlier send before sending")
-        XCTAssertEqual(earlier, .pending, "A later send owns the invoice's status, so the earlier attempt's is unknown")
+        XCTAssertEqual(earlier, .failed, "Its own failure is read before the retry goes out")
     }
 
     func testASparkRetryIsFailedOnlyOnceSparkListsItsOwnAttempt() async throws {
@@ -1648,6 +1648,24 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(outcome, .failed, "The invoice was paid by another payment, as this one never reached a rail")
         XCTAssertNil(store.saved.first?.lightningSendOrder, "It gives up its place among the invoice's senders")
         XCTAssertNil(store.saved.first?.preimage)
+    }
+
+    func testAnInvoiceAnotherAttemptPaidOrStillMayIsNeverSentAgain() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.lightningSendError = Unanswered()
+        _ = try? await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        rails.lightningSendError = nil
+
+        let whilePending = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-2"))
+        rails.lightningPaymentStatus = lightningPaid()
+        let first = try await method().payment(attemptId: "attempt-1")
+        let oncePaid = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-3"))
+
+        XCTAssertEqual(whilePending, .failed)
+        XCTAssertEqual(first, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+        XCTAssertEqual(oncePaid, .failed)
+        XCTAssertEqual(rails.lightningSends.count, 1, "The attempt that sent the invoice keeps it")
+        XCTAssertEqual(store.saved.last?.failureReason, PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
     }
 
     func testAPaidInvoiceIsOneAttemptsPaymentOnly() async throws {

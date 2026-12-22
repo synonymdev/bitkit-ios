@@ -657,6 +657,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let paymentHash = rails.paymentHash(bolt11: bolt11) else {
             return try markFailed(attempt, reason: PaykitPaymentRefusal.invoiceInvalid.rawValue)
         }
+        // An earlier attempt at the invoice that failed meanwhile no longer keeps it from being paid.
+        for earlier in (try? journal.attempts()) ?? []
+            where earlier.attemptId != attempt.attemptId && earlier.state == .submitting
+            && PaykitMethodJournal.isSameHash(earlier.paymentHash, paymentHash)
+        {
+            _ = try? await lookUp(earlier.attemptId)
+        }
+        try failIfCancelled(attempt)
         // Unreadable, the count leaves a Spark failure unattributed, so it never fails the attempt.
         let sparkAttemptsBefore = await rails.sparkAttempts(paymentHash: paymentHash)
         try failIfCancelled(attempt)
@@ -665,6 +673,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             begun = try journal.beginLightningSend(
                 attempt.attemptId, bolt11: bolt11, paymentHash: paymentHash, sparkAttemptsBefore: sparkAttemptsBefore
             )
+        } catch let PaykitRailError.notSent(reason) {
+            return try markFailed(attempt, reason: reason)
         } catch {
             throw MethodError.Unknown(reason: "journal unavailable")
         }

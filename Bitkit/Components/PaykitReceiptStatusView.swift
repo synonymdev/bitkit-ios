@@ -14,7 +14,6 @@ struct PaykitReceiptStatusView: View {
 
     var body: some View {
         CaptionBText(text, textColor: status == .failed ? .redAccent : .white64)
-            .lineLimit(1)
             .accessibilityIdentifier("PaykitReceiptStatus")
     }
 }

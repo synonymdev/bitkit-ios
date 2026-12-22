@@ -146,7 +146,10 @@ enum PaymentRequestEntry: Identifiable {
             switch (request.invoice, request.address) {
             case (_?, nil): return .spending
             case (nil, _?): return .savings
-            default: return nil
+            default:
+                // Offered both ways, so the payment Paykit credited says which one the payer took.
+                guard let paid = request.receipt?.payments, let paymentHash = request.paymentHash else { return nil }
+                return paid.contains { $0.caseInsensitiveCompare(paymentHash) == .orderedSame } ? .spending : .savings
             }
         }
     }
