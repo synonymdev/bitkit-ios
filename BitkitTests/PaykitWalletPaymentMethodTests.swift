@@ -50,6 +50,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _lightningSends: [LightningSend] = []
         private var _onchainSends: [OnchainSend] = []
         private var _invoiceRequests: [(lnurl: String, msats: UInt64)] = []
+        private var _begun: [String] = []
 
         init(journal: PaykitMethodJournal) {
             self.journal = journal
@@ -174,6 +175,15 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         func stagedPlan() -> PaykitPaymentPlan? {
             plan
+        }
+
+        /// The attempts named as paying the staged plan.
+        var begun: [String] {
+            locked { _begun }
+        }
+
+        func began(attemptId: String) {
+            locked { _begun.append(attemptId) }
         }
 
         func paymentHash(bolt11: String) -> String? {
@@ -753,6 +763,20 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         _ = try await method().pay(payment: allowance)
 
         XCTAssertEqual(rails.lightningSends.count, 1, "A payment of another request is sent, as before the plan")
+        XCTAssertEqual(rails.begun, [], "It isn't the one the user approved")
+    }
+
+    func testTheAttemptThatPaysThePlanIsNamed() async throws {
+        rails.setHash("hash-1", for: "lnbcrt1")
+        rails.lightningSendError = PaykitRailError.notSent("no route")
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch", isRequestReview: true)
+
+        _ = try await method().pay(payment: MethodPayment(
+            endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: PaykitBitcoin.amount(sats: 1500),
+            attemptId: "attempt-1", paymentReference: "Lunch"
+        ))
+
+        XCTAssertEqual(rails.begun, ["attempt-1"])
     }
 
     func testAPaidRequestsNoteIsFoundByTheInvoiceItSent() async throws {
@@ -1065,6 +1089,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let aboveCap = try await subject.pay(payment: usdtPayment("attempt-1"))
         XCTAssertEqual(aboveCap, .failed, "A fee above the reviewed cap is never paid")
         XCTAssertTrue(usdt.sent.isEmpty)
+        XCTAssertEqual(rails.begun, ["attempt-1"])
 
         usdt.maximumFee = 20
         _ = try? await subject.pay(payment: usdtPayment("attempt-2"))

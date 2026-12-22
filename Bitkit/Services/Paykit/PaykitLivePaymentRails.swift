@@ -49,6 +49,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         plans.current
     }
 
+    func began(attemptId: String) {
+        plans.began(attemptId: attemptId)
+    }
+
     func paymentHash(bolt11: String) -> String? {
         guard let invoice = try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11) else { return nil }
         return String(invoice.paymentHash()).lowercased()

@@ -92,6 +92,10 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     }
 
+    func keepUnanswered(_ attempt: PaykitMethodAttempt, requestHash: Data?) throws {
+        try checks.save(PaykitPaymentCheck(attemptId: attempt.attemptId, requestHash: requestHash, activity: activity(of: attempt)))
+    }
+
     /// The activity an attempt made, once its rail gave one.
     static func activity(_ attempt: PaykitMethodAttempt) -> Activity? {
         switch attempt.rail {
@@ -154,8 +158,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 }
 
-/// A payment Paykit reported as possibly paid, or paid with its record still awaiting confirmation (Paykit spec 7.2,
-/// 8.3), until a paid or failed outcome for the same attempt replaces it.
+/// A payment that may have paid, as Paykit reported it or gave no answer for it, or that paid with its record still
+/// awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it.
 struct PaykitPaymentCheck: Codable, Equatable {
     let attemptId: String
     let requestHash: Data?

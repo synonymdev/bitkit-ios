@@ -158,10 +158,20 @@ final class PaykitPaymentPlans: @unchecked Sendable {
     private let lock = NSLock()
     private var plan: PaykitPaymentPlan?
     private var isPaying = false
+    private var begunAttemptId: String?
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     var current: PaykitPaymentPlan? {
         lock.withLock { plan }
+    }
+
+    /// The attempt that pays the current plan, nil before the method began one.
+    var attemptId: String? {
+        lock.withLock { begunAttemptId }
+    }
+
+    func began(attemptId: String) {
+        lock.withLock { begunAttemptId = attemptId }
     }
 
     /// Throws `CancellationError`, paying nothing, for a payment cancelled while it waited its turn.
@@ -179,6 +189,7 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         defer {
             lock.withLock {
                 self.plan = nil
+                begunAttemptId = nil
                 if waiting.isEmpty {
                     isPaying = false
                 } else {

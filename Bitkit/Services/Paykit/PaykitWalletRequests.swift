@@ -53,6 +53,8 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
 /// payment's activity, and request screens reload.
 protocol PaykitOutcomeEffects: Sendable {
     func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async throws
+    /// Keeps, also across a restart, that `attempt` may have paid: it began, and Paykit didn't answer how it ended.
+    func keepUnanswered(_ attempt: PaykitMethodAttempt, requestHash: Data?) async throws
 }
 
 enum PaykitRequestsError: LocalizedError {
@@ -183,9 +185,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var plan = plan
         plan.reviewedReference = try await wallet.requests().first { $0.id == id }?.paymentReference
         plan.isRequestReview = true
-        return try await decide(wallet: wallet) {
-            try await self.plans.during(plan) { try await wallet.payRequest(id: id, options: options) }
-        }
+        return try await paying(plan, requestHash: id.requestHash, wallet: wallet) { try await wallet.payRequest(id: id, options: options) }
     }
 
     func payContact(
@@ -209,14 +209,52 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             endpoint: publicEndpoint?.identifier, listApp: publicEndpoint?.appId, publicEndpointsConfirmed: publicEndpoint != nil,
             unconfirmedIdentityConfirmed: false, confirmedRefusals: []
         )
-        return try await decide(wallet: wallet) {
-            try await self.plans.during(plan) { try await payer.payWithoutRequest(payee: payee, amount: amount, options: options) }
+        return try await paying(plan, requestHash: nil, wallet: wallet) {
+            try await payer.payWithoutRequest(payee: payee, amount: amount, options: options)
         }
     }
 
     func publicEndpoints(of publicKey: String) async throws -> [PaykitPublicEndpoint] {
         let payee = try Self.peer(publicKey)
         return try await openContactPay().payer.payeePublicEndpoints(payee: payee, unconfirmedIdentityConfirmed: false)
+    }
+
+    private func paying(
+        _ plan: PaykitPaymentPlan, requestHash: Data?, wallet: PaykitRequestsWallet, _ pay: () async throws -> PaymentResult
+    ) async throws -> PaykitPayResult {
+        var attemptId: String?
+        do {
+            let result = try await decide(wallet: wallet) {
+                try await plans.during(plan) {
+                    defer { attemptId = plans.attemptId }
+                    return try await pay()
+                }
+            }
+            if result == .unknown {
+                await keepUnanswered(attemptId, requestHash: requestHash)
+            }
+            return result
+        } catch {
+            await keepUnanswered(attemptId, requestHash: requestHash)
+            throw error
+        }
+    }
+
+    /// Keeps the warning that a payment may have gone out, unless the method knows that it didn't or its outcome came
+    /// meanwhile. Nothing went out when the method never began one.
+    private func keepUnanswered(_ attemptId: String?, requestHash: Data?) async {
+        guard let attemptId else { return }
+        do {
+            try await inOutcomeOrder { [journal, ledger, effects] in
+                guard let attempt = try journal.attempt(attemptId), attempt.state != .failed,
+                      try ledger.load()[attemptId] ?? .open < .needsCheck
+                else { return }
+                try await effects()?.keepUnanswered(attempt, requestHash: requestHash)
+            }
+        } catch {
+            Logger.warn("Can't keep that a Paykit payment may have gone out: \(error)", context: Self.context)
+        }
+        notifyChanged()
     }
 
     private func decide(wallet: PaykitRequestsWallet, _ pay: () async throws -> PaymentResult) async throws -> PaykitPayResult {
@@ -428,14 +466,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
     func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
         guard !outcomes.isEmpty else { return }
+        try await inOutcomeOrder { try await self.handleOutcomesInOrder(outcomes, wallet: wallet) }
+    }
+
+    /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
+    private func inOutcomeOrder(_ body: @escaping @Sendable () async throws -> Void) async throws {
         let task = lock.withLock {
             let previous = outcomesTail
             let next = Task {
                 _ = await previous?.result
-                try await self.handleOutcomesInOrder(outcomes, wallet: wallet)
+                try await body()
             }
             outcomesTail = next
             return next

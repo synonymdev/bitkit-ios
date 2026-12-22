@@ -9,6 +9,8 @@ protocol PaykitPaymentRails: Sendable {
     func spendableSats() -> (lightning: UInt64, onchain: UInt64)
     /// The choice the user made for the payment Paykit is about to make, if one is staged.
     func stagedPlan() -> PaykitPaymentPlan?
+    /// Keeps the attempt that pays the staged plan, which Paykit's answer doesn't always name.
+    func began(attemptId: String)
     /// The payment hash of a BOLT11 invoice, read locally; nil for a malformed one.
     func paymentHash(bolt11: String) -> String?
     /// The invoice an LNURL-pay endpoint gives for `amountMsats`, after checking the amount fits its limits.
@@ -277,6 +279,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             spendingFeeCapSats: plan?.spendingFeeCapSats, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
         fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
+        if plan != nil {
+            rails.began(attemptId: payment.attemptId)
+        }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {
@@ -418,6 +423,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil
         )
+        if plan?.usdtUnits == units {
+            rails.began(attemptId: payment.attemptId)
+        }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {
