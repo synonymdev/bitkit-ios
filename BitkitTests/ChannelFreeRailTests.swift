@@ -2314,7 +2314,7 @@ extension ChannelFreeRailTests {
     }
 
     func testTheSendSheetNeverWaitsForTheNodeBeforeARecipientIsDecoded() {
-        for route in [SendRoute.options, .contact, .manual, .comingSoon] {
+        for route in [SendRoute.options, .manual, .comingSoon] {
             XCTAssertTrue(SendSheet.isRecipientStep(route), "\(route)")
         }
         for route in [SendRoute.amount, .confirm, .quickpay, .lnurlPayAmount] {

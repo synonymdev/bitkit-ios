@@ -632,11 +632,10 @@ final class BackupWalletMergeTests: XCTestCase {
             version: 1,
             createdAt: 1,
             transfers: [Bitkit.Transfer(id: transfer, type: .toSpending, amountSats: 1000, createdAt: 1)],
-            privatePaykitHighestReservedReceiveIndexByAddressType: nil,
-            paykitSdkBackupState: sdkState,
             watchOnlyAccounts: nil,
             watchOnlyAccountAllocationState: nil,
             usdtWallet: usdtWallet,
+            paykitSdkBackupState: sdkState,
             paykitPaymentState: WalletBackupPaymentState(activeOnchainAttempt: nil)
         ))
     }
