@@ -8,7 +8,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         /// Opens the wallet, or returns nil when there is nothing to open; its keychain and file writes go through the attempt.
         var open: @Sendable (PaykitOpenAttempt) async throws -> Wallet?
         var close: @Sendable (Wallet) async -> Void
-        var feed: @Sendable (Wallet) async -> Void
+        /// Runs while the wallet is open; the attempt it opened in ends once a shutdown or wipe begins.
+        var feed: @Sendable (Wallet, PaykitOpenAttempt) async -> Void
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
@@ -22,11 +23,15 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close, wipe
+        case open(PaykitOpenAttempt), close(Teardown?), wipe
     }
+
+    typealias Teardown = @Sendable (Wallet) async -> Void
 
     private let operations: Operations
     private(set) var wallet: Wallet?
+    /// The attempt `wallet` opened in, which a shutdown or wipe ends; the next start's may already be a new one.
+    private var walletAttempt: PaykitOpenAttempt?
     private var feedTask: Task<Void, Never>?
     private var attempt: PaykitOpenAttempt?
     private var tail: Task<Void, Never>?
@@ -47,17 +52,25 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
+    /// The open wallet with the attempt it opened in, so a caller can tell when a shutdown or wipe ended it.
+    func openWallet() -> (Wallet, PaykitOpenAttempt)? {
+        guard let wallet, let walletAttempt else { return nil }
+        return (wallet, walletAttempt)
+    }
+
     /// The attempt the next start runs in, until shutdown or wipe ends it.
-    private func currentAttempt() -> PaykitOpenAttempt {
+    func currentAttempt() -> PaykitOpenAttempt {
         let current = attempt ?? PaykitOpenAttempt()
         attempt = current
         return current
     }
 
-    /// Ends the feed and releases the store's writer, so another handle can open it.
-    func shutdown() async {
+    /// Ends the feed and releases the store's writer, so another handle can open it. The attempt ends first, so a start
+    /// still under way opens nothing; `teardown` then makes its last calls on the open wallet before it closes. Shutdowns
+    /// run one at a time, so only the first finds the wallet open and an overlapping one waits for it.
+    func shutdown(teardown: Teardown? = nil) async {
         endAttempt()
-        try? await run(.close)
+        try? await run(.close(teardown))
     }
 
     /// Shuts down, then deletes the store once nothing uses it; throws when the store could not be deleted.
@@ -104,7 +117,12 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             try await open(attempt)
-        case .close:
+        case let .close(teardown):
+            if let wallet, let teardown {
+                // The feed stops first, so no receive runs on the wallet while the teardown makes its last calls.
+                feedTask?.cancel()
+                await teardown(wallet)
+            }
             await close()
         case .wipe:
             await close()
@@ -121,8 +139,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 return
             }
             wallet = opened
+            walletAttempt = attempt
             let feed = operations.feed
-            feedTask = Task.detached { await feed(opened) }
+            feedTask = Task.detached { await feed(opened, attempt) }
             operations.opened()
         } catch {
             guard attempt.isCurrent else { return }
@@ -137,6 +156,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         let feed = feedTask
         feed?.cancel()
         feedTask = nil
+        walletAttempt = nil
         if let wallet {
             self.wallet = nil
             await operations.close(wallet)

@@ -384,8 +384,17 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     func protectUsdtFunds(_ hasProtectedFunds: Bool) {
         if hasProtectedFunds {
-            usdtPreference = .enabled
+            setUsdtPreference(.enabled)
         }
+    }
+
+    /// Turns USDT on or off. The public endpoints read the setting when they sync, so one that changes it syncs them, and
+    /// the USDT endpoint is published or withdrawn now.
+    func setUsdtPreference(_ preference: UsdtPreference) {
+        let wasEnabled = isUsdtEnabled
+        usdtPreference = preference
+        guard isUsdtEnabled != wasEnabled else { return }
+        Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
     }
 
     var electrumHasEdited: Bool {
@@ -557,6 +566,8 @@ class SettingsViewModel: NSObject, ObservableObject {
                 }
                 Logger.info("Node already stopped monitoring \(addressType); keeping it out of the persisted list")
             }
+            // A public on-chain endpoint of this type would no longer be watched, so a new one is published.
+            Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
 
             // The type is no longer monitored at this point, so a failed sync only delays balances.
             do {
@@ -671,6 +682,9 @@ class SettingsViewModel: NSObject, ObservableObject {
             } catch {
                 Logger.error("Failed to remove address type \(type) from monitor: \(error)")
             }
+        }
+        if !toRemove.isEmpty {
+            Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
         }
         do {
             try await lightningService.sync()

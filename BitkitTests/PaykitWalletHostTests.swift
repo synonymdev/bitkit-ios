@@ -592,7 +592,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             try await self.open(self.flow(steps, stateStore, backup), attempt: attempt)
         }
         return (steps, PaykitWalletLifecycle(operations: .init(
-            open: { try await openWallet($0) }, close: { _ in }, feed: { _ in }, removeStore: {}
+            open: { try await openWallet($0) }, close: { _ in }, feed: { _, _ in }, removeStore: {}
         )))
     }
 
@@ -895,7 +895,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 return name
             },
             close: { recorder.record("close \($0)") },
-            feed: { wallet in
+            feed: { wallet, _ in
                 recorder.record("feed \(wallet)")
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000)
@@ -990,7 +990,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in "wallet" },
             close: { _ in },
-            feed: { _ in
+            feed: { _, _ in
                 while !Task.isCancelled {
                     // A wallet call that ignores cancellation and never answers.
                     _ = try? await waker.wait {
@@ -1017,7 +1017,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in nil },
             close: { _ in },
-            feed: { _ in },
+            feed: { _, _ in },
             removeStore: {},
             endFeedWait: { recorder.record("end wait") },
             feedEnded: { recorder.record("feed ended") }
@@ -1033,7 +1033,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in "wallet" },
             close: { _ in recorder.record("close") },
-            feed: { _ in },
+            feed: { _, _ in },
             removeStore: { recorder.record("remove store") },
             drain: {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -1045,6 +1045,77 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         try await lifecycle.wipe()
 
         XCTAssertEqual(recorder.events, ["close", "outcome handled", "remove store"])
+    }
+
+    func testATeardownDuringOpenNeverSeesTheLateWalletAndStartsNoFeed() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, holdOpen: true)
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+
+        let shutdown = Task { await lifecycle.shutdown { recorder.record("teardown \($0)") } }
+        await waitUntil { recorder.attempt?.isCurrent == false }
+        recorder.release()
+        _ = await start.value
+        await shutdown.value
+
+        XCTAssertEqual(recorder.events, ["marker refused", "close wallet1"], "The late open closes what it opened and starts no feed")
+    }
+
+    func testTheFeedStopsBeforeTheTeardownMakesItsLastCalls() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        await lifecycle.shutdown { wallet in
+            for _ in 0 ..< 2000 where !recorder.events.contains("feed ended \(wallet)") {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+            recorder.record("teardown \(wallet)")
+        }
+
+        let events = recorder.events
+        XCTAssertLessThan(
+            events.firstIndex(of: "feed ended wallet1") ?? .max, events.firstIndex(of: "teardown wallet1") ?? -1,
+            "No receive runs while the teardown withdraws"
+        )
+    }
+
+    func testTheOpenWalletComesWithTheAttemptItOpenedInWhileATeardownRuns() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        await lifecycle.shutdown { _ in
+            // A start asked for meanwhile makes the next start's attempt; the closing wallet keeps its ended one.
+            _ = await lifecycle.currentAttempt()
+            let open = await lifecycle.openWallet()
+            XCTAssertEqual(open?.0, "wallet1")
+            XCTAssertEqual(open?.1.isCurrent, false)
+        }
+
+        let closed = await lifecycle.openWallet()
+        XCTAssertNil(closed)
+    }
+
+    func testOverlappingShutdownsTearTheWalletDownOnceBeforeItCloses() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        async let first: Void = lifecycle.shutdown { recorder.record("teardown \($0)") }
+        async let second: Void = lifecycle.shutdown { recorder.record("teardown \($0)") }
+        _ = await (first, second)
+
+        let events = recorder.events
+        XCTAssertEqual(events.filter { $0.hasPrefix("teardown") }, ["teardown wallet1"])
+        XCTAssertLessThan(
+            events.firstIndex(of: "teardown wallet1") ?? .max, events.firstIndex(of: "close wallet1") ?? -1,
+            "The wallet closes only after its teardown"
+        )
     }
 
     func testWipeRemovesTheStoreOnlyAfterTheFeedEnded() async throws {
@@ -1099,7 +1170,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let nothing = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in nil },
             close: { _ in },
-            feed: { _ in },
+            feed: { _, _ in },
             removeStore: {},
             opened: { empty.record("opened") }
         ))
@@ -1136,7 +1207,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                     return wallet
                 },
                 close: { _ in },
-                feed: { _ in },
+                feed: { _, _ in },
                 removeStore: {}
             ))
 
@@ -1159,7 +1230,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 return nil
             },
             close: { _ in },
-            feed: { _ in },
+            feed: { _, _ in },
             removeStore: {}
         ))
 
