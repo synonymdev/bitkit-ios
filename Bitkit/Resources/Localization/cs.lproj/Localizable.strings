@@ -2083,10 +2083,7 @@
 "wallet__payment_request_underpaid" = "Přijato · Nedoplatek";
 "wallet__payment_request_after_expiry" = "Přijato · Po vypršení";
 "wallet__payment_request_before_request" = "Přijato · Před žádostí";
-"pubky_auth__usdt_intro_description" = "Abyste mohli vydělávat, musíte s Paykit sdílet svou adresu USDT. Může zobrazovat prodejní aktivitu, ale nemůže utrácet prostředky.";
-"pubky_auth__usdt_intro_optional" = "Svou adresu USDT můžete sdílet s Paykit a přijímat tak výdělky. Může zobrazovat prodejní aktivitu, ale nemůže utrácet prostředky.";
 "pubky_auth__usdt_unavailable" = "Vaše adresa USDT není k dispozici. Zkuste to prosím znovu.";
-"pubky_auth__shared_usdt" = "Také jste s Paykit sdíleli adresu USDT.";
 "pubky_auth__shared_bitcoin" = "Také jste s Paykit sdíleli bitcoinový účet pouze ke sledování.";
 "pubky_auth__shared_both" = "Také jste s Paykit sdíleli bitcoinový účet pouze ke sledování a adresu USDT.";
 "usdt__deposit_batch" = "Převedená dávka";
@@ -2100,7 +2097,6 @@
 "usdt__bridge_reference" = "Reference mostu";
 "usdt__copy_details" = "Kopírovat údaje";
 "pubky_auth__share_usdt_optional" = "Sdílet také mou adresu USDT";
-"pubky_auth__share_usdt" = "Sdílet mou adresu USDT";
 "usdt__receive_network_title" = "Síť USDT";
 "usdt__receive_estimate" = "Obdržíte (odhad)";
 "usdt__receive_fee" = "Poplatky";

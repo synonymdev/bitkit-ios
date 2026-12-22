@@ -2075,10 +2075,7 @@
 "wallet__payment_request_underpaid" = "Получено · Недоплата";
 "wallet__payment_request_after_expiry" = "Получено · После истечения";
 "wallet__payment_request_before_request" = "Получено · До запроса";
-"pubky_auth__usdt_intro_description" = "Чтобы зарабатывать, нужно предоставить Paykit ваш адрес USDT. Paykit может видеть активность продаж, но не может тратить средства.";
-"pubky_auth__usdt_intro_optional" = "Вы можете предоставить Paykit ваш адрес USDT, чтобы получать заработок. Paykit может видеть активность продаж, но не может тратить средства.";
 "pubky_auth__usdt_unavailable" = "Ваш адрес USDT недоступен. Попробуйте ещё раз.";
-"pubky_auth__shared_usdt" = "Также вы предоставили Paykit адрес USDT.";
 "pubky_auth__shared_bitcoin" = "Также вы предоставили Paykit аккаунт Bitcoin только для просмотра.";
 "pubky_auth__shared_both" = "Также вы предоставили Paykit аккаунт Bitcoin только для просмотра и адрес USDT.";
 "usdt__deposit_batch" = "После конвертации";
@@ -2092,7 +2089,6 @@
 "usdt__bridge_reference" = "ID операции моста";
 "usdt__copy_details" = "Копировать Детали";
 "pubky_auth__share_usdt_optional" = "Также поделиться адресом USDT";
-"pubky_auth__share_usdt" = "Поделиться моим адресом USDT";
 "usdt__receive_network_title" = "Сеть USDT";
 "usdt__receive_estimate" = "К получению (≈)";
 "usdt__receive_fee" = "Комиссии";

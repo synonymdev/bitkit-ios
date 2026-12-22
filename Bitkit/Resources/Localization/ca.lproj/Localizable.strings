@@ -1944,10 +1944,7 @@
 "wallet__payment_request_underpaid" = "Rebut · Pagament insuficient";
 "wallet__payment_request_after_expiry" = "Rebut · Després del venciment";
 "wallet__payment_request_before_request" = "Rebut · Abans de la sol·licitud";
-"pubky_auth__usdt_intro_description" = "Per guanyar, has de compartir amb Paykit la teva adreça USDT. Pot veure l'activitat de vendes, però no pot gastar fons.";
-"pubky_auth__usdt_intro_optional" = "Pots compartir amb Paykit la teva adreça USDT per rebre guanys. Pot veure l'activitat de vendes, però no pot gastar fons.";
 "pubky_auth__usdt_unavailable" = "La teva adreça USDT no està disponible. Torna-ho a provar.";
-"pubky_auth__shared_usdt" = "A més, has compartit amb Paykit una adreça USDT.";
 "pubky_auth__shared_bitcoin" = "A més, has compartit amb Paykit un compte de Bitcoin de només lectura.";
 "pubky_auth__shared_both" = "A més, has compartit amb Paykit un compte de Bitcoin de només lectura i una adreça USDT.";
 "usdt__deposit_batch" = "Lot convertit";
@@ -1961,7 +1958,6 @@
 "usdt__bridge_reference" = "Referència del pont";
 "usdt__copy_details" = "Copiar detalls";
 "pubky_auth__share_usdt_optional" = "Compartir també l'adreça USDT";
-"pubky_auth__share_usdt" = "Compartir l'adreça USDT";
 "usdt__receive_network_title" = "Xarxa USDT";
 "usdt__receive_estimate" = "Rebràs (est.)";
 "usdt__receive_fee" = "Tarifes";
