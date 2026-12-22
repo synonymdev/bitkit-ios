@@ -160,6 +160,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let paidOutsideReason = "Paid outside Paykit"
     /// How long a proof may take to follow the money before the request is cancelled at the payer.
     static let proofWait: TimeInterval = 60 * 60
+    /// How long a receipt is asked for again. Paykit names it only while this wallet confirms its payment: a restored one
+    /// does once it has synced, or never, so it isn't asked at each pass for good.
+    static let receiptWait: TimeInterval = 10 * 60
 
     /// How old the last read of the feed may be when a payment starts.
     static let freshRead: TimeInterval = 5
@@ -201,6 +204,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var failedAttempts: Set<String> = []
     /// What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept.
     private var verifiedPayments: [String: [String]] = [:]
+    /// When each receipt was first asked for again, by the record it is in.
+    private var receiptsAskedAt: [Data: Date] = [:]
     /// When the feed was last read to its end, and the wallet that read it.
     private var lastRead: FeedRead?
 
@@ -775,6 +780,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !blocked.contains($0) } ?? true }
     }
 
+    /// Adds a wallet backup's requests that are missing here. The feed finds their records by request hash.
+    func restore(_ backedUp: [PaykitSentRequest]) throws {
+        guard !backedUp.isEmpty else { return }
+        var isChanged = false
+        try mutateOrders { orders in
+            let here = Set(orders.map(\.id))
+            let missing = backedUp.filter { !here.contains($0.id) }
+            isChanged = !missing.isEmpty
+            orders += missing
+        }
+        if isChanged {
+            notifyChanged()
+        }
+    }
+
     func cancelSentRequest(_ id: UUID) async throws {
         try await orderWork { try await cancelSentRequestNow(id) }
     }
@@ -1115,10 +1135,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let missed = records.filter { record in
             record.status == .receipted && !record.recurring && record.requestHash.map(missing.contains) == true
         }
-        guard !missed.isEmpty else { return }
+        let date = now()
+        let asked = lock.withLock {
+            missed.filter {
+                let askedAt = receiptsAskedAt[$0.record] ?? date
+                receiptsAskedAt[$0.record] = askedAt
+                return date.timeIntervalSince(askedAt) < Self.receiptWait
+            }
+        }
+        guard !asked.isEmpty else { return }
         // That a request is paid shows without waiting for the answers.
         notifyChanged()
-        for record in missed {
+        for record in asked {
             do {
                 if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
                     keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
@@ -1234,10 +1262,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func mutateOrders(_ change: (inout [PaykitSentRequest]) -> Void) throws {
-        try lock.withLock {
-            var current = try orders.load()
+        let isBackupChanged = try lock.withLock {
+            let saved = try orders.load()
+            var current = saved
             change(&current)
             try orders.save(current)
+            return PaykitBackedUpRecords.isChanged(from: saved, to: current)
+        }
+        if isBackupChanged {
+            PaykitWalletBackupStore.recordsChanged()
         }
     }
 

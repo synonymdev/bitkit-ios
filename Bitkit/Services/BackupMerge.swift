@@ -246,7 +246,7 @@ extension BackupMerge {
         var reservedReceiveIndexCeilings: [String: UInt32] = [:]
         var legacyPublicAddresses: [String] = []
         var highestWatchOnlyAccountIndexes: [String: UInt32] = [:]
-        /// The Paykit parts this device has none of.
+        /// The other device's Paykit parts, when they hold anything this device lacks.
         var paykitWallet = PaykitWalletBackup()
 
         /// The other device's Paykit v0.1 payment state without its on-chain attempt and that one's proof, when it holds an
@@ -285,7 +285,11 @@ extension BackupMerge {
         }
         let stored = try JSONDecoder().decode(MergedWalletFields.self, from: stored)
         additions.reservedReceiveIndexCeilings = stored.reservedReceiveIndexes
-        additions.paykitWallet = local.paykitWallet.missing(from: stored.paykitWallet)
+        var paykitWallet = local.paykitWallet
+        paykitWallet.add(stored.paykitWallet)
+        if paykitWallet != local.paykitWallet {
+            additions.paykitWallet = stored.paykitWallet
+        }
         if LegacyPaykitWalletBackup.merged(local.legacyPaykitState, with: stored.legacyPaykitState) != local.legacyPaykitState {
             additions.legacyPaykitState = stored.legacyPaykitState
         }

@@ -483,7 +483,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         XCTAssertThrowsError(try signerIds.save(Data([2])))
         XCTAssertEqual(try signerIds.load(), Data([0x0A, 0xFF]))
-        XCTAssertEqual(try store.current().parts, ["signerIds": .object([identity.hex: .string("0aff")])])
+        XCTAssertEqual(try store.current().signerId(of: identity), Data([0x0A, 0xFF]))
     }
 
     /// Opening another identity removes the store of the one before, so coming back enrolls anew.

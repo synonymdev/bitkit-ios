@@ -26,13 +26,20 @@ struct PaykitRestoredReceipts: @unchecked Sendable {
     /// Every payment whose receipt was sent, for the wallet backup. Throws when the orders can't be read, so an upload
     /// never takes that for none.
     func all() throws -> [String] {
-        let sent = try PaykitReceipts.states(of: orders.load()).filter { $0.value == .sent }
-        return Set(load()).union(sent.keys).sorted()
+        try Set(load()).union(Self.sent(of: orders.load())).sorted()
+    }
+
+    /// The payments of `orders` whose receipt was sent.
+    static func sent(of orders: [PaykitSentRequest]) -> Set<String> {
+        Set(PaykitReceipts.states(of: orders).filter { $0.value == .sent }.keys)
     }
 
     /// Adds a backup's payments. A receipt this wallet still holds itself shows its own state.
     func restore(_ payments: [String]) {
-        defaults.set(Set(load()).union(payments.map { $0.lowercased() }).sorted(), forKey: Self.key)
+        let here = Set(load())
+        let all = here.union(payments.map { $0.lowercased() })
+        guard all != here else { return }
+        defaults.set(all.sorted(), forKey: Self.key)
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 }

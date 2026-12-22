@@ -338,6 +338,7 @@ final class PaykitWalletService: Sendable {
         if reset != StoreReset() {
             try attempt.write {
                 if reset.removeStore {
+                    keepBackedUpRecords()
                     try removeStore()
                 }
                 if reset.dropMarker {
@@ -371,7 +372,21 @@ final class PaykitWalletService: Sendable {
 
     // MARK: - Feed
 
+    /// The store of another identity or other scopes goes, but not what the wallet backup carries of it.
+    static func keepBackedUpRecords() {
+        do {
+            try PaykitBackedUpRecords().keep()
+        } catch {
+            Logger.warn("The records of a replaced Paykit store not kept: \(describe(error))", context: context)
+        }
+    }
+
     private static func runFeed(_ wallet: NativeWallet) async {
+        do {
+            try PaykitBackedUpRecords().restore()
+        } catch {
+            Logger.warn("The backed up Paykit records not restored: \(describe(error))", context: context)
+        }
         var hasResumedPayments = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled {
