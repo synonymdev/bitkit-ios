@@ -20,7 +20,7 @@ protocol PaykitRequestsWallet: Sendable {
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
     /// The peers the user blocked, in this or another app.
     func blockedPeers() async throws -> Set<Data>
-    /// Reads the feed once, so a `record_read_owed` edit can go again.
+    /// Reads the feed once.
     @discardableResult
     func catchUp() async throws -> PaykitFeedReadEnd
 }
@@ -606,13 +606,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func decline(_ id: RequestId) async throws {
         try await orderWork {
             let wallet = try await openWallet()
-            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                do {
-                    return try await wallet.rejectRequest(id: id, reason: nil)
-                } catch let WalletError.NotSent(failure) where failure.code() == "usage" {
-                    // An earlier payment accepted the request and then failed, and Paykit ends an accepted one with a cancel.
-                    return try await wallet.cancelRequest(id: id, reason: nil)
-                }
+            do {
+                _ = try await wallet.rejectRequest(id: id, reason: nil)
+            } catch let WalletError.NotSent(failure) where failure.code() == "usage" {
+                // An earlier payment accepted the request and then failed, and Paykit ends an accepted one with a cancel.
+                _ = try await wallet.cancelRequest(id: id, reason: nil)
             }
             lock.withLock { reviewedRequests[id] }?()?.close()
         }
@@ -701,9 +699,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         )
         let sent: SentRequest
         do {
-            sent = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                try await wallet.sendRequest(to: peer, draft: draft)
-            }
+            sent = try await wallet.sendRequest(to: peer, draft: draft)
         } catch {
             switch error as? WalletError {
             case .Closed: throw error
@@ -816,9 +812,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try await followOrders(wallet)
         }
         if let record = try order(id)?.record {
-            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                try await wallet.cancelSentRequest(record: record, reason: nil)
-            }
+            _ = try await wallet.cancelSentRequest(record: record, reason: nil)
         } else if !undecided.contains(id) {
             // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
             throw PaykitRequestsError.unknownRequest

@@ -265,33 +265,6 @@ final class PaykitPaymentPlans: @unchecked Sendable {
     }
 }
 
-/// Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (Paykit host guide, wallet errors).
-enum PaykitRecordReadOwed {
-    static let attempts = 3
-
-    static func retrying<T>(receive: () async throws -> Void, _ call: () async throws -> T) async throws -> T {
-        var attempt = 1
-        while true {
-            do {
-                return try await call()
-            } catch {
-                guard attempt < attempts, isRecordReadOwed(error) else { throw error }
-                attempt += 1
-                try await receive()
-            }
-        }
-    }
-
-    static func isRecordReadOwed(_ error: Error) -> Bool {
-        switch error as? WalletError {
-        case let .RetryLater(failure), let .NeedsUser(failure), let .NotSent(failure):
-            failure.code() == "record_read_owed"
-        default:
-            false
-        }
-    }
-}
-
 /// How sure an outcome is that money moved, so a weaker one Paykit reports again for an attempt (a restored backup
 /// brings old outcomes back) changes nothing, and a stronger one (paid after failed or pending) does.
 enum PaykitOutcomeRank: Int, Codable, Comparable {

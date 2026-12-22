@@ -1990,60 +1990,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(texts, ["Rejected", "Canceled"])
     }
 
-    // MARK: Record read owed
-
-    func testARecordReadOwedEditIsRetriedAfterAReceiveUpToThreeTimes() async throws {
-        let owed = WalletError.RetryLater(failure: PaykitFakeFailure(code: "record_read_owed"))
-        var calls = 0
-        var receives = 0
-        do {
-            _ = try await PaykitRecordReadOwed.retrying(receive: { receives += 1 }) { () async throws -> Int in
-                calls += 1
-                throw owed
-            }
-            XCTFail("The last refusal is thrown")
-        } catch {
-            XCTAssertTrue(PaykitRecordReadOwed.isRecordReadOwed(error))
-        }
-        XCTAssertEqual(calls, 3)
-        XCTAssertEqual(receives, 2)
-
-        calls = 0
-        receives = 0
-        let value = try await PaykitRecordReadOwed.retrying(receive: { receives += 1 }) { () async throws -> Int in
-            calls += 1
-            if calls == 1 {
-                throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "record_read_owed"))
-            }
-            return 7
-        }
-        XCTAssertEqual(value, 7)
-        XCTAssertEqual(calls, 2)
-        XCTAssertEqual(receives, 1)
-    }
-
-    func testOnlyARecordReadOwedRefusalIsRetried() async {
-        let errors: [Error] = [
-            WalletError.Permanent(failure: PaykitFakeFailure(code: "record_read_owed")),
-            WalletError.RetryLater(failure: PaykitFakeFailure(code: "quota_exceeded")),
-            WalletError.Closed,
-            SendFailed(),
-        ]
-        for error in errors {
-            var calls = 0
-            var receives = 0
-            do {
-                _ = try await PaykitRecordReadOwed.retrying(receive: { receives += 1 }) { () async throws -> Int in
-                    calls += 1
-                    throw error
-                }
-            } catch {}
-            XCTAssertEqual(calls, 1)
-            XCTAssertEqual(receives, 0)
-        }
-        XCTAssertTrue(PaykitRecordReadOwed.isRecordReadOwed(WalletError.NotSent(failure: PaykitFakeFailure(code: "record_read_owed"))))
-    }
-
     // MARK: Sending requests
 
     func testSendRequestKeepsTheOrderBeforeSendingAndRecordsItsHash() async throws {
