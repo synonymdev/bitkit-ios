@@ -2050,7 +2050,7 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
 
         let second = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) {
             _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
-            try LegacyPaykitWalletBackup.add(added, to: storage.storage)
+            try LegacyPaykitWalletBackup.add(added, sending: nil, to: storage.storage)
             return nil
         }
 
@@ -2285,7 +2285,7 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(try during.restoresItsAttempt())
         XCTAssertTrue(try during.canBackUpAgain())
 
-        // The follow-up completed, or an ordinary send took the attempt's place.
+        // The send was released, or an ordinary one took the attempt's place.
         let ordinary = try XCTUnwrap(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup).paykitPaymentState?.activeOnchainAttempt)
         for attempt in [nil, ordinary] {
             let afterwards = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: attempt))
@@ -2294,6 +2294,124 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         }
         let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
         XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 5, "The phone's own store keeps the proof")
+    }
+
+    /// The fixture as 3.2 uploads it while it pays a request: with the payer's started proof.
+    private func backupPaying(payer: String) throws -> Data {
+        var backup = try JSONDecoder().decode([String: JSONValue].self, from: masterBackup)
+        var state = try XCTUnwrap(backup["paykitPaymentState"]?.object)
+        state["pendingProofs"] = try .array(XCTUnwrap(state["pendingProofs"]?.array) + [.object(localProof(payer: payer))])
+        backup["paykitPaymentState"] = .object(state)
+        return try JSONEncoder().encode(backup)
+    }
+
+    func testAnAcceptedRequestSendStaysPaidForThreeTwo() async throws {
+        try await finishAcceptedRequestSend(isTaken: true)
+    }
+
+    /// After an update the send can finish before the first upload takes what 3.2 kept.
+    func testARequestSendAcceptedBeforeTheFirstBackupStaysPaidForThreeTwo() async throws {
+        try await finishAcceptedRequestSend(isTaken: false)
+    }
+
+    private func finishAcceptedRequestSend(isTaken: Bool) async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        var accepted = try requestAttempt(payer: payer).restored(wallet: wallet)
+        accepted.status = .accepted
+        let remote = try backupPaying(payer: payer)
+        let storage = MemoryLegacyStorage()
+        storage.proofs = try JSONEncoder().encode(["proofs": [localProof(payer: payer)]])
+        if isTaken {
+            _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { remote }
+        }
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore(), legacyPaykit: storage.storage)
+        try await attempts.restoreBackup(accepted)
+
+        try await attempts.acknowledgeLocalFollowup(txid: XCTUnwrap(accepted.txid))
+
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { remote }
+        let read = try await readByThreeTwo(kept.paymentState(activeOnchainAttempt: attempts.backupSnapshot(wallet: wallet)))
+        XCTAssertNil(read.activeOnchainAttempt)
+        XCTAssertEqual(read.requestIdsPaidOnchain(by: payer), ["r"], "3.2.1 would offer the paid request again")
+        XCTAssertTrue(try read.canBackUpAgain())
+
+        // An app that ends before the send is completed uploads both.
+        let both = try readByThreeTwo(kept.paymentState(activeOnchainAttempt: OnchainSendAttemptBackup(accepted, wallet: wallet)))
+        XCTAssertTrue(try both.restoresItsAttempt())
+    }
+
+    func testAProofSettledDuringTheFirstBackupStaysSettled() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        var accepted = try requestAttempt(payer: payer).restored(wallet: wallet)
+        accepted.status = .accepted
+        let (settling, remote) = try (accepted, backupPaying(payer: payer))
+        let memory = MemoryLegacyStorage()
+        memory.proofs = try JSONEncoder().encode(["proofs": [localProof(payer: payer)]])
+        let settled = expectation(description: "settled")
+        var storage = memory.storage
+        storage.loadProofs = {
+            let read = memory.proofs
+            // The send finishes right after the upload has read the proof as started. It has to wait for the upload to save.
+            let finished = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async {
+                try? LegacyPaykitWalletBackup.settleProof(of: settling, in: memory.storage)
+                finished.signal()
+                settled.fulfill()
+            }
+            _ = finished.wait(timeout: .now() + 0.3)
+            return read
+        }
+
+        _ = try await LegacyPaykitWalletBackup.retained(storage: storage) { remote }
+        await fulfillment(of: [settled], timeout: 5)
+
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: memory.storage) { nil }
+        XCTAssertEqual(try readByThreeTwo(kept.paymentState(activeOnchainAttempt: nil)).requestIdsPaidOnchain(by: payer), ["r"])
+    }
+
+    func testARequestAnotherPhonePaidCountsAsPaidOnceThisPhoneHasNoSendForItUnderWay() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        for isTaken in [true, false] {
+            let kept = try await proofsOfARequestAnotherPhonePaid(payer: payer, isTaken: isTaken, sending: nil)
+            XCTAssertEqual(try readByThreeTwo(kept.paymentState(activeOnchainAttempt: nil)).requestIdsPaidOnchain(by: payer), ["r"])
+        }
+    }
+
+    func testTheProofOfThisPhonesSendUnderWayStaysBesideAnotherPhonesPaidOne() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let sending = try requestAttempt(payer: payer)
+        for isTaken in [true, false] {
+            let kept = try await proofsOfARequestAnotherPhonePaid(payer: payer, isTaken: isTaken, sending: sending.restored(wallet: wallet))
+            let read = try readByThreeTwo(kept.paymentState(activeOnchainAttempt: sending))
+            XCTAssertEqual(read.requestIdsPaidOnchain(by: payer), [])
+            XCTAssertTrue(try read.restoresItsAttempt())
+        }
+    }
+
+    /// What this phone keeps with its own started proof of a request, once it finds the paid one of another phone in an
+    /// upload: its first, or a later one after the fields were taken.
+    private func proofsOfARequestAnotherPhonePaid(
+        payer: String, isTaken: Bool, sending: OnchainSendAttempt?
+    ) async throws -> LegacyPaykitWalletBackup {
+        let started = localProof(payer: payer)
+        let txid = JSONValue.string(String(repeating: "12", count: 32))
+        let paid = started.merging([
+            "paymentIdentifier": txid, "proofData": txid, "onchainAcceptanceVerified": .bool(true),
+            "onchainMatchingTransactionIdsBeforeAttempt": .array([]),
+        ]) { $1 }
+        let theirs: [String: JSONValue] = ["pendingProofs": .array([.object(paid)])]
+        let storage = MemoryLegacyStorage()
+        storage.proofs = try JSONEncoder().encode(["proofs": [started]])
+        let remote = try JSONEncoder().encode(["paykitPaymentState": theirs])
+        if isTaken {
+            _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+            var additions = BackupMerge.WalletAdditions()
+            additions.legacyPaykitState = theirs
+            let attempts = OnchainSendAttemptService(store: MemoryAttemptStore(), legacyPaykit: storage.storage)
+            try await attempts.restoreBackup(sending)
+            try await BackupService.applyMergedWallet(additions, attempts: attempts, legacyPaykit: storage.storage)
+        }
+        return try await LegacyPaykitWalletBackup.retained(storage: storage.storage, sending: sending) { remote }
     }
 
     func testAReleasedRequestSendLeavesNoProofInTheBackupOrOnThePhone() async throws {
@@ -2319,6 +2437,17 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertNil(read.activeOnchainAttempt)
         XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older"])
         XCTAssertTrue(try read.canBackUpAgain())
+    }
+
+    func testAReleaseBeforeTheFirstBackupDropsTheProofThreeTwoKept() throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let storage = MemoryLegacyStorage()
+        storage.proofs = try JSONEncoder().encode(["proofs": [localProof(payer: payer), localProof(payer: payer, address: "bcrt1qother")]])
+
+        try LegacyPaykitWalletBackup.retireProof(of: requestAttempt(payer: payer).restored(wallet: wallet), in: storage.storage)
+
+        let left = try JSONDecoder().decode([String: [[String: JSONValue]]].self, from: XCTUnwrap(storage.proofs))
+        XCTAssertEqual(left["proofs"]?.map { $0["onchainAddress"] }, [.string("bcrt1qother")])
     }
 
     func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() async throws {
@@ -2445,9 +2574,10 @@ final class MemoryLegacyStorage: @unchecked Sendable {
 
     var storage: LegacyPaykitWalletBackup.Storage {
         LegacyPaykitWalletBackup.Storage(
-            load: { self.data }, save: { self.data = $0 }, loadProofs: { self.proofs }, loadUsdtPayments: { self.usdtPayments },
-            loadSubscriptions: { self.subscriptions }, loadAcceptedRequests: { self.acceptedRequests },
-            loadAllowances: { self.allowances }, loadSentReceipts: { self.sentReceipts }, loadPaymentLists: { self.paymentLists }
+            load: { self.data }, save: { self.data = $0 }, loadProofs: { self.proofs }, saveProofs: { self.proofs = $0 },
+            loadUsdtPayments: { self.usdtPayments }, loadSubscriptions: { self.subscriptions },
+            loadAcceptedRequests: { self.acceptedRequests }, loadAllowances: { self.allowances },
+            loadSentReceipts: { self.sentReceipts }, loadPaymentLists: { self.paymentLists }
         )
     }
 }
@@ -2527,6 +2657,7 @@ private struct ThreeTwoPaymentState: Decodable, Equatable {
         let amountSats: String
         let isMaxAmount: Bool
         let status: String
+        let txid: String?
         let candidateTxids: [String]
         let feeRateSatsPerVByte: String
     }
@@ -2636,8 +2767,18 @@ private struct ThreeTwoPaymentState: Decodable, Equatable {
             else { return false }
             return proof.identity == attempt.payerIdentity && proof.kind == .onchain && proof.paymentStarted &&
                 proof.onchainWalletId == nil && proof.onchainAddress == attempt.address &&
-                proof.onchainAmountSats.map(String.init) == attempt.amountSats
+                proof.onchainAmountSats.map(String.init) == attempt.amountSats &&
+                (proof.onchainAcceptanceVerified != true ||
+                    attempt.status == "accepted" && proof.paymentIdentifier == attempt.txid && proof.proofData == attempt.txid)
         }
+    }
+
+    /// The requests 3.2.1 shows as paid on-chain and still reports to the seller, whose proofs name one accepted transaction.
+    func requestIdsPaidOnchain(by payer: String) -> [String] {
+        pendingProofs.filter {
+            $0.identity == payer && $0.kind == .onchain && $0.paymentStarted && $0.onchainAcceptanceVerified == true &&
+                $0.proofData?.count == 64 && $0.proofData == $0.paymentIdentifier
+        }.map(\.requestId.paymentRequestId)
     }
 
     /// Whether 3.2.1 can back up its wallet again once it restored this: only while every started on-chain proof it hasn't
