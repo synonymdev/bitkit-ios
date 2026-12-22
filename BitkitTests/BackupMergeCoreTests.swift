@@ -26,10 +26,10 @@ final class BackupMergeCoreTests: XCTestCase {
 
     func testAPaykitPaymentThatWasNotMadeLeavesTheEarlierPaymentsTags() async throws {
         let (activity, tags) = (Bitkit.CoreService.shared.activity, PaykitPaymentTags.live)
-        let none = await tags.save(["Rent"], "aa")
+        let none = tags.save(["Rent"], "aa")
         XCTAssertNil(none)
 
-        let earlier = await tags.save(["Food"], "aa")
+        let earlier = tags.save(["Food"], "aa")
         await tags.restore(earlier, "aa")
         let kept = try await activity.getPreActivityMetadata(searchKey: "aa")
         XCTAssertEqual(kept?.tags, ["Rent"])

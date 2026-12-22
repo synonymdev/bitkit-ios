@@ -175,6 +175,9 @@ final class PaykitOnchainRailTests: XCTestCase {
         await assertInDoubt { _ = try await self.swap(swaps, attemptId: "attempt-2") }
         XCTAssertEqual(tags.saved, [holdHash: ["Rent"]])
 
+        // The payment that has the hold invoice may settle at any moment, and its activity then takes the tags kept for it.
+        swaps.isAdmitted = false
+        swaps.whilePaying = { [tags] in XCTAssertEqual(tags?.saved, [holdHash: ["Rent"]]) }
         swaps.payError = Bitkit.ChannelFreeRailSendRefused(reason: "")
         await assertNotSent("swap hold invoice refused", attemptId: "attempt-3") {
             _ = try await self.swap(swaps, attemptId: "attempt-3", tags: ["Food"])
@@ -372,6 +375,10 @@ private final class FakeSwaps: @unchecked Sendable {
     var commitError: Error?
     var holdInvoice = "hold"
     var payError: Error?
+    /// Whether the wallet lets the hold invoice's payment go out, which can still fail with `payError` after that.
+    var isAdmitted = true
+    /// Runs as the hold invoice is paid.
+    var whilePaying: (() -> Void)?
     var claimed: String?
     var maxFeeSats: UInt64?
 
@@ -417,9 +424,13 @@ private final class FakeSwaps: @unchecked Sendable {
                     htlcAddress: "", timeoutBlockHeight: 1, providerTakesWake: false
                 )
             },
-            payHoldInvoice: { [self] _, limit in
+            payHoldInvoice: { [self] _, limit, onAdmitted in
                 step("pay")
                 maxFeeSats = limit
+                if isAdmitted {
+                    onAdmitted()
+                }
+                whilePaying?()
                 if let payError {
                     throw payError
                 }
