@@ -125,6 +125,8 @@ struct LnurlPayAmount: View {
 
         let entered = amount
         let path = navigationPath
+        // Also what the contact's new review starts from, when it no longer takes an LNURL.
+        wallet.sendAmountSats = entered
         do {
             try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: entered))
         } catch is CancellationError {
@@ -134,7 +136,6 @@ struct LnurlPayAmount: View {
             return
         }
         guard app.lnurlPayData != nil, amount == entered, navigationPath == path else { return }
-        wallet.sendAmountSats = entered
         navigationPath.append(.lnurlPayConfirm)
     }
 }

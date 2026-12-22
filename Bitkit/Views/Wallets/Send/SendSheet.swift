@@ -2155,7 +2155,18 @@ struct SendSheet: View {
         hasScannedInvoice && isNodeRunning && !hasValidated && !isWaiting && !sparkCanPay
     }
 
+    /// Where a contact is paid that replaced its LNURL by other details, starting from the amount again; nil when nothing is
+    /// left to pay.
+    static func routeWithoutLnurl(app: AppViewModel, currency: CurrencyViewModel, settings: SettingsViewModel) -> SendRoute? {
+        guard let context = app.contactPaymentContext, context.incomingPaymentRequest == nil else { return nil }
+        return PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
+    }
+
     private func exitMissingLnurlPayment() {
+        if let route = Self.routeWithoutLnurl(app: app, currency: currency, settings: settings) {
+            showContactReview(route)
+            return
+        }
         if !Self.isLnurlPayRoute(currentRoot), let index = flow.navigationPath.firstIndex(where: Self.isLnurlPayRoute) {
             flow.navigationPath.removeSubrange(index...)
         } else {

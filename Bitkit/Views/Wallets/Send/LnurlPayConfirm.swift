@@ -186,6 +186,10 @@ struct LnurlPayConfirm: View {
     /// An LNURL for one amount opens here without an amount screen, so where it goes is asked for that amount now.
     private func previewContactAmount() async {
         guard let sats = wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat else { return }
+        if let context = app.contactPaymentContext, context.incomingPaymentRequest == nil {
+            // Also what the contact's new review starts from, when it no longer takes an LNURL.
+            wallet.sendAmountSats = sats
+        }
         do {
             try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats))
         } catch is CancellationError {

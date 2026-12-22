@@ -116,6 +116,52 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(app.paykitDestination(for: .onchain)?.units, 1500)
     }
 
+    func testTheLnurlShownIsTheOnePaidWhenTheContactListsAnotherBeforeIt() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 1, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [ways = [way(.lnurl, "lnurl-a", sats: 1500), way(.lnurl, "lnurl-b", sats: 1500)]] _, _ in ways }
+
+        let isUnchanged = try await preview(1500)
+
+        XCTAssertTrue(isUnchanged)
+        XCTAssertEqual(app.lnurlPayData?.uri, "lnurl-b")
+        let context = try XCTUnwrap(app.contactPaymentContext)
+        let plan = try PaykitSend(context: context).plan(lnurlSats: 1500, comment: "For B", tags: [])
+        XCTAssertEqual(plan.destination?.payload, "lnurl-b")
+    }
+
+    func testAReplacedLnurlIsPaidAtTheOneShownInItsPlace() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 1, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        // The first one listed doesn't open as an LNURL to pay.
+        host.contactAnswer = { [ways = [way(.lnurl, address, sats: 1500), way(.lnurl, "lnurl-c", sats: 1500)]] _, _ in ways }
+
+        let isUnchanged = try await preview(1500)
+
+        XCTAssertFalse(isUnchanged)
+        XCTAssertEqual(app.lnurlPayData?.uri, "lnurl-c")
+        XCTAssertEqual(app.paykitDestination(for: .lnurl)?.payload, "lnurl-c")
+    }
+
+    func testAContactThatReplacedItsLnurlByAnAddressIsPaidThereFromTheAmount() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 1, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [way = way(.onchain, address, sats: 1500)] _, _ in [way] }
+
+        _ = try await preview(1500)
+
+        XCTAssertNil(app.lnurlPayData)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+        let currency = CurrencyViewModel(currencyService: OfflineCurrencyService())
+        XCTAssertEqual(SendSheet.routeWithoutLnurl(app: app, currency: currency, settings: .shared), .amount)
+
+        app.resetSendState()
+        XCTAssertNil(SendSheet.routeWithoutLnurl(app: app, currency: currency, settings: .shared), "Nothing is left to pay")
+    }
+
     func testUsdtIsAskedForByItselfAndLeavesTheBitcoinDetails() async throws {
         open([way(.onchain, address, sats: 1), usdt("0x1111111111111111111111111111111111111111", units: 1)])
         app.paykitUsesUsdt = true
@@ -170,7 +216,10 @@ final class PaykitContactPreviewTests: XCTestCase {
             (.options, [.contact, .amount, .confirm, .hardwareSign], .confirm, .options, [.contact, .amount, .confirm]),
             (.options, [.contact, .amount, .confirm], .amount, .options, [.contact, .amount]),
             (.amount, [.lnurlPayConfirm], .amount, .amount, []),
-            (.lnurlPayAmount, [.lnurlPayConfirm], .amount, .lnurlPayAmount, [.amount]),
+            (.lnurlPayAmount, [.lnurlPayConfirm], .lnurlPayConfirm, .lnurlPayAmount, [.lnurlPayConfirm]),
+            (.lnurlPayAmount, [.lnurlPayConfirm], .amount, .amount, []),
+            (.lnurlPayAmount, [], .amount, .amount, []),
+            (.options, [.contact, .lnurlPayAmount], .amount, .options, [.contact, .amount]),
             (.confirm, [], .confirm, .confirm, []),
             (.confirm, [.hardwareSign], .confirm, .confirm, []),
             (.lnurlPayConfirm, [], .confirm, .confirm, []),
@@ -200,7 +249,7 @@ final class PaykitContactPreviewTests: XCTestCase {
     private func decoded(_ value: String) async throws -> BitkitCore.Scanner {
         switch value {
         case "invoice": .lightning(invoice: invoice(value))
-        case "lnurl": .lnurlPay(data: lnurl(minimumSats: 1))
+        case let uri where uri.hasPrefix("lnurl"): .lnurlPay(data: lnurl(minimumSats: 1, uri: uri))
         default: .onChain(invoice: onchainInvoice(value))
         }
     }
@@ -216,9 +265,9 @@ final class PaykitContactPreviewTests: XCTestCase {
         )
     }
 
-    private func lnurl(minimumSats: UInt64) -> LnurlPayData {
+    private func lnurl(minimumSats: UInt64, uri: String = "lnurl") -> LnurlPayData {
         LnurlPayData(
-            uri: "lnurl", callback: "https://example.com/callback", minSendable: minimumSats * 1000, maxSendable: 100_000_000,
+            uri: uri, callback: "https://example.com/callback", minSendable: minimumSats * 1000, maxSendable: 100_000_000,
             metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
         )
     }

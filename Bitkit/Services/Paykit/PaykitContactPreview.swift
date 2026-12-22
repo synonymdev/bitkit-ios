@@ -47,6 +47,7 @@ extension AppViewModel {
         if amount.asset == .btc {
             let details = try await decodedDetails(of: fresh, amountSats: amount.atomic, decodeInvoice: decodeInvoice)
             try checkCurrent()
+            refreshed.destinations = refreshed.destinations.namingLnurl(details.lnurlPayload)
             show(details, of: refreshed)
         }
         contactPaymentContext = refreshed
@@ -58,6 +59,8 @@ extension AppViewModel {
         var onchain: OnChainInvoice?
         var bolt11: LightningInvoice?
         var lnurl: LnurlPayData?
+        /// What the contact lists for `lnurl`.
+        var lnurlPayload: String?
     }
 
     /// The details the send holds, with those the contact replaced by others exchanged for them. When it offers none of them
@@ -69,7 +72,10 @@ extension AppViewModel {
             let shown = paykitDestination(for: kind)
             return offered.contains { $0.kind == kind && $0.payload == shown?.payload }
         }
-        var details = ContactDetails(onchain: scannedOnchainInvoice, bolt11: scannedLightningInvoice, lnurl: lnurlPayData)
+        var details = ContactDetails(
+            onchain: scannedOnchainInvoice, bolt11: scannedLightningInvoice, lnurl: lnurlPayData,
+            lnurlPayload: paykitDestination(for: .lnurl)?.payload
+        )
         var replaced: Set<PaykitDestinationKind> = []
         if details.onchain != nil, !isOffered(.onchain) {
             details.onchain = nil
@@ -82,6 +88,7 @@ extension AppViewModel {
         // An LNURL that only refuses the amount stays, as its limits are what the user is told.
         if details.lnurl?.accepts(amountSats: amountSats) == true, !isOffered(.lnurl) {
             details.lnurl = nil
+            details.lnurlPayload = nil
             replaced.insert(.lnurl)
         }
         let holdsNone = details.onchain == nil && details.bolt11 == nil && details.lnurl == nil
@@ -90,7 +97,9 @@ extension AppViewModel {
             switch try await decodeInvoice(destination.value) {
             case let .onChain(invoice): details.onchain = details.onchain ?? invoice
             case let .lightning(invoice): details.bolt11 = details.bolt11 ?? invoice
-            case let .lnurlPay(data): details.lnurl = details.lnurl ?? data
+            case let .lnurlPay(data) where details.lnurl == nil:
+                details.lnurl = data
+                details.lnurlPayload = destination.payload
             default: break
             }
         }
@@ -122,5 +131,14 @@ extension AppViewModel {
         } else if selectedWalletToPayFrom == .onchain, details.onchain == nil, hasLightning {
             selectedWalletToPayFrom = .lightning
         }
+    }
+}
+
+private extension [PaykitDestination] {
+    /// Without the other LNURLs, so the payment asks the one the review shows for its invoice. All of them when it isn't
+    /// listed for this amount.
+    func namingLnurl(_ payload: String?) -> [PaykitDestination] {
+        guard contains(where: { $0.kind == .lnurl && $0.payload == payload }) else { return self }
+        return filter { $0.kind != .lnurl || $0.payload == payload }
     }
 }
