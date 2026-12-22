@@ -3,6 +3,7 @@ import BitkitCore
 import CryptoKit
 import Foundation
 import LDKNode
+import struct LDKNode.OutPoint
 import os
 import Paykit
 import XCTest
@@ -25,6 +26,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let viaSpending: Bool
             let maxFeeSats: UInt64?
             let attemptId: String
+            let savings: PaykitSavingsChoice
             let journaled: PaykitMethodAttempt?
         }
 
@@ -51,6 +53,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _lightningLookupError: Error?
         private var _lightningSends: [LightningSend] = []
         private var _onchainSends: [OnchainSend] = []
+        private var _signedSends: [PaykitSignedTransaction] = []
         private var _invoiceRequests: [(lnurl: String, msats: UInt64)] = []
 
         init(journal: PaykitMethodJournal) {
@@ -144,6 +147,10 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         var onchainSends: [OnchainSend] {
             locked { _onchainSends }
+        }
+
+        var signedSends: [PaykitSignedTransaction] {
+            locked { _signedSends }
         }
 
         var invoiceRequests: [(lnurl: String, msats: UInt64)] {
@@ -250,7 +257,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             satsPerVbyte: UInt32,
             viaSpending: Bool,
             maxFeeSats: UInt64?,
-            attemptId: String
+            attemptId: String,
+            savings: PaykitSavingsChoice
         ) async throws -> String {
             let journaled = try? journal.attempt(attemptId)
             if let gate = onchainGate {
@@ -259,11 +267,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             let result: Result<String, Error> = locked {
                 _onchainSends.append(OnchainSend(
                     address: address, sats: sats, satsPerVbyte: satsPerVbyte, viaSpending: viaSpending, maxFeeSats: maxFeeSats,
-                    attemptId: attemptId, journaled: journaled
+                    attemptId: attemptId, savings: savings, journaled: journaled
                 ))
                 return _onchainResult
             }
             return try result.get()
+        }
+
+        func sendSigned(_ transaction: PaykitSignedTransaction, address _: String, sats _: UInt64, attemptId _: String) async throws -> String {
+            locked { _signedSends.append(transaction) }
+            return transaction.txid
         }
 
         func onchainSend(attemptId _: String) async throws -> PaykitRailOnchainStatus {
@@ -330,6 +343,23 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             set { lock.withLock { _quoteError = newValue } }
         }
 
+        /// The quotes `quoted` knows.
+        var quotes: [String: UsdtQuote] {
+            get { lock.withLock { _quotes } }
+            set { lock.withLock { _quotes = newValue } }
+        }
+
+        private var _quotes: [String: UsdtQuote] = [:]
+        private var _quoteRequests = 0
+
+        var quoteRequests: Int {
+            lock.withLock { _quoteRequests }
+        }
+
+        func quoted(_ id: String) async -> UsdtQuote? {
+            quotes[id]
+        }
+
         private var _quotedUnits: UInt64?
 
         /// Quoted instead of the units asked for when set.
@@ -389,6 +419,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
 
         func quote(recipient: String, units: UInt64) async throws -> UsdtQuote {
+            lock.withLock { _quoteRequests += 1 }
             if let gate = quoteGate {
                 await gate()
             }
@@ -603,6 +634,114 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertThrowsError(try method().transfer(endpoint: PaykitBitcoin.lightningBolt11, payload: "x", amount: Amount(asset: "usd", value: "1"))) {
             XCTAssertEqual($0 as? MethodError, refused)
         }
+    }
+
+    // MARK: What the user picked
+
+    private let coins = [OutPoint(txid: String(repeating: "cd", count: 32), vout: 1), OutPoint(txid: String(repeating: "ef", count: 32), vout: 0)]
+
+    private func savingsPlan(_ change: (inout PaykitPaymentPlan) -> Void) -> PaykitPaymentPlan {
+        var plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 7, savingsFeeCapSats: 300)
+        change(&plan)
+        return plan
+    }
+
+    func testThePickedCoinsTagsAndWholeBalanceReachTheSendAndAreSavedWithTheAttempt() async throws {
+        rails.onchainResult = .success(txid)
+        rails.plan = savingsPlan {
+            $0.coins = coins
+            $0.sendMax = true
+            $0.tags = ["Rent"]
+        }
+
+        _ = try await method().pay(payment: payment(p2wpkh, payload: address))
+
+        let inputs = coins.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
+        let send = try XCTUnwrap(rails.onchainSends.first)
+        XCTAssertEqual(send.savings, PaykitSavingsChoice(coins: inputs, sendMax: true, tags: ["Rent"]))
+        XCTAssertEqual(send.journaled?.coins, inputs, "Saved before the send")
+        XCTAssertEqual(send.journaled?.sendMax, true)
+        XCTAssertEqual(send.journaled?.tags, ["Rent"])
+    }
+
+    func testEverythingInSavingsIsNeverSentForARequest() async throws {
+        rails.plan = savingsPlan {
+            $0.sendMax = true
+            $0.isRequestReview = true
+        }
+
+        do {
+            _ = try await method().pay(payment: payment(p2wpkh, payload: address))
+            XCTFail("A request's amount is fixed")
+        } catch {
+            XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "a request's amount is fixed"))
+        }
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+        XCTAssertTrue(store.saved.isEmpty)
+    }
+
+    func testWhatOnlySavingsCanHonorIsNeverPaidFromSpending() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        let signed = PaykitSignedTransaction.paying([(address, 1500)])
+        let choices: [(String, (inout PaykitPaymentPlan) -> Void)] = [
+            ("coins", { [coins] in $0.coins = coins }), ("sendMax", { $0.sendMax = true }), ("signed", { $0.signedTransaction = signed }),
+        ]
+        for (name, choose) in choices {
+            var plan = PaykitPaymentPlan.spending(sats: 1500, onchainFeeCapSats: 300)
+            choose(&plan)
+            rails.plan = plan
+            for (endpoint, payload) in [(PaykitBitcoin.lightningBolt11, "lnbcrt1"), (p2wpkh, address)] {
+                do {
+                    _ = try await method().pay(payment: payment(endpoint, payload: payload, attemptId: "\(name)-\(endpoint)"))
+                    XCTFail("\(name) was paid to \(endpoint)")
+                } catch {
+                    XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "not a savings payment"), name)
+                }
+            }
+        }
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+        XCTAssertTrue(rails.signedSends.isEmpty)
+    }
+
+    func testNoCoinsPickedSendsNothing() async throws {
+        rails.plan = savingsPlan { $0.coins = [] }
+
+        let outcome = try await method().pay(payment: payment(p2wpkh, payload: address))
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertTrue(rails.onchainSends.isEmpty)
+    }
+
+    func testASignedTransactionIsOfferedAndBroadcastOnlyForTheAddressAndAmountItPays() async throws {
+        let signed = PaykitSignedTransaction.paying([(address, 1500), ("bcrt1qg7ns03apr9xn4w7r29l8dczgqrwmg27w8sq9fn", 700)])
+        let anotherId = PaykitSignedTransaction(txid: txid, bytes: signed.bytes, feeSats: signed.feeSats)
+        let refused: [(String, PaykitSignedTransaction, UInt64)] = [
+            ("too little", .paying([(address, 1499)]), 1500), ("too much", .paying([(address, 1501)]), 1500),
+            ("split over the amount", .paying([(address, 1500), (address, 1)]), 1500),
+            ("another address", .paying([("bcrt1qg7ns03apr9xn4w7r29l8dczgqrwmg27w8sq9fn", 1500)]), 1500),
+            ("another ID", anotherId, 1500), ("no transaction", PaykitSignedTransaction(txid: txid, bytes: "00", feeSats: 1), 1500),
+        ]
+        rails.balances = (0, 0)
+
+        for (name, transaction, sats) in refused {
+            rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: sats, signedTransaction: transaction)
+            let selected = try method().selectEndpoints(candidates: [candidate(1, p2wpkh)], amount: PaykitBitcoin.amount(sats: sats))
+            XCTAssertEqual(selected.payable, [], name)
+            let outcome = try await method().pay(payment: payment(p2wpkh, payload: address, attemptId: name))
+            XCTAssertEqual(outcome, .failed, name)
+        }
+        XCTAssertTrue(rails.signedSends.isEmpty)
+
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, signedTransaction: signed)
+        let selected = try method().selectEndpoints(candidates: [candidate(1, p2wpkh)], amount: PaykitBitcoin.amount(sats: 1500))
+        XCTAssertEqual(selected.payable, [1], "The hardware wallet's coins pay, whatever this wallet holds")
+        let outcome = try await method().pay(payment: payment(p2wpkh, payload: address))
+        XCTAssertNotEqual(outcome, .failed)
+        XCTAssertEqual(rails.signedSends, [signed])
+        XCTAssertTrue(rails.onchainSends.isEmpty, "It is only broadcast, never paid from savings too")
+        XCTAssertEqual(store.saved.last?.txid, signed.txid)
+        XCTAssertEqual(store.saved.last?.signedTransaction, signed)
     }
 
     // MARK: Lightning
@@ -1234,6 +1373,42 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         _ = try? await subject.pay(payment: usdtPayment("attempt-2"))
         _ = try? await subject.pay(payment: usdtPayment("attempt-2"))
         XCTAssertEqual(usdt.sent, ["quote"], "One attempt sends once")
+    }
+
+    func testAUsdtPaymentSendsExactlyTheReviewedQuoteOrNothing() async throws {
+        let payee = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+        func quote(_ id: String, to recipient: String = payee, units: UInt64 = 1_000_000, fee: UInt64 = 20, expiresAt: UInt64 = 100) -> UsdtQuote {
+            UsdtQuote(
+                bridgeProvider: nil, id: id, recipient: recipient, destination: .arbitrum, amount: units, receivedAmount: units,
+                maximumFee: fee, expiresAt: expiresAt
+            )
+        }
+        let usdt = FakeUsdt()
+        usdt.quotes = Dictionary(uniqueKeysWithValues: [
+            quote("expired", expiresAt: 1), quote("another amount", units: 1_000_001), quote("above the cap", fee: 21),
+            quote("another payee", to: "0x0000000000000000000000000000000000000002"), quote("reviewed"),
+        ].map { ($0.id, $0) })
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        func pay(_ quoteId: String) async throws -> MethodOutcome {
+            var plan = PaykitPaymentPlan.usdt(units: 1_000_000, feeCap: 20)
+            plan.usdtQuoteId = quoteId
+            rails.plan = plan
+            return try await subject.pay(payment: MethodPayment(
+                endpoint: PaykitUsdt.identifier, payload: payee, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-\(quoteId)",
+                paymentReference: nil
+            ))
+        }
+
+        for quoteId in ["unknown", "expired", "another amount", "above the cap", "another payee"] {
+            let outcome = try await pay(quoteId)
+            XCTAssertEqual(outcome, .failed, quoteId)
+        }
+        XCTAssertTrue(usdt.sent.isEmpty)
+
+        _ = try? await pay("reviewed")
+        XCTAssertEqual(usdt.sent, ["reviewed"])
+        XCTAssertEqual(usdt.quoteRequests, 0, "No other quote takes its place")
+        XCTAssertEqual(store.saved.last?.reviewedUsdtQuoteId, "reviewed")
     }
 
     func testAUsdtPaymentTransfersExactlyTheAmountItReports() async throws {

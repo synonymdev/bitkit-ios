@@ -36,8 +36,18 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var spendingFeeCapSats: UInt64?
     /// The most an on-chain payment from savings may pay in mining fees, as the user reviewed it.
     var savingsFeeCapSats: UInt64?
+    /// The coins the user picked for a payment from savings, the only ones it spends; nil when the wallet picks them.
+    var coins: [OnchainSendInput]?
+    /// A payment of everything in savings.
+    var sendMax: Bool?
+    /// The tags a payment from savings gets in the activity.
+    var tags: [String]?
+    /// The transaction a hardware wallet signed for this payment, the only one it is ever made with.
+    var signedTransaction: PaykitSignedTransaction?
     /// The most a USDT payment may pay in fees, in atomic units, as the user reviewed it.
     var usdtFeeCap: UInt64?
+    /// The USDT quote the user reviewed, the only one sent; nil when the payment is quoted as it is made.
+    var reviewedUsdtQuoteId: String?
     /// The USDT quote sent, saved before it is sent; the transfer it makes has the same ID.
     var usdtQuoteId: String?
     var usdtProof: PaykitUsdt.Proof?
