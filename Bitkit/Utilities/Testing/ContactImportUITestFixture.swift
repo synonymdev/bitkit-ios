@@ -62,7 +62,7 @@
             await manager?.save(publicKey)
         }
 
-        func saveContactUnlessBlocked(publicKey _: String) async throws -> Bool {
+        func saveContactUnlessBlocked(publicKey _: String, isDeleted _: @escaping @Sendable () -> Bool) async throws -> Bool {
             false
         }
 
