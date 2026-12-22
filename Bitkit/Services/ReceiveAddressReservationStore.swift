@@ -145,9 +145,18 @@ actor ReceiveAddressReservationStore {
         }
     }
 
-    /// Raises the reserved index ceilings and adds the legacy public addresses another device on this wallet backed up,
-    /// keeping this device's own reservations and assignments.
-    func mergeBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32], legacyPublicAddresses: [String]) {
+    /// Raises the reserved index ceilings and adds the legacy public addresses and the addresses given to contacts that
+    /// another device on this wallet backed up, keeping this device's own reservations and assignments.
+    func mergeBackup(
+        _ highestReservedReceiveIndexByAddressType: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]] = [:],
+        legacyPublicAddresses: [String]
+    ) {
+        let given = Self.joined(ledger.contactAssignmentHistory, givenAddresses)
+        if given != ledger.contactAssignmentHistory {
+            ledger.contactAssignmentHistory = given
+            persist()
+            Self.walletBackupDataChangedSubject.send()
+        }
         let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
         let addresses = currentAddresses.union(legacyPublicAddresses)
         let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType

@@ -967,6 +967,7 @@ class BackupService {
         }
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
+            givenAddresses: additions.givenAddresses,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
         try paykitWallet.update { $0.add(additions.paykitWallet) }
