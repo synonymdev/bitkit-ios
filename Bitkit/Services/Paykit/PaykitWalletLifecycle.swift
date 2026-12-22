@@ -35,13 +35,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         self.operations = operations
     }
 
-    /// `isUserRetry` lets this start restore the signer again, which a start that retries by itself may not.
-    func start(isUserRetry: Bool = false) async {
-        let attempt = currentAttempt()
-        if isUserRetry {
-            attempt.allowSignerRestore()
-        }
-        try? await run(.open(attempt))
+    func start() async {
+        try? await run(.open(currentAttempt()))
     }
 
     /// The attempt the next start runs in, until shutdown or wipe ends it.
@@ -164,18 +159,14 @@ final class PaykitOpenAttempt: @unchecked Sendable {
         guard isCurrent else { throw CancellationError() }
     }
 
-    /// Uses up the one signer restore of a launch, a sign-in or a tap on Retry, and none once the attempt ended. Starts that
-    /// retry by themselves share it, so two devices that can't finish enrolling never take signing from each other in turns.
+    /// Uses up the one signer restore of a launch or a sign-in, and none once the attempt ended. Every start until then
+    /// shares it, a tap on Retry too, so none takes signing back from a device that took it over since.
     func takeSignerRestore() throws {
         try lock.withLock {
             guard !ended else { throw CancellationError() }
             guard mayRestoreSigner else { throw WalletError.SignerRestoreRequired }
             mayRestoreSigner = false
         }
-    }
-
-    func allowSignerRestore() {
-        lock.withLock { mayRestoreSigner = true }
     }
 
     func write(_ body: () throws -> Void) throws {

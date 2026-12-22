@@ -931,6 +931,7 @@ class BackupService {
         transfers: TransferStorage = .shared,
         reservations: ReceiveAddressReservationStore = .shared,
         paykitWallet: PaykitWalletBackupStore = .keychain,
+        legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
         defaults: UserDefaults = .standard
     ) async throws {
         guard !additions.isEmpty else { return }
@@ -947,6 +948,9 @@ class BackupService {
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
         try paykitWallet.update { $0.add(additions.paykitWallet) }
+        if !additions.legacyPaykitState.isEmpty {
+            try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, to: legacyPaykit)
+        }
         let accountIndexes = additions.highestWatchOnlyAccountIndexes
         if !accountIndexes.isEmpty {
             // UserDefaults is thread safe; the main actor serializes this write with the account manager's own.
@@ -1168,6 +1172,7 @@ class BackupService {
                 }
                 // After the session: signing in as another identity clears the cached overrides.
                 Self.restoreContactProfileOverrides(payload.pubkyContactProfileOverrides)
+                DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
 
                 // App-owned, so it takes no part in the core field migration above and never sets
                 // needsRewrite. Restored names wait as pending ones until each wallet is paired again.
@@ -1301,6 +1306,14 @@ class BackupService {
         // METADATA (hardware wallet names and dropped Jade wallets). Scoped to those alone: the known-device store is also
         // rewritten by every connect, and reconnect traffic must not re-upload the whole envelope.
         HwKnownDeviceStorage.namesChangedPublisher
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markObservedBackupRequired(category: .metadata)
+            }
+            .store(in: &listeners)
+
+        // METADATA (deleted contacts)
+        DeletedContacts.changedPublisher
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markObservedBackupRequired(category: .metadata)
@@ -1783,6 +1796,7 @@ class BackupService {
             let hwWalletNames = HwKnownDeviceStorage.backupSnapshot()
             let hwWalletRenames = HwKnownDeviceStorage.backupRenames()
             let droppedJadeWalletIds = HwKnownDeviceStorage.backedUpDroppedJadeWalletIds()
+            let deletedContacts = DeletedContacts().all
 
             let payload = MetadataBackupV1(
                 version: 1,
@@ -1791,6 +1805,7 @@ class BackupService {
                 cache: cache,
                 pubkySession: pubkySession,
                 pubkyContactProfileOverrides: Self.storedContactProfileOverrides(),
+                pubkyDeletedContacts: deletedContacts.isEmpty ? nil : deletedContacts,
                 hwWalletNames: hwWalletNames.isEmpty ? nil : hwWalletNames,
                 hwWalletRenames: hwWalletRenames.isEmpty ? nil : hwWalletRenames,
                 sparkExitEarlierAddresses: SparkExitEarlierAddressBackup.backup(
@@ -2011,8 +2026,9 @@ class BackupService {
             try addStoredTagRows(Set(rows.map { merged.folded[$0] ?? $0 }), wipeGeneration: wipeGeneration)
             // Another device's removal of a Jade must hold here too, and survive this device's next upload.
             let marked = HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [], notify: false)
+            let deleted = DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
             let cached = try await mergeCacheAndWalletNames(stored: data)
-            return merged.changed || marked || cached
+            return merged.changed || marked || deleted || cached
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "activities": migrateBackupActivitiesJson,
@@ -2028,6 +2044,18 @@ class BackupService {
         default:
             return false
         }
+    }
+
+    /// Adds the contacts another device on the same wallet deleted, as its stored metadata has them now.
+    func mergeStoredDeletedContacts() async throws {
+        struct Stored: Decodable {
+            let pubkyDeletedContacts: [String: [String]]?
+        }
+
+        let wipeGeneration = try captureWipeGeneration()
+        guard let data = try await fetchBackup(BackupCategory.metadata.rawValue) else { return }
+        try requireWipeGeneration(wipeGeneration)
+        try DeletedContacts().merge(JSONDecoder().decode(Stored.self, from: data).pubkyDeletedContacts ?? [:])
     }
 
     /// Applies the cache fields and hardware wallet names another device's metadata copy adds, by the shared client's

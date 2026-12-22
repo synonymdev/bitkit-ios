@@ -1781,7 +1781,6 @@
 "wallet__payment_request_date" = "Date";
 "wallet__payment_request_time" = "Heure";
 "wallet__payment_request_status_pending" = "En attente";
-"wallet__payment_request_status_pending_ask_new" = "En attente. Demandez l'envoi d'une nouvelle demande.";
 "wallet__payment_request_status_paid" = "Payée";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_held_after_restore" = "Cette demande a peut-être été annulée depuis votre sauvegarde.";

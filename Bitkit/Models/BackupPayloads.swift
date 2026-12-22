@@ -28,6 +28,9 @@ struct MetadataBackupV1: Codable {
     let cache: AppCacheData
     let pubkySession: PubkySessionBackupV1?
     let pubkyContactProfileOverrides: [String: PubkyProfileData]?
+    /// The contacts each identity deleted, keyed by its pubky, so the Shop import brings none back on another device. Nil in
+    /// envelopes written before this field. Shared with bitkit-android, which spells the key the same way.
+    var pubkyDeletedContacts: [String: [String]]?
     /// User-set hardware wallet names, keyed by bitkit-core wallet id. Nil in envelopes written
     /// before this field, and in envelopes from an app that knows no names. Shared with
     /// bitkit-android, which spells the key the same way — see its `MetadataBackupV1`.
@@ -50,6 +53,7 @@ struct MetadataBackupV1: Codable {
         cache: AppCacheData,
         pubkySession: PubkySessionBackupV1?,
         pubkyContactProfileOverrides: [String: PubkyProfileData]?,
+        pubkyDeletedContacts: [String: [String]]? = nil,
         hwWalletNames: [String: String]? = nil,
         hwWalletRenames: [String: HwWalletRename]? = nil,
         sparkExitEarlierAddresses: [String: [SparkExitEarlierAddressBackupV1]]? = nil,
@@ -61,6 +65,7 @@ struct MetadataBackupV1: Codable {
         self.cache = cache
         self.pubkySession = pubkySession
         self.pubkyContactProfileOverrides = pubkyContactProfileOverrides
+        self.pubkyDeletedContacts = pubkyDeletedContacts
         self.hwWalletNames = hwWalletNames
         self.hwWalletRenames = hwWalletRenames
         self.sparkExitEarlierAddresses = sparkExitEarlierAddresses
@@ -78,6 +83,7 @@ extension MetadataBackupV1 {
         cache = try c.decode(AppCacheData.self, forKey: .cache)
         pubkySession = try c.decodeIfPresent(PubkySessionBackupV1.self, forKey: .pubkySession)
         pubkyContactProfileOverrides = try c.decodeIfPresent([String: PubkyProfileData].self, forKey: .pubkyContactProfileOverrides)
+        pubkyDeletedContacts = try? c.decodeIfPresent([String: [String]].self, forKey: .pubkyDeletedContacts)
         hwWalletNames = try c.decodeIfPresent([String: String].self, forKey: .hwWalletNames)
         hwWalletRenames = try? c.decodeIfPresent([String: HwWalletRename].self, forKey: .hwWalletRenames)
         sparkExitEarlierAddresses = try? c.decodeIfPresent(

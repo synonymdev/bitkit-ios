@@ -1765,7 +1765,6 @@
 "wallet__payment_request_date" = "Дата";
 "wallet__payment_request_time" = "Время";
 "wallet__payment_request_status_pending" = "В ожидании";
-"wallet__payment_request_status_pending_ask_new" = "В ожидании. Попросите прислать новый запрос.";
 "wallet__payment_request_status_paid" = "Оплачен";
 "wallet__payment_request_contact" = "Контакт";
 "wallet__payment_request_held_after_restore" = "Возможно, этот запрос отменили после создания вашей резервной копии.";

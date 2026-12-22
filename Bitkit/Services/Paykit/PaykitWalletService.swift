@@ -127,10 +127,9 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// `isUserRetry` is for the user's own Retry; every other start is the app's.
-    func start(isUserRetry: Bool = false) async {
+    func start() async {
         await PaykitWalletStarts.shared.begin()
-        await lifecycle.start(isUserRetry: isUserRetry)
+        await lifecycle.start()
         PaykitWalletStarts.end()
     }
 
@@ -159,11 +158,7 @@ final class PaykitWalletService: Sendable {
             }
         },
         feed: { await PaykitWalletService.runFeed($0) },
-        removeStore: {
-            if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
-                try FileManager.default.removeItem(at: Env.paykitStorage)
-            }
-        },
+        removeStore: { try PaykitWalletService.removeStore() },
         opened: {
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
@@ -178,6 +173,13 @@ final class PaykitWalletService: Sendable {
             PaykitPaymentWaits.setClosing(false)
         }
     )
+
+    private static func removeStore() throws {
+        if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
+            try FileManager.default.removeItem(at: Env.paykitStorage)
+        }
+        PaykitWalletRequests.shared.storeRemoved()
+    }
 
     /// What opening must clear before it enrolls anew.
     struct StoreReset: Equatable {
@@ -244,7 +246,7 @@ final class PaykitWalletService: Sendable {
         if reset != StoreReset() {
             try attempt.write {
                 if reset.removeStore {
-                    try fileManager.removeItem(at: Env.paykitStorage)
+                    try removeStore()
                 }
                 if reset.dropMarker {
                     try Keychain.delete(key: .paykitEnrollment)

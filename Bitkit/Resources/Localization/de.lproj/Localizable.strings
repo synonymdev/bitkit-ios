@@ -1768,7 +1768,6 @@
 "wallet__payment_request_date" = "Datum";
 "wallet__payment_request_time" = "Zeit";
 "wallet__payment_request_status_pending" = "Ausstehend";
-"wallet__payment_request_status_pending_ask_new" = "Ausstehend. Bitte um eine neue Anfrage.";
 "wallet__payment_request_status_paid" = "Bezahlt";
 "wallet__payment_request_contact" = "Kontakt";
 "wallet__payment_request_held_after_restore" = "Diese Anfrage wurde seit deinem Backup möglicherweise storniert.";

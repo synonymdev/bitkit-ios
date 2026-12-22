@@ -1776,7 +1776,6 @@
 "wallet__payment_request_date" = "Datum";
 "wallet__payment_request_time" = "Tijd";
 "wallet__payment_request_status_pending" = "In behandeling";
-"wallet__payment_request_status_pending_ask_new" = "In behandeling. Vraag om een nieuw verzoek.";
 "wallet__payment_request_status_paid" = "Betaald";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_held_after_restore" = "Dit is mogelijk geannuleerd sinds je back-up.";

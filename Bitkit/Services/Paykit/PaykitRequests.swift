@@ -318,8 +318,9 @@ enum PaykitOutcomeRank: Int, Codable, Comparable {
 
     init(_ outcome: PaymentOutcome) {
         switch outcome {
-        case .paid, .paidUnreported, .paidOutcomeUnwritten, .recordHeld: self = .paid
-        case .uncertain, .recordDivergent: self = .needsCheck
+        case .paid, .paidUnreported, .recordHeld: self = .paid
+        // An unwritten outcome is reported again once a later resume wrote it.
+        case .uncertain, .recordDivergent, .paidOutcomeUnwritten: self = .needsCheck
         case .failed: self = .failed
         case .pending, .resolved, .other: self = .open
         }

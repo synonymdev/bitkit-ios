@@ -237,8 +237,8 @@ enum BackupMerge {
 
 extension BackupMerge {
     /// What a WALLET copy merged by the shared client's rules adds to this device's own copy, limited to the fields those
-    /// rules merge and the Paykit parts missing here, which this device's own copy keeps from then on. Everything else in the
-    /// merged copy, the Paykit SDK state, the USDT export and the payment state
+    /// rules merge, the Paykit parts missing here and the records of a device still on 3.2, which this device's own copy
+    /// keeps from then on. Everything else in the merged copy, the Paykit SDK state, the USDT export and the payment state
     /// another device keeps for itself, is never applied here. That includes an active on-chain attempt and its proof the
     /// rules hand over: a copy can still hold an attempt its own device has resolved since, which would block sends here
     /// again with no new transaction left to clear it.
@@ -250,16 +250,20 @@ extension BackupMerge {
         /// The Paykit parts this device has none of.
         var paykitWallet = PaykitWalletBackup()
 
+        /// The other device's Paykit v0.1 payment state without its on-chain attempt and proofs, when it holds an entry
+        /// this device lacks.
+        var legacyPaykitState: [String: JSONValue] = [:]
+
         var isEmpty: Bool {
             transfers.isEmpty && reservedReceiveIndexCeilings.isEmpty && legacyPublicAddresses.isEmpty
-                && highestWatchOnlyAccountIndexes.isEmpty && paykitWallet.isEmpty
+                && highestWatchOnlyAccountIndexes.isEmpty && paykitWallet.isEmpty && legacyPaykitState.isEmpty
         }
     }
 
     /// Compares the merged copy with `local`, the copy it was merged from, except for the reserved index ceilings, which
-    /// are the stored copy's own: `mergeBackup` compares them with the ceilings already restored. The Paykit parts come from
-    /// the stored copy too, as the rules take them as one value. A field this build can't
-    /// read adds nothing.
+    /// are the stored copy's own: `mergeBackup` compares them with the ceilings already restored. The Paykit parts and v0.1
+    /// records come from the stored copy too, as the rules take the parts as one value and drop most of the records only it
+    /// holds. A field this build can't read adds nothing.
     static func walletAdditions(merged: Data, local: Data, stored: Data) throws -> WalletAdditions {
         let merged = try JSONDecoder().decode(MergedWalletFields.self, from: merged)
         let local = try JSONDecoder().decode(MergedWalletFields.self, from: local)
@@ -279,6 +283,9 @@ extension BackupMerge {
         let stored = try JSONDecoder().decode(MergedWalletFields.self, from: stored)
         additions.reservedReceiveIndexCeilings = stored.reservedReceiveIndexes
         additions.paykitWallet = local.paykitWallet.missing(from: stored.paykitWallet)
+        if LegacyPaykitWalletBackup.merged(local.legacyPaykitState, with: stored.legacyPaykitState) != local.legacyPaykitState {
+            additions.legacyPaykitState = stored.legacyPaykitState
+        }
         additions.legacyPublicAddresses = merged.legacyPublicAddresses.filter { !local.legacyPublicAddresses.contains($0) }
         additions.highestWatchOnlyAccountIndexes = raised(merged.highestWatchOnlyAccountIndexes, over: local.highestWatchOnlyAccountIndexes)
         return additions
@@ -333,10 +340,11 @@ extension BackupMerge {
         let legacyPublicAddresses: [String]
         let highestWatchOnlyAccountIndexes: [String: UInt32]
         let paykitWallet: PaykitWalletBackup
+        let legacyPaykitState: [String: JSONValue]
 
         private enum CodingKeys: String, CodingKey {
             case transfers, privatePaykitHighestReservedReceiveIndexByAddressType, publicPaykitLegacyAddresses
-            case watchOnlyAccountAllocationState, paykitWallet
+            case watchOnlyAccountAllocationState, paykitWallet, paykitPaymentState
         }
 
         private struct AllocationState: Decodable {
@@ -362,6 +370,8 @@ extension BackupMerge {
             highestWatchOnlyAccountIndexes = (try? container.decodeIfPresent(AllocationState.self, forKey: .watchOnlyAccountAllocationState))?
                 .highestAccountIndexByWallet ?? [:]
             paykitWallet = (try? container.decodeIfPresent(PaykitWalletBackup.self, forKey: .paykitWallet)) ?? PaykitWalletBackup()
+            legacyPaykitState = ((try? container.decodeIfPresent([String: JSONValue].self, forKey: .paykitPaymentState)) ?? [:])
+                .filter { !["activeOnchainAttempt", "pendingProofs"].contains($0.key) }
         }
     }
 }

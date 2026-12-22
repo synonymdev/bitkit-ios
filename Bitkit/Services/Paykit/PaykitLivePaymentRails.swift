@@ -461,7 +461,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             // A payment cancelled during the quote stops before Spark sends.
             sent = try await SparkManager.shared.withdraw(
                 to: address, amountSats: sats, contact: nil, tags: tags, maxFeeSats: maxFeeSats, idempotencyKey: withdrawalKey,
-                beforeSend: { try PaykitRailCancellation.check() }
+                beforeSend: { try beginSparkSend(attemptId) }
             )
         } catch {
             guard let reason = Self.sparkRefusal(error) else { throw PaykitRailInDoubt() }
@@ -471,6 +471,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         guard Self.isTxid(sent) else { throw PaykitRailInDoubt() }
         sends.update(attemptId) { $0.txid = sent }
         return sent
+    }
+
+    /// Runs right before Spark sends. A record that can't be saved stops the send, as it would read as never sent.
+    func beginSparkSend(_ attemptId: String) throws {
+        try PaykitRailCancellation.check()
+        guard sends.update(attemptId, { $0.isSubmitted = true }) else { throw PaykitRailError.notSent("send record unavailable") }
     }
 
     /// Why a Spark withdrawal that ended in `error` paid nothing, or nil when it may still pay: Spark refuses one that
@@ -660,6 +666,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     private func sparkStatus(_ send: PaykitRailOnchainSend) async throws -> PaykitRailOnchainStatus {
+        // Kept before Spark sends: without it, the app ended while the withdrawal was still prepared.
+        guard send.isSubmitted == true else { return .unsent }
         let attempt = SparkWithdrawalAttempt(address: send.address, amountSats: send.sats)
         if SparkManager.pendingContactWithdrawal?.attempt == attempt {
             return .pending
@@ -910,6 +918,8 @@ struct PaykitRailOnchainSend: Codable, Equatable {
     var retriedTxids: [String]?
     /// The key this Spark send passed as the withdrawal's id.
     var withdrawalKey: String?
+    /// This Spark send left its preparation, so it may have gone out.
+    var isSubmitted: Bool?
     /// The rail refused the send before broadcasting anything: the record's proof that it never went out.
     var notSent: Bool?
     /// The mining fee of a savings transaction refused for costing more than the user reviewed.

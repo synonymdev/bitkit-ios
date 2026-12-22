@@ -52,7 +52,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         )
     }
 
-    func testALightningPayeeIsRememberedUntilItsActivityTakesItAndAnOnchainOneNever() async throws {
+    func testAPayeeIsRememberedUntilItsActivityTakesIt() async throws {
         let suite = "PaykitLinkContactTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -61,26 +61,20 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         var rememberedWhileSetting: String?
 
         try await PaykitAppOutcomeEffects.linkWalletActivity(
-            publicKey: payee, id: "hash-1", isLightning: true, contacts: contacts,
-            setContact: { _, id in rememberedWhileSetting = contacts.contact(forPaymentHash: id) }
+            publicKey: payee, id: "hash-1", contacts: contacts,
+            setContact: { _, id in rememberedWhileSetting = contacts.contact(forPayment: id) }
         )
         XCTAssertEqual(rememberedWhileSetting, payee, "Remembered before the contact is set, for a row written meanwhile")
-        XCTAssertNil(contacts.contact(forPaymentHash: "hash-1"), "Forgotten once set")
+        XCTAssertNil(contacts.contact(forPayment: "hash-1"), "Forgotten once set")
 
         do {
             try await PaykitAppOutcomeEffects.linkWalletActivity(
-                publicKey: payee, id: "hash-2", isLightning: true, contacts: contacts,
+                publicKey: payee, id: "hash-2", contacts: contacts,
                 setContact: { _, _ in throw URLError(.cannotFindHost) }
             )
             XCTFail("A failed link reports its error")
         } catch is URLError {}
-        XCTAssertEqual(contacts.contact(forPaymentHash: "hash-2"), payee, "Kept when setting fails, for the row written later")
-
-        try await PaykitAppOutcomeEffects.linkWalletActivity(
-            publicKey: payee, id: "txid-1", isLightning: false, contacts: contacts,
-            setContact: { _, id in rememberedWhileSetting = contacts.contact(forPaymentHash: id) }
-        )
-        XCTAssertNil(rememberedWhileSetting, "An on-chain send's txid is never kept")
+        XCTAssertEqual(contacts.contact(forPayment: "hash-2"), payee, "Kept when setting fails, for the row written later")
     }
 
     func testAnOutcomeIsActedOnThenAcknowledged() async throws {
@@ -156,7 +150,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let cases: [(PaymentOutcome, PaykitOutcomeRank)] = [
             (paid, .paid),
             (.paidUnreported(attemptId: "a1"), .paid),
-            (.paidOutcomeUnwritten(attemptId: "a1"), .paid),
+            (.paidOutcomeUnwritten(attemptId: "a1"), .needsCheck),
             (.recordHeld(attemptId: "a1"), .paid),
             (.recordDivergent(attemptId: "a1", record: Data([1])), .needsCheck),
             (failed, .failed),
@@ -198,9 +192,24 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: attempt, isShown: false)
         XCTAssertEqual(checks.check(activityId: "ABCD")?.attemptId, "a1")
 
-        try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
+        try await effects.apply(.paidOutcomeUnwritten(attemptId: "a1"), payment: nil, attempt: attempt, isShown: false)
+        XCTAssertEqual(checks.check(activityId: "ABCD")?.attemptId, "a1", "Its outcome isn't written yet")
+
+        try await effects.apply(paid, payment: nil, attempt: attempt, isShown: false)
         XCTAssertTrue(checks.all().isEmpty)
-        XCTAssertEqual(notices.notices, [.needsCheck, .failed])
+        XCTAssertEqual(notices.notices, [.needsCheck, .needsCheck, .paid])
+    }
+
+    func testAFailedPaymentEndsItsCheck() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
+        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
+
+        try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: nil, isShown: false)
+        try await effects.apply(failed, payment: nil, attempt: nil, isShown: false)
+
+        XCTAssertTrue(checks.all().isEmpty)
     }
 
     func testAFailedPaymentSaysWhyWhereTheUserCanTell() async throws {
@@ -230,7 +239,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try Data("not json".utf8).write(to: url)
         let checks = PaykitPaymentChecks(url: url)
 
-        XCTAssertThrowsError(try checks.save(PaykitPaymentCheck(attemptId: "a1", requestHash: nil, activity: .wallet(id: "abcd", isLightning: true))))
+        XCTAssertThrowsError(try checks.save(PaykitPaymentCheck(attemptId: "a1", requestHash: nil, activity: .wallet(id: "abcd"))))
         XCTAssertThrowsError(try checks.clear(attemptId: "a1"), "An outcome isn't acknowledged over a check it may still hold")
         XCTAssertEqual(try Data(contentsOf: url), Data("not json".utf8))
     }
@@ -250,8 +259,8 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         )
         savings.txid = "tx"
 
-        XCTAssertEqual(effects.activity(of: swap), .wallet(id: "feed", isLightning: true), "The contact link goes on the row the activity shows")
-        XCTAssertEqual(effects.activity(of: savings), .wallet(id: "tx", isLightning: false))
+        XCTAssertEqual(effects.activity(of: swap), .wallet(id: "feed"), "The contact link goes on the row the activity shows")
+        XCTAssertEqual(effects.activity(of: savings), .wallet(id: "tx"))
         try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap, isShown: false)
         XCTAssertEqual(checks.check(activityId: "feed")?.attemptId, "swap")
         XCTAssertNil(checks.check(activityId: "claim"))
