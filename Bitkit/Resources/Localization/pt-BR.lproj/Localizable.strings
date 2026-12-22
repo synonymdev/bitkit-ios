@@ -2208,3 +2208,7 @@
 "onboarding__connection_settings" = "Configurações de conexão";
 "onboarding__connection_saved" = "Salvo. Tente novamente para continuar a restauração.";
 "wallet__balance_updating" = "Atualizando saldo…";
+"subscriptions__allowances_paused_history_description" = "O Bitkit ainda não consegue verificar todos os pagamentos feitos da sua carteira, então as mesadas não pagam automaticamente. Pague cada solicitação você mesmo.";
+"paykit__ledger_alarm_title" = "Pagamentos pausados";
+"paykit__ledger_alarm_description" = "Seu servidor Pubky relatou um problema, então os pagamentos estão pausados. Mova seu perfil para outro servidor para voltar a pagar.";
+"subscriptions__allowance_unsupported_terms" = "Esta permissão tem limites que o Bitkit não consegue mostrar, então não pode ser aceita nem confirmada aqui. Peça um limite por pagamento e um mensal em bitcoin.";

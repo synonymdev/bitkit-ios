@@ -73,6 +73,14 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
+    /// Whether this wallet paid it under an Allowance.
+    var isAutoPaid: Bool {
+        if case let .incoming(request, _) = self {
+            return request.isAutoPaid
+        }
+        return false
+    }
+
     /// The request the user can still pay or dismiss, nil when it can be neither.
     var actionable: PaykitIncomingRequest? {
         guard case let .incoming(request, needsCheck) = self, request.isPayable, !needsCheck else { return nil }

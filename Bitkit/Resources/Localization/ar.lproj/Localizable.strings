@@ -1877,3 +1877,7 @@
 "wallet__balance_updating" = "جارٍ تحديث الرصيد…";
 "other__error_keychain" = "مشكلة في الاتصال بالبيانات";
 "other__error_keychain_msg" = "تعذر تحميل المفتاح الأساسي من سلسلة المفاتيح.";
+"subscriptions__allowances_paused_history_description" = "لا يستطيع Bitkit بعد التحقق من كل دفعة من محفظتك، لذلك لا تدفع المخصصات تلقائيًا. ادفع كل طلب بنفسك.";
+"paykit__ledger_alarm_title" = "المدفوعات متوقفة مؤقتًا";
+"paykit__ledger_alarm_description" = "أبلغ خادم Pubky الخاص بك عن مشكلة، لذلك توقفت المدفوعات مؤقتًا. انقل ملفك الشخصي إلى خادم آخر لتتمكن من الدفع مجددًا.";
+"subscriptions__allowance_unsupported_terms" = "هذا المخصص له حدود لا يستطيع Bitkit عرضها، لذا لا يمكن قبوله أو تأكيده هنا. اطلب حدًا لكل دفعة وحدًا شهريًا بالبيتكوين.";

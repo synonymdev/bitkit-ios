@@ -1312,6 +1312,39 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertTrue(rails.lightningSends.isEmpty)
     }
 
+    func testThePaymentsAllowanceIsSavedWithItsAttempt() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.plan = allowancePlan(payload: "lnbcrt1")
+
+        _ = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+        XCTAssertEqual(try journal.attempt("attempt-1")?.allowance, "a1")
+    }
+
+    func testDetailsChangedSinceTheyWereLookedUpGetNothingUnderAnAllowance() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt2")
+        let plans = [allowancePlan(payload: "lnbcrt1"), PaykitPaymentPlan(rail: .lightning, amountSats: 1500, allowance: "a1")]
+        for plan in plans {
+            rails.plan = plan
+            do {
+                _ = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt2"))
+                XCTFail("Nobody saw where this one goes")
+            } catch let MethodError.NotSubmitted(reason) {
+                XCTAssertEqual(reason, "the payee's details changed")
+            }
+        }
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertNil(try journal.attempt("attempt-1"))
+    }
+
+    private func allowancePlan(payload: String) -> PaykitPaymentPlan {
+        let destination = PaykitDestination(
+            appId: Data([1]), endpoint: PaykitBitcoin.lightningBolt11, payload: payload, payloadHash: Data([2]),
+            amount: PaykitBitcoin.amount(sats: 1500)
+        )
+        return PaykitPaymentPlan(rail: .lightning, amountSats: 1500, destination: destination, allowance: "a1")
+    }
+
     func testAnotherRequestsPaymentWhileAPlanIsHeldIsNotMade() async throws {
         rails.setHash("hash-2", for: "lnbcrt2")
         rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, reviewedReference: "Lunch", paysFor: "request-1")

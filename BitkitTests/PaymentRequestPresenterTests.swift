@@ -192,6 +192,21 @@ final class PaymentRequestPresenterTests: XCTestCase {
         XCTAssertFalse(feedReads.takeWake(identity: identity), "A read under it needs no wake")
     }
 
+    func testARequestAnAllowanceMayStillPayOpensOnlyOnceItIsTheUsers() async {
+        var awaited = request
+        awaited.awaitsAutomaticPayment = true
+        let host = FakeHost(answers: [[awaited], [awaited, otherRequest], [request, otherRequest]])
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [])
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [otherRequest.id], "It doesn't keep the next one back")
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [otherRequest.id, request.id])
+    }
+
     func testAProposalOpensItsReviewOnceAndIsForgottenOnlyWhenItEnds() async throws {
         let proposal = try makeProposal()
         let id = try XCTUnwrap(proposal.shownId)

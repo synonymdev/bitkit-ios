@@ -2274,3 +2274,7 @@
 "onboarding__connection_settings" = "Connection settings";
 "onboarding__connection_saved" = "Saved. Retry to continue restoring.";
 "wallet__balance_updating" = "Updating balance…";
+"subscriptions__allowances_paused_history_description" = "Bitkit can't yet check every payment made from your wallet, so allowances don't pay automatically. Pay each request yourself.";
+"paykit__ledger_alarm_title" = "Payments paused";
+"paykit__ledger_alarm_description" = "Your Pubky server reported a problem, so payments are paused. Move your profile to another server to pay again.";
+"subscriptions__allowance_unsupported_terms" = "This Allowance has limits Bitkit can't show, so it can't be accepted or confirmed here. Ask for a per-payment and monthly limit in bitcoin.";

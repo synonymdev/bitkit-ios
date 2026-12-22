@@ -205,7 +205,7 @@ journey PR, which is what made this file conflict on every merge.
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | The OS notification-permission dialog | the one-shot `UNUserNotificationCenter` alert, reset with `xcrun simctl uninstall <device> to.bitkit` and a rebuild |
 | An incoming Payment Request from a contact | a second Bitkit instance saved as a contact, both built with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled`) — [payment-requests](payment-requests/README.md) |
-| Two Bitkit wallets for a subscription lifecycle | a second Bitkit instance saved as a contact, both built with Paykit UI enabled, so a proposal can be paid or answered — [subscriptions](subscriptions) |
+| Two Bitkit wallets for a subscription or allowance lifecycle | a second Bitkit instance saved as a contact, both built with Paykit UI enabled, so a proposal can be paid or answered — [subscriptions](subscriptions), [allowances](allowances/README.md) |
 | A Pubky identity and a two-wallet marketplace purchase | a Bitkit-generated Pubky profile, plus the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-auth](pubky-auth/README.md), [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, reached by a simulator app built with `E2E_BUILD`, whose default `E2E_BACKEND=local` targets the host at `127.0.0.1`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint |
 | Deep links handed to the app | `xcrun simctl openurl <device> "<uri>"`; only `bitkit://pubky-auth/setup` and `/signin`, `bitkit://contact?pubky=`, web URLs, Pubky callbacks and payment URIs route — there is no screen or sheet router — [pubky-auth](pubky-auth/README.md), [deeplinks](deeplinks), [Not ported](#not-ported) |
@@ -241,9 +241,10 @@ fixture the environment lacks; [payment-requests](payment-requests/README.md#ret
 the Payments tab, but not Discover — it is unimplemented on iOS. Two Bitkit instances that have each other saved as
 contacts are required to run the suite.
 
-**Subscriptions on Paykit v0.2.** These journeys describe v0.1 behaviour iOS v0.2 does not have;
-[subscriptions](subscriptions/README.md#retired-on-paykit-v02) says why: `cancellation-during-confirmation.xml`,
-`fixed-onchain-destination.xml`, `foreground-due-no-banner.xml` and `request-payment-without-contacts.xml`.
+**Subscriptions and Allowances on Paykit v0.2.** These journeys describe v0.1 behaviour iOS v0.2 does not have;
+[subscriptions](subscriptions/README.md#retired-on-paykit-v02) and [allowances](allowances/README.md#retired-on-paykit-v02)
+say why: `subscriptions/cancellation-during-confirmation.xml`, `fixed-onchain-destination.xml`,
+`foreground-due-no-banner.xml`, `request-payment-without-contacts.xml` and `allowances/restore-counts-stopped-payment.xml`.
 
 **Paykit journeys during the Paykit v0.2 move.** The Paykit v0.1 screens are removed and
 `PaykitFeatureFlags` keeps the v0.2 ones unreachable, so these journeys can't run until the v0.2 cutover

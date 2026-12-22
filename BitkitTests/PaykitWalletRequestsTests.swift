@@ -20,7 +20,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     private struct SendFailed: Error {}
 
-    private actor FakeWallet: PaykitRequestsWallet, PaykitContactsWallet {
+    private actor FakeWallet: PaykitRequestsWallet, PaykitContactsWallet, PaykitAutomaticPaymentsWallet {
         struct PayCall {
             let id: RequestId
             let options: PaymentOptions
@@ -156,6 +156,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return try await pay()
         }
 
+        private(set) var allowancePayCalls: [(id: RequestId, allowance: Data, endpoint: String?, stagedPlan: PaykitPaymentPlan?)] = []
+
+        func payUnderAllowance(id: RequestId, allowance: Data, endpoint: String?) async throws -> PaymentResult {
+            await beforePaying?()
+            allowancePayCalls.append((id, allowance, endpoint, plans.current))
+            return try await pay()
+        }
+
         private func pay() async throws -> PaymentResult {
             calls.append("pay")
             if let begins {
@@ -197,6 +205,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 throw acceptError
             }
             return SentMessage(msgId: "m", delivery: .kept(batchId: Data([1])))
+        }
+
+        private var allowanceViews: [AllowanceView] = []
+
+        func set(allowances: [AllowanceView]) {
+            allowanceViews = allowances
+        }
+
+        func allowances() async throws -> [AllowanceView] {
+            allowanceViews
+        }
+
+        func admits(peer _: Data) async throws -> Bool {
+            true
+        }
+
+        func finishReconciliation() async throws -> ReconciliationFinish {
+            .done(report: nil)
         }
 
         private var cancelError: WalletError?
@@ -461,6 +487,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
         uploadIcon: @escaping @Sendable (Data) async throws -> String = { _ in throw PaykitRequestsError.walletUnavailable },
+        automaticPayments: PaykitAutomaticPayments = PaykitAutomaticPayments(wallet: { nil }),
         openWallet: (@Sendable () async -> PaykitRequestsWallet?)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> PaykitWalletRequests {
@@ -477,6 +504,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             plans: plans,
             effects: { effects },
             uploadIcon: uploadIcon,
+            automaticPayments: { automaticPayments },
             reminders: { subscriptions in
                 guard let read = await subscriptions() else { return }
                 scheduled.withLock { $0.append(read.map(\.id)) }
@@ -1278,7 +1306,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         func requestDestinationPreview(id _: RequestId, options: PaymentOptions) async throws -> [ShownDestination] {
-            preview(options)
+            try preview(options)
         }
 
         private(set) var periods: [(id: RequestId, period: BillingPeriod)] = []
@@ -1292,18 +1320,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func periodDestinationPreview(id: RequestId, period: BillingPeriod, options: PaymentOptions) async throws -> [ShownDestination] {
             await beforePeriod?()
             periods.append((id, period))
-            return preview(options)
+            return try preview(options)
         }
 
         func contactDestinationPreview(payee _: Data, amount: Amount, options: PaymentOptions) async throws -> [ShownDestination] {
             amounts.append(amount)
-            return preview(options)
+            return try preview(options)
         }
 
-        private func preview(_ options: PaymentOptions) -> [ShownDestination] {
+        /// As in Paykit, refused when nothing can be paid.
+        private func preview(_ options: PaymentOptions) throws -> [ShownDestination] {
             asked.append(options)
             previews.append(plans.preview)
             hadPlan = hadPlan || plans.current != nil
+            guard !destinations.isEmpty else { throw WalletError.NotSent(failure: PaykitFakeFailure(code: "no_destination")) }
             return destinations.map {
                 ShownDestination(
                     appId: $0.appId, identifier: $0.endpoint, payload: $0.payload, payloadHash: $0.payloadHash, amount: $0.amount,
@@ -3788,6 +3818,164 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let confirmed = await wallet.confirmedRecords
         XCTAssertTrue(confirmed.isEmpty)
+    }
+
+    // MARK: Automatic payments
+
+    private func allowance(from payee: Data) -> AllowanceView {
+        AllowanceView(
+            record: Data([1]), counterparty: payee, role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .accepted, consented: true
+        )
+    }
+
+    private func automaticPayments(canPay: Bool = true) -> PaykitAutomaticPayments {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let (wallet, host) = (wallet, host())
+        return PaykitAutomaticPayments(
+            wallet: { wallet }, file: PaykitStateFile(url: url), journal: PaykitMethodJournal(store: journalStore), canPay: { _ in canPay },
+            pay: { try await host.payAutomatically($0, allowance: $1, sats: $2) }, tell: { _ in }
+        )
+    }
+
+    func testAnAutomaticPaymentPaysTheLightningDestinationItLookedUp() async throws {
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        let lightning = destination(PaykitBitcoin.lightningBolt11)
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh"), lightning], plans: plans)
+
+        let result = try await host(destinations: destinations).payAutomatically(request, allowance: Data([0xA1]), sats: 1500)
+
+        XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")))
+        let calls = await wallet.allowancePayCalls
+        XCTAssertEqual(calls.map(\.id), [request.id])
+        XCTAssertEqual(calls.map(\.allowance), [Data([0xA1])])
+        XCTAssertEqual(calls.map(\.endpoint), [PaykitBitcoin.lightningBolt11])
+        let plan = try XCTUnwrap(calls.first?.stagedPlan)
+        XCTAssertEqual(plan.rail, .lightning)
+        XCTAssertEqual(plan.amountSats, 1500)
+        XCTAssertEqual(plan.destination?.payload, lightning.payload)
+        XCTAssertEqual(plan.lightningFeeCapMsats, 15000, "1 % at most, as in 3.2")
+        XCTAssertEqual(plan.allowance, "a1")
+        XCTAssertEqual(plan.paysFor, request.id.requestHash.hex)
+        XCTAssertEqual(plan.reviewedReference, "Coffee")
+        let byHand = await wallet.payCalls
+        XCTAssertTrue(byHand.isEmpty)
+    }
+
+    func testAnAutomaticPaymentWithoutALightningDestinationPaysNothing() async throws {
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        let savings = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        let none = FakeDestinations([], plans: plans)
+
+        for (destinations, code) in [(savings, "no_lightning_destination"), (none, "no_destination")] {
+            let host = host(destinations: destinations)
+            let result = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500)
+            XCTAssertEqual(result, .refused(code: code))
+            XCTAssertEqual(host.requestsBeingPaid, [], "The user can pay it")
+        }
+
+        let calls = await wallet.allowancePayCalls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testAnAutomaticPaymentsOutcomeIsToldSinceNoScreenShowsIt() async throws {
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(payResult: PaymentResult(
+            decision: .outcome(outcome: .paid(attemptId: "a1", proofMessageId: nil)), publicFailures: []
+        ))
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+
+        _ = try await host(destinations: destinations).payAutomatically(request, allowance: Data([1]), sats: 1500)
+
+        let applied = await effects.applied
+        XCTAssertEqual(applied.map(\.isShown), [false])
+    }
+
+    func testARequestTheUserIsPayingIsNotPaidAutomaticallyToo() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        await wallet.holdPay()
+        let host = host(destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
+        let byHand = Task { try await host.pay(request.id, plan: lightningPlan) }
+        while await !wallet.isPaying {
+            await Task.yield()
+        }
+
+        let meanwhile = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500)
+        XCTAssertNil(meanwhile)
+        await wallet.endPay()
+        _ = try await byHand.value
+        XCTAssertEqual(host.requestsBeingPaid, [PaykitIncomingRequest.ID(request: request.id)])
+        let afterwards = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500)
+        XCTAssertNil(afterwards, "Theirs may have gone out")
+
+        let calls = await wallet.allowancePayCalls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testRequestsSayWhatAnAllowancePaysOrMayStillPay() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        var covered = oneTime(payee: payee)
+        covered.manualOnly = false
+        var paid = oneTime(payee: payee, status: .paid)
+        paid.id = RequestId(payee: payee, requestHash: Data(repeating: 8, count: 32))
+        paid.allowance = Data([1])
+        await wallet.set(allowances: [allowance(from: payee)])
+        let automatic = automaticPayments(canPay: false)
+        await automatic.afterReceive(wallet).value
+        await wallet.set(requests: [covered, paid])
+
+        let requests = try await host(automaticPayments: automatic).incomingRequests()
+
+        XCTAssertEqual(requests.map(\.awaitsAutomaticPayment), [true, false])
+        XCTAssertEqual(requests.map(\.isAutoPaid), [false, true])
+        XCTAssertEqual(requests.first?.status, .payable, "The user can still pay it from the list")
+    }
+
+    func testAPeriodAnotherAppPaidUnderAnAllowanceSaysSo() async throws {
+        let start = Date().paykitMs - 2 * dayMs - dayMs / 2
+        let periods = (0 ..< 2).map { BillingPeriod(startsAt: start + $0 * dayMs, endsAt: start + ($0 + 1) * dayMs) }
+        var subscribed = try recurring(status: .subscribed, payee: key(3).bytes, startsAt: start, paidPeriods: periods)
+        subscribed.periods[1].allowance = Data([1])
+        await wallet.set(recurring: [subscribed])
+
+        let requests = try await host().incomingRequests()
+
+        XCTAssertEqual(requests.map(\.status), [.paid, .paid, .payable])
+        XCTAssertEqual(requests.map(\.isAutoPaid), [false, true, false])
+    }
+
+    func testADuePeriodIsNeverPaidUnderAnAllowanceAndItsReminderStays() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(3).bytes
+        let start = Date().paykitMs - dayMs / 2
+        var subscribed = recurring(status: .subscribed, payee: payee, startsAt: start)
+        subscribed.manualOnly = false
+        await wallet.set(allowances: [allowance(from: payee)])
+        let automatic = automaticPayments()
+        let host = host(automaticPayments: automatic)
+        await automatic.afterReceive(wallet).value
+
+        await wallet.set(recurring: [subscribed])
+        await host.afterReceive(wallet)
+        await automatic.afterReceive(wallet).value
+
+        let (periods, allowances) = await (wallet.periodCalls.count, wallet.allowancePayCalls.count)
+        XCTAssertEqual(periods, 0)
+        XCTAssertEqual(allowances, 0)
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.map(\.status), [.payable], "The user pays the period")
+        XCTAssertEqual(requests.map(\.awaitsAutomaticPayment), [false])
+        let subscriptions = try await host.subscriptions()
+        XCTAssertEqual(
+            PaykitSubscriptionReminders.reminders(subscriptions, now: Date()).first?.periodStart, start + dayMs, "The next one is reminded of"
+        )
     }
 
     // MARK: Reminders

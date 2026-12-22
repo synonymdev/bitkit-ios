@@ -231,6 +231,30 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(PaykitPaymentRefusal.invoiceAlreadyPaid.messageKey, "wallet__send_quickpay__already_paid")
     }
 
+    func testAnAutomaticPaymentIsToldWithItsAmountAndAFailedOneNotAtAll() async throws {
+        let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+        let notices = NoticeRecorder()
+        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+        let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "05", count: 32))
+        let payee = try BitkitCore.normalizePubkyPublicKey(value: raw)
+        let payment = try PaymentEntry(
+            attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
+            payee: BitkitCore.pubkyPublicKeyToBytes(value: payee), requestHash: Data([1]), period: nil,
+            allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: .finished,
+            restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+        )
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015", rail: .lightning, createdAtMs: 1
+        )
+        attempt.allowance = "01"
+
+        try await effects.apply(failed, payment: payment, attempt: attempt, isShown: false)
+        XCTAssertEqual(notices.notices, [], "The request opens for the user instead")
+        try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
+
+        XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)])
+    }
+
     func testAnUnreadableChecksFileIsNeverWrittenOver() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

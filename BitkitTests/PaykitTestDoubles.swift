@@ -348,6 +348,23 @@ extension PeriodView {
     }
 }
 
+extension AllowanceView {
+    /// An Allowance this wallet needs nothing more for.
+    init(
+        record: Data, counterparty: Data, allowanceId: String = "a1", role: AllowanceRole?, proposedHere: Bool = true, terms: AllowanceTerms?,
+        acceptanceCreatedAtMs: UInt64? = nil, status: AllowanceStatus, consented: Bool, confirmationNeeded: Bool = false,
+        resumeNeeded: Bool = false, paidSats: UInt64? = 0
+    ) {
+        self.init(
+            record: record, counterparty: counterparty, allowanceId: allowanceId, role: role, proposedHere: proposedHere, terms: terms,
+            acceptanceCreatedAtMs: acceptanceCreatedAtMs, status: status, executorAppId: nil, consented: consented,
+            confirmationNeeded: confirmationNeeded, hold: AllowanceHold(noPointer: .init()), resumeNeeded: resumeNeeded,
+            totals: paidSats.map { AllowanceTotals(paid: PaykitBitcoin.amount(sats: $0), reserved: PaykitBitcoin.amount(sats: 0)) },
+            blocked: false
+        )
+    }
+}
+
 /// The payer and the payee of Paykit's USDT proof fixtures.
 enum PaykitTestIdentity {
     static let payerId = "6frao8w9ss5cn544qd64hynikrbr97ae1s5941c7ma5e1epifhgy"

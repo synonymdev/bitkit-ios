@@ -56,6 +56,10 @@ struct PaykitIncomingRequest: Identifiable {
     let manualOnly: Bool
     /// The Billing Period of a subscription it pays, always by hand; nil for a one-time request.
     let period: BillingPeriod?
+    /// An Allowance may still pay it, so it doesn't open on its own.
+    var awaitsAutomaticPayment = false
+    /// It was paid under an Allowance, as the proof its record holds says, so also after a restore.
+    let isAutoPaid: Bool
 
     /// When the payee made the request, by its own clock; when a Billing Period started.
     let createdAt: Date
@@ -136,6 +140,7 @@ struct PaykitIncomingRequest: Identifiable {
         createdAt = Date(paykitMs: request.createdAtMs)
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
+        isAutoPaid = request.allowance != nil
         status = Self.status(request.status, receipted: request.receipt != nil)
     }
 
@@ -153,6 +158,7 @@ struct PaykitIncomingRequest: Identifiable {
         createdAt = period.startDate
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
+        isAutoPaid = request.periods.first { $0.billingPeriod == period }?.allowance != nil
         self.status = status
     }
 

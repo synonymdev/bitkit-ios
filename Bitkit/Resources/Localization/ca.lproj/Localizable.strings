@@ -2061,3 +2061,7 @@
 "wallet__balance_updating" = "S’està actualitzant el saldo…";
 "other__error_keychain" = "Problema de connexió de dades";
 "other__error_keychain_msg" = "No s'ha pogut carregar la clau principal del clauer.";
+"subscriptions__allowances_paused_history_description" = "Bitkit encara no pot comprovar tots els pagaments fets des del teu moneder, així que les assignacions no paguen automàticament. Paga tu mateix cada sol·licitud.";
+"paykit__ledger_alarm_title" = "Pagaments en pausa";
+"paykit__ledger_alarm_description" = "El teu servidor Pubky ha informat d'un problema, així que els pagaments estan en pausa. Mou el teu perfil a un altre servidor per tornar a pagar.";
+"subscriptions__allowance_unsupported_terms" = "Aquesta assignació té límits que Bitkit no pot mostrar, així que no es pot acceptar ni confirmar aquí. Demana un límit per pagament i un límit mensual en bitcoin.";

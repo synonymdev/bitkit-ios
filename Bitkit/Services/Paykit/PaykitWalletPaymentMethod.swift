@@ -326,6 +326,8 @@ struct PaykitPaymentPlan: Equatable {
     var paysFor: String?
     /// That request, so its payment stops once it can't be paid any more.
     var request: PaykitReviewedRequest?
+    /// The record, in hex, of the Allowance the payment is made under; nil for one the user makes.
+    var allowance: String?
 
     /// The spending balance as the source: any Lightning endpoint, or an on-chain one for at most `onchainFeeCapSats`.
     static func spending(sats: UInt64, onchainFeeCapSats: UInt64?) -> PaykitPaymentPlan {
@@ -574,6 +576,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             throw MethodError.NotSubmitted(reason: "amount differs from the review")
         }
         let plan = isReviewedAmount ? staged : nil
+        // Paykit holds a payment the user makes to what its review showed, but not one under an Allowance: details the payee
+        // changed since they were looked up get nothing.
+        if let plan, plan.allowance != nil,
+           plan.destination?.endpoint != payment.endpoint || plan.destination?.payload != payment.payload
+        {
+            throw MethodError.NotSubmitted(reason: "the payee's details changed")
+        }
         if let plan, plan.isSavingsOnly, rail != .onchain || plan.viaSpending {
             throw MethodError.NotSubmitted(reason: "not a savings payment")
         }
@@ -587,6 +596,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         )
         fresh.note = plan?.note.flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
+        fresh.allowance = plan?.allowance
         fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
         fresh.sendMax = plan?.sendMax

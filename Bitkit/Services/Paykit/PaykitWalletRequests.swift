@@ -6,6 +6,7 @@ protocol PaykitRequestsWallet: Sendable {
     func requests() async throws -> [OneTimeRequest]
     func recurringRequests() async throws -> [RecurringRequest]
     func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult
+    func payUnderAllowance(id: RequestId, allowance: Data, endpoint: String?) async throws -> PaymentResult
     func acceptSubscription(id: RequestId, options: AcceptOptions?) async throws -> SentMessage
     func payPeriod(id: RequestId, period: BillingPeriod, options: PaymentOptions) async throws -> PaymentResult
     func rejectRequest(id: RequestId, reason: String?) async throws -> String
@@ -191,6 +192,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let effects: @Sendable () -> PaykitOutcomeEffects?
     /// Uploads a JPEG as a public file of the identity's and gives its link.
     private let uploadIcon: @Sendable (Data) async throws -> String
+    private let automaticPayments: @Sendable () -> PaykitAutomaticPayments
     private let reminders: @Sendable (@escaping @Sendable () async -> [PaykitSubscription]?) async -> Void
     private let destinationWallet: @Sendable () async -> PaykitDestinationWallet?
     private let canPayWithoutRequest: @Sendable () -> Bool
@@ -243,6 +245,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             guard let identity = await PubkyService.currentPublicKey() else { throw PaykitRequestsError.walletUnavailable }
             return try await PubkyService.uploadPubkyAppAvatar(bytes: icon, contentType: "image/jpeg", expectedIdentity: identity)
         },
+        automaticPayments: @escaping @Sendable () -> PaykitAutomaticPayments = { .shared },
         reminders: @escaping @Sendable (@escaping @Sendable () async -> [PaykitSubscription]?) async -> Void = {
             await PaykitSubscriptionReminders.refresh(from: $0)
         },
@@ -261,6 +264,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.orders = orders
         self.subscriptionStates = subscriptionStates
         self.uploadIcon = uploadIcon
+        self.automaticPayments = automaticPayments
         self.reminders = reminders
         self.journal = journal
         self.ledger = ledger
@@ -277,13 +281,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let blocked = try await wallet.blockedCounterparties()
         let beingPaid = requestsBeingPaid
         let dismissed = requests.contains { $0.status == .cancelled } ? dismissedRequests() : []
+        let covered = await automaticPayments().covered(among: requests)
         let oneTime: [PaykitIncomingRequest] = requests.compactMap { request in
             // Paykit marks a blocked payee's open request from its own last read of the deny list.
-            guard request.status != .blocked, let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
+            guard request.status != .blocked, !covered.hidden.contains(request.id),
+                  let payee = try? PaykitWalletContacts.publicKey(request.id.payee)
+            else { return nil }
             var shown = PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
             if dismissed.contains(request.id.key) {
                 shown = shown.shownDismissed()
             }
+            shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
             return shown
         }
         let periods = try await periods(wallet).map { $0.shown(beingPaid: beingPaid) }
@@ -444,6 +452,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return payment
     }
 
+    /// Pays a request under the Allowance `record`: over Lightning, with at most 1 % in routing fees as in 3.2. Nil, paying
+    /// nothing, while the user pays it or once a payment of theirs may have gone out.
+    func payAutomatically(_ request: OneTimeRequest, allowance record: Data, sats: UInt64) async throws -> PaykitPayResult? {
+        let id = PaykitIncomingRequest.ID(request: request.id)
+        let isFree = lock.withLock {
+            guard paymentsInFlight[id] == nil, !paidRequests.contains(id) else { return false }
+            paymentsInFlight[id] = 1
+            return true
+        }
+        guard isFree else { return nil }
+        return try await following(id) { try await payNow(id, allowance: record, sats: sats) }.result
+    }
+
     /// Shows the request or Billing Period `id`, counted in `paymentsInFlight` already, as being paid while `pay` runs, and
     /// after it unless no money left.
     private func following(_ id: PaykitIncomingRequest.ID, _ pay: () async throws -> PaykitPayment) async throws -> PaykitPayment {
@@ -487,6 +508,29 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         plan.request = review(id, expiresAtMs: request?.periodDeadlineS.map { period.startsAt + $0 * 1000 })
         return try await paying(plan, for: id, wallet: wallet) {
             try await wallet.payPeriod(id: id.request, period: period, options: Self.options(paying: destination))
+        }
+    }
+
+    /// Nobody looks at this payment first, so it goes to the first Lightning destination its preview names, or nowhere: a
+    /// mining fee is no part of an Allowance's limits.
+    private func payNow(_ id: PaykitIncomingRequest.ID, allowance record: Data, sats: UInt64) async throws -> PaykitPayment {
+        let wallet = try await openWallet()
+        let ways: [PaykitDestination]
+        do {
+            ways = try await destinations(of: id.request, held: nil)
+        } catch let error as WalletError {
+            guard let failure = Self.failure(of: error) else { throw error }
+            return PaykitPayment(result: .refused(code: failure.code()), attempt: nil)
+        }
+        guard let destination = ways.first(where: { $0.kind?.isLightning == true }) else {
+            return PaykitPayment(result: .refused(code: "no_lightning_destination"), attempt: nil)
+        }
+        let plan = PaykitPaymentPlan(
+            rail: .lightning, amountSats: sats, destination: destination, lightningFeeCapMsats: sats * 10, allowance: record.hex
+        )
+        let prepared = try await prepared(plan, for: id, to: destination, wallet: wallet)
+        return try await paying(prepared, for: id, wallet: wallet, isShown: false) {
+            try await wallet.payUnderAllowance(id: id.request, allowance: record, endpoint: destination.endpoint)
         }
     }
 
@@ -628,13 +672,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         )
     }
 
+    /// `isShown` when the screen that pays shows how it ends.
     private func paying(
-        _ plan: PaykitPaymentPlan, for id: PaykitIncomingRequest.ID?, wallet: PaykitRequestsWallet, _ body: () async throws -> PaymentResult
+        _ plan: PaykitPaymentPlan, for id: PaykitIncomingRequest.ID?, wallet: PaykitRequestsWallet, isShown: Bool = true,
+        _ body: () async throws -> PaymentResult
     ) async throws -> PaykitPayment {
         var attemptId: String?
         let result: PaykitPayResult
         do {
-            result = try await decide(wallet: wallet) {
+            result = try await decide(wallet: wallet, isShown: isShown) {
                 try await plans.during(plan) {
                     defer { attemptId = plans.attemptId }
                     return try await body()
@@ -668,7 +714,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         notifyChanged()
     }
 
-    private func decide(wallet: PaykitRequestsWallet, _ pay: () async throws -> PaymentResult) async throws -> PaykitPayResult {
+    private func decide(
+        wallet: PaykitRequestsWallet, isShown: Bool, _ pay: () async throws -> PaymentResult
+    ) async throws -> PaykitPayResult {
         let decision: PaymentDecision
         do {
             decision = try await pay().decision
@@ -680,7 +728,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case let .outcome(outcome):
             // The payment is decided; an outcome not handled now comes back from the feed and is handled there.
             do {
-                try await handleOutcomes([outcome], wallet: wallet, isShown: true)
+                try await handleOutcomes([outcome], wallet: wallet, isShown: isShown)
             } catch {
                 Logger.warn("Paykit payment outcome not handled yet: \(PaykitWalletService.describe(error))", context: Self.context)
             }
