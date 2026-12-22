@@ -255,6 +255,29 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(failure.incomingPaymentRequestId, request.incomingPaymentRequest?.id)
     }
 
+    // MARK: Paying a contact without a request
+
+    func testAContactWhoseListWaitsOnTheClockIsNeverAskedForItsPublicDetails() async throws {
+        host.refusal = .RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list_clock_behind"))
+
+        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+
+        XCTAssertEqual(payment, .failure(messageKey: "wallet__contact_pay_clock_behind"))
+        XCTAssertEqual(host.askedPublic, [false])
+    }
+
+    func testAContactWithoutPrivateDetailsIsAskedForItsPublicOnes() async throws {
+        for code in ["waiting_for_list", "no_destination"] {
+            host.refusal = .RetryLater(failure: PaykitFakeFailure(code: code))
+            host.askedPublic = []
+
+            let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+
+            XCTAssertEqual(payment, .failure(messageKey: "slashtags__error_pay_empty_msg"), code)
+            XCTAssertEqual(host.askedPublic, [false, true], code)
+        }
+    }
+
     // MARK: Retry
 
     func testAPaykitPaymentOffersItsRetryOnlyOnceItWasRefusedOrDropped() {
@@ -415,6 +438,16 @@ final class PaykitSendTests: XCTestCase {
 private final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var answer: Result<PaykitPayment, Error> = .failure(PaykitRequestsError.walletUnavailable)
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
+    var refusal: WalletError?
+    var askedPublic: [Bool] = []
+
+    func destinations(ofContact _: String, amount _: Amount, isPublic: Bool) async throws -> [PaykitDestination] {
+        askedPublic.append(isPublic)
+        if let refusal {
+            throw refusal
+        }
+        return []
+    }
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         paid.append(("request", plan))

@@ -5,8 +5,7 @@ enum PaykitContactPayment: Equatable {
     case open([PaykitDestination])
     case failure(messageKey: String)
 
-    private static let clockBehind = "waiting_for_list_clock_behind"
-    private static let withoutDetails: Set = ["waiting_for_list", clockBehind, "no_destination"]
+    private static let withoutDetails: Set = ["waiting_for_list", "no_destination"]
 
     /// Asks for the contact's own details for this wallet first. Only a contact without any is paid at its public ones.
     static func resolve(
@@ -14,20 +13,20 @@ enum PaykitContactPayment: Equatable {
         includesUsdt: Bool,
         host: PaykitRequestsHost = PaykitWalletRequests.shared
     ) async throws -> PaykitContactPayment {
-        var isClockBehind = false
         do {
             let destinations = try await destinations(of: publicKey, includesUsdt: includesUsdt, isPublic: false, host: host)
             guard destinations.isEmpty else { return .open(destinations) }
         } catch let error as WalletError {
             guard let code = PaykitWalletRequests.failure(of: error)?.code() else { throw error }
+            // The contact did share details; this phone's clock only keeps them from being used.
+            guard code != "waiting_for_list_clock_behind" else { return .failure(messageKey: "wallet__contact_pay_clock_behind") }
             guard withoutDetails.contains(code) else {
                 return .failure(messageKey: PaymentRequestDisplay.refusalKey(code, otherwise: "wallet__contact_pay_refused"))
             }
-            isClockBehind = code == clockBehind
         }
         let destinations = try await publicDestinations(of: publicKey, includesUsdt: includesUsdt, host: host)
         guard destinations.isEmpty else { return .open(destinations) }
-        return .failure(messageKey: isClockBehind ? "wallet__contact_pay_clock_behind" : "slashtags__error_pay_empty_msg")
+        return .failure(messageKey: "slashtags__error_pay_empty_msg")
     }
 
     /// The public details of a pubky this wallet can pay, none when Paykit refuses them all.
