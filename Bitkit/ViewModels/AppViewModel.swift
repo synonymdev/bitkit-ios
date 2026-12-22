@@ -68,8 +68,9 @@ struct ContactPaymentContext: Equatable {
 
     /// Whether an invoice for `satoshis`, as decoded, asks for what the request does. One without an amount takes any.
     func acceptsLightningInvoiceAmount(satoshis: UInt64) -> Bool {
-        guard incomingPaymentRequest != nil, satoshis > 0, let requested = destination(.bolt11)?.amount else { return true }
-        return PaykitBitcoin.msats(requested).map { $0 / 1000 } == satoshis
+        guard incomingPaymentRequest != nil, satoshis > 0, let requested = destination(.bolt11) else { return true }
+        // The decoder rounds a fraction of a sat up too.
+        return requested.units == satoshis
     }
 
     func prefersUsdt(
