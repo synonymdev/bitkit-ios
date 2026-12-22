@@ -109,7 +109,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
             blocked
         }
 
+        /// Runs before the payment method is asked. The payment goes on when its caller is cancelled, as in Paykit.
+        private var beforePaying: (@Sendable () async -> Void)?
+
+        func set(beforePaying: @escaping @Sendable () async -> Void) {
+            self.beforePaying = beforePaying
+        }
+
         func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult {
+            await beforePaying?()
             payCalls.append(PayCall(id: id, options: options, stagedPlan: plans.current))
             if holdsPay {
                 isPaying = true
@@ -572,6 +580,56 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertNil(plans.current)
     }
 
+    func testClosingTheSheetWhilePayingKeepsTheChosenBalanceAndFeeLimit() async throws {
+        let suiteName = "PaykitWalletRequestsTests-\(UUID().uuidString)"
+        let balances = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { balances.removePersistentDomain(forName: suiteName) }
+        balances.set(100_000, forKey: PaykitLivePaymentRails.lightningSendableKey)
+        balances.set(100_000, forKey: PaykitLivePaymentRails.onchainSendableKey)
+        let method = PaykitWalletPaymentMethod(
+            rails: PaykitLivePaymentRails(balances: balances, plans: plans), journal: PaykitMethodJournal(store: journalStore)
+        )
+        let candidates = [
+            EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"),
+            EndpointCandidate(id: 2, identifier: "btc-regtest-p2wpkh", payload: "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"),
+        ]
+        let choices: [(plan: PaykitPaymentPlan, endpoint: UInt32)] = [
+            (.spending(sats: 1500, onchainFeeCapSats: nil), 1),
+            (PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 5, savingsFeeCapSats: 700), 2),
+            (PaykitPaymentPlan(rail: .onchain, amountSats: 1500, viaSpending: true, spendingFeeCapSats: 300), 2),
+        ]
+
+        for choice in choices {
+            let (started, start) = AsyncStream.makeStream(of: Void.self)
+            let release = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+            let selected = OSAllocatedUnfairLock<[UInt32]?>(initialState: nil)
+            await wallet.set(beforePaying: {
+                await withCheckedContinuation { continuation in
+                    release.withLock { $0 = continuation }
+                    start.yield()
+                }
+                let selection = try? method.selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500))
+                selected.withLock { $0 = selection?.payable }
+            })
+            let host = host()
+            let paying = Task { try await host.pay(requestId, plan: choice.plan, held: nil) }
+            for await _ in started {
+                break
+            }
+
+            paying.cancel()
+            release.withLock { $0 }?.resume()
+            _ = try await paying.value
+
+            var reviewed = choice.plan
+            reviewed.isRequestReview = true
+            let calls = await wallet.payCalls
+            XCTAssertEqual(calls.last?.stagedPlan, reviewed)
+            XCTAssertEqual(selected.withLock { $0 }, [choice.endpoint])
+        }
+        XCTAssertNil(plans.current)
+    }
+
     func testPayingAHeldRequestHandsBackItsOwnHoldAndNothingElse() async throws {
         let contact = try key(1)
         let held = PaykitFakeRefusal(.heldAfterRestore(record: Data([3])))
@@ -588,6 +646,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(calls.first?.options.confirmedRefusals.count, 1)
         XCTAssertTrue(calls.first?.options.confirmedRefusals.first === held)
         XCTAssertEqual(calls.last?.options.confirmedRefusals.isEmpty, true)
+    }
+
+    func testPayingARequestNeverUsesThePayeesPublicEndpoints() async throws {
+        let contact = try key(1)
+        await wallet.set(requests: [oneTime(payee: contact.bytes)])
+        let savings = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 5, savingsFeeCapSats: 700)
+
+        for plan in [lightningPlan, savings, .spending(sats: 1500, onchainFeeCapSats: 300)] {
+            _ = try await host().pay(requestId, plan: plan, held: nil)
+        }
+
+        let options = await wallet.payCalls.map(\.options)
+        XCTAssertEqual(options.count, 3)
+        XCTAssertTrue(options.allSatisfy { !$0.publicEndpointsConfirmed })
     }
 
     func testARequestThatMayBePaidIsNeverPaidAgain() async throws {
