@@ -38,6 +38,14 @@ struct PaykitSend {
         )
     }
 
+    /// Pays `sats` to the LNURL the review showed, with the comment and the tags the user gave it.
+    func plan(lnurlSats sats: UInt64, comment: String, tags: [String]) throws -> PaykitPaymentPlan {
+        var plan = try plan(rail: .lightning, sats: sats, destination: context.destination(.lnurl))
+        plan.lnurlComment = comment.isEmpty ? nil : comment
+        plan.tags = tags
+        return plan
+    }
+
     /// Sends only the reviewed `quote`, within the most it may cost.
     func plan(usdt quote: UsdtQuote) -> PaykitPaymentPlan {
         var plan = PaykitPaymentPlan.usdt(units: quote.amount, feeCap: quote.maximumFee)
