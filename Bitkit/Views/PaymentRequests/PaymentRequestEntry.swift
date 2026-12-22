@@ -85,7 +85,10 @@ enum PaymentRequestEntry: Identifiable {
 
     /// Of a payment from Bitkit 3.2 there is nothing more to tell than its row does.
     var hasDetails: Bool {
-        if case .legacy = self { false } else { true }
+        switch self {
+        case .incoming, .sent: true
+        case .legacy: false
+        }
     }
 
     /// The request the user can still pay or dismiss, nil when it can be neither.
