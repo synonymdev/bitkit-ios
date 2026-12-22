@@ -22,6 +22,11 @@ enum PaykitPayResult: Equatable {
         case .mayBePaid, .refused: false
         }
     }
+
+    var attemptId: String? {
+        guard case let .outcome(outcome) = self else { return nil }
+        return PaykitOutcomeRank.attemptId(outcome)
+    }
 }
 
 /// A request this identity sent: the host's own order, kept before Paykit sends it.
