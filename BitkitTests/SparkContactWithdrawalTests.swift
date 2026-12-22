@@ -270,6 +270,52 @@ final class SparkContactWithdrawalTests: XCTestCase {
         XCTAssertNil(SendPendingScreen.sparkWithdrawalRoute(for: unsent, attempt: other), "Another withdrawal's close leaves the screen")
     }
 
+    /// The app can stop between the two writes, and a payment whose journal went first would stay pending for good.
+    func testAPaymentKnowsHowItsWithdrawalEndedBeforeTheJournalGoes() throws {
+        let pending = withdrawal(key: "key")
+        let sends = PaykitRailOnchainSends.shared
+        for txId in [nil, "txid"] {
+            try sends.save("attempt-1", PaykitRailOnchainSend(route: .spark, address: address, sats: 20000, startedAt: 1000, withdrawalKey: "key"))
+            SparkManager.pendingContactWithdrawal = pending
+            var kept: [PaykitRailOnchainSend?] = []
+            let watch = JournalWatch { kept.append(sends.send("attempt-1")) }
+
+            SparkManager.closeJournal(pending, txId: txId)
+            watch.stop()
+
+            XCTAssertNil(SparkManager.pendingContactWithdrawal)
+            XCTAssertEqual(kept.count, 1)
+            XCTAssertEqual(kept.first??.txid, txId)
+            XCTAssertEqual(kept.first??.notSent, txId == nil ? true : nil)
+
+            // Stopped there, the app finds the journal at its next launch and closes it again.
+            SparkManager.pendingContactWithdrawal = pending
+            SparkManager.closeJournal(pending, txId: txId)
+            XCTAssertNil(SparkManager.pendingContactWithdrawal)
+            XCTAssertEqual(sends.send("attempt-1"), kept.first)
+        }
+    }
+
+    /// Tells each change of the withdrawal journal in the app's defaults, right as it is made.
+    private final class JournalWatch: NSObject {
+        private static let key = "sparkPendingContactWithdrawal"
+        private let onChange: () -> Void
+
+        init(_ onChange: @escaping () -> Void) {
+            self.onChange = onChange
+            super.init()
+            UserDefaults.standard.addObserver(self, forKeyPath: Self.key, options: [], context: nil)
+        }
+
+        func stop() {
+            UserDefaults.standard.removeObserver(self, forKeyPath: Self.key)
+        }
+
+        override func observeValue(forKeyPath _: String?, of _: Any?, change _: [NSKeyValueChangeKey: Any]?, context _: UnsafeMutableRawPointer?) {
+            onChange()
+        }
+    }
+
     func testAStaleRecoveryNeverClearsANewerWithdrawalsJournal() {
         let older = withdrawal(key: "older")
         let newer = SparkContactWithdrawal(address: address, amountSats: 30000, contact: "contact", startedAt: 2000, idempotencyKey: "newer")

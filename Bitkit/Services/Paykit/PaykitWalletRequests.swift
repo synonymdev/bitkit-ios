@@ -333,8 +333,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         return try await orderWork {
             let payment = try await payNow(id, plan: plan)
+            // An unclear result doesn't name its attempt itself.
+            let attemptId = payment.result.attemptId ?? payment.attempt?.attemptId
             lock.withLock {
-                if payment.result.mayHaveGoneOut, !failedAttempts.contains(payment.result.attemptId ?? "") {
+                if payment.result.mayHaveGoneOut, !failedAttempts.contains(attemptId ?? "") {
                     paidRequests.insert(id)
                 }
             }

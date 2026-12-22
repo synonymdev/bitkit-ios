@@ -309,6 +309,47 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(outcome, .failed, "The request is payable again")
     }
 
+    /// A cancel ends with two writes, the payment's record and the attempt that goes. The app can stop around either.
+    func testACanceledPaymentIsPayableAgainAlsoWhenTheAppStoppedDuringTheCancel() async throws {
+        let confirmed = OSAllocatedUnfairLock(initialState: [String]())
+        let method = PaykitWalletPaymentMethod(
+            rails: rails(reads: PaykitOnchainReads(
+                payments: { confirmed.withLock { $0 }.map(Self.confirmedPayment) }, outputs: { _ in [] }, inputs: { _ in nil }
+            )),
+            journal: PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
+                attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1
+            )]))
+        )
+        node.result = .unknown(txid: node.txid)
+        await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+        let attempt = try XCTUnwrap(journal.snapshot().first)
+        let context = OnchainSendPendingContext(attemptId: attempt.id, walletId: attempt.walletId, txid: attempt.txid)
+        let wallet = ReleaseWalletMock()
+
+        var kept: [PaykitRailOnchainSend?] = []
+        // Stopped before the attempt went, the next launch still has it and cancels again, stopped right after it went.
+        for isAttemptGone in [false, true] {
+            let store = StoppedAttemptStore(store: journal, savesTheLast: isAttemptGone)
+            do {
+                try await OnchainFundingReleaseService(
+                    attemptService: OnchainSendAttemptService(store: store, localFollowup: NoFollowup()), paykitSends: sends, sparkExit: { _ in nil }
+                ).abandonUnbroadcastOnchainPayment(context: context, wallet: wallet) { _ in }
+                XCTFail("The app stopped before the cancel ended")
+            } catch is StoppedAttemptStore.Stopped {}
+            XCTAssertEqual(journal.snapshot().isEmpty, isAttemptGone)
+            let outcome = try await method.payment(attemptId: "attempt-1")
+            XCTAssertEqual(outcome, .pending, "Its coins are still on their way back")
+            kept.append(sends.send("attempt-1"))
+            wallet.knownTxids = [wallet.releaseTxid]
+        }
+        XCTAssertEqual(wallet.broadcasts, 1)
+        XCTAssertEqual(kept.last, kept.first, "Canceling again changes nothing")
+
+        confirmed.withLock { $0 = [wallet.releaseTxid] }
+        let outcome = try await method.payment(attemptId: "attempt-1")
+        XCTAssertEqual(outcome, .failed, "The request is payable again")
+    }
+
     /// The payment stays open, as a transaction one server refused may still have got out.
     func testPaymentPendingSaysWhyTheNetworkRefusedARequestsTransaction() async throws {
         node.result = .rejected(txid: node.txid, reason: "min relay fee not met")
@@ -769,6 +810,27 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     }
 
     func cancelSentRequest(_: UUID) async throws {}
+}
+
+/// The app stops as the attempt goes, right before that write or, with `savesTheLast`, right after it.
+private struct StoppedAttemptStore: OnchainSendAttemptStoring {
+    struct Stopped: Error {}
+
+    let store: MemoryAttemptStore
+    let savesTheLast: Bool
+
+    func load() throws -> [OnchainSendAttempt] {
+        try store.load()
+    }
+
+    func save(_ attempts: [OnchainSendAttempt]) throws {
+        if !attempts.isEmpty || savesTheLast {
+            try store.save(attempts)
+        }
+        if attempts.isEmpty {
+            throw Stopped()
+        }
+    }
 }
 
 private struct NoFollowup: OnchainSendLocalFollowupHandling {
