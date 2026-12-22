@@ -142,7 +142,7 @@ final class WakeIdentityResolverTests: XCTestCase {
         XCTAssertEqual(select(profilePublicKey: "pubky\(pubkyZ32)", derivedPublicKey: otherPubkyZ32), .lightningOnly)
     }
 
-    func testAPubkyAnotherAppHoldsIsNeverSignedFor() throws {
+    func testAPubkyAnotherAppHoldsRegistersNoWake() throws {
         try Keychain.delete(key: .pubkySecretKey)
         let previous = AdoptedPubkyReference.current
         let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: pubkySecret)

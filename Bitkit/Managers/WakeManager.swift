@@ -82,8 +82,8 @@ enum WakeIdentityResolver {
         return identities
     }
 
-    /// Bitkit's own key only: a pubky Pubky Ring holds registers `ln:` alone, since Bitkit never signs for it. A keychain
-    /// that cannot be read throws rather than reading as no key.
+    /// Bitkit's own key only: a pubky Pubky Ring holds registers `ln:` alone, since no wake opens its wallet. A keychain that
+    /// cannot be read throws rather than reading as no key.
     static func readLocalSecretKeyHex() throws -> String? {
         try Keychain.loadString(key: .pubkySecretKey)
     }
