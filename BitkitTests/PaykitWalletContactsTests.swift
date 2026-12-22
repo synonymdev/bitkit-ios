@@ -76,8 +76,8 @@ final class PaykitWalletContactsTests: XCTestCase {
         let other = try key(2)
         let wallet = FakeWallet(deny: [denied.bytes])
 
-        let savedDenied = try await contacts(wallet).saveContactUnlessBlocked(publicKey: denied.publicKey)
-        let savedOther = try await contacts(wallet).saveContactUnlessBlocked(publicKey: other.publicKey)
+        let savedDenied = try await contacts(wallet).saveContactUnlessBlocked(publicKey: denied.publicKey) { false }
+        let savedOther = try await contacts(wallet).saveContactUnlessBlocked(publicKey: other.publicKey) { false }
 
         XCTAssertFalse(savedDenied)
         XCTAssertTrue(savedOther)
@@ -86,10 +86,14 @@ final class PaykitWalletContactsTests: XCTestCase {
     }
 
     /// Applies each write to its lists and admits a sender as Dispatch does: a kept peer or a reply grant admits, and a
-    /// block overrides both. Fails the first keep with `failsFirstKeep`, as a dropped connection would.
+    /// block overrides both. Fails the first keep with `failsFirstKeep`, as a dropped connection would, and the next
+    /// removal after `failNextRemoval`.
     private actor ListsWallet: PaykitContactsWallet {
         struct Failed: Error {}
         private var failsNextKeep: Bool
+        private var failsNextRemoval = false
+        private var onKeep: (() -> Void)?
+        private var heldKeep: CheckedContinuation<Void, Never>?
         private var kept: Set<Data>
         private var granted: Set<Data> = []
         private var denied: Set<Data>
@@ -98,6 +102,20 @@ final class PaykitWalletContactsTests: XCTestCase {
             self.kept = kept
             self.denied = denied
             failsNextKeep = failsFirstKeep
+        }
+
+        /// Holds the next keep, which calls `onKeep`, until `releaseKeep`.
+        func holdNextKeep(onKeep: @escaping @Sendable () -> Void) {
+            self.onKeep = onKeep
+        }
+
+        func releaseKeep() {
+            heldKeep?.resume()
+            heldKeep = nil
+        }
+
+        func failNextRemoval() {
+            failsNextRemoval = true
         }
 
         /// A message to the peer grants it replies, as Dispatch adds with the send.
@@ -125,10 +143,21 @@ final class PaykitWalletContactsTests: XCTestCase {
                 failsNextKeep = false
                 throw Failed()
             }
+            if let onKeep {
+                self.onKeep = nil
+                await withCheckedContinuation {
+                    heldKeep = $0
+                    onKeep()
+                }
+            }
             kept.insert(peer)
         }
 
         func removeKeptPeer(peer: Data) async throws {
+            if failsNextRemoval {
+                failsNextRemoval = false
+                throw Failed()
+            }
             kept.remove(peer)
         }
 
@@ -172,7 +201,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         let peer = try key(1)
         let wallet = ListsWallet(denied: [peer.bytes])
 
-        let saved = try await PaykitWalletContacts(wallet: { wallet }).saveContactUnlessBlocked(publicKey: peer.publicKey)
+        let saved = try await PaykitWalletContacts(wallet: { wallet }).saveContactUnlessBlocked(publicKey: peer.publicKey) { false }
         XCTAssertFalse(saved)
         try await assertContact(peer, isListedAndAdmitted: false, in: wallet, "blocked")
 
@@ -215,6 +244,40 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         try await host.saveContact(publicKey: peer.publicKey)
         try await assertContact(peer, isListedAndAdmitted: true, in: wallet, "saved again")
+    }
+
+    func testASellerDeletedWhileTheShopImportSavesItIsRemovedByThatDelete() async throws {
+        let (seller, owner) = try (key(1), key(2))
+        for failsRemoval in [false, true] {
+            let wallet = ListsWallet()
+            let host = PaykitWalletContacts(wallet: { wallet })
+            let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+            let saving = expectation(description: "import saves the seller")
+            await wallet.holdNextKeep { saving.fulfill() }
+            let save = ShopContactImporter.saveContacts(to: host, deleted: deleted, readDeletions: {})
+            let importing = Task { try await save([seller.publicKey], owner.publicKey) { true } }
+            await fulfillment(of: [saving], timeout: 5)
+
+            // The user added the seller meanwhile and deletes it.
+            deleted.add(seller.publicKey, of: owner.publicKey)
+            let removal = Task { try await host.removeContact(publicKey: seller.publicKey) }
+            try await Task.sleep(for: .milliseconds(100))
+            if failsRemoval {
+                await wallet.failNextRemoval()
+            }
+            await wallet.releaseKeep()
+            _ = await importing.result
+
+            do {
+                try await removal.value
+                XCTAssertFalse(failsRemoval, "A seller that stays is a delete that failed, which the user can repeat")
+            } catch is ListsWallet.Failed {
+                XCTAssertTrue(failsRemoval)
+                try await assertContact(seller, isListedAndAdmitted: true, in: wallet, "delete failed")
+                try await host.removeContact(publicKey: seller.publicKey)
+            }
+            try await assertContact(seller, isListedAndAdmitted: false, in: wallet, "deleted")
+        }
     }
 
     func testADeletedContactTheUserPaidCannotWriteAnyMore() async throws {

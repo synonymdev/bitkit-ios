@@ -228,20 +228,6 @@ final class ShopContactImporterTests: XCTestCase {
         XCTAssertEqual(saves, [first])
     }
 
-    func testASellerDeletedDuringItsOwnSaveIsRemovedAgain() async throws {
-        let (sold, owner) = ("pubky\(seller)", "pubky\(buyer)")
-        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
-        let host = RecordingContactsHost(saved: [], blocked: [])
-        // The user's removal runs before the seller is saved, so it finds nothing to remove.
-        await host.whenSaving(sold) { deleted.add(sold, of: owner) }
-
-        let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted, readDeletions: {})([sold], owner) { true }
-
-        XCTAssertFalse(changed)
-        let saved = try await host.contacts()
-        XCTAssertTrue(saved.isEmpty)
-    }
-
     func testASellerDeletedOnAnotherDeviceStaysAwayUntilThatIsKnown() async throws {
         let (sold, owner) = ("pubky\(seller)", "pubky\(buyer)")
         let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
@@ -338,8 +324,8 @@ private actor RecordingContactsHost: PaykitContactsHost {
         }
     }
 
-    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {
-        guard !blockedKeys.contains(publicKey) else { return false }
+    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard !isDeleted(), !blockedKeys.contains(publicKey) else { return false }
         try await saveContact(publicKey: publicKey)
         return true
     }

@@ -1120,10 +1120,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
             }
         }
+        try await keepMissedReceipts(of: records, wallet)
         try await followReceipts(wallet)
     }
 
-    /// Saved as soon as Paykit credited the payment: a later pass finds it credited and gets no receipt for it again.
+    /// Saved as soon as Paykit credited the payment, as the activity may not be readable after it.
     private func keepReceipt(_ receipt: PaykitSentReceipt, of record: PayeeRequest) {
         do {
             try mutateOrders { orders in
@@ -1139,6 +1140,27 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         } catch {
             Logger.warn("A Paykit receipt not kept: \(error)", context: Self.context)
+        }
+    }
+
+    /// A receipt is sent before it is kept, so one its order couldn't take then is asked for again: Paykit checks the
+    /// payment once more and names the receipt it sent.
+    private func keepMissedReceipts(of records: [PayeeRequest], _ wallet: PaykitRequestsWallet) async throws {
+        let missing = try Set(lock.withLock { try orders.load() }.filter { $0.receipt == nil }.compactMap(\.requestHash))
+        let missed = records.filter { record in
+            record.status == .receipted && !record.recurring && record.requestHash.map(missing.contains) == true
+        }
+        guard !missed.isEmpty else { return }
+        // That a request is paid shows without waiting for the answers.
+        notifyChanged()
+        for record in missed {
+            do {
+                if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
+                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
+                }
+            } catch {
+                Logger.warn("A Paykit receipt not read again: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
         }
     }
 
