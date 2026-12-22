@@ -115,7 +115,9 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
 
     func save(_ requests: [PaykitSentRequest]) throws {
         try lock.withLock {
-            if let saveError { throw saveError }
+            if let saveError {
+                throw saveError
+            }
             self.requests = requests
         }
     }
