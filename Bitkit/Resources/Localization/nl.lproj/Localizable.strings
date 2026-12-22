@@ -2202,6 +2202,3 @@
 "onboarding__connection_settings" = "Verbindingsinstellingen";
 "onboarding__connection_saved" = "Opgeslagen. Probeer opnieuw om het herstel voort te zetten.";
 "wallet__balance_updating" = "Saldo bijwerken…";
-"subscriptions__allowances_paused_history_description" = "Bitkit kan nog niet elke betaling uit je wallet controleren, dus toelagen betalen niet automatisch. Betaal elk verzoek zelf.";
-"paykit__ledger_alarm_title" = "Betalingen gepauzeerd";
-"paykit__ledger_alarm_description" = "Je Pubky-server meldde een probleem, dus betalingen zijn gepauzeerd. Verplaats je profiel naar een andere server om weer te betalen.";

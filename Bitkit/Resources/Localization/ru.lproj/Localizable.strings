@@ -2189,6 +2189,3 @@
 "onboarding__connection_settings" = "Настройки подключения";
 "onboarding__connection_saved" = "Сохранено. Повторите попытку, чтобы продолжить восстановление.";
 "wallet__balance_updating" = "Обновление баланса…";
-"subscriptions__allowances_paused_history_description" = "Bitkit пока не может проверить каждый платёж из вашего кошелька, поэтому лимиты не оплачиваются автоматически. Оплачивайте каждый запрос сами.";
-"paykit__ledger_alarm_title" = "Платежи приостановлены";
-"paykit__ledger_alarm_description" = "Ваш сервер Pubky сообщил о проблеме, поэтому платежи приостановлены. Перенесите профиль на другой сервер, чтобы снова платить.";

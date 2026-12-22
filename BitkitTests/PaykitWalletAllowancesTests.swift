@@ -514,21 +514,26 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }, [])
     }
 
-    func testALedgerAlarmIsShownOncePerAlarmWhicheverReadFindsIt() async {
+    func testWhileALedgerAlarmStandsAutomaticPaymentsShowAsUnavailable() async throws {
+        try await wallet.set(views: [view(1, consented: true), view(2, confirmationNeeded: true)])
+        await wallet.set(resumes: [Data([2]): resumeOffer(2)])
         let allowances = host()
-        let shown = OSAllocatedUnfairLock(initialState: 0)
-        let show: @Sendable () async -> Void = { shown.withLock { $0 += 1 } }
-        await allowances.showLedgerAlarm(wallet, show: show)
-        XCTAssertEqual(shown.withLock { $0 }, 0, "No alarm, nothing shown")
+        await allowances.readLedgerAlarm(wallet)
+        let before = try await allowances.automaticPaymentPause()
+        XCTAssertEqual(before, .needsConfirmation)
 
+        let raised = expectation(forNotification: PaykitWalletAllowances.changedNotification, object: nil)
         await wallet.set(alarm: .rollback(reason: "fork"))
-        await allowances.showLedgerAlarm(wallet, show: show)
-        await allowances.showLedgerAlarm(wallet, show: show)
-        XCTAssertEqual(shown.withLock { $0 }, 1, "The same alarm isn't shown after every read")
+        await allowances.readLedgerAlarm(wallet)
+        await fulfillment(of: [raised], timeout: 1)
+        let pause = try await allowances.automaticPaymentPause()
+        XCTAssertEqual(pause, .unavailable)
+        XCTAssertEqual(pause?.canResume, false)
 
-        await wallet.set(alarm: .rollback(reason: "contradiction"))
-        await allowances.showLedgerAlarm(wallet, show: show)
-        XCTAssertEqual(shown.withLock { $0 }, 2)
+        await wallet.set(alarm: nil)
+        await allowances.readLedgerAlarm(wallet)
+        let after = try await allowances.automaticPaymentPause()
+        XCTAssertEqual(after, .needsConfirmation)
     }
 
     @MainActor func testEachAllowanceShowsThePaidTotalPaykitKeepsAndNeverAZeroForAnUnknownOne() async throws {
@@ -693,11 +698,11 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(pause, .needsConfirmation)
     }
 
-    func testAPauseWithoutAWayToResumeNamesItsReasonAndOneThatCanBeResumedComesFirst() async throws {
+    func testAPauseWithoutAWayToResumeIsUnavailableAndOneThatCanBeResumedComesFirst() async throws {
         try await wallet.set(views: [view(1, confirmationNeeded: true)])
         await wallet.set(resumes: [Data([1]): .notOffered(reason: .noLastingLookups)])
         let pause = try await host().automaticPaymentPause()
-        XCTAssertEqual(pause, .unavailable(.noLastingLookups))
+        XCTAssertEqual(pause, .unavailable)
         XCTAssertEqual(pause?.canResume, false)
 
         try await wallet.set(views: [view(1, confirmationNeeded: true), view(2, confirmationNeeded: true)])

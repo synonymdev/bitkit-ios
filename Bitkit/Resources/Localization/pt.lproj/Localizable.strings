@@ -1857,6 +1857,3 @@
 "wallet__balance_updating" = "A atualizar o saldo…";
 "other__error_keychain" = "Problema de Ligação de Dados";
 "other__error_keychain_msg" = "Não foi possível carregar a chave principal do porta-chaves.";
-"subscriptions__allowances_paused_history_description" = "A Bitkit ainda não consegue verificar todos os pagamentos feitos a partir da sua carteira, por isso as mesadas não pagam automaticamente. Pague cada pedido você mesmo.";
-"paykit__ledger_alarm_title" = "Pagamentos em pausa";
-"paykit__ledger_alarm_description" = "O seu servidor Pubky reportou um problema, por isso os pagamentos estão em pausa. Mova o seu perfil para outro servidor para voltar a pagar.";

@@ -2197,6 +2197,3 @@
 "onboarding__connection_settings" = "Nastavení připojení";
 "onboarding__connection_saved" = "Uloženo. Zkuste to znovu a pokračujte v obnově.";
 "wallet__balance_updating" = "Aktualizace zůstatku…";
-"subscriptions__allowances_paused_history_description" = "Bitkit zatím nedokáže ověřit každou platbu z vaší peněženky, proto limity neplatí automaticky. Každou žádost zaplaťte sami.";
-"paykit__ledger_alarm_title" = "Platby pozastaveny";
-"paykit__ledger_alarm_description" = "Váš server Pubky nahlásil problém, proto jsou platby pozastaveny. Přesuňte svůj profil na jiný server, abyste mohli znovu platit.";

@@ -179,8 +179,6 @@ private struct AllowancesPausedNotice: View {
         switch pause {
         case .walletRestored: t("subscriptions__allowances_paused_restore_description")
         case .needsConfirmation: t("subscriptions__allowances_paused_description")
-        case .unavailable(.noLastingLookups), .unavailable(.usageNotEstablished): t("subscriptions__allowances_paused_history_description")
-        case .unavailable(.recoveryNotice), .unavailable(.rollbackAlarm): t("paykit__ledger_alarm_description")
         case .unavailable: t("subscriptions__allowance_error_unavailable")
         }
     }

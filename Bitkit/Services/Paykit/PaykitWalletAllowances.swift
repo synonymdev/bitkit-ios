@@ -155,8 +155,8 @@ enum PaykitAllowancePause: Equatable {
     case walletRestored
     /// Paykit asks for the user's yes again, until the user resumes.
     case needsConfirmation
-    /// Paykit offers no way to resume.
-    case unavailable(ResumeUnavailable)
+    /// Paykit offers no way to resume, or pays nothing at all while a ledger alarm stands.
+    case unavailable
 
     var canResume: Bool {
         switch self {
@@ -199,7 +199,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let lock = NSLock()
     /// Executors that answered `AllowanceNotResumed`: no wait clears that, so they aren't retried.
     private var notResumed: Set<Data> = []
-    private var shownAlarm: DispatchAlarm?
+    private var alarm: DispatchAlarm?
     /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
     private var announcedOffers: Set<String> = []
 
@@ -297,12 +297,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// the user resumes all of them at once.
     func automaticPaymentPause() async throws -> PaykitAllowancePause? {
         let wallet = try await openWallet()
+        guard lock.withLock({ alarm == nil }) else { return .unavailable }
         var pauses: [PaykitAllowancePause] = []
         for allowance in try await wallet.allowances() where Self.isPaused(allowance) {
             if case let .notOffered(reason) = try await wallet.allowanceResume(record: allowance.record),
                !(reason == .notHeld && allowance.confirmationNeeded)
             {
-                pauses.append(.unavailable(reason))
+                pauses.append(.unavailable)
             } else {
                 pauses.append(allowance.resumeNeeded ? .walletRestored : .needsConfirmation)
             }
@@ -355,7 +356,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     func reset() {
         lock.withLock {
             notResumed.removeAll()
-            shownAlarm = nil
+            alarm = nil
             announcedOffers.removeAll()
         }
         notifyChanged()
@@ -432,39 +433,23 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         try mutateState { $0.unannouncedOffers.formIntersection(unanswered) }
     }
 
-    /// A ledger alarm stops every new payment, manual ones too, so the user hears of it when the wallet opens or after the
-    /// read that raised it, once per alarm, and is sent to their signer (host guide, "Allowances").
-    @discardableResult
-    func showLedgerAlarm(
-        _ wallet: PaykitAllowancesWallet,
-        show: @Sendable () async -> Void = { await PaykitWalletAllowances.showLedgerAlarmToast() }
-    ) async -> Bool {
+    /// Reads whether a ledger alarm stands, which stops every new payment, manual ones too (host guide, "Allowances"). One
+    /// that can't be read now leaves what is known.
+    func readLedgerAlarm(_ wallet: PaykitAllowancesWallet) async {
         do {
-            let alarm = try await wallet.ledgerAlarm()
-            guard !Task.isCancelled else { return false }
-            let isNew = lock.withLock {
-                defer { shownAlarm = alarm }
-                return alarm != nil && alarm != shownAlarm
+            let current = try await wallet.ledgerAlarm()
+            guard !Task.isCancelled else { return }
+            let hasChanged = lock.withLock {
+                defer { alarm = current }
+                return current != alarm
             }
-            guard isNew, let alarm else { return false }
-            Logger.error("Paykit ledger alarm: \(alarm)", context: Self.context)
-            await show()
-            return true
+            guard hasChanged else { return }
+            if let current {
+                Logger.error("Paykit ledger alarm: \(current)", context: Self.context)
+            }
+            notifyChanged()
         } catch {
             Logger.warn("Paykit ledger alarm not read: \(PaykitWalletService.describe(error))", context: Self.context)
-            return false
-        }
-    }
-
-    static func showLedgerAlarmToast() async {
-        guard !ToastWindowManager.areToastsDisabled() else { return }
-        await MainActor.run {
-            ToastWindowManager.shared.showToast(Toast(
-                type: .error,
-                title: t("paykit__ledger_alarm_title"),
-                description: t("paykit__ledger_alarm_description"),
-                accessibilityIdentifier: "PaykitLedgerAlarmToast"
-            ))
         }
     }
 

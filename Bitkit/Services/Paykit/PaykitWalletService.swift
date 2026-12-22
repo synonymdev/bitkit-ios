@@ -399,7 +399,7 @@ final class PaykitWalletService: Sendable {
     private static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
         await PaykitPublicEndpoints.shared.resume(attempt)
         guard !Task.isCancelled else { return }
-        await PaykitWalletAllowances.shared.showLedgerAlarm(wallet)
+        await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
         var hasResumedPayments = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled {
@@ -435,7 +435,7 @@ final class PaykitWalletService: Sendable {
                     guard !Task.isCancelled else { return }
                 }
                 // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
-                await PaykitWalletAllowances.shared.showLedgerAlarm(wallet)
+                await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
                 guard !Task.isCancelled else { return }
                 try await wallet.flush()
                 guard !Task.isCancelled else { return }

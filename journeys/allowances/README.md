@@ -62,7 +62,6 @@ These journeys have not been run on Paykit v0.2 yet.
   with "· Auto-paid" for an automatic payment
 - Incoming request: `PaymentRequestsBell`, `PaymentRequestsSheet`, or `PaymentRequestConfirm`
   when the request opens straight on its confirm screen
-- Ledger alarm: the toast `PaykitLedgerAlarmToast`
 
 The payee's wallet accepts the payer's offer as soon as it arrives and posts "<payer> set up an allowance for
 you"; no review sheet opens and no tap is needed. The file names, journey names and step prose match
