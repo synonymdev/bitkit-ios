@@ -2135,9 +2135,15 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(elsewhere, "A payment to another address is refused")
 
         usdt.verifiedPayment = verified(recipient: own, amount: 1_000_000)
+        usdt.failVerifies(with: UsdtError.InvalidPaymentProof)
+        let wrong = try await subject.verify(proof: proof())
+        XCTAssertNil(wrong, "A wrong proof is no payment")
+
         usdt.failVerifies(with: Unanswered())
-        let failed = try await subject.verify(proof: proof())
-        XCTAssertNil(failed, "A verification that fails is no proof")
+        do {
+            _ = try await subject.verify(proof: proof())
+            XCTFail("A chain out of reach doesn't say that nothing arrived")
+        } catch MethodError.Unknown {}
 
         usdt.failVerifies(with: CancellationError())
         do {
@@ -2845,7 +2851,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         } catch is PaykitRailUnavailable {}
     }
 
-    func testABitcoinLookupThatFailsIsThrownAUsdtOneLeavesTheProofUnprovenAndCancellationIsPassedOn() async throws {
+    func testALookupThatFailsIsThrownAndCancellationIsPassedOn() async throws {
         let usdt = FakeUsdt()
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
         let lightning = MethodProof(
@@ -2867,14 +2873,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         rails.failLightningLookups(with: PaykitRailUnavailable())
         rails.failOnchainLookups(with: PaykitRailUnavailable())
         usdt.failVerifies(with: URLError(.notConnectedToInternet))
-        for proof in [lightning, onchain] {
+        for proof in [lightning, onchain, usdtProof] {
             do {
                 _ = try await subject.verify(proof: proof)
                 XCTFail("A read that failed is not a payment that isn't there")
             } catch MethodError.Unknown {}
         }
-        let unproven = try await subject.verify(proof: usdtProof)
-        XCTAssertNil(unproven)
 
         rails.failLightningLookups(with: CancellationError())
         rails.failOnchainLookups(with: CancellationError())

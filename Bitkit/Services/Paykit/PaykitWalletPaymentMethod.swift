@@ -1027,7 +1027,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     /// A read that fails is no answer, so it is thrown rather than read as a payment that isn't there. Paykit asks again.
-    private static func answered(_ body: () async throws -> UInt64?) async throws -> UInt64? {
+    private static func answered<T>(_ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch is CancellationError {
@@ -1037,30 +1037,22 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
     }
 
-    /// A failed read leaves the proof unproven for this pass; cancellation is passed on.
     private func verifyUsdt(_ proof: MethodProof) async throws -> UInt64? {
-        guard let parsed = PaykitUsdt.Proof(json: proof.proofJson), let units = PaykitUsdt.units(proof.amount),
-              let own = try await Self.unlessCancelled({ try await usdt.ownAddress() })?.lowercased()
-        else { return nil }
+        guard let parsed = PaykitUsdt.Proof(json: proof.proofJson), let units = PaykitUsdt.units(proof.amount) else { return nil }
+        let own = try await Self.answered { try await self.usdt.ownAddress().lowercased() }
         if let payload = proof.payload, PaykitUsdt.address(payload: payload) != own {
             return nil
         }
         let binding = PaykitUsdt.binding(payeeAddress: own, attemptId: proof.attemptId)
-        guard let verified = try await Self.unlessCancelled({ try await usdt.verify(binding: binding, proof: parsed.core) }) ?? nil,
-              verified.recipient.lowercased() == own, verified.amount >= units
-        else { return nil }
-        return verified.timestamp * 1000
-    }
-
-    /// Nil on a failure other than cancellation, which is rethrown.
-    private static func unlessCancelled<T>(_ body: () async throws -> T) async throws -> T? {
-        do {
-            return try await body()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return nil
+        let verified: UsdtVerifiedPayment? = try await Self.answered {
+            do {
+                return try await self.usdt.verify(binding: binding, proof: parsed.core)
+            } catch UsdtError.InvalidPaymentProof {
+                return nil
+            }
         }
+        guard let verified, verified.recipient.lowercased() == own, verified.amount >= units else { return nil }
+        return verified.timestamp * 1000
     }
 
     func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {
