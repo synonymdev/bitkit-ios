@@ -149,8 +149,6 @@ protocol PaykitRequestsHost: Sendable {
         expiresAt: Date?,
         endpoints: [ListEndpoint]
     ) async throws -> PaykitSentRequest
-    /// Sends a request to `payer` for `usdtUnits` of USDT, payable to this wallet's USDT address, and keeps the order.
-    func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
     /// Sends a request to `payer` for what `offer` asks, and keeps the order.
     func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date) async throws -> PaykitSentRequest
     /// The requests sent, newest first, without those to a blocked payer.
@@ -181,10 +179,6 @@ extension PaykitRequestsHost {
     }
 
     func publicEndpoints(of _: String) async throws -> [PaykitPublicEndpoint] {
-        throw PaykitRequestsError.walletUnavailable
-    }
-
-    func sendRequest(to _: String, usdtUnits _: UInt64, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable
     }
 

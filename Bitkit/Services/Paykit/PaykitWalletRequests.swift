@@ -109,6 +109,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// How long a proof may take to follow the money before the request is cancelled at the payer.
     static let proofWait: TimeInterval = 60 * 60
 
+    /// How long after its expiry a request at a fixed rate still credits a payment made before it.
+    static let confirmationTime: TimeInterval = 24 * 60 * 60
+
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
 
@@ -120,7 +123,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let ledger: PaykitOutcomeLedgerStoring
     private let plans: PaykitPaymentPlans
     private let effects: @Sendable () -> PaykitOutcomeEffects?
-    private let usdtAddress: @Sendable () async throws -> String
     private let contactPay: @Sendable () async -> PaykitContactPayWallet?
     private let received: PaykitReceivedPayments
     private let now: @Sendable () -> Date
@@ -152,7 +154,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         ledger: PaykitOutcomeLedgerStoring = PaykitOutcomeLedgerFile.live,
         plans: PaykitPaymentPlans = .shared,
         effects: @escaping @Sendable () -> PaykitOutcomeEffects? = { PaykitOutcomeEffectsRegistry.shared.effects },
-        usdtAddress: @escaping @Sendable () async throws -> String = { try await PaykitUsdtLiveRail.shared.ownAddress() },
         contactPay: @escaping @Sendable () async -> PaykitContactPayWallet? = { nil },
         received: PaykitReceivedPayments = .live,
         now: @escaping @Sendable () -> Date = { Date() }
@@ -166,7 +167,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.ledger = ledger
         self.plans = plans
         self.effects = effects
-        self.usdtAddress = usdtAddress
     }
 
     // MARK: Payer
@@ -312,7 +312,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date) async throws -> PaykitSentRequest {
         let price = offer.price
-        guard price.atomic > 0, !offer.endpoints.isEmpty else { throw PaykitRequestsError.requestUnavailable }
+        guard price.atomic > 0, !offer.endpoints.isEmpty, offer.hasEveryRate else { throw PaykitRequestsError.requestUnavailable }
         guard expiresAt > now() else { throw PaykitRequestsError.requestExpired }
         var order = PaykitSentRequest(
             id: UUID(), payer: payer, sats: price.asset == .btc ? price.atomic : offer.sats, note: note, createdAt: now(), expiresAt: expiresAt,
@@ -322,23 +322,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.usdCents = price.asset == .usd ? price.atomic : nil
         order.usdtUnits = price.asset == .usdt ? price.atomic : nil
         order.acceptsUsdt = offer.endpoints.contains { $0.identifier == PaykitUsdt.identifier }
-        // A fixed rate holds until the request expires. Without a rate no deadline is set: a payment made in time can confirm
-        // on-chain after it, and Paykit credits none dated later than a deadline.
+        // The expiry ends when the payer may pay. The deadline is the latest payment time Paykit credits, so at a fixed rate it
+        // leaves time for a payment made before the expiry to confirm on-chain. Without a rate none is set.
         return try await send(
             order, amount: price.wire, endpoints: offer.endpoints,
-            paymentDeadline: offer.rates.isEmpty ? nil : expiresAt,
+            paymentDeadline: offer.rates.isEmpty ? nil : expiresAt.addingTimeInterval(Self.confirmationTime),
             conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
-        )
-    }
-
-    func sendRequest(to payer: String, usdtUnits: UInt64, note: String, expiresAt: Date?) async throws -> PaykitSentRequest {
-        let address = try await usdtAddress()
-        let order = PaykitSentRequest(
-            id: UUID(), payer: payer, sats: 0, note: note, createdAt: Date(), expiresAt: expiresAt, invoice: nil, address: nil,
-            usdtUnits: usdtUnits
-        )
-        return try await send(
-            order, amount: PaykitUsdt.amount(units: usdtUnits), endpoints: [ListEndpoint(identifier: PaykitUsdt.identifier, payload: address)]
         )
     }
 

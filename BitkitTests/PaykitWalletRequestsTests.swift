@@ -262,7 +262,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ledger: ledger,
             plans: plans,
             effects: { effects },
-            usdtAddress: { throw PaykitRequestsError.walletUnavailable },
             received: received,
             now: now
         )
@@ -830,7 +829,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved, [order])
     }
 
-    func testADollarRequestFixesItsRatesUntilItExpires() async throws {
+    func testADollarRequestFixesItsRatesAndCreditsPaymentsADayPastItsExpiry() async throws {
         let payer = try key(2)
         await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
         let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
@@ -855,7 +854,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(draft.destination, .endpoints(endpoints: endpoints))
         XCTAssertEqual(draft.conversion, .fixed(rates: rates))
         XCTAssertEqual(draft.proposalExpiresAtMs, 4_000_000_000_000)
-        XCTAssertEqual(draft.paymentDeadlineMs, 4_000_000_000_000)
+        XCTAssertEqual(draft.paymentDeadlineMs, 4_000_086_400_000)
+        XCTAssertEqual(order.expiresAt, expiry)
+        XCTAssertEqual(order.shownStatus(at: expiry), .expired, "The deadline doesn't keep it open")
         XCTAssertEqual(order.price, PaykitAmount(asset: .usd, atomic: 510))
         XCTAssertEqual(order.sats, 5100, "a payment that arrives without a proof is checked against these")
         XCTAssertEqual(order.invoice, "lnbcrt1")
@@ -907,15 +908,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.sent(order).amount, PaykitBitcoin.amount(sats: 1500))
     }
 
-    func testARequestThatExpiredOrOffersNothingIsNotSent() async throws {
+    func testARequestThatExpiredOffersNothingOrLacksARateIsNotSent() async throws {
         let payer = try key(2)
         let price = PaykitAmount(asset: .usd, atomic: 510)
         let endpoint = ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")
+        let invoice = ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
+        let usdtRate = [ConversionRate(asset: "usdt", value: "1")]
         let later = Date(timeIntervalSince1970: 4_000_000_000)
         for (offer, expiry) in [
             (PaykitRequestOffer(price: price, sats: 0, endpoints: [], rates: []), later),
-            (PaykitRequestOffer(price: PaykitAmount(asset: .usd, atomic: 0), sats: 0, endpoints: [endpoint], rates: []), later),
-            (PaykitRequestOffer(price: price, sats: 0, endpoints: [endpoint], rates: []), Date(timeIntervalSince1970: 1)),
+            (PaykitRequestOffer(price: PaykitAmount(asset: .usd, atomic: 0), sats: 0, endpoints: [endpoint], rates: usdtRate), later),
+            (PaykitRequestOffer(price: price, sats: 0, endpoints: [endpoint], rates: usdtRate), Date(timeIntervalSince1970: 1)),
+            (PaykitRequestOffer(price: price, sats: 0, endpoints: [endpoint], rates: []), later),
+            (PaykitRequestOffer(price: price, sats: 5100, endpoints: [endpoint, invoice], rates: usdtRate), later),
         ] {
             do {
                 _ = try await host().sendRequest(to: payer.publicKey, offer: offer, note: "", expiresAt: expiry)

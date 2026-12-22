@@ -20,7 +20,8 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   methods), then Send Request and the Sent screen, titled Sent once the request is delivered and
   Queued until then. A request is priced in bitcoin or in US dollars
   (`PaymentRequestDenominationToggle`). Another asset than its own is asked for at the rate of the
-  moment it is sent, fixed until the request expires. Savings is offered only when the amount is worth
+  moment it is sent, fixed until the request expires; a payment made before that is credited when it
+  confirms within 24 hours after it. Savings is offered only when the amount is worth
   547 sats (`Env.dustLimit`); Spending only when Lightning can receive; USDT only when it is enabled.
 - A request can be sent to a saved contact that uses a Paykit app: its public Dispatch identity document
   (`/pub/pubky-dispatch/v1/identity.json`) lists one. A contact without the document, or whose list is empty, isn't in the

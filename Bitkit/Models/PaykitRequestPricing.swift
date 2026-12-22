@@ -9,6 +9,14 @@ struct PaykitRequestOffer: Equatable {
     let endpoints: [ListEndpoint]
     /// The fixed rates for endpoints of another asset than the price's.
     let rates: [ConversionRate]
+
+    /// Whether every endpoint of another asset than the price's has its rate, without which the payer can't pay to it.
+    var hasEveryRate: Bool {
+        endpoints.allSatisfy { endpoint in
+            guard let asset = PaykitRequestPricing.asset(ofEndpoint: endpoint.identifier) else { return false }
+            return asset == price.asset || rates.contains { $0.asset == asset.rawValue }
+        }
+    }
 }
 
 /// The terms a request or subscription from this wallet is made with. Market rates are used only here; once made, the
@@ -61,18 +69,21 @@ enum PaykitRequestPricing {
         return NSDecimalNumber(decimal: rate).stringValue
     }
 
+    /// The asset an endpoint is paid in, nil for one this wallet doesn't offer.
+    static func asset(ofEndpoint identifier: String) -> PaykitAsset? {
+        if identifier == PaykitUsdt.identifier {
+            return .usdt
+        }
+        return PaykitBitcoin.isLightning(identifier) || PaykitBitcoin.isOnchain(identifier) ? .btc : nil
+    }
+
     static func rates(
         requested: PaykitAsset,
         endpoints: [String],
         market: PaykitExchangeRate?,
         at date: Date
     ) throws -> [ConversionRate] {
-        let assets = Set(endpoints.compactMap { endpoint -> PaykitAsset? in
-            if endpoint == PaykitUsdt.identifier {
-                return .usdt
-            }
-            return PaykitBitcoin.isLightning(endpoint) || PaykitBitcoin.isOnchain(endpoint) ? .btc : nil
-        })
+        let assets = Set(endpoints.compactMap(asset(ofEndpoint:)))
         return try assets.sorted { $0.rawValue < $1.rawValue }.filter { $0 != requested }.map { asset in
             var value = Decimal(1)
             if (requested == .btc) != (asset == .btc) {
