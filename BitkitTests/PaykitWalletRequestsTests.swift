@@ -495,6 +495,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(host.requestsBeingPaid, [])
     }
 
+    func testARequestOfANewStoreIsntHeldBackByAPaymentOfTheOneBefore() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        let host = host()
+        _ = try await host.pay(request.id, plan: lightningPlan, held: nil)
+        let paid = try await host.incomingRequests()
+        XCTAssertEqual(paid.map(\.status), [.beingPaid])
+
+        host.storeRemoved()
+
+        let listedAnew = try await host.incomingRequests()
+        XCTAssertEqual(listedAnew.map(\.status), [.payable])
+        XCTAssertEqual(host.requestsBeingPaid, [])
+    }
+
     private var noChecks: PaykitPaymentChecks {
         PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
     }

@@ -159,11 +159,7 @@ final class PaykitWalletService: Sendable {
             }
         },
         feed: { await PaykitWalletService.runFeed($0) },
-        removeStore: {
-            if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
-                try FileManager.default.removeItem(at: Env.paykitStorage)
-            }
-        },
+        removeStore: { try PaykitWalletService.removeStore() },
         opened: {
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
@@ -178,6 +174,13 @@ final class PaykitWalletService: Sendable {
             PaykitPaymentWaits.setClosing(false)
         }
     )
+
+    private static func removeStore() throws {
+        if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
+            try FileManager.default.removeItem(at: Env.paykitStorage)
+        }
+        PaykitWalletRequests.shared.storeRemoved()
+    }
 
     /// What opening must clear before it enrolls anew.
     struct StoreReset: Equatable {
@@ -244,7 +247,7 @@ final class PaykitWalletService: Sendable {
         if reset != StoreReset() {
             try attempt.write {
                 if reset.removeStore {
-                    try fileManager.removeItem(at: Env.paykitStorage)
+                    try removeStore()
                 }
                 if reset.dropMarker {
                     try Keychain.delete(key: .paykitEnrollment)

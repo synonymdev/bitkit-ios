@@ -485,6 +485,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await task.value
     }
 
+    /// The Paykit store was deleted: the payments that went out were that store's, and the next one may list their
+    /// requests as open again.
+    func storeRemoved() {
+        lock.withLock {
+            paidRequests = []
+            failedAttempts = []
+        }
+    }
+
     /// Returns once no payment, request send or cancel is under way.
     func ordersSettled() async {
         await withCheckedContinuation { (settled: CheckedContinuation<Void, Never>) in
