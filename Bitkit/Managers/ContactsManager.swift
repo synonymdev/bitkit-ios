@@ -157,7 +157,7 @@ class ContactsManager: ObservableObject {
     /// Shortest time between two contact list updates of a background profile refresh.
     nonisolated static let contactRefreshBatchWindow: Duration = .milliseconds(300)
     /// How long a contact's public files may take before a payment can be requested from it without them.
-    nonisolated static let paymentRequestReachTimeout: Duration = .seconds(10)
+    nonisolated static let paymentRequestReachTimeout: Duration = .seconds(5)
     private nonisolated static let maxConcurrentReachChecks = 8
 
     private var contactsRevision = 0
