@@ -12,7 +12,7 @@
     running against bitkit-docker's LND and funded.
   </description>
   <actions>
-    <action>On the payee, open the payer's contact, tap Request (tag "ContactRequest"), enter 20000 and continue; turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
+    <action>On the payee, open the payer's contact, tap Pay (tag "ContactPay"), then Request (tag "RequestOrPayRequest"), enter 20000 and continue; turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
     <action>Verify the incoming request sheet (tag "PaymentRequestSheet") opens by itself, or open it from the Home bell (tag "PaymentRequestsBell") and the request's Pay (tag "PaymentRequestPay-" followed by its request hash)</action>
     <action>Verify Spending (tag "PaymentRequestPayFrom-spending") is selected and the Spending on-chain fee (tag "PaymentRequestSpendingOnchainFee") shows the swap's fee</action>
