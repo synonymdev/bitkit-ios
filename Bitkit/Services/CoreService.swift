@@ -2027,6 +2027,20 @@ class ActivityService {
         }
     }
 
+    /// Keeps `metadata` for its payment and answers what was kept before, without waiting for the queue, as a payment's last
+    /// step before it goes out can't.
+    func replacePreActivityMetadata(_ metadata: BitkitCore.PreActivityMetadata) throws -> BitkitCore.PreActivityMetadata? {
+        let earlier = try BackgroundTime.during("replacePreActivityMetadata") {
+            let earlier = try BitkitCore.getPreActivityMetadata(
+                walletId: metadata.walletId, searchKey: metadata.paymentId, searchByAddress: false
+            )
+            try BitkitCore.addPreActivityMetadata(preActivityMetadata: metadata)
+            return earlier
+        }
+        metadataChangedSubject.send()
+        return earlier
+    }
+
     func mutateReceiveMetadataTags(
         paymentId: String?, address: String, mutation: ReceiveTagMutation, isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {

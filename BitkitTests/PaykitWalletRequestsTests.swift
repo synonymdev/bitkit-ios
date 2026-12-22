@@ -195,8 +195,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return try sendResult.get()
         }
 
+        /// Runs before each read of the activity, which fails as this does.
+        private var beforeActivity: (@Sendable () throws -> Void)?
+
+        func set(beforeActivity: @escaping @Sendable () throws -> Void) {
+            self.beforeActivity = beforeActivity
+        }
+
         func payeeActivity() async throws -> [PayeeRequest] {
-            activity.count > 1 ? activity.removeFirst() : activity.first ?? []
+            try beforeActivity?()
+            return activity.count > 1 ? activity.removeFirst() : activity.first ?? []
         }
 
         var deliveries: [String: MessageDelivery] = [:]
@@ -1826,6 +1834,32 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
         await host.afterReceive(wallet)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+    }
+
+    func testAReceiptIsKeptWhenTheActivityCannotBeReadAfterItsPaymentWasCredited() async {
+        let hash = sentOrder().requestHash
+        await start(sentOrder(), .proofReceived)
+        await wallet.set(activity: [
+            [payee(1, hash: hash, status: .proofReceived, attemptId: "a1")], [payee(1, hash: hash, status: .receipted, attemptId: "a1")],
+        ])
+        let reads = Counter()
+        await wallet.set(beforeActivity: {
+            if reads.next() == 2 {
+                throw WalletError.Closed
+            }
+        })
+        let host = host()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.receipt, PaykitSentReceipt(msgId: "receipt", payments: ["txid"]))
+
+        await host.afterReceive(wallet)
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed.count, 1)
+        XCTAssertEqual(orders.saved.first?.status, .paid)
         XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
     }
 

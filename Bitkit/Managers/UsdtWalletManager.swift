@@ -371,8 +371,10 @@ final class UsdtWalletManager {
     }
 
     /// `recheckBeforeSubmission` runs after the last await before the core queue, where the caller's task and its
-    /// cancellation are still visible; `beforeSubmission` runs on the queue, right before the submission.
+    /// cancellation are still visible; `beforeSubmission` runs on the queue, right before the submission. Core never
+    /// submits the transfer after `submissionDeadline`, also not when it tries a stored one again.
     func send(_ quote: UsdtQuote,
+              submissionDeadline: Date? = nil,
               recheckBeforeSubmission: @MainActor () async throws -> Void = {},
               beforeSubmission: @escaping @MainActor () async throws -> Void = {}) async throws
     {
@@ -387,7 +389,7 @@ final class UsdtWalletManager {
                     try await beforeSubmission()
                     return try await wallet.sendWithDeadline(
                         quoteId: quote.id, mnemonic: credentials.0, passphrase: credentials.1,
-                        submissionDeadline: nil
+                        submissionDeadline: submissionDeadline?.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
                     )
                 }
                 transfers.removeAll { $0.id == transfer.id }
