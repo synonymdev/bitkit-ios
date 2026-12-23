@@ -76,29 +76,6 @@ final class PaykitWalletContactsTests: XCTestCase {
         ])
     }
 
-    func testABlockComesOnlyAfterASavedContactWasNoted() async throws {
-        let peer = try key(1)
-        let wallet = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: nil)])
-        let host = contacts(wallet)
-        let isNoted = OSAllocatedUnfairLock(initialState: false)
-        let asked = expectation(description: "The block came")
-
-        try await host.saveContact(publicKey: peer.publicKey) {
-            Task {
-                try? await host.blockContact(
-                    publicKey: peer.publicKey, evenIfSaved: { !isNoted.withLock { $0 } }, isStillCurrent: { true }
-                )
-                asked.fulfill()
-            }
-            try? await Task.sleep(for: .milliseconds(100))
-            isNoted.withLock { $0 = true }
-        }
-        await fulfillment(of: [asked], timeout: 5)
-
-        let calls = await wallet.calls
-        XCTAssertEqual(calls, [.allowList, .keep(peer.bytes), .allowList], "The user's own contact isn't blocked")
-    }
-
     func testASaveTheUserDidNotPickLeavesABlockedPeerBlocked() async throws {
         let denied = try key(1)
         let other = try key(2)

@@ -73,8 +73,6 @@ final class LegacyPaykitImport {
     private var retryAt: Date?
     /// Whom to tell that the update ended their subscriptions and allowances, and whether everything else is in.
     private var dueNotice: (publicKey: String, identity: Data, isAll: Bool)?
-    /// Whom the user added here since the start, by identity, so a run that began before never counts them as contacts of 3.2.
-    private var addedHere: [String: Set<String>] = [:]
 
     /// `readDeletions` adds what the user deleted on another device.
     init(
@@ -100,7 +98,6 @@ final class LegacyPaykitImport {
     func reset() {
         blocksIn = []
         finished = []
-        addedHere = [:]
         retryAt = nil
         dueNotice = nil
     }
@@ -133,16 +130,29 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// The user added `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
-    /// block. Called once it is saved, before a run can block anyone else.
+    /// The user adds `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
+    /// block. Called before it is saved.
     func forget(_ contact: String, of publicKey: String) {
-        guard let publicKey = PubkyPublicKeyFormat.normalized(publicKey), let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
-        addedHere[publicKey, default: []].insert(contact)
+        changeAdded(contact, of: publicKey) { saved, contact, identity in
+            guard !saved.isLegacyImportDone(of: identity) || saved.legacyContactNames(of: identity)[contact] != nil else { return }
+            saved.setLegacyAdded([contact], of: identity)
+        }
+    }
+
+    /// `contact`, which the user was adding, could not be saved, so it stays what it was on 3.2.
+    func remember(_ contact: String, of publicKey: String) {
+        changeAdded(contact, of: publicKey) { saved, contact, identity in
+            saved.removeLegacyAdded([contact], of: identity)
+        }
+    }
+
+    private func changeAdded(_ contact: String, of publicKey: String, _ change: (inout PaykitWalletBackup, String, Data) -> Void) {
+        guard let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
         do {
             let identity = try PaykitWalletContacts.peer(publicKey)
-            try saved.update { $0.addLegacyContacts([:], except: [contact], of: identity) }
+            try saved.update { change(&$0, contact, identity) }
         } catch {
-            Logger.warn("A contact added again stays one from 3.2: \(PaykitWalletService.describe(error))", context: Self.context)
+            Logger.warn("Whom the user adds is not saved: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
@@ -216,7 +226,7 @@ final class LegacyPaykitImport {
         try check()
         let taken = try saved.current().legacyContactNames(of: identity)
         let names = try Dictionary(old.state.contacts.map { try (Self.contactKey($0.publicKey), Self.name(of: $0)) }) { first, _ in first }
-            .filter { $0.key != publicKey && !addedHere[publicKey, default: []].contains($0.key) }
+            .filter { $0.key != publicKey }
         let new = names.keys.filter { !here.saved.contains($0) && !here.blocked.contains($0) && !deleted.contains($0, of: publicKey) }.sorted()
         // Without those the user added here: a later run could take them for contacts of 3.2 and block them.
         try saved.update {

@@ -315,14 +315,13 @@ private actor RecordingContactsHost: PaykitContactsHost {
         saved.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
-    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws {
+    func saveContact(publicKey: String) async throws {
         blockedKeys.removeAll { $0 == publicKey }
         saves.append(publicKey)
         saved.append(publicKey)
         if let duringSave, duringSave.publicKey == publicKey {
             await duringSave.run()
         }
-        await onSaved()
     }
 
     func saveContactUnlessBlocked(

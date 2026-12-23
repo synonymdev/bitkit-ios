@@ -92,9 +92,15 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.legacyImport]?.object?[identity.hex]?.object ?? [:]
     }
 
-    /// The contacts taken over from Bitkit 3.2 with the names they had there, empty for one without a name.
+    /// The contacts taken over from Bitkit 3.2 with the names they had there, empty for one without a name. Whom the user
+    /// added since is none of them.
     func legacyContactNames(of identity: Data) -> [String: String] {
-        (legacyImport(of: identity)["names"]?.object ?? [:]).compactMapValues(\.string)
+        let added = legacyAdded(of: identity)
+        return legacyNames(of: identity).filter { added[$0.key] == nil }.compactMapValues(\.string)
+    }
+
+    private func legacyNames(of identity: Data) -> [String: JSONValue] {
+        legacyImport(of: identity)["names"]?.object ?? [:]
     }
 
     /// Everything Bitkit 3.2 left was taken over, which happens once.
@@ -102,17 +108,32 @@ struct PaykitWalletBackup: Codable, Equatable {
         legacyImport(of: identity)["done"] == .bool(true)
     }
 
-    /// Adds contacts taken over, keeping the names already here, and drops those that no longer are ones the import saved: the
-    /// blocked, and whom the user added here.
-    mutating func addLegacyContacts(_ names: [String: String], except dropped: Set<String>, of identity: Data) {
-        let own = legacyImport(of: identity)["names"]?.object ?? [:]
-        let kept = Self.named(own, names.mapValues { .string($0) }).filter { !dropped.contains($0.key) }
+    /// Adds contacts taken over, keeping the names already here, and drops the blocked, whom the import no longer saves.
+    mutating func addLegacyContacts(_ names: [String: String], except blocked: Set<String>, of identity: Data) {
+        let kept = Self.named(legacyNames(of: identity), names.mapValues { .string($0) }).filter { !blocked.contains($0.key) }
         setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept), of: identity)
     }
 
     /// The names of both: one replaces only a missing one.
     private static func named(_ here: [String: JSONValue], _ new: [String: JSONValue]) -> [String: JSONValue] {
         here.merging(new) { $0.string?.isEmpty == false ? $0 : $1 }
+    }
+
+    /// Notes that the user added `contacts` since, whatever another phone's copy still says they were on Bitkit 3.2.
+    mutating func setLegacyAdded(_ contacts: Set<String>, of identity: Data) {
+        setLegacyAdded(legacyAdded(of: identity).merging(contacts.map { ($0, .bool(true)) }) { here, _ in here }, of: identity)
+    }
+
+    mutating func removeLegacyAdded(_ contacts: Set<String>, of identity: Data) {
+        setLegacyAdded(legacyAdded(of: identity).filter { !contacts.contains($0.key) }, of: identity)
+    }
+
+    private func legacyAdded(of identity: Data) -> [String: JSONValue] {
+        legacyImport(of: identity)["added"]?.object ?? [:]
+    }
+
+    private mutating func setLegacyAdded(_ added: [String: JSONValue], of identity: Data) {
+        setLegacyImport("added", to: added.isEmpty ? nil : .object(added), of: identity)
     }
 
     /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.

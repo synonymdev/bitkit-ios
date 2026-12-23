@@ -880,18 +880,65 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
     }
 
-    func testAContactSavedAsAWipeBeginsIsNotedNowhere() async throws {
+    func testAContactThatFailsAsAWipeBeginsIsNotedNowhere() async throws {
         let identity = try PaykitWalletContacts.peer(Self.owner)
         try store.update { $0.addLegacyContacts(["pubky\(Self.robin)": "Robin"], except: [], of: identity) }
         let manager = manager()
-        await wallet.duringNextKeep { await manager.reset() }
+        await wallet.fail([Self.robin])
+        await wallet.duringNextKeep { [saved] in
+            await manager.reset()
+            saved.withLock { $0 = nil }
+        }
 
         do {
             try await manager.addContact(publicKey: Self.robin, ownPublicKey: Self.owner)
             XCTFail("The reset ends it")
         } catch is CancellationError {}
 
-        XCTAssertEqual(try names, [Self.robin: "Robin"])
+        XCTAssertTrue(try store.current().isEmpty)
+    }
+
+    func testAContactIsNotedAsTheUsersOwnBeforeItIsSaved() async throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try store.update { $0.addLegacyContacts(["pubky\(Self.robin)": "Robin"], except: [], of: identity) }
+        let manager = manager()
+        let namesDuringSave = OSAllocatedUnfairLock<[String: String]?>(initialState: nil)
+        await wallet.duringNextKeep { [store] in
+            let names = try? store.current().legacyContactNames(of: identity)
+            namesDuringSave.withLock { $0 = names }
+        }
+
+        try await manager.addContact(publicKey: Self.robin, ownPublicKey: Self.owner)
+
+        XCTAssertEqual(namesDuringSave.withLock { $0 }, [:], "A sign-out or a crash right after the save leaves nobody to block")
+    }
+
+    func testAnotherPhonesCopyDoesNotMakeWhomTheUserAddedAContactOf32Again() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        try await run(start())
+        let otherPhones = try store.current()
+        start().forget(Self.robin, of: Self.owner)
+        try store.update { $0.add(otherPhones) }
+        XCTAssertEqual(try names, [Self.alex: "Alex"])
+
+        state = .success(current)
+        try await run(start())
+
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
+    }
+
+    func testOnceTheImportIsDoneOnlyWhomItTookOverIsNotedAsTheUsersOwn() async throws {
+        state = .success(current)
+        try await run(start())
+        let done = try store.current()
+
+        start().forget(Self.seller, of: Self.owner)
+        XCTAssertEqual(try store.current(), done)
+
+        start().forget(Self.alex, of: Self.owner)
+        XCTAssertEqual(try names, [:])
     }
 
     func testAContactAddedBackRightBeforeItWouldBeBlockedStays() async throws {
@@ -918,11 +965,8 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private func addBack(_ contact: String) async {
-        try? await contacts.saveContact(publicKey: contact) { await self.forget(contact) }
-    }
-
-    private func forget(_ contact: String) {
         running?.forget(contact, of: Self.owner)
+        try? await contacts.saveContact(publicKey: contact)
     }
 
     func testAContactAddedWhileItIsBeingBlockedStays() async throws {
