@@ -435,20 +435,16 @@ final class PaykitWalletService: Sendable {
         }
         var hasReconciled = false
         var hasResumedPayments = false
-        var isKeyRotated = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled {
             do {
-                let report = try await wallet.receive()
+                let report = try await wallet.readFeed()
                 let returnedAt = Date()
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
                 }
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
-                    if case .key(event: .rotated) = event.data {
-                        isKeyRotated = true
-                    }
                 }
                 try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
@@ -483,9 +479,8 @@ final class PaykitWalletService: Sendable {
                 }
                 guard !Task.isCancelled else { return }
                 try await PaykitStoreBackups.shared.received(
-                    wallet, cursor: .init(generation: report.generation, sequence: report.sequence), isKeyRotated: isKeyRotated
+                    wallet, cursor: .init(generation: report.generation, sequence: report.sequence)
                 )
-                isKeyRotated = false
                 switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
                 case nil, .ready, .quiet, .readNow:
                     continue

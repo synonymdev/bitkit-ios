@@ -50,6 +50,12 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         directory.appendingPathComponent("paykit.sqlite")
     }
 
+    /// Which state of the store the wallet backup holds, see `PaykitStoreBackups`. Beside the store, so it goes with it, and a
+    /// wake in the notification extension can remove it.
+    static func backedUpUrl(in directory: URL) -> URL {
+        directory.appendingPathComponent("backed-up.json")
+    }
+
     deinit {
         for (_, held) in owners {
             flock(held.fd, LOCK_UN)
