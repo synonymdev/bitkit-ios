@@ -2482,6 +2482,30 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         return try await LegacyPaykitWalletBackup.retained(storage: storage.storage, sending: sending) { remote }
     }
 
+    /// The merge at app start and the first upload can both be reading the remote copy when the send finishes.
+    func testAProofSettledBetweenTwoFirstReadsStaysSettled() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        var accepted = try requestAttempt(payer: payer).restored(wallet: wallet)
+        accepted.status = .accepted
+        let (settling, remote) = try (accepted, backupPaying(payer: payer))
+        let memory = MemoryLegacyStorage()
+        memory.proofs = try JSONEncoder().encode(["proofs": [localProof(payer: payer)]])
+
+        let second = try await LegacyPaykitWalletBackup.retained(storage: memory.storage) {
+            _ = try await LegacyPaykitWalletBackup.retained(storage: memory.storage) { remote }
+            try LegacyPaykitWalletBackup.settleProof(of: settling, in: memory.storage)
+            return remote
+        }
+
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: memory.storage) { nil }
+        for backup in [second, kept] {
+            XCTAssertEqual(
+                try readByThreeTwo(backup.paymentState(activeOnchainAttempt: nil)).requestIdsPaidOnchain(by: payer), ["r"],
+                "3.2.1 would offer the paid request again"
+            )
+        }
+    }
+
     func testAReleasedRequestSendLeavesNoProofInTheBackupOrOnThePhone() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         let storage = MemoryLegacyStorage()

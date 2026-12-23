@@ -282,7 +282,11 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         let remote = try await fetchRemote()
         // A remote backup that can't be read throws rather than counting as one without these fields.
         let fields = try remote.map { try JSONDecoder().decode(RemoteFields.self, from: $0) }
+        // The wallet backup and the import from 3.2 can both be here: whoever comes second takes what the first one kept.
         return try updateLock.withLock {
+            if let data = try storage.load() {
+                return try JSONDecoder().decode(Self.self, from: data)
+            }
             let retained = try Self(
                 paykitSdkBackupState: fields?.paykitSdkBackupState.map {
                     keepingUsedPaymentLists(of: storage.loadPaymentLists().flatMap(usedPaymentLists), in: $0)
