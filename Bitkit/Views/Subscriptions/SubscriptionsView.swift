@@ -45,6 +45,9 @@ final class SubscriptionsModel {
             let subscriptions = try await host.subscriptions()
             guard load == loads else { return }
             self.subscriptions = subscriptions
+        } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
+            // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
+            return
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             guard load == loads else { return }
             subscriptions = []

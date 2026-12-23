@@ -36,6 +36,56 @@ final class PaykitAppApprovalTests: XCTestCase {
         return host.approval(secretKeyHex: secretKeyHex)
     }
 
+    // MARK: - in the background
+
+    /// Else a shop whose delivery failed gets a second answer with another account, and the user is told twice how an approval ended.
+    func testAWalletThatOpensAgainGoesOnWithTheAnswersAndApprovalsOfTheOneBefore() {
+        let host = FakeAppHost()
+        let before = wallet(host)
+        let key = PaykitShopAnswer.Key(requestHash: Data([1]), claim: .watchOnlyAccountV1)
+        before.shopAnswers.withLock { $0[key] = PaykitShopAnswer(accountId: UUID(), sharesUsdt: false, message: Data([2])) }
+        XCTAssertTrue(before.progress.beginResume(now: Date(), onlyPending: false))
+        before.close()
+
+        let same = PaykitSigningWallet(host: host, publicKey: FakeAppHost.publicKey, sign: host.sign, revokeStore: {}, continuing: before)
+        let other = PaykitSigningWallet(host: host, publicKey: "pubkyother", sign: host.sign, revokeStore: {}, continuing: before)
+
+        XCTAssertEqual(same.shopAnswers.withLock { $0[key]?.message }, Data([2]))
+        XCTAssertFalse(same.progress.beginResume(now: Date(), onlyPending: false), "An hour goes by between two")
+        XCTAssertNil(other.shopAnswers.withLock { $0[key] })
+        XCTAssertTrue(other.progress.beginResume(now: Date(), onlyPending: false))
+    }
+
+    func testTheBackgroundWaitsForAnApprovalUnderWay() async throws {
+        let wallet = wallet(FakeAppHost())
+        let ended = OSAllocatedUnfairLock(initialState: [String]())
+        let (approved, approve) = AsyncStream<Void>.makeStream()
+        let (hasTurn, takesTurn) = AsyncStream<Void>.makeStream()
+        let approval = Task {
+            await wallet.takeTurn {
+                takesTurn.yield()
+                for await _ in approved {
+                    break
+                }
+                ended.withLock { $0.append("approval") }
+            }
+        }
+        for await _ in hasTurn {
+            break
+        }
+
+        let settled = Task {
+            await wallet.callsSettled()
+            ended.withLock { $0.append("settled") }
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        approve.yield()
+        await settled.value
+        await approval.value
+
+        XCTAssertEqual(ended.withLock { $0 }, ["approval", "settled"])
+    }
+
     // MARK: - approve
 
     func testApprovalReviewsThenApprovesOnceWithTheIdentitysKey() async throws {

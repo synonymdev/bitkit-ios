@@ -185,18 +185,24 @@ final class BackgroundTime: @unchecked Sendable {
     typealias Begin = (_ name: String, _ expiration: @escaping () -> Void) -> UIBackgroundTaskIdentifier
     typealias End = (UIBackgroundTaskIdentifier) -> Void
 
+    /// Whether iOS gave no time at all, as in the background once the app used its time up.
+    private(set) var isRefused = false
+
     private let lock = NSLock()
     private let endTask: End
     private var identifier: UIBackgroundTaskIdentifier = .invalid
     private var ended = false
 
-    init(name: String, begin: Begin? = nil, end: End? = nil) {
+    /// - Parameter onExpiration: Runs when iOS ends the time, before the app is suspended.
+    init(name: String, begin: Begin? = nil, end: End? = nil, onExpiration: (() -> Void)? = nil) {
         let begin = begin ?? BackgroundTime.beginTask
         let end = end ?? BackgroundTime.endTask
         endTask = end
-        let identifier = begin(name) { [weak self] in
+        let identifier = begin?(name) { [weak self] in
+            onExpiration?()
             self?.end()
-        }
+        } ?? .invalid
+        isRefused = begin != nil && identifier == .invalid
         // The expiration handler can run before the identifier is stored.
         let endedAlready = lock.withLock {
             if !ended {
@@ -240,6 +246,6 @@ final class BackgroundTime: @unchecked Sendable {
 
     /// The app sets these at launch. The notification extension, which compiles this file too, has no `UIApplication`, so its
     /// work runs without background time.
-    nonisolated(unsafe) static var beginTask: Begin = { _, _ in .invalid }
+    nonisolated(unsafe) static var beginTask: Begin?
     nonisolated(unsafe) static var endTask: End = { _ in }
 }

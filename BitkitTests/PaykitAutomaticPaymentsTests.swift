@@ -146,7 +146,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 case .failed: .failed
                 case .open, .needsCheck: .submitting
                 }
-                try store.save(store.load() + [PaykitAutomaticPaymentsTests.attempt(attemptId, for: request.id, sats: sats, state: state)])
+                var attempt = PaykitAutomaticPaymentsTests.attempt(attemptId, for: request.id, sats: sats, state: state)
+                if case let .failed(_, reason) = outcome {
+                    attempt.failureReason = reason
+                }
+                try store.save(store.load() + [attempt])
             }
             return try answer.get()
         }
@@ -180,10 +184,15 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
     private let isAppActive = OSAllocatedUnfairLock(initialState: true)
     private let isBehind = OSAllocatedUnfairLock(initialState: false)
+    private let isStoreLost = OSAllocatedUnfairLock(initialState: false)
     private let date = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
 
     override func setUp() {
         super.setUp()
+        startAfresh()
+    }
+
+    private func startAfresh() {
         wallet = FakeWallet()
         store = PaykitMemoryJournalStore()
         payer = Payer(store: store)
@@ -193,6 +202,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         isEnabled.withLock { $0 = true }
         isAppActive.withLock { $0 = true }
         isBehind.withLock { $0 = false }
+        isStoreLost.withLock { $0 = false }
     }
 
     override func tearDown() {
@@ -206,7 +216,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in }
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
-        let isBehind = isBehind
+        let (isBehind, isStoreLost) = (isBehind, isStoreLost)
         return PaykitAutomaticPayments(
             wallet: { wallet },
             file: file,
@@ -215,6 +225,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             isAppActive: { isAppActive.withLock { $0 } },
             canPay: ready ?? { _ in canPay.withLock { $0 } },
             isBehind: { _ in isBehind.withLock { $0 } },
+            isStoreLost: { isStoreLost.withLock { $0 } },
             pay: { request, record, sats, _ in try await payer.pay(request, record, sats) },
             tell: { event in told.withLock { $0.append(event) } },
             now: { date.withLock { $0 } },
@@ -1121,8 +1132,101 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }, [])
     }
 
+    /// As when the app goes to the background and iOS leaves the payment no more time. Paykit can answer it as refused,
+    /// rather than that the wallet is closed.
+    func testAPaymentTheCloseStopsBeforeItBeganIsMadeAfterTheReturn() async throws {
+        let answers: [Result<PaykitPayResult?, Error>] = [
+            .success(.refused(code: "destination_changed")), .success(.refused(code: "dispatch_unavailable")),
+            .failure(PaykitRequestsError.walletUnavailable), .failure(WalletError.Closed),
+        ]
+        for (answer, isRestarted) in answers.flatMap({ [($0, false), ($0, true)] }) {
+            startAfresh()
+            payer.answer(answer)
+            payer.holdNext()
+            let service = try await service(paying: [allowance()])
+            let request = try request()
+            await wallet.set(requests: [request])
+            let pass = service.afterReceive(wallet)
+            await payer.waitUntilHeld()
+
+            service.stop()
+            await payer.release()
+            await pass.value
+            let after = isRestarted ? self.service() : service
+            let covered = await after.covered(among: [request])
+            XCTAssertEqual(covered, .init(waiting: [request.id]), "\(answer): it doesn't open for the user")
+            await read([request], by: after)
+
+            XCTAssertEqual(payer.payments.map(\.request), [request.id, request.id], "\(answer), restarted \(isRestarted)")
+            XCTAssertEqual(try store.load().map(\.state), [.paid], "\(answer), restarted \(isRestarted)")
+            XCTAssertEqual(told.withLock { $0 }, [])
+        }
+    }
+
+    /// Its invoice or address may have been paid from another wallet by then, and a second attempt can get another one.
+    func testAPaymentStoppedAfterItBeganIsNeverMadeAgain() async throws {
+        let answers: [Result<PaykitPayResult?, Error>] = [
+            .success(.outcome(.failed(attemptId: "a1", reason: "cancelled"))), .success(.outcome(.failed(attemptId: "a1", reason: "no route"))),
+            .success(.unknown), .success(.refused(code: "dispatch_unavailable")), .failure(PaykitRequestsError.walletUnavailable),
+        ]
+        for (index, answer) in answers.enumerated() {
+            for (isStoreTaken, isRestarted) in [(false, false), (false, true), (true, false), (true, true)] {
+                let name = "\(answer), store taken \(isStoreTaken), restarted \(isRestarted)"
+                startAfresh()
+                payer.answer(answer)
+                payer.holdNext()
+                let service = try await service(paying: [allowance()])
+                let request = try request()
+                await wallet.set(requests: [request])
+                let pass = service.afterReceive(wallet)
+                await payer.waitUntilHeld()
+
+                if isStoreTaken {
+                    isStoreLost.withLock { $0 = true }
+                } else {
+                    service.stop()
+                }
+                // The payer keeps the attempt of an outcome itself.
+                if index > 1 {
+                    var begun = Self.attempt("a1", for: request.id, state: .failed)
+                    begun.failureReason = "cancelled"
+                    try store.save([begun])
+                }
+                await payer.release()
+                await pass.value
+                isStoreLost.withLock { $0 = false }
+                let after = isRestarted ? self.service() : service
+                await read([request], by: after)
+
+                XCTAssertEqual(payer.payments.map(\.request), [request.id], name)
+                let covered = await after.covered(among: [request])
+                XCTAssertEqual(covered, .init(), "\(name): it opens for the user")
+                XCTAssertEqual(told.withLock { $0 }, [], name)
+            }
+        }
+    }
+
+    func testAPaymentWhoseStoreIOSTookIsPaidOnceTheWalletIsOpenAgain() async throws {
+        payer.answer(.failure(WalletError.Storage(failure: .Unavailable)))
+        payer.holdNext()
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await wallet.set(requests: [request])
+        let pass = service.afterReceive(wallet)
+        await payer.waitUntilHeld()
+
+        isStoreLost.withLock { $0 = true }
+        await payer.release()
+        await pass.value
+        XCTAssertEqual(payer.payments.count, 1)
+        isStoreLost.withLock { $0 = false }
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id, request.id])
+    }
+
     func testTheCloseWaitsForAPassThatStillEnds() async throws {
-        payer.answer(.success(.refused(code: "destination_changed")))
+        payer.answer(.success(.outcome(.failed(attemptId: "a1", reason: "no route"))))
         payer.holdNext()
         let service = try await service(paying: [allowance()])
         let request = try request()

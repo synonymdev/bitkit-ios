@@ -141,6 +141,11 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         }
     }
 
+    /// Returns once no change of a contact is under way.
+    func changesEnded() async {
+        await turns.ended()
+    }
+
     /// Runs one operation after the other, in the order they came.
     private actor Turns {
         private var last: Task<Void, Never>?
@@ -153,6 +158,10 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             }
             last = Task { _ = await turn.result }
             return try await turn.value
+        }
+
+        func ended() async {
+            await last?.value
         }
     }
 
