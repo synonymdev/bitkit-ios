@@ -780,33 +780,39 @@ class PubkyProfileManager: ObservableObject {
 
     /// Goes on with a sign-in through Pubky Ring that is still open, at launch and at Ring's return, and signs in with its
     /// pubky once Ring approved Bitkit. Throws when it failed; one the user closed ends without a word.
+    /// - Returns: Whether the pubky is signed in through it.
     func resumeRingSignIn(
         resume: () async -> (pubky: String, ending: PaykitRingSignIn.Ending)? = { await PaykitWalletService.shared.ringSignIn.resume() },
-        adopt: ((String) async throws -> Void)? = nil
-    ) async throws {
-        guard isInitialized else { return }
+        adopt: ((String) async throws -> Void)? = nil,
+        shops: PaykitRingShopApproval? = nil
+    ) async throws -> Bool {
+        guard isInitialized else { return false }
         let revision = Self.sessionRevision
-        guard let (pubky, ending) = await resume() else { return }
+        guard let (pubky, ending) = await resume() else { return false }
+        if ending != .signedIn {
+            (shops ?? .shared).signInEnded()
+        }
         switch ending {
         case .signedIn:
             guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else {
                 // Asked by a retry: the pubky is signed in already, and its wallet opens with Ring's approval now.
                 Self.startPaykitWallet()
-                return
+                return true
             }
             // A sign-out, a wipe or another identity the user set up meanwhile stands.
             guard publicKey == nil, revision == Self.sessionRevision, Self.sessionMutationCount == 0,
                   WipeCoordinator.shared.allowsWalletWork
-            else { return }
+            else { return false }
             if let adopt {
                 try await adopt(pubky)
             } else {
                 _ = try await adoptRingIdentity(pubky: pubky)
             }
-        case .cancelled: return
+            return true
+        case .cancelled: return false
         case .failed:
             // The user has gone on with another identity.
-            guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else { return }
+            guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else { return false }
             throw PaykitRingSignIn.Failed()
         }
     }

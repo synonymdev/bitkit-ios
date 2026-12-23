@@ -1861,11 +1861,12 @@ final class PubkyProfileManagerTests: XCTestCase {
         manager.isInitialized = true
         manager.publicKey = pubky
 
-        try await manager.resumeRingSignIn(resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") })
+        let isSignedIn = try await manager.resumeRingSignIn(resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") })
+        XCTAssertTrue(isSignedIn)
         XCTAssertEqual(starts, 1)
 
         do {
-            try await manager.resumeRingSignIn(resume: { (pubky, .failed) })
+            _ = try await manager.resumeRingSignIn(resume: { (pubky, .failed) })
             XCTFail("A failure must reach the user")
         } catch is PaykitRingSignIn.Failed {}
         XCTAssertEqual(starts, 1)
@@ -1879,7 +1880,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             manager.isInitialized = isInitialized
             manager.publicKey = signedIn
             var adopted: [String] = []
-            try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
+            let isSignedIn = try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
+            XCTAssertEqual(isSignedIn, ending == .signedIn && isInitialized && signedIn != other)
             return adopted
         }
 
@@ -1898,6 +1900,26 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// A shop that waited over a lock for Bitkit's own approval gets no turn when Ring didn't give it.
+    @MainActor
+    func testASignInThroughRingThatEndsTakesTheShopThatWaitedForItAlong() async throws {
+        for (ending, isKept) in [(PaykitRingSignIn.Ending.cancelled, false), (.failed, false), (nil, true)] {
+            let ring = FakeRing()
+            let shops = ring.approval()
+            try? await shops.signIn(
+                link: shopTestAuthUrl(), pubky: ring.pubky, choice: .init(accountName: "Shop"), isLockedSince: { true }
+            ) { throw CancellationError() }
+            XCTAssertNotNil(try ring.state())
+            let manager = PubkyProfileManager()
+            manager.isInitialized = true
+
+            _ = try? await manager.resumeRingSignIn(resume: { ending.map { (ring.pubky, $0) } }, shops: shops)
+
+            XCTAssertEqual(try ring.state() != nil, isKept)
+            XCTAssertEqual(shops.signedIn()?.ending, isKept ? .signedIn : nil)
+        }
+    }
+
     /// Ring's approval arrives while the app goes on by itself, at launch or at Ring's return.
     @MainActor
     func testARingApprovalAfterTheIdentityChangedSignsNothingIn() async throws {
@@ -1906,11 +1928,12 @@ final class PubkyProfileManagerTests: XCTestCase {
         let manager = PubkyProfileManager()
         manager.isInitialized = true
 
-        try await manager.resumeRingSignIn(resume: {
+        let isSignedIn = try await manager.resumeRingSignIn(resume: {
             await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: {})
             return ("pubky" + String(repeating: "y", count: 52), .signedIn)
         }, adopt: { _ in XCTFail("A sign-out or a wipe came first") })
 
+        XCTAssertFalse(isSignedIn)
         XCTAssertNil(manager.publicKey)
     }
 

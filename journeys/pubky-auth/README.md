@@ -7,6 +7,7 @@ Bitkit retains links delivered during startup, restoration, or PIN entry and pre
 A sign-in link keeps its place when another link arrives: `signin-with-second-link.xml` checks that a payment link opened on the PIN screen in either order, or over the open authorization sheet, opens only after that sheet closes.
 `signin-expected-pubky.xml` checks a sign-in link that names the pubky it must be approved with (`spk`): this wallet's pubky opens the authorization sheet, another pubky is refused with a message naming it, and a repeated or malformed `spk` is an invalid request. Nothing is authorized.
 `signin-unreadable-app-request.xml` checks that a sign-in link with a Pubky Dispatch app request Bitkit can't read is an invalid request, not an ordinary sign-in. Nothing is authorized.
+`shop-approved-in-ring.xml` checks a Paykit Server's sign-in link for a pubky that Pubky Ring manages: Ring approves it, and Bitkit shares the account afterwards, also when Bitkit was closed meanwhile. It is the one journey here that needs Pubky Ring, and it completes the authorization.
 `authorized-apps.xml` checks the list of the apps connected to this pubky, their details, and that a disconnected Paykit Server can't request payments anymore. It needs a server that was approved from this phone.
 
 ## Preconditions

@@ -863,6 +863,113 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSheetGoesBackToAuthorizeOnceRingHasTheShop() async throws {
+        var states: [PubkyAuthApprovalSheet.ApprovalState] = []
+
+        try await PubkyAuthShopAuthorization(approve: { nil }, show: { states.append($0) }).run()
+
+        XCTAssertEqual(states, [.authorize])
+    }
+
+    /// A Bitkit Ring hasn't approved asks for that first, and only once.
+    @MainActor
+    func testRingApprovesBitkitItselfFirst() async throws {
+        for signIns in [1, 2] {
+            var refusals = signIns
+            var signedIn = 0
+            var states: [PubkyAuthApprovalSheet.ApprovalState] = []
+            let authorization = PubkyAuthShopAuthorization(
+                approve: {
+                    refusals -= 1
+                    guard refusals < 0 else { throw WalletError.NotSigner }
+                    return nil
+                },
+                signIn: { signedIn += 1 },
+                show: { states.append($0) }
+            )
+
+            do {
+                try await authorization.run()
+                XCTAssertEqual(signIns, 1)
+            } catch WalletError.NotSigner {
+                XCTAssertEqual(signIns, 2)
+            }
+
+            XCTAssertEqual(signedIn, 1)
+            XCTAssertEqual(states, [.signingIn, .authorizing] + (signIns == 1 ? [.authorize] : []))
+        }
+        XCTAssertTrue(PubkyAuthApprovalSheet.ApprovalState.signingIn.canDismiss)
+    }
+
+    @MainActor
+    func testRingSignInTheUserLeavesEndsTheApproval() async throws {
+        var approvals = 0
+        let authorization = PubkyAuthShopAuthorization(
+            approve: {
+                approvals += 1
+                throw WalletError.NotSigner
+            },
+            signIn: { throw CancellationError() },
+            show: { _ in }
+        )
+
+        do {
+            try await authorization.run()
+            XCTFail("Expected the approval to end")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(approvals, 1)
+    }
+
+    @MainActor
+    func testRingsAnswerToAShopSaysWhatToDo() throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let link = approvalTestAuthUrl()
+        let request = try parseShopTestUrl(link)
+        let answers: [(PaykitRingShopApproval.Ending, toast: String?, closes: Bool, opens: Bool)] = [
+            (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.signedIn, nil, false, true), (.cancelled, nil, false, false),
+            (.refused, "pubky_auth__service_sign_in_again", false, false), (.failed, "other__try_again", false, false),
+            (.timedOut, "pubky_auth__service_sign_in_again", true, false),
+            (.unusable, "pubky_auth__service_sign_in_again", true, false),
+        ]
+        for (ending, toast, closes, opens) in answers {
+            for (isOpen, isLocked) in [(true, false), (true, true), (false, false)] {
+                ToastWindowManager.shared.hideToast()
+                let sheets = SheetViewModel()
+                let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+                if isOpen {
+                    sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+                }
+
+                app.continueShopApproval(link: link, after: ending, whileLocked: isLocked)
+
+                XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, toast.map { t($0) }, "\(ending)")
+                XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem != nil, isOpen && !closes, "\(ending)")
+                // An open sheet goes on by itself; whether it is still open after a lock shows once the link is routed.
+                XCTAssertEqual(app.pendingDeepLinkURL?.absoluteString, opens && (!isOpen || isLocked) ? link : nil, "\(ending)")
+            }
+        }
+    }
+
+    @MainActor
+    func testLinkRingApprovedDoesntReplaceItsOpenSheet() throws {
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        let sheets = SheetViewModel()
+        let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+        func present(approvedByRing: String?) {
+            app.presentPubkyAuthApproval(request, signerPublicKey: nil, hasSecretKey: true, approvedByRing: approvedByRing)
+        }
+        present(approvedByRing: request.rawUrl)
+        let shown = try XCTUnwrap(sheets.pubkyAuthApprovalSheetItem?.presentationID)
+
+        present(approvedByRing: request.rawUrl)
+        XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem?.presentationID, shown)
+
+        present(approvedByRing: nil)
+        XCTAssertNil(sheets.pubkyAuthApprovalSheetItem, "The new link's sheet opens once this one closed")
+    }
+
     func testAnswerThatWasNeverSentEndsTheLinkAndOneThatMayHaveArrivedDoesNot() {
         for error: PubkyCompanionClaimError in [.InvalidAuthUrl(reason: ""), .InvalidClaim(reason: ""), .EncryptionFailure(reason: "")] {
             XCTAssertTrue(pubkyAuthEndsShopLink(error))
@@ -879,6 +986,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let answer = PaykitShopAnswer(accountId: UUID(), sharesUsdt: false, message: Data())
 
         XCTAssertEqual(PubkyAuthApprovalSheet.initialState(for: request, answer: answer), .authorize)
+        XCTAssertEqual(PubkyAuthApprovalSheet.initialState(for: request, isApprovedByRing: true), .authorize)
     }
 
     func testShopApprovalFailuresSayWhatToDo() {

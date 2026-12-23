@@ -27,6 +27,291 @@ final class PaykitShopConnectionTests: XCTestCase {
         Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
     }
 
+    // MARK: - A pubky Pubky Ring manages
+
+    @MainActor
+    private func makeShop(
+        _ manager: Bitkit.WatchOnlyAccountManager, _ ring: FakeRing, usdtAddress: String? = nil,
+        deliver: @escaping @MainActor (FakeShopApproval.Message) async throws -> Void = { _ in XCTFail("Nothing must be sent") }
+    ) -> FakeShopApproval {
+        let shop = FakeShopApproval(manager: manager, usdtAddress: usdtAddress, ring: ring, deliver: deliver)
+        shop.host.reviewErrors = [WalletError.NotSigner, WalletError.NotSigner]
+        return shop
+    }
+
+    @MainActor
+    func testRingApprovesTheShopBeforeAnythingIsShared() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        var sent: [FakeShopApproval.Message] = []
+        let shop = makeShop(manager, ring) { sent.append($0) }
+
+        let asked = try await shop.connect(shopTestAuthUrl())
+
+        XCTAssertNil(asked)
+        XCTAssertEqual(ring.opened.count, 1)
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(manager.accounts.isEmpty)
+
+        XCTAssertEqual(try shop.ring.receive(ring.returnLink("x-success"))?.ending, .approved)
+        let outcome = try await shop.connect(shopTestAuthUrl())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(ring.opened.count, 1)
+        XCTAssertEqual(shop.host.calls, ["review"])
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.active])
+        XCTAssertNotNil(try manager.reusableAccount(of: shopTestOwner()), "The shop's next link preselects its account")
+        XCTAssertNil(try ring.state())
+        XCTAssertNil(shop.ring.approvedLink)
+    }
+
+    @MainActor
+    func testCancelOrErrorInRingSharesNothingAndTheLinkCanBeTriedAgain() async throws {
+        for (name, ending) in [("x-cancel", PaykitRingShopApproval.Ending.cancelled), ("x-error", .failed)] {
+            let (manager, ring) = (makeManager(), FakeRing())
+            let shop = makeShop(manager, ring)
+            _ = try await shop.connect(shopTestAuthUrl())
+
+            XCTAssertEqual(try shop.ring.receive(ring.returnLink(name))?.ending, ending)
+            XCTAssertTrue(manager.accounts.isEmpty)
+
+            let asked = try await shop.connect(shopTestAuthUrl())
+            XCTAssertNil(asked, name)
+            XCTAssertEqual(ring.opened.count, 2, name)
+            XCTAssertTrue(manager.accounts.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testLinkRingWouldntReturnFromEndsWithNothingSavedOrSetUp() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        let shop = makeShop(manager, ring)
+        _ = try await shop.connect(shopTestAuthUrl(shop: 8))
+        let earlier = try XCTUnwrap(ring.state())
+
+        do {
+            _ = try await shop.connect(shopTestAuthUrl() + "&x-success=https%3A%2F%2Fshop.test")
+            XCTFail("Expected the link to be refused")
+        } catch {
+            XCTAssertTrue(pubkyAuthEndsShopLink(error))
+            XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("pubky_auth__service_sign_in_again"))
+        }
+
+        XCTAssertEqual(ring.opened.count, 1, "Only the earlier link opened Ring")
+        XCTAssertEqual(try ring.state(), earlier)
+        XCTAssertTrue(manager.accounts.isEmpty)
+    }
+
+    @MainActor
+    func testNothingIsSharedWhenRingDoesntOpenOrTheUserLeft() async {
+        for isMissing in [true, false] {
+            let (manager, ring) = (makeManager(), FakeRing())
+            ring.opens = !isMissing
+            let shop = makeShop(manager, ring)
+            if !isMissing {
+                shop.visit.end()
+            }
+
+            await assertThrows(PaykitRingShopApproval.Ending.failed) { try await shop.connect(shopTestAuthUrl()) }
+
+            XCTAssertEqual(ring.opened.count, isMissing ? 1 : 0)
+            XCTAssertNil(try ring.state())
+            XCTAssertTrue(manager.accounts.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testDeliveryThatFailsAfterRingApprovedSendsTheSameBytesWithoutRing() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        var sent: [Data] = []
+        let shop = makeShop(manager, ring, usdtAddress: usdtAddress) {
+            sent.append($0.bytes)
+            if sent.count == 1 {
+                throw PubkyCompanionClaimError.RelayDeliveryFailure(reason: "")
+            }
+        }
+        let url = shopTestAuthUrl(claim: .bitcoinAndUsdt)
+        _ = try await shop.connect(url)
+        _ = try shop.ring.receive(ring.returnLink("x-success"))
+
+        do {
+            _ = try await shop.connect(url)
+            XCTFail("Expected the delivery to fail")
+        } catch PubkyCompanionClaimError.RelayDeliveryFailure {}
+        XCTAssertEqual(try ring.state()?.step, .approved)
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.authorizing])
+        let outcome = try await shop.connect(url)
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.first, sent.last)
+        XCTAssertEqual(ring.opened.count, 1)
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.active])
+        XCTAssertNil(try ring.state())
+    }
+
+    /// The user opened another shop's link meanwhile, and Ring has that one now.
+    @MainActor
+    func testAShopThatEndsLeavesTheOneRingHasNow() async throws {
+        let other = shopTestAuthUrl(shop: 8)
+        let failures: [Error?] = [nil, PubkyCompanionClaimError.EncryptionFailure(reason: "")]
+        for failure in failures {
+            let (manager, ring) = (makeManager(), FakeRing())
+            var openOther: (() async throws -> Void)?
+            let shop = makeShop(manager, ring) { _ in
+                try await openOther?()
+                if let failure {
+                    throw failure
+                }
+            }
+            let approval = shop.ring
+            openOther = { try await approval.ask(link: other, pubky: ring.pubky, choice: .init(accountName: "Other")) }
+            _ = try await shop.connect(shopTestAuthUrl())
+            _ = try approval.receive(ring.returnLink("x-success"))
+
+            _ = try? await shop.connect(shopTestAuthUrl())
+
+            XCTAssertEqual(try ring.state()?.link, other)
+            XCTAssertEqual(try approval.receive(ring.returnLink("x-success"))?.ending, .approved)
+        }
+    }
+
+    /// Bitkit was closed while Ring had the link: the choice made before counts, whatever the new sheet has.
+    @MainActor
+    func testRelaunchedAppSharesWhatTheUserChose() async throws {
+        let choices: [(String?, Bool)] = [(usdtAddress, false), (nil, true)]
+        for (address, isUnconfirmed) in choices {
+            defaults.removePersistentDomain(forName: suiteName)
+            let (manager, ring) = (makeManager(), FakeRing())
+            try await FakeShopApproval(manager: manager).connect(shopTestAuthUrl(shop: 8))
+            let account = try XCTUnwrap(manager.accounts.first)
+            let url = shopTestAuthUrl(claim: .bitcoinAndUsdt)
+            _ = try await makeShop(manager, ring, usdtAddress: address).connect(url, accountId: account.id)
+            let returned = try ring.returnLink(isUnconfirmed ? "x-error" : "x-success", code: isUnconfirmed ? "dispatch-pending/unconfirmed" : nil)
+
+            var sent: [FakeShopApproval.Message] = []
+            var shop = makeShop(manager, ring) { sent.append($0) }
+            shop.currentUsdtAddress = { usdtAddress }
+            XCTAssertEqual(shop.ring.receive(returned)?.link, url)
+            let outcome = try await shop.connect(url)
+
+            XCTAssertEqual(outcome, isUnconfirmed ? .unconfirmed : .completed)
+            XCTAssertEqual(sent.map(\.account), try [Bitkit.WatchOnlyAccountClaimCodec.encode(record: account)])
+            XCTAssertEqual(sent.first?.usdtAddress, address?.dropFirst(2).hexaData)
+            XCTAssertEqual(manager.accounts.map(\.id), [account.id])
+            XCTAssertEqual(ring.opened.count, 1)
+            XCTAssertNil(try ring.state())
+        }
+    }
+
+    /// The shop has the account either way, so its setup is done, though Ring couldn't confirm its own part.
+    @MainActor
+    func testUnconfirmedApprovalStillSharesTheAccount() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        var sent = 0
+        let shop = makeShop(manager, ring) { _ in sent += 1 }
+        _ = try await shop.connect(shopTestAuthUrl())
+        _ = try shop.ring.receive(ring.returnLink("x-error", code: "dispatch-pending/unconfirmed"))
+
+        let outcome = try await shop.connect(shopTestAuthUrl())
+
+        XCTAssertEqual(outcome, .unconfirmed)
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.active])
+    }
+
+    @MainActor
+    func testRingIsAskedOnlyForAPubkyItSignsFor() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        let ownShop = FakeShopApproval(manager: manager, ring: ring)
+
+        let outcome = try await ownShop.connect(shopTestAuthUrl())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(ownShop.host.calls.filter { $0 == "approve" }.count, 1)
+
+        ring.isLinked = false
+        do {
+            _ = try await makeShop(manager, ring).connect(shopTestAuthUrl(shop: 8))
+            XCTFail("Expected a refusal")
+        } catch WalletError.NotSigner {}
+        XCTAssertEqual(ring.opened, [])
+    }
+
+    @MainActor
+    func testLinkForAnotherPubkyOrWithAChangedAddressIsRefusedBeforeRingOpens() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        let other = try PaykitShopConnection.Seller(secretKeyHex: otherSellerSecretKeyHex).pubky
+        let named = makeShop(manager, ring)
+        await assertThrows(PubkyAuthRequestError.signerMismatch(expectedSigner: other)) {
+            try await named.connect(shopTestAuthUrl() + "&spk=\(other)")
+        }
+        XCTAssertEqual(named.host.calls, [])
+
+        var changed = makeShop(manager, ring, usdtAddress: usdtAddress)
+        changed.currentUsdtAddress = { "0x2222222222222222222222222222222222222222" }
+        await assertThrows(PubkyAuthRequestError.invalidPaymentDetails) {
+            try await changed.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
+        }
+        XCTAssertEqual(ring.opened, [])
+
+        let asked = try await makeShop(manager, ring).connect(shopTestAuthUrl() + "&spk=\(ring.pubky)")
+        XCTAssertNil(asked)
+        XCTAssertEqual(ring.opened.count, 1)
+        XCTAssertTrue(manager.accounts.isEmpty)
+    }
+
+    /// A sign-out during the read of the address has forgotten what Ring had, and nothing may save it again.
+    @MainActor
+    func testRingGetsNoShopOnceThePaykitWalletClosed() async {
+        let (manager, ring) = (makeManager(), FakeRing())
+        var shop = makeShop(manager, ring, usdtAddress: usdtAddress)
+        shop.currentUsdtAddress = { [host = shop.host] in
+            host.signOut()
+            return usdtAddress
+        }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) {
+            try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
+        }
+
+        XCTAssertEqual(ring.opened, [])
+        XCTAssertNil(try ring.state())
+    }
+
+    /// Ring took over the signing after Bitkit had made the answer itself.
+    @MainActor
+    func testRetryRingHasToApproveKeepsTheAccountOfItsAnswer() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        let shop = FakeShopApproval(manager: manager, usdtAddress: usdtAddress, ring: ring) { _ in
+            throw PubkyCompanionClaimError.RelayDeliveryFailure(reason: "")
+        }
+        let url = shopTestAuthUrl(claim: .bitcoinAndUsdt)
+        await assertDeliveryFails { try await shop.connect(url) }
+        shop.host.reviewErrors = [WalletError.NotSigner]
+
+        let asked = try await shop.connect(url, hasChoice: false)
+
+        XCTAssertNil(asked)
+        XCTAssertEqual(try ring.state()?.choice.accountId, manager.accounts.first?.id)
+        XCTAssertNil(try ring.state()?.choice.usdtAddress)
+    }
+
+    @MainActor
+    func testShopWithoutAClaimIsDoneOnceRingApprovedIt() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        let shop = makeShop(manager, ring)
+        let asked = try await shop.connect(shopTestAuthUrl(claim: nil))
+        XCTAssertNil(asked)
+        _ = try shop.ring.receive(ring.returnLink("x-success"))
+
+        let outcome = try await shop.connect(shopTestAuthUrl(claim: nil))
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertTrue(manager.accounts.isEmpty)
+        XCTAssertNil(try ring.state())
+    }
+
     // MARK: - The answer
 
     /// The server's own test vector for the USDT statement. Its seller is the test identity.
@@ -744,10 +1029,10 @@ final class PaykitShopConnectionTests: XCTestCase {
     private let otherSellerSecretKeyHex = String(repeating: "22", count: 32)
 
     @MainActor
-    private func assertDeliveryFails(_ body: () async throws -> AppApprovalOutcome, line: UInt = #line) async {
+    private func assertDeliveryFails(_ body: () async throws -> AppApprovalOutcome?, line: UInt = #line) async {
         do {
             let outcome = try await body()
-            XCTFail("Expected the delivery to fail, got \(outcome)", line: line)
+            XCTFail("Expected the delivery to fail, got \(String(describing: outcome))", line: line)
         } catch PubkyCompanionClaimError.RelayDeliveryFailure {
         } catch {
             XCTFail("Unexpected error \(error)", line: line)
@@ -756,11 +1041,11 @@ final class PaykitShopConnectionTests: XCTestCase {
 
     @MainActor
     private func assertThrows<E: Error & Equatable>(
-        _ expected: E, _ body: () async throws -> AppApprovalOutcome, line: UInt = #line
+        _ expected: E, _ body: () async throws -> AppApprovalOutcome?, line: UInt = #line
     ) async {
         do {
             let outcome = try await body()
-            XCTFail("Expected \(expected), got \(outcome)", line: line)
+            XCTFail("Expected \(expected), got \(String(describing: outcome))", line: line)
         } catch {
             XCTAssertEqual(error as? E, expected, line: line)
         }
@@ -887,17 +1172,22 @@ struct FakeShopApproval {
     let host = FakeAppHost()
     static let recordsSuite = "FakeShopApproval"
     let records = PaykitAppRecords(defaults: UserDefaults(suiteName: recordsSuite) ?? .standard)
+    /// Asked for no pubky unless a test links this one from Pubky Ring.
+    let ring: PaykitRingShopApproval
+    let visit = PaykitOpenAttempt()
     private let deliver: @MainActor (Message) async throws -> Void
 
     init(
         manager: Bitkit.WatchOnlyAccountManager, secretKeyHex: String? = shopTestSecretKeyHex, usdtAddress: String? = nil,
-        outcome: Result<AppApprovalOutcome, Error> = .success(.completed), deliver: @escaping @MainActor (Message) async throws -> Void = { _ in }
+        outcome: Result<AppApprovalOutcome, Error> = .success(.completed), ring: FakeRing? = nil,
+        deliver: @escaping @MainActor (Message) async throws -> Void = { _ in }
     ) {
         self.manager = manager
         self.secretKeyHex = secretKeyHex
         self.usdtAddress = usdtAddress
         self.outcome = outcome
         self.deliver = deliver
+        self.ring = ring?.approval() ?? PaykitRingShopApproval(calls: .init(isLinked: { _ in false }, load: { nil }))
         currentUsdtAddress = { try XCTUnwrap(usdtAddress) }
     }
 
@@ -905,17 +1195,18 @@ struct FakeShopApproval {
         host.sign = { [sign] label, fields in await SignedStatement(signature: sign(label, fields), certificate: Self.certificate) }
         return PaykitShopConnection(
             accountManager: manager, approval: host.approval(secretKeyHex: secretKeyHex), records: records,
+            ring: ring, visit: visit,
             deliver: { [deliver] _, claim, message in try await deliver(Message(claim: claim, bytes: message)) }
         )
     }
 
     @discardableResult
-    func connect(_ url: String, accountId: UUID? = nil, hasChoice: Bool = true) async throws -> AppApprovalOutcome {
+    func connect(_ url: String, accountId: UUID? = nil, hasChoice: Bool = true) async throws -> AppApprovalOutcome? {
         host.answers = [outcome]
         let choice = PaykitShopConnection.Choice(accountName: "paykit account", accountId: accountId, usdtAddress: usdtAddress)
         return try await connection.connect(
             parseShopTestUrl(url, requestHash: requestHash), shownPublicKey: FakeAppHost.publicKey(secretKeyHex),
-            choice: hasChoice ? choice : nil,
+            choice: ring.approvedChoice(for: url) ?? (hasChoice ? choice : nil),
             usdtAddress: currentUsdtAddress, isUsdtEnabled: isUsdtEnabled
         )
     }

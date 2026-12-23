@@ -1654,11 +1654,16 @@ extension AppViewModel {
         let secretKeyHex = request.shop == nil ? PubkyProfileManager.activeSecretKeyHex() : PaykitWalletService.heldSecretKeyHex()
         let signerPublicKey = secretKeyHex.flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
             ?? AdoptedPubkyReference.current?.pubky
-        presentPubkyAuthApproval(request, signerPublicKey: signerPublicKey, hasSecretKey: secretKeyHex != nil)
+        presentPubkyAuthApproval(
+            request, signerPublicKey: signerPublicKey, hasSecretKey: secretKeyHex != nil, approvedByRing: PaykitRingShopApproval.shared.approvedLink
+        )
     }
 
     /// Opens the approval sheet for a sign-in, unless it names a pubky other than this wallet's or the key is out of reach.
-    func presentPubkyAuthApproval(_ request: PubkyAuthRequest, signerPublicKey: String?, hasSecretKey: Bool) {
+    func presentPubkyAuthApproval(
+        _ request: PubkyAuthRequest, signerPublicKey: String?, hasSecretKey: Bool,
+        approvedByRing: String? = nil
+    ) {
         if let expectedSigner = request.expectedSigner, let signerPublicKey,
            !PubkyAuthRequest.isExpectedSigner(expectedSigner, publicKey: signerPublicKey)
         {
@@ -1672,6 +1677,8 @@ extension AppViewModel {
             )
             return
         }
+        // A sheet that is open for a link Ring approved goes on by itself.
+        guard request.rawUrl != approvedByRing || sheetViewModel.pubkyAuthApprovalSheetItem?.request.rawUrl != approvedByRing else { return }
         guard hasSecretKey else {
             sheetViewModel.hideSheetIfActive(.scanner, reason: "Pubky identity requires Ring")
             toast(type: .warning, title: t("pubky_auth__use_ring"), description: t("pubky_auth__use_ring_desc"))
@@ -1687,6 +1694,25 @@ extension AppViewModel {
         guard sheetViewModel.pubkyAuthApprovalSheetItem?.presentationID != presentationID || isLockedSince else { return }
         sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approved")
         toastResumedShopApproval(.completed)
+    }
+
+    /// Goes on with a shop's link Pubky Ring had. One that isn't finished needs its sheet, which asks Ring for the shop or
+    /// shares what the user chose.
+    func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, whileLocked: Bool) {
+        let openSheet = sheetViewModel.pubkyAuthApprovalSheetItem.flatMap { $0.request.rawUrl == link ? $0 : nil }
+        switch ending {
+        case .approved, .unconfirmed, .signedIn:
+            // A lock may have closed the sheet.
+            guard openSheet == nil || whileLocked, let url = URL(string: link) else { return }
+            retainDeepLink(url, whileLocked: whileLocked)
+        case .cancelled:
+            return
+        case .refused, .failed, .timedOut, .unusable:
+            toastShopApprovalFailure(ending)
+            if let openSheet, pubkyAuthEndsShopLink(ending) {
+                sheetViewModel.hideSheetIfActive(presentationID: openSheet.presentationID, reason: "Shop link is used up")
+            }
+        }
     }
 
     private func handleNodeUri(_ url: String) {
