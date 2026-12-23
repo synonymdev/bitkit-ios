@@ -575,7 +575,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let seller = try key(5)
         let journal = try PaykitMethodJournal(store: XCTUnwrap(journalStore))
-        let method = try PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails(plans: XCTUnwrap(plans)), journal: journal)
+        let rails = try PaykitLivePaymentRails(plans: XCTUnwrap(plans), isNodeOn: { true })
+        let method = PaykitWalletPaymentMethod(rails: rails, journal: journal)
         for (attemptId, metadata, note) in [("order", #"{"note":"Pubky Shop order 1a2b3c4d"}"#, "Pubky Shop order 1a2b3c4d"), ("none", nil, nil)] {
             let request = shopRequest(payee: seller.bytes, metadata: metadata)
             await wallet.set(requests: [request])

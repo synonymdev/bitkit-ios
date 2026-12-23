@@ -99,7 +99,7 @@ final class PaykitLightningRailTests: XCTestCase {
 
     func testAnInvoiceAPaymentInDoubtMayStillPayIsLeftToThatPayment() async throws {
         let tags = MemoryPaymentTags()
-        rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam)
+        rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam, isNodeOn: { true })
         let service = Bitkit.LightningService.shared
         let now = try payableDate
         service.now = { now }
