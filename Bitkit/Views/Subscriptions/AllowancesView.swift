@@ -101,9 +101,7 @@ struct AllowancesTab: View {
     private var list: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             LazyVStack(spacing: 12) {
-                if let pause = model.pause {
-                    AllowancesPausedNotice(model: model, pause: pause)
-                }
+                pausedNotice
                 ForEach(model.entries) { entry in
                     // A Button would flatten the row into one element, hiding its status line from the journeys.
                     AllowanceRow(entry: entry, now: context.date)
@@ -116,8 +114,18 @@ struct AllowancesTab: View {
         }
     }
 
+    @ViewBuilder
+    private var pausedNotice: some View {
+        if let pause = model.pause {
+            AllowancesPausedNotice(model: model, pause: pause)
+        }
+    }
+
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 0) {
+            pausedNotice
+                .padding(.top, 32)
+
             Spacer()
 
             Image("group")

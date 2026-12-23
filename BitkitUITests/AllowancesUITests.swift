@@ -10,7 +10,6 @@ final class AllowancesUITests: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-allowances-ui-test"]
-        app.launch()
     }
 
     override func tearDownWithError() throws {
@@ -21,6 +20,7 @@ final class AllowancesUITests: XCTestCase {
 
     /// The journeys in `journeys/allowances` read a row's status line by its own identifier, and tap the row by its own.
     func testARowKeepsItsStatusLineQueryableAndOpensWhenTapped() {
+        app.launch()
         let row = app.descendants(matching: .any)["AllowanceRow-01"]
         XCTAssertTrue(row.waitForExistence(timeout: uiTimeout))
         let status = row.descendants(matching: .any)["AllowanceRowStatus"]
@@ -31,5 +31,13 @@ final class AllowancesUITests: XCTestCase {
 
         let selected = app.descendants(matching: .any)["AllowancesFixtureSelected"]
         wait(for: [expectation(for: NSPredicate(format: "label == %@", "Selected 01"), evaluatedWith: selected)], timeout: uiTimeout)
+    }
+
+    func testAPauseShowsAlsoWithoutAnAllowance() {
+        app.launchArguments.append("-allowances-alarm")
+        app.launch()
+
+        XCTAssertTrue(app.descendants(matching: .any)["AllowancesEmpty"].waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(app.descendants(matching: .any)["AllowancesPaused"].exists)
     }
 }
