@@ -325,6 +325,12 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         var sent = sending
         sent.receipt?.state = .sent
         XCTAssertTrue(PaykitBackedUpRecords.isChanged(from: [sending], to: [sent]))
+
+        var subscription = order
+        subscription.frequency = .monthly
+        var paid = subscription
+        paid.periodReceipts = [PaykitSentReceipt(msgId: "m", state: .sent, payments: ["hash"])]
+        XCTAssertTrue(PaykitBackedUpRecords.isChanged(from: [subscription], to: [paid]), "The backup carries the payments with a receipt")
     }
 
     func testRecordsThatCantBeReadNowFailTheBackupInsteadOfLeavingItEmpty() throws {

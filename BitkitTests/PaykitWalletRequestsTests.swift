@@ -5000,6 +5000,50 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed, [Data([20])])
     }
 
+    func testEachCreditedPeriodKeepsTheReceiptOfItsPayment() async throws {
+        let hash = Data(repeating: 6, count: 32)
+        var order = try sentOrder(to: key(2).publicKey)
+        order.frequency = .monthly
+        order.requestHash = hash
+        try orders.save([order])
+        func activity(credited: Int, paid: Int) -> [PayeeRequest] {
+            var request = payee(2, hash: hash, status: .accepted, recurring: true)
+            request.periods = (0 ..< paid).map { index in
+                let period = BillingPeriod(startsAt: UInt64(index), endsAt: UInt64(index + 1))
+                return PeriodView(
+                    record: Data([UInt8(20 + index)]), billingPeriod: period, details: [], paid: true, credited: index < credited,
+                    receipt: index < credited ? Receipt(
+                        record: Data([UInt8(20 + index)]), payee: Data(repeating: 1, count: 32), requestHash: hash, period: period,
+                        attemptId: "a\(index)", messageId: "receipt\(index)", acceptedAtMs: nil, paymentReference: nil, metadataJson: nil
+                    ) : nil
+                )
+            }
+            return [request]
+        }
+        let host = host()
+        await wallet.set(delivery: .queued(tries: 1, lastError: nil), for: "receipt0")
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt1")
+
+        await wallet.set(activity: [activity(credited: 0, paid: 1), activity(credited: 1, paid: 1)])
+        await wallet.set(receiptMsgId: "receipt0", duringConfirm: { host.paymentVerified(attemptId: "a0", payments: ["TX0"]) })
+        orders.set(saveError: CocoaError(.fileWriteOutOfSpace))
+        await host.afterReceive(wallet)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), [:])
+        orders.set(saveError: nil)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["tx0": .sending], "Kept once the orders can be written")
+
+        await wallet.set(activity: [activity(credited: 1, paid: 2), activity(credited: 2, paid: 2)])
+        await wallet.set(receiptMsgId: "receipt1", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["tx1"]) })
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt0")
+        await host.afterReceive(wallet)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["tx0": .sent, "tx1": .sent])
+        await host.afterReceive(wallet)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["tx0": .sent, "tx1": .sent])
+        let confirmed = await wallet.confirmedRecords
+        XCTAssertEqual(confirmed, [Data([20]), Data([21])])
+    }
+
     func testAPeriodCountsAsPaidOnlyOnceThisWalletConfirmedItsPayment() async throws {
         let hash = Data(repeating: 6, count: 32)
         var order = try sentOrder(to: key(2).publicKey)
