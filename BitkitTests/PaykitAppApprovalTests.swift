@@ -19,8 +19,10 @@ final class PaykitAppApprovalTests: XCTestCase {
             "&x-pubky-dispatch-claim=pubky-dispatch.v1.approval&x-pubky-dispatch-request=e30\(extraQuery)"
     }
 
-    private func wallet(_ host: FakeAppHost, publicKey: String = FakeAppHost.publicKey) -> PaykitSigningWallet {
-        PaykitSigningWallet(host: host, publicKey: publicKey)
+    private func wallet(
+        _ host: FakeAppHost, publicKey: String = FakeAppHost.publicKey, revokeStore: @escaping @Sendable () -> Void = {}
+    ) -> PaykitSigningWallet {
+        PaykitSigningWallet(host: host, publicKey: publicKey, revokeStore: revokeStore)
     }
 
     private func approval(_ host: FakeAppHost, opensWith: Bool = true, isOpen: Bool = true) -> PaykitAppApproval {
@@ -303,6 +305,33 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(answered, .pending)
         XCTAssertEqual(order.withLock { $0 }, ["no grant", "closed"])
         XCTAssertFalse(host.calls.contains("grant"))
+    }
+
+    /// Without a connection a call can take minutes, and a sign-out or wipe waits only so long.
+    func testAClosingWalletWaitsOnlySecondsForACallAndThenTakesTheStoreFromIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-signing-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try store.acquire(namespace: "signer", owner: Data([1])))
+        let wallet = wallet(FakeAppHost()) { store.revoke() }
+        let (calling, started) = AsyncStream<Void>.makeStream()
+        let (answering, answered) = AsyncStream<Void>.makeStream()
+        let call = Task {
+            try await wallet.run { _ in
+                started.finish()
+                for await _ in answering {}
+            }
+        }
+        for await _ in calling {}
+
+        wallet.close()
+        let closed: Void? = await withDeadline(.seconds(5)) { await wallet.callsEnded() }
+
+        XCTAssertNotNil(closed)
+        let isSaved = try store.commitIf(namespace: "signer", owner: Data([1]), writes: [.put(key: Data([1]), value: Data([1]))])
+        XCTAssertFalse(isSaved)
+        answered.finish()
+        _ = await call.result
     }
 
     // MARK: - resume
@@ -659,7 +688,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     func approval(secretKeyHex: String?) -> PaykitAppApproval {
         var approval = PaykitAppApproval()
         approval.secretKeyHex = { secretKeyHex }
-        let wallet = PaykitSigningWallet(host: self, publicKey: Self.publicKey(secretKeyHex) ?? "")
+        let wallet = PaykitSigningWallet(host: self, publicKey: Self.publicKey(secretKeyHex) ?? "") {}
         self.wallet = wallet
         approval.wallet = { self.isOpen ? wallet : nil }
         approval.openWallet = {
