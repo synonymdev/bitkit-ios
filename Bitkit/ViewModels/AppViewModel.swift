@@ -1640,6 +1640,14 @@ extension AppViewModel {
         showScannedRouteSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
     }
 
+    /// Tells that a shop's approval went through when its sheet can't show it anymore, because the user closed it or the app
+    /// locked: after a lock the sheet would open again at its start.
+    func tellShopApproved(presentationID: UUID, isLockedSince: Bool) {
+        guard sheetViewModel.pubkyAuthApprovalSheetItem?.presentationID != presentationID || isLockedSince else { return }
+        sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approved")
+        toastResumedShopApproval(.completed)
+    }
+
     private func handleNodeUri(_ url: String) {
         sheetViewModel.hideSheet()
         navigationViewModel.navigate(.fundManual(nodeUri: url))
