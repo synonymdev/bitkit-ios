@@ -56,7 +56,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
             id: XCTUnwrap(UUID(uuidString: iosRequest)), payer: XCTUnwrap(sample().usdtContacts.first { $0.key.hasSuffix(":12") }?.value), sats: 1500,
             note: "Coffee", createdAt: Date(timeIntervalSince1970: 1_766_361_600.123), expiresAt: Date(timeIntervalSince1970: 1_766_448_000.123),
             invoice: "lnbcrt15u1request", address: "bcrt1qrequest", requestHash: Data(repeating: 0x22, count: 32), status: .accepted,
-            paidAtMs: 1_766_365_200_000
+            paidAtMs: 1_766_365_200_000, paidWith: .lightning
         )
     }
 

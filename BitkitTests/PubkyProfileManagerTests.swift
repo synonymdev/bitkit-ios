@@ -2431,6 +2431,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTAssertEqual(manager.profile?.tags, ["friend", "work"])
             XCTAssertEqual(manager.profile?.tagsUnread, false)
 
+            let v01Removals = TeardownEvents()
+            PubkyProfileManager.removeV01EndpointsOnce = { v01Removals.record($0) }
             try await manager.createIdentity(
                 name: "Renamed",
                 bio: restored.bio,
@@ -2440,6 +2442,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 baseTagsUnread: restored.tagsUnread
             )
 
+            XCTAssertEqual(v01Removals.take(), [ringKeyA], "A removal still owed for the identity runs")
             let published = await publications.published
             let profile = try XCTUnwrap(published.first)
             XCTAssertEqual(published.count, 1)
@@ -2578,6 +2581,8 @@ final class PubkyProfileManagerTests: XCTestCase {
         )
         var shouldFailActivation = true
         var activationCount = 0
+        let v01Removals = TeardownEvents()
+        PubkyProfileManager.removeV01EndpointsOnce = { v01Removals.record($0) }
 
         func rejectConcurrentSignup() async {
             do {
@@ -2624,8 +2629,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertNil(manager.publicKey)
         XCTAssertFalse(manager.isProfileSetupPending)
 
+        XCTAssertEqual(v01Removals.take(), [])
+
         shouldFailActivation = false
         try await completeSignup()
+        XCTAssertEqual(v01Removals.take(), ["pubky_test"], "A removal still owed for the identity runs")
         XCTAssertEqual(activationCount, 2)
         XCTAssertEqual(manager.publicKey, "pubky_test")
         XCTAssertEqual(manager.authState, .authenticated)
@@ -2937,8 +2945,11 @@ final class PubkyProfileManagerTests: XCTestCase {
             await stub.setProfile(nil, for: ringKeyA)
             await stub.setHoldsRequests(true)
 
+            let v01Removals = TeardownEvents()
+            PubkyProfileManager.removeV01EndpointsOnce = { v01Removals.record($0) }
             let adopted = try await manager.completeRingAdoptionForTesting(publicKey: ringKeyA)
             XCTAssertEqual(adopted?.tags, ["friend", "work"], "Adoption reuses the cached row")
+            XCTAssertEqual(v01Removals.take(), [ringKeyA], "A removal still owed for the identity runs")
             await stub.waitForRequests(2)
 
             let save = Task {
@@ -5533,7 +5544,7 @@ private final class LockedCalls: @unchecked Sendable {
 enum TeardownSeams {
     typealias Seam = @MainActor () async -> Void
     private static var saved: (begin: Seam, stop: Seam, end: Seam, isNodeRunning: @MainActor () -> Bool, start: @MainActor () -> Void)?
-    private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void, end: @MainActor () -> Void)?
+    private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void)?
 
     static func stub() {
         saved = (
@@ -5547,12 +5558,9 @@ enum TeardownSeams {
         PubkyProfileManager.isNodeRunning = { false }
         PubkyProfileManager.startPaykitWallet = { XCTFail("A test started the live Paykit wallet") }
         // Neither may touch the simulator's own defaults or homeserver.
-        savedV01 = (
-            PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.dropUnnamedV01Removal, PubkyProfileManager.endV01Removal
-        )
+        savedV01 = (PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.dropUnnamedV01Removal)
         PubkyProfileManager.removeV01EndpointsOnce = { _ in }
         PubkyProfileManager.dropUnnamedV01Removal = {}
-        PubkyProfileManager.endV01Removal = {}
         // A sign-out that runs to the end leaves the live session, the simulator's keychain and its image cache alone.
         savedSessionEnd = (
             PubkyProfileManager.endSignedInSession, PubkyProfileManager.forgetUnrestoredSession,
@@ -5580,7 +5588,6 @@ enum TeardownSeams {
         if let savedV01 {
             PubkyProfileManager.removeV01EndpointsOnce = savedV01.remove
             PubkyProfileManager.dropUnnamedV01Removal = savedV01.drop
-            PubkyProfileManager.endV01Removal = savedV01.end
             self.savedV01 = nil
         }
         if let savedSessionEnd {

@@ -540,7 +540,7 @@ final class PaykitSendTests: XCTestCase {
             context: context, host: host, sends: sends, attempts: OnchainSendAttemptService(store: journal),
             effects: PaykitAppOutcomeEffects(
                 checks: PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite!).json")),
-                linkContact: { _, _ in }, notify: { [notices] notice in notices.withLock { $0.append(notice) } }, swapHoldHash: { _ in nil }
+                linkContact: { _, _ in }, notify: { [notices] notice in notices.withLock { $0.append(notice) } }, onchainSend: { _ in nil }
             )
         )
     }

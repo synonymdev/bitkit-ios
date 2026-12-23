@@ -33,14 +33,19 @@ enum PaykitRingWallet {
         ) else { return nil }
         try await PubkySessionService.shared.configureClient()
         try attempt.check()
-        return try await host(pubky: pubky, session: enrollment.session, storage: Env.paykitStorage).load(appId: enrollment.appId)
+        return try await host(
+            pubky: pubky, session: enrollment.session, storage: Env.paykitStorage, isWalletOpen: { attempt.isCurrent }
+        ).load(appId: enrollment.appId)
     }
 
     /// Its homeserver session is the one Ring granted, and only for its own pubky.
-    fileprivate static func host(pubky: String, session: String, storage: URL) throws -> WalletHost {
+    fileprivate static func host(
+        pubky: String, session: String, storage: URL, isWalletOpen: @escaping @Sendable () -> Bool
+    ) throws -> WalletHost {
         try PaykitWalletService.walletHost(
             store: PaykitWalletStore(directory: storage),
-            homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, pubky) ? session : nil })
+            homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, pubky) ? session : nil }),
+            isWalletOpen: isWalletOpen
         )
     }
 
@@ -90,8 +95,10 @@ extension PaykitRingSignInCalls {
             install: { state, session in
                 let pending = PaykitRingWallet.pendingStorage
                 guard FileManager.default.fileExists(atPath: pending.path) else { return }
-                let wallet = try await PaykitRingWallet.host(pubky: state.pubky, session: session, storage: pending)
-                    .completeEnrollment(reference: state.reference)
+                // It only enrolls, so it pays nothing.
+                let wallet = try await PaykitRingWallet.host(
+                    pubky: state.pubky, session: session, storage: pending, isWalletOpen: { false }
+                ).completeEnrollment(reference: state.reference)
                 try await wallet.shutdown()
             },
             closeWallet: closeWallet,

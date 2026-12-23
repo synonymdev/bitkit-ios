@@ -286,14 +286,17 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// The host of the app's wallet: it pays with the app's own payment method.
-    static func walletHost(store: PaykitWalletStore, homeserver: PaykitHomeserver) throws -> WalletHost {
+    /// The host of the app's wallet: it pays with the app's own payment method, while the wallet is open.
+    static func walletHost(
+        store: PaykitWalletStore, homeserver: PaykitHomeserver, isWalletOpen: @escaping @Sendable () -> Bool
+    ) throws -> WalletHost {
         try WalletHost(
             store: store,
             homeserver: homeserver,
             method: PaykitWalletPaymentMethod(
                 rails: PaykitLivePaymentRails.shared,
-                onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) }
+                onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) },
+                isWalletOpen: isWalletOpen
             ),
             declaration: PaykitWalletPaymentMethod.declaration,
             endpoints: PaykitWalletPaymentMethod.endpoints
@@ -334,7 +337,7 @@ final class PaykitWalletService: Sendable {
         try attempt.check()
 
         let store = try PaykitWalletStore(directory: Env.paykitStorage)
-        let host = try walletHost(store: store, homeserver: PaykitHomeserver.app())
+        let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), isWalletOpen: { attempt.isCurrent })
         var identitySecret = secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         let signerIds = try PaykitSignerIdStore.backedUp(attempt, identity: PaykitWalletContacts.peer(identity))
@@ -599,6 +602,9 @@ final class PaykitWalletService: Sendable {
             }
             if let error = error as? HomeserverError {
                 return "homeserver \(error)"
+            }
+            if let error = error as? DispatchApprovalError {
+                return "dispatch_approval \(error)"
             }
             return String(describing: type(of: error))
         }

@@ -124,8 +124,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             }
             sats = nil
         } else {
-            guard amountMsats % 1000 == 0 else { throw PaykitRailError.notSent("fraction of a sat") }
-            sats = amountMsats / 1000
+            // The rails take whole sats here, so a fraction is rounded up, as the review showed it.
+            sats = PaykitBitcoin.satsRoundedUp(msats: amountMsats)
         }
         let invoiceHash = String(invoice.paymentHash())
         return try await tagged(tags, invoiceHash) { keepTags in
@@ -150,6 +150,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                         maxTotalRoutingFeeMsat: $0, maxTotalCltvExpiryDelta: 1008, maxPathCount: 10, maxChannelSaturationPowerOfHalf: 2
                     )
                 },
+                // A send in doubt is another payment's, which keeps its own retry.
+                retriesSendInDoubt: false,
                 recheckBeforeSubmission: { try PaykitRailCancellation.check() },
                 beforeSubmission: PaykitRailCancellation.submissionCheck(),
                 onAdmitted: {
@@ -1349,25 +1351,29 @@ struct PaykitSignedSends: Sendable {
 }
 
 /// The one cancellation rule every rail follows: each send runs `check` as its last step before it submits, and a send
-/// that stopped there sent nothing, so its payment fails as cancelled, or as its request's that can't be paid any more.
+/// that stopped there sent nothing, so its payment fails as cancelled, also when its wallet closed, or as its request's that
+/// can't be paid any more.
 enum PaykitRailCancellation {
     struct Stopped: Error {}
 
     /// The request the running payment pays, set for the payment's task; nil for a payment of none.
     @TaskLocal static var request: PaykitReviewedRequest?
+    /// Whether the Paykit wallet that asked for the running payment is still open, set as `request` is. Paykit stops waiting
+    /// for a payment after a while, so its wallet can close, and another open, before the payment is handed over.
+    @TaskLocal static var isWalletOpen: @Sendable () -> Bool = { true }
 
     static func check() throws {
-        if Task.isCancelled || request?.refusal != nil {
+        if Task.isCancelled || request?.refusal != nil || !isWalletOpen() {
             throw Stopped()
         }
     }
 
-    /// The check of the running payment's request for a step outside the payment's task, such as on the node's queue, where
-    /// `request` isn't set. It runs right before the submission, as a request can end while the send is queued.
+    /// The check of the running payment's request and wallet for a step outside the payment's task, such as on the node's
+    /// queue, where neither is set. It runs right before the submission, as either can end while the send is queued.
     static func submissionCheck() -> @Sendable () throws -> Void {
-        let request = request
+        let (request, isWalletOpen) = (request, isWalletOpen)
         return {
-            if request?.refusal != nil {
+            if request?.refusal != nil || !isWalletOpen() {
                 throw Stopped()
             }
         }

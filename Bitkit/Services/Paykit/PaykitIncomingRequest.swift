@@ -54,6 +54,14 @@ struct PaykitIncomingRequest: Identifiable {
         status == .payable || status == .held
     }
 
+    /// Whether it can't be paid any more, or not by this wallet.
+    var isOver: Bool {
+        switch status {
+        case .handledElsewhere, .paid, .declined, .cancelled, .expired, .blocked, .unavailable: true
+        case .payable, .held, .beingPaid, .mayBePaid: false
+        }
+    }
+
     /// Whether the user can decline it. A blocked payee's request can only be declined.
     var isDeclinable: Bool {
         isPayable || status == .blocked
@@ -151,9 +159,22 @@ enum PaykitPaymentReference {
 
     private static let maxLength = 256
 
-    /// Paykit takes no control characters, so a line break becomes a space.
+    /// The start of `note` that fits, cut between whole characters.
+    static func capped(_ note: String) -> String {
+        var length = 0
+        return String(note.prefix {
+            length += $0.unicodeScalars.count
+            return length <= maxLength
+        })
+    }
+
+    /// Paykit takes no control characters, so a line break becomes a space. A note that looks like a generated reference
+    /// gets a space at its end, or both apps would read it as no note.
     static func make(note: String, orderId: UUID) -> String {
-        guard note.isEmpty else { return withoutControls(note) }
+        guard note.isEmpty else {
+            let text = withoutControls(note)
+            return isGenerated(text) ? text + " " : text
+        }
         let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         return "bitkit-\(hex.prefix(8))"
     }

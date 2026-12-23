@@ -59,6 +59,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var msgId: String?
     /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
     var paidAtMs: UInt64?
+    /// How that amount arrived, nil while it hasn't.
+    var paidWith: PaykitMethodAttempt.Rail?
     /// The receipt sent for its payment.
     var receipt: PaykitSentReceipt?
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
@@ -260,33 +262,6 @@ final class PaykitPaymentPlans: @unchecked Sendable {
         try Task.checkCancellation()
         lock.withLock { stage() }
         return try await body()
-    }
-}
-
-/// Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (Paykit host guide, wallet errors).
-enum PaykitRecordReadOwed {
-    static let attempts = 3
-
-    static func retrying<T>(receive: () async throws -> Void, _ call: () async throws -> T) async throws -> T {
-        var attempt = 1
-        while true {
-            do {
-                return try await call()
-            } catch {
-                guard attempt < attempts, isRecordReadOwed(error) else { throw error }
-                attempt += 1
-                try await receive()
-            }
-        }
-    }
-
-    static func isRecordReadOwed(_ error: Error) -> Bool {
-        switch error as? WalletError {
-        case let .RetryLater(failure), let .NeedsUser(failure), let .NotSent(failure):
-            failure.code() == "record_read_owed"
-        default:
-            false
-        }
     }
 }
 

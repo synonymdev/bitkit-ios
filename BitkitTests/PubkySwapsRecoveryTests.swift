@@ -10,6 +10,7 @@ final class PubkySwapsRecoveryTests: XCTestCase {
     private var asked: [[String]] = []
     private var restored: [String] = []
     private var known: [String] = []
+    private var haveContactsLoaded = true
 
     func testAProviderThatDidntAnswerIsAskedAgainWhileTheSwapsFoundGoOn() async {
         let first = first, second = second
@@ -19,7 +20,7 @@ final class PubkySwapsRecoveryTests: XCTestCase {
         ])
         var foundBeforeAskingAgain: [String] = []
 
-        await recovery.run(candidates: { [first, second] }, isCurrent: { true }) { restored, known in
+        await recovery.run(candidates: { [first, second] }, haveContactsLoaded: { true }, isCurrent: { true }) { restored, known in
             if self.asked.count == 1 {
                 foundBeforeAskingAgain = restored + known
             }
@@ -45,6 +46,47 @@ final class PubkySwapsRecoveryTests: XCTestCase {
 
         await run(recovery, candidates: [first])
         XCTAssertEqual(restored, ["swap-1"])
+        XCTAssertTrue(recovery.isComplete)
+    }
+
+    func testAProviderKnownOnlyAsAContactIsAskedOnceTheContactsHaveLoaded() async {
+        let first = first, second = second
+        var contacts: [String] = []
+        haveContactsLoaded = false
+        let recovery = recovery([report(known: ["swap-1"]), report(restored: ["swap-2"])])
+
+        await run(recovery, candidates: [first])
+        XCTAssertEqual(asked, [[first]], "It isn't asked again while the contacts load")
+        XCTAssertEqual(known, ["swap-1"], "Its swap goes on meanwhile")
+        XCTAssertFalse(recovery.isComplete, "A contact may still be a provider")
+
+        contacts = [second]
+        haveContactsLoaded = true
+        await run(recovery, candidates: [first] + contacts)
+        XCTAssertEqual(asked, [[first], [second]])
+        XCTAssertEqual(restored, ["swap-2"])
+        XCTAssertTrue(recovery.isComplete)
+    }
+
+    func testContactsThatLoadDuringTheLastScanAreStillAsked() async {
+        let first = first, second = second
+        haveContactsLoaded = false
+        var asked: [[String]] = []
+        let recovery = PubkySwapsRecovery(
+            restore: { providers, _ in
+                asked.append(providers)
+                self.haveContactsLoaded = asked.count >= PubkySwapsRecovery.scans
+                return asked.count > PubkySwapsRecovery.scans ? self.report() : self.report(incomplete: [first])
+            },
+            pause: { _ in }
+        )
+
+        await recovery.run(
+            candidates: { self.haveContactsLoaded ? [first, second] : [first] }, haveContactsLoaded: { self.haveContactsLoaded },
+            isCurrent: { true }, found: { _, _ in }
+        )
+
+        XCTAssertEqual(asked, [[first], [first], [first], [first, second]])
         XCTAssertTrue(recovery.isComplete)
     }
 
@@ -80,14 +122,16 @@ final class PubkySwapsRecoveryTests: XCTestCase {
         let first = first
         let recovery = recovery([report(restored: ["swap-1"], incomplete: [first])])
 
-        await recovery.run(candidates: { [first] }, isCurrent: { self.asked.isEmpty }) { restored, _ in self.restored += restored }
+        await recovery.run(candidates: { [first] }, haveContactsLoaded: { true }, isCurrent: { self.asked.isEmpty }) { restored, _ in
+            self.restored += restored
+        }
 
         XCTAssertEqual(restored, [])
         XCTAssertEqual(asked.count, 1)
     }
 
     private func run(_ recovery: PubkySwapsRecovery, candidates: [String]) async {
-        await recovery.run(candidates: { candidates }, isCurrent: { true }) { restored, known in
+        await recovery.run(candidates: { candidates }, haveContactsLoaded: { self.haveContactsLoaded }, isCurrent: { true }) { restored, known in
             self.restored += restored
             self.known += known
         }

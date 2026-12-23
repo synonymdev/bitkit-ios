@@ -18,5 +18,6 @@
     <action>Open Send and choose Contact. Tap a saved contact and verify only its row shows loading while its payment details are read and all rows are disabled meanwhile. When that finishes, verify the Send amount screen opens; close it without paying</action>
     <action>Open Send, choose Contact and tap the contact with no payment endpoints (id "SendContact-" followed by its pubky). Verify an error toast appears, no amount screen opens and a contact can be picked again</action>
     <action>Tap the requester, verify the Send amount screen opens, and close it without paying</action>
+    <action>Terminate and launch the payer, open bitkit://contact?pubky=&lt;requester-public-key&gt; as soon as Home shows, and tap Pay (id "ContactPay") at once. Verify the Request or Pay sheet (id "RequestOrPaySheet") appears within 3 seconds, then close it</action>
   </actions>
 </journey>

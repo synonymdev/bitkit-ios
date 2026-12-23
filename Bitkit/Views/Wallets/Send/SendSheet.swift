@@ -2060,7 +2060,7 @@ struct SendSheet: View {
         } catch is CancellationError {
         } catch {
             Logger.warn("No new review for a contact's payment: \(error)", context: "SendSheet")
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 

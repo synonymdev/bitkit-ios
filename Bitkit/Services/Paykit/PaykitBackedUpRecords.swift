@@ -15,6 +15,8 @@ struct PaykitBackedUpRequest: Codable, Equatable {
     let requestHash: String?
     let status: PaykitSentRequest.Status
     let paidAt: UInt64?
+    /// How that payment arrived.
+    let paidWith: PaykitMethodAttempt.Rail?
 
     /// Nil while its send may still turn out to have failed, which takes the request out of the list again.
     init?(_ order: PaykitSentRequest) {
@@ -30,6 +32,7 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         requestHash = order.requestHash?.hex
         status = order.status
         paidAt = order.paidAtMs
+        paidWith = order.paidWith
     }
 
     /// Nil for a request priced in something this version can't show.
@@ -38,7 +41,8 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         guard sats > 0 || price != nil else { return nil }
         return PaykitSentRequest(
             id: id, payer: payer, sats: sats, note: note, createdAt: Self.date(createdAt), expiresAt: expiresAt.map(Self.date),
-            invoice: invoice, address: address, requestHash: requestHash?.hexaData, status: status, usdtUnits: price, paidAtMs: paidAt
+            invoice: invoice, address: address, requestHash: requestHash?.hexaData, status: status, usdtUnits: price, paidAtMs: paidAt,
+            paidWith: paidWith
         )
     }
 

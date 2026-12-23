@@ -450,7 +450,14 @@ struct SendAmountView: View {
                 app.paykitPaymentTerms = terms
             } else if app.contactPaymentContext != nil {
                 let entered = try enteredPaykitAmount()
-                try await app.previewContactPayment(entered, hwSend: hwSend)
+                do {
+                    try await app.previewContactPayment(entered, hwSend: hwSend)
+                } catch let error where !(error is CancellationError) {
+                    Logger.error(error, context: "Failed to check the contact's payment details")
+                    guard ownsVisit() else { return }
+                    app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
+                    return
+                }
                 guard ownsVisit(), try enteredPaykitAmount() == entered else { return }
             }
             if app.contactPaymentContext != nil {
@@ -606,7 +613,7 @@ struct SendAmountView: View {
             Logger.error(error, context: "Failed to set fee rate or send amount")
             // A request that failed after Back or a new recipient belongs to a screen the payer has left
             guard !(error is CancellationError), ownsVisit() else { return }
-            app.toast(type: .error, title: "Send Error", description: error.localizedDescription)
+            app.toast(type: .error, title: "Send Error", description: AppViewModel.toastDescription(for: error))
         }
     }
 
