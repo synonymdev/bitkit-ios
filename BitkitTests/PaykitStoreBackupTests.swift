@@ -422,9 +422,9 @@ final class PaykitStoreUploadTests: XCTestCase {
         return stores
     }
 
-    private func entry(app: Data = Data([0xC1]), sequence: UInt64, of owner: Data) throws -> Data {
+    private func entry(app: Data = Data([0xC1]), sequence: UInt64, of owner: Data, data: Data = Data([9])) throws -> Data {
         var backup = PaykitStoreBackup()
-        try backup.set(.init(appId: app, cursor: .init(generation: 1, sequence: sequence), data: Data([9])), of: owner)
+        try backup.set(.init(appId: app, cursor: .init(generation: 1, sequence: sequence), data: data), of: owner)
         return try backup.encoded()
     }
 
@@ -512,6 +512,19 @@ final class PaykitStoreUploadTests: XCTestCase {
             XCTAssertFalse(service.getBackupStatus(category: .paykitStore).isRequired)
             defaults.removePersistentDomain(forName: suite)
         }
+    }
+
+    func testACopyThatIsTooLargeCountsAsFailed() async throws {
+        // In base64, the other identity's store just fits.
+        let room = try PaykitStoreBackup.maxSize - entry(sequence: 5, of: other).count
+        server.stored = try entry(sequence: 5, of: other, data: Data(count: room / 4 * 3))
+        let service = try await service(open())
+
+        let outcome = await service.triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(server.writes, 0)
+        XCTAssertTrue(service.getBackupStatus(category: .paykitStore).isRequired)
     }
 
     func testAnUnreachableServerKeepsTheBackupPending() async throws {
