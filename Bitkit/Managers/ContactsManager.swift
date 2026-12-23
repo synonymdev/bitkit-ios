@@ -195,6 +195,9 @@ class ContactsManager: ObservableObject {
     private let contactsHost: any PaykitContactsHost
     private let deletedContacts: DeletedContacts
     private let contactEdits = ContactEdits()
+    private let rememberedContacts = RememberedContacts()
+    /// Whose contacts the list holds, nil until the wallet told who is on it.
+    private var listOwner: String?
     private let fetchFollows: @Sendable (String) async throws -> [String]
     private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
     private let hasDispatchApp: @Sendable (String) async throws -> Bool
@@ -236,6 +239,10 @@ class ContactsManager: ObservableObject {
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
     @Published var contacts: [PubkyContact] = [] {
         didSet {
+            // A sign-out forgets them before the list is emptied.
+            if let listOwner, currentSignIn() != nil {
+                rememberedContacts.save(contacts, of: listOwner)
+            }
             guard !isApplyingProfileRefresh else { return }
             contactsRevision += 1
             forgetPaymentRequestReach(of: Set(oldValue.map(\.publicKey)).subtracting(contacts.map(\.publicKey)))
@@ -487,7 +494,9 @@ class ContactsManager: ObservableObject {
                 let keys = entries.compactMap { PubkyPublicKeyFormat.normalized($0.publicKey) }.filter { seen.insert($0).inserted }
                 contactEdits.claim(keys, for: publicKey)
                 let edits = contactEdits.edits(of: publicKey)
-                contacts = keys.map { savedContact(publicKey: $0, edits: edits) }.sorted(by: Self.isOrderedByName)
+                let names = rememberedContacts.names(of: publicKey)
+                listOwner = publicKey
+                contacts = keys.map { savedContact(publicKey: $0, edits: edits, name: names[$0] ?? nil) }.sorted(by: Self.isOrderedByName)
                 // A contact removed here and saved again, as from another device, is listed again and takes edits; an edit
                 // started before its removal is still refused by its removal count.
                 removedContactKeys.subtract(keys)
@@ -581,11 +590,13 @@ class ContactsManager: ObservableObject {
         }
     }
 
-    private func savedContact(publicKey: String, edits: [String: PubkyContactEdit]) -> PubkyContact {
+    /// `name` is the last one seen, shown until the contact's profile is read in this session.
+    private func savedContact(publicKey: String, edits: [String: PubkyContactEdit], name: String?) -> PubkyContact {
         if let edit = edits[publicKey] {
             return PubkyContact(publicKey: publicKey, profile: edit.profile.toProfile(publicKey: publicKey))
         }
-        return PubkyContact(publicKey: publicKey, profile: resolvedProfiles[publicKey]?.profile ?? .placeholder(publicKey: publicKey))
+        let profile = resolvedProfiles[publicKey]?.profile ?? .forDisplay(publicKey: publicKey, name: name, imageUrl: nil)
+        return PubkyContact(publicKey: publicKey, profile: profile)
     }
 
     /// Keeps a running refresh that already looks up every one of `keys`, so reopening Contacts does not start the same
@@ -768,6 +779,7 @@ class ContactsManager: ObservableObject {
         contactRemovals = [:]
         resolvedProfiles = [:]
         resolvedProfilesOwner = owner
+        listOwner = nil
     }
 
     /// A placeholder is not remembered, so a contact whose lookup found nothing is still looked up on the next load.

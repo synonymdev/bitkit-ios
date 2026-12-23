@@ -105,6 +105,30 @@ struct ContactEdits {
     }
 }
 
+/// The signed-in identity's contacts as last listed, each with the last name seen, or none while its profile was never
+/// read. Signing out forgets them.
+struct RememberedContacts {
+    static let key = "pubkyRememberedContacts"
+
+    private struct Stored: Codable {
+        let owner: String
+        let names: [String: String?]
+    }
+
+    func names(of owner: String) -> [String: String?] {
+        guard let stored = UserDefaults.standard.data(forKey: Self.key).flatMap({ try? JSONDecoder().decode(Stored.self, from: $0) }),
+              PubkyPublicKeyFormat.matches(stored.owner, owner)
+        else { return [:] }
+        return stored.names
+    }
+
+    func save(_ contacts: [PubkyContact], of owner: String) {
+        let names = contacts.map { ($0.publicKey, $0.displayName == $0.profile.truncatedPublicKey ? nil : $0.displayName) }
+        guard let data = try? JSONEncoder().encode(Stored(owner: owner, names: Dictionary(names) { first, _ in first })) else { return }
+        UserDefaults.standard.set(data, forKey: Self.key)
+    }
+}
+
 /// The contacts bitkit-android keeps for each Pubky Ring identity. This app shows none of them; it keeps them only so its
 /// backups don't drop them.
 struct RingContacts {
