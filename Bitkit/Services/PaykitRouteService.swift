@@ -6,7 +6,7 @@ import Paykit
 /// may reach its on-chain ones, the leg once the router picked one, and the decoded invoice and LNURL a Direct pick pays.
 struct PaykitRouteUi: Equatable {
     let endpoints: [PaykitEndpoint]
-    let offersSparkLeg: Bool
+    var offersSparkLeg: Bool
     var serviceLeg: ServiceRouteLeg?
     var invoice: LightningInvoice?
     var lnurl: LnurlPayData?
@@ -179,6 +179,26 @@ enum PaykitRouteService {
 /// Only a Spark leg could pay, but an earlier contact withdrawal's journal is still open.
 struct SparkWithdrawalSettling: Error {}
 
+/// What the wallet can pay a contact from now, and what it still waits for after a start.
+struct PaykitRouteWallet: Equatable {
+    let isNodeRunning: Bool
+    let hasChannels: Bool
+    let hasUsableChannels: Bool
+    let hasSyncedSavings: Bool
+    let isSparkStarting: Bool
+    let maxSendLightningSats: Int
+    let spendableOnchainSats: Int
+
+    /// Whether `source` may still find a way to pay once the wallet has started.
+    func isStarting(for source: PaykitRouteService.Source) -> Bool {
+        guard isNodeRunning else { return true }
+        return switch source {
+        case .spending: (hasChannels && !hasUsableChannels) || isSparkStarting
+        case .savings: !hasSyncedSavings
+        }
+    }
+}
+
 /// What asking the router did to a contact payment.
 enum PaykitRouteOutcome: Equatable {
     /// The send pays the endpoint the router picked.
@@ -187,6 +207,8 @@ enum PaykitRouteOutcome: Equatable {
     case leg
     /// No route pays the contact; the app's copy says why.
     case refused
+    /// No route pays the contact yet, and the caller asks again, so nothing was shown.
+    case waiting
     /// The payment changed while the router answered, so its answer was dropped.
     case stale
     /// No balance or Spark leg pays it, and the caller has a Pubky Swaps route to try instead, so nothing was shown.
@@ -206,6 +228,7 @@ extension AppViewModel {
         onchainSpendableSats: UInt64,
         request: PaykitIncomingRequest?,
         hasSwapFallback: Bool = false,
+        holdsRefusal: Bool = false,
         router: (PaykitRouteUi, UInt64, PaykitRouteService.Source, UInt64, UInt64) async throws -> PaykitRoute = {
             try await PaykitRouteService.route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
         },
@@ -224,6 +247,7 @@ extension AppViewModel {
         // it), then a Spark leg the balance can't cover with its fee.
         func refuse(sparkLegShort: Bool) -> PaykitRouteOutcome {
             paykitRoute = unrouted
+            guard !holdsRefusal else { return .waiting }
             let isBalanceShort = PaykitRouteService.isBalanceShort(
                 amountSats: amountSats,
                 lightningSpendableSats: lightningSpendableSats,
@@ -276,6 +300,7 @@ extension AppViewModel {
         } catch is SparkWithdrawalSettling {
             Logger.warn("Found no Paykit route: an earlier Spark contact withdrawal is still settling", context: "PaykitRoute")
             guard isCurrent() else { return .stale }
+            guard !holdsRefusal else { return refuse(sparkLegShort: false) }
             // A short balance and an LNURL limit name themselves first, as for any other refusal.
             let lnurlRefuses = unrouted.lnurl.map { !$0.accepts(amountSats: amountSats) } ?? false
             if lnurlRefuses || PaykitRouteService.isBalanceShort(
@@ -305,9 +330,55 @@ extension AppViewModel {
         } catch {
             Logger.error("Failed to route Paykit payment: \(error)", context: "PaykitRoute")
             guard isCurrent() else { return .stale }
+            guard !holdsRefusal else { return .waiting }
             showNoPaykitRouteToast(isBalanceShort: false)
             return .refused
         }
+    }
+
+    /// Asks the router for a payment that is on screen, and says that there is no way to pay only once the wallet has started
+    /// and still has none, or `isWaitOver`. A payment that `wasRefused` before is refused again without a second message.
+    func routeContactPaymentOnScreen(
+        _ route: PaykitRouteUi,
+        amountSats: UInt64,
+        source: PaykitRouteService.Source,
+        request: PaykitIncomingRequest?,
+        wallet: () -> PaykitRouteWallet,
+        refreshBalances: () async -> Void,
+        isWaitOver: Bool = false,
+        wasRefused: Bool = false,
+        router: (PaykitRouteUi, UInt64, PaykitRouteService.Source, UInt64, UInt64) async throws -> PaykitRoute = {
+            try await PaykitRouteService.route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
+        },
+        decodeEndpoint: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
+    ) async -> PaykitRouteOutcome {
+        func ask(_ wallet: PaykitRouteWallet, holdsRefusal: Bool) async -> PaykitRouteOutcome {
+            await routeContactPayment(
+                route,
+                amountSats: amountSats,
+                source: source,
+                lightningSpendableSats: PaykitRouteService.lightningSpendableSats(
+                    source: source, maxSendLightningSats: wallet.maxSendLightningSats
+                ),
+                onchainSpendableSats: source == .savings ? UInt64(max(0, wallet.spendableOnchainSats)) : 0,
+                request: request,
+                holdsRefusal: holdsRefusal,
+                router: router,
+                decodeEndpoint: decodeEndpoint
+            )
+        }
+        let contactId = contactPaymentContext?.id
+        let first = await ask(wallet(), holdsRefusal: true)
+        guard first == .waiting else { return first }
+
+        // A channel is usable a moment before the wallet's limits count it, so they are read again before a refusal.
+        let generation = paykitRoutingGeneration
+        await refreshBalances()
+        guard contactPaymentContext?.id == contactId, paykitRoutingGeneration == generation else { return .stale }
+        let started = wallet()
+        let isStarting = started.isStarting(for: source) && !isWaitOver
+        let second = await ask(started, holdsRefusal: isStarting || wasRefused)
+        return second == .waiting && !isStarting ? .refused : second
     }
 
     /// Picks how Spending pays the contact now, for a new review, after the way the user reviewed was gone or cost more:
