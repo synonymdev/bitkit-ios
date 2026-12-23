@@ -384,10 +384,11 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
     /// One opening on a phone without the identity's wallet, over whatever store and marker the openings before left.
     private func opening(
-        _ steps: FakeSteps, _ stateStore: MemoryStateStore, _ backup: Backup = Backup(), storeRemoved: @escaping () -> Void = {},
-        stored: @escaping () async throws -> PaykitStoreBackup.Store?
+        _ steps: FakeSteps, _ stateStore: MemoryStateStore, _ backup: Backup = Backup(), signsItself: Bool = true,
+        storeRemoved: @escaping () -> Void = {}, stored: @escaping () async throws -> PaykitStoreBackup.Store?
     ) -> PaykitWalletOpening<FakeSteps> {
         PaykitWalletOpening(
+            signsItself: signsItself,
             flow: { self.flow(steps, stateStore, backup) },
             backup: { stateStore.state == nil ? try await stored() : nil },
             removeStore: {
@@ -650,6 +651,26 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(steps.closed, [])
     }
 
+    func testARestoredAppWhoseFeedStoppedLeavesSigningToPubkyRing() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = steps.account.signerId
+        steps.feed = [.stopped, .ended]
+
+        let stopped = try await open(opening(steps, stateStore, backup, signsItself: false) { self.stored })
+
+        XCTAssertEqual(steps.calls, [.restore, .read])
+        XCTAssertEqual(stopped.wallet, "restored")
+        XCTAssertNil(stopped.unfinished)
+        XCTAssertEqual(stateStore.state?.isRestoring, true)
+
+        steps.calls = []
+        let opened = try await open(opening(steps, stateStore, backup, signsItself: false) { self.stored })
+        XCTAssertEqual(opened.wallet, "wallet")
+        XCTAssertEqual(steps.calls, [.load, .read, .begin, .prepare, .approve, .accept, .complete], "Once Ring took the app off")
+    }
+
     func testAProfileDeletionCutShortBeforeItsStoreWentEnrollsANewApp() async throws {
         let steps = FakeSteps()
         let stateStore = MemoryStateStore()
@@ -740,7 +761,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         stateStore.readsLeft = 1
 
         do {
-            _ = try await PaykitWalletOpening(flow: { self.flow(steps, stateStore) }, backup: { nil }, removeStore: {})
+            _ = try await PaykitWalletOpening(signsItself: true, flow: { self.flow(steps, stateStore) }, backup: { nil }, removeStore: {})
                 .open(identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", restoringSigner: PaykitOpenAttempt().restoringSigner)
             XCTFail("expected the read to fail")
         } catch is Killed {}

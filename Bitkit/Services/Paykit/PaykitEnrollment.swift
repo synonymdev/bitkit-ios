@@ -301,6 +301,8 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         let unfinished: PaykitEnrollmentFlow<Steps>?
     }
 
+    /// Whether this wallet signs for the identity. For one linked from Pubky Ring, Ring does.
+    let signsItself: Bool
     /// Over the store on this device, which `removeStore` replaced with an empty one.
     let flow: () throws -> PaykitEnrollmentFlow<Steps>
     /// The backup to restore, if this device has no wallet of the identity. Throws when it can't be read now, and then
@@ -348,6 +350,9 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             case .current: return Opened(wallet: wallet, unfinished: flow)
             case .unread: return Opened(wallet: wallet, unfinished: nil)
             case .ended: break
+            case .stopped where !signsItself:
+                // Whether the app left shows once Ring did its signer's work, so the next opening asks again.
+                return Opened(wallet: wallet, unfinished: nil)
             case .stopped:
                 guard try await flow.hasLeft(wallet, identitySecret: identitySecret, restoringSigner: restoringSigner) else {
                     try await flow.finishRestore(identitySecret: nil, restoringSigner: restoringSigner)

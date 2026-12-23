@@ -604,6 +604,7 @@ final class PaykitWalletService: Sendable {
         let signerIds = PaykitSignerIdStore.backedUp(attempt, identity: peer)
         var opensWith: (host: WalletHost, store: PaykitWalletStore)?
         let opening = PaykitWalletOpening(
+            signsItself: AdoptedPubkyReference.current == nil,
             flow: {
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
                 let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), isWalletOpen: { attempt.isCurrent })
