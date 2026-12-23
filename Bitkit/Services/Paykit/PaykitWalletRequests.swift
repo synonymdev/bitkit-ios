@@ -1030,6 +1030,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    /// The wallet closed. Returns once no work with it writes any more.
+    func walletClosed() async {
+        await outcomesHandled()
+        await ordersSettled()
+    }
+
     /// The people that Bitkit 3.2 left `seller` are in, which the readers of locked posts waited for.
     func legacyContactsTakenOver(for seller: String) async {
         guard locksReaders().allowSaving(for: seller), let wallet = await wallet() else { return }
@@ -1094,11 +1100,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// their requests are kept for the names of their payers.
     private func ownActivity(_ wallet: PaykitRequestsWallet) async throws -> [PayeeRequest] {
         let records = try await wallet.payeeActivity()
-        keepServiceRecords(records.filter { $0.label != nil })
+        keepServiceRecords(records.filter { $0.label != nil }, wallet)
         return records.filter { $0.label == nil }
     }
 
-    private func keepServiceRecords(_ records: [PayeeRequest]) {
+    private func keepServiceRecords(_ records: [PayeeRequest], _ wallet: PaykitRequestsWallet) {
         guard records != lock.withLock({ serviceRecords }) else { return }
         let requests = records.compactMap(PaykitSentRequest.init(service:))
         let hasNew = lock.withLock {
@@ -1108,8 +1114,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return requests.contains { !known.contains($0.requestHash) }
         }
         guard hasNew else { return }
-        // A payment can be in the activity list before its request is read here, as after the app's launch.
-        Task { [namePayers] in await namePayers() }
+        // A payment can be in the activity list before its request is read here, as after the app's launch. The wallet's close
+        // waits for it, or it would write a wiped wallet's payments into the next one.
+        Task { try? await whileOpen(wallet) { await namePayers() } }
     }
 
     /// Every request whose address or invoice tells who paid: those this wallet sent and those of the connected services.

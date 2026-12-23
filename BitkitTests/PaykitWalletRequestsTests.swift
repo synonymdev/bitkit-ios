@@ -3009,6 +3009,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(payer("bcrt1qown"), own.publicKey)
     }
 
+    func testAClosingWalletWaitsForThePaymentsBeingNamedAndAClosedOneNamesNone() async throws {
+        let buyer = try key(2)
+        await wallet.set(activity: [[serviceRequest(payer: buyer.bytes, address: "bcrt1qshop", reference: "order-1")]])
+        let started = expectation(description: "The payments are being named")
+        let named = OSAllocatedUnfairLock(initialState: 0)
+        let closing = host(namePayers: {
+            started.fulfill()
+            try? await Task.sleep(for: .milliseconds(200))
+            named.withLock { $0 += 1 }
+        })
+        await closing.afterReceive(wallet, end: .complete, returnedAt: Date())
+        await fulfillment(of: [started], timeout: 1)
+
+        await closing.walletClosed()
+        XCTAssertEqual(named.withLock { $0 }, 1, "Nothing writes payments once the wallet closed")
+
+        let closed = host(walletAvailable: false, namePayers: { named.withLock { $0 += 1 } })
+        await closed.afterReceive(wallet, end: .complete, returnedAt: Date())
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(named.withLock { $0 }, 1)
+    }
+
     func testAPayingLocksReaderIsSavedAfterAWholeFeedReadAndOnlyInTheOpenWallet() async throws {
         let (seller, reader) = try (key(1), key(3))
         await wallet.set(identity: seller.bytes)

@@ -198,8 +198,7 @@ final class PaykitWalletService: Sendable {
         // A closed or wiped wallet's reads count for nothing.
         feedEnded: { feedReads.closed() },
         drain: {
-            await PaykitWalletRequests.shared.outcomesHandled()
-            await PaykitWalletRequests.shared.ordersSettled()
+            await PaykitWalletRequests.shared.walletClosed()
             PaykitPaymentWaits.setClosing(false)
         }
     )
