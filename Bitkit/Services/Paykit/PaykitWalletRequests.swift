@@ -1416,6 +1416,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
         }
         try mutateOrders { orders in
+            orders += Self.unlistedSubscriptions(in: current, orders: orders)
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
                 let wasSending = orders[index].status == .sending
                 if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
@@ -1435,6 +1436,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         try await keepMissedReceipts(of: records, wallet)
         try await followReceipts(wallet)
+    }
+
+    /// The subscriptions this wallet asked for that `orders` don't have. One whose send isn't linked to its record yet may be
+    /// the record's.
+    private static func unlistedSubscriptions(in records: [PayeeRequest], orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
+        records.filter { record in
+            !orders.contains {
+                $0.requestHash == nil ? Self.record(of: $0, in: [record], orders: orders) != nil : $0.requestHash == record.requestHash
+            }
+        }.compactMap(PaykitSentRequest.init(subscription:))
     }
 
     /// Has Paykit check the payment the proof of `record` names, and keeps with its order what that found.

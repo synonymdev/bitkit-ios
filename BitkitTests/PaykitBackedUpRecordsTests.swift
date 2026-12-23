@@ -138,6 +138,10 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         unclear.status = .sending
         try orders.save([unclear])
         XCTAssertTrue(try records.snapshot().isEmpty, "A request whose send may have failed isn't backed up")
+        var subscription = try sampleOrder()
+        subscription.frequency = .monthly
+        try orders.save([subscription])
+        XCTAssertTrue(try records.snapshot().isEmpty, "A subscription would come back as a one-time request, and Paykit has all of it")
         try orders.save([sampleOrder()])
         records.usdtContacts.set("contact", forTransfer: "transfer")
         records.receipts.restore(["HASH"])

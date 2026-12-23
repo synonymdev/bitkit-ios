@@ -4280,6 +4280,114 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(shown, [subscription])
     }
 
+    /// Paykit's record of the subscription `draft` asked `payer` for.
+    private static func record(ofSubscription sent: (peer: Data, draft: RequestDraft), hash: Data = Data([5])) -> PayeeRequest {
+        PayeeRequest(
+            record: hash, payer: sent.peer, requestHash: hash, paymentReference: sent.draft.paymentReference, destination: .any,
+            amount: sent.draft.amount, label: nil, attemptId: nil, status: .requested, stopReason: nil, divergent: false, recurring: true,
+            recurrence: sent.draft.recurrence, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
+            proposalExpiresAtMs: sent.draft.proposalExpiresAtMs, paymentDeadlineMs: nil, periodDeadlineS: nil,
+            acceptedEndpointIdentifiers: sent.draft.acceptedEndpointIdentifiers, conversion: sent.draft.conversion,
+            metadataJson: sent.draft.metadataJson, periods: []
+        )
+    }
+
+    func testASubscriptionThisWalletAskedForIsListedAgainAfterARestore() async throws {
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data([5]))
+        )))
+        for price in [Bitkit.PaykitAmount(asset: .btc, atomic: 100_000), Bitkit.PaykitAmount(asset: .usd, atomic: 550)] {
+            let endpoints = [price.asset == .btc ? PaykitBitcoin.lightningBolt11 : PaykitUsdt.identifier]
+            _ = try await host().sendSubscription(proposal(price, endpoints: endpoints, description: "Thank you"), to: key(2).publicKey)
+            let drafts = await wallet.drafts
+            var record = try Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))
+            let start = try XCTUnwrap(record.recurrence?.startsAt)
+            record.status = .accepted
+            record.periods = [PeriodView(
+                record: Data([20]), billingPeriod: BillingPeriod(startsAt: start, endsAt: start + dayMs), details: [], paid: true, credited: true,
+                receipt: nil
+            )]
+            await wallet.set(activity: [[record]])
+            await host().afterReceive(wallet)
+            let before = try await host().subscriptions()
+            XCTAssertEqual(before.map(\.wasAccepted), [true])
+
+            // The restored wallet has Paykit's store and no order of its own.
+            try orders.save([])
+            await host().afterReceive(wallet)
+            await host().afterReceive(wallet)
+
+            let restored = try await host().subscriptions()
+            XCTAssertEqual(restored.count, 1, "\(price)")
+            let (old, new) = try (XCTUnwrap(before.first), XCTUnwrap(restored.first))
+            XCTAssertEqual(new.price, price)
+            XCTAssertEqual(new.amount, old.amount)
+            XCTAssertEqual(new.counterparty, old.counterparty)
+            XCTAssertEqual(new.note, "Monthly support")
+            XCTAssertEqual(new.metadata, old.metadata)
+            XCTAssertEqual(new.recurrence, old.recurrence)
+            XCTAssertEqual(new.proposalExpiresAt?.paykitMs, record.proposalExpiresAtMs)
+            XCTAssertEqual(new.deliveryStatus, .sent)
+            XCTAssertEqual(new.lifecycleState, .activeRecurring)
+            XCTAssertEqual(new.paidPeriods, old.paidPeriods)
+            let requests = await PaymentRequestsModel(host: host())
+            await requests.load()
+            let listed = await requests.pending + requests.active + requests.history
+            XCTAssertTrue(listed.isEmpty, "It is no one-time request")
+            try orders.save([])
+        }
+    }
+
+    func testASubscriptionWhoseSendIsUnclearIsNotListedTwice() async throws {
+        await wallet.set(sendResult: .success(queued))
+        _ = try await host().sendSubscription(proposal(), to: key(2).publicKey)
+        let drafts = await wallet.drafts
+        try await wallet.set(activity: [[Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))]])
+        var unclear = try XCTUnwrap(orders.saved.first)
+        unclear.requestHash = nil
+        unclear.msgId = nil
+        for status in [PaykitSentRequest.Status.sending, .failed] {
+            unclear.status = status
+            try orders.save([unclear])
+
+            try await host().followOrders(wallet)
+
+            XCTAssertEqual(orders.saved, [unclear], "The record may be the one of this send")
+        }
+    }
+
+    func testOnlyASubscriptionBitkitAskedForAndCanShowIsListed() async throws {
+        await wallet.set(sendResult: .success(queued))
+        _ = try await host().sendSubscription(proposal(), to: key(2).publicKey)
+        let drafts = await wallet.drafts
+        let own = try Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))
+        try orders.save([])
+        var shop = own
+        shop.label = "shop"
+        var oneTime = own
+        oneTime.recurring = false
+        oneTime.recurrence = nil
+        var twoMonths = own
+        twoMonths.recurrence?.every = 2
+        var unknownAsset = own
+        unknownAsset.amount = Amount(asset: "doge", value: "1")
+        var withoutHash = own
+        withoutHash.requestHash = nil
+
+        for record in [shop, oneTime, twoMonths, unknownAsset, withoutHash] {
+            await wallet.set(activity: [[record]])
+            await host().afterReceive(wallet)
+            XCTAssertEqual(orders.saved, [])
+        }
+
+        var inUsdt = own
+        inUsdt.amount = Amount(asset: "usdt", value: "2.5")
+        await wallet.set(activity: [[inUsdt]])
+        await host().afterReceive(wallet)
+        XCTAssertEqual(orders.saved.map(\.requestHash), [own.requestHash])
+        XCTAssertEqual(orders.saved.map(\.price), [Bitkit.PaykitAmount(asset: .usdt, atomic: 2_500_000)])
+    }
+
     func testDollarSubscriptionFixesParityForFuturePayments() async throws {
         await wallet.set(sendResult: .success(queued))
         let price = Bitkit.PaykitAmount(asset: .usd, atomic: 550)

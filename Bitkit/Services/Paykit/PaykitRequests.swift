@@ -69,7 +69,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var msgId: String?
     /// A subscription's frequency; nil for a one-time request.
     var frequency: SubscriptionFrequency?
-    /// A subscription's description and icon as its terms carry them, which Paykit doesn't give back.
+    /// A subscription's description and icon as its terms carry them.
     var metadataJson: Data?
     /// The Billing Periods of a subscription whose payment this wallet confirmed.
     var paidPeriods: [PaidPeriod]?
@@ -197,6 +197,26 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         }
         guard [.sending, .requested].contains(status), let expiresAt, expiresAt <= now else { return status }
         return .expired
+    }
+}
+
+extension PaykitSentRequest {
+    /// The subscription Paykit's `record` is of, for a wallet that has no order of it, as after a restore. Nil for one Bitkit
+    /// can't show.
+    init?(subscription record: PayeeRequest) {
+        guard record.recurring, let requestHash = record.requestHash, let recurrence = record.recurrence,
+              let frequency = SubscriptionFrequency.allCases.first(where: { $0.recurrence(startingAt: recurrence.startDate) == recurrence }),
+              let price = record.amount.flatMap(PaykitAmount.init), let payer = try? PaykitWalletContacts.publicKey(record.payer)
+        else { return nil }
+        self.init(
+            id: UUID(), payer: payer, sats: price.asset == .btc ? price.atomic : 0,
+            note: PaykitPaymentReference.note(
+                metadataJson: record.metadataJson, label: record.label, reference: record.paymentReference ?? ""
+            ),
+            createdAt: recurrence.startDate, expiresAt: record.proposalExpiresAtMs.map(Date.init(paykitMs:)), invoice: nil, address: nil,
+            requestHash: requestHash, status: .requested, usdtUnits: price.asset == .usdt ? price.atomic : nil,
+            usdCents: price.asset == .usd ? price.atomic : nil, frequency: frequency, metadataJson: record.metadataJson
+        )
     }
 }
 
