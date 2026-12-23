@@ -97,6 +97,8 @@ actor PaykitPublicEndpoints {
     private var generation = PaykitOpenAttempt()
     /// Set from a withdrawal until the feed of a wallet opened later resumes: the closing wallet's feed publishes nothing.
     private var isStopped = false
+    /// Whether the homeserver took the last withdrawal and nothing was published since.
+    private(set) var isTakenDown = false
 
     init(sources: Sources = .live, defaults: UserDefaults = .standard) {
         self.sources = sources
@@ -236,6 +238,7 @@ actor PaykitPublicEndpoints {
     func resume(_ attempt: PaykitOpenAttempt) {
         guard attempt.isCurrent else { return }
         isStopped = false
+        isTakenDown = false
         // The first receive checks the kept invoice, which may have been paid while the wallet was closed. A sync that
         // finds nothing changed writes nothing.
         markStale()
@@ -330,6 +333,7 @@ actor PaykitPublicEndpoints {
         let generation = PaykitOpenAttempt()
         self.generation = generation
         isStopped = true
+        isTakenDown = false
         for task in queuedTasks.values {
             task.cancel()
         }
@@ -353,7 +357,11 @@ actor PaykitPublicEndpoints {
                     return try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
                 }
                 Logger.info("Asked to withdraw the public Paykit endpoints: \(state)", context: Self.context)
-                guard state != .published else { return }
+                if state == .published {
+                    // Not for a withdrawal that a later one overtook.
+                    isTakenDown = generation.isCurrent
+                    return
+                }
             } catch {
                 guard (try? Self.check(generation)) != nil else { return }
                 Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)

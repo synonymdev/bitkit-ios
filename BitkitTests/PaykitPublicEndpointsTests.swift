@@ -757,6 +757,28 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         await wallet.releaseOwnRead()
     }
 
+    func testTheEndpointsCountAsTakenDownOnlyOnceTheHomeserverHoldsTheWithdrawal() async {
+        let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await endpoints.afterReceive(wallet)
+        var isTakenDown = await endpoints.isTakenDown
+        XCTAssertFalse(isTakenDown)
+
+        await wallet.answerNextPublications(Array(repeating: .owed(error: "transport"), count: 1000))
+        await RemoteCleanup(limit: .milliseconds(50)).run { _ in await endpoints.withdraw(wallet) }
+        isTakenDown = await endpoints.isTakenDown
+        XCTAssertFalse(isTakenDown, "The homeserver doesn't hold it yet")
+
+        await wallet.answerNextPublications([])
+        await endpoints.withdraw(wallet)
+        isTakenDown = await endpoints.isTakenDown
+        XCTAssertTrue(isTakenDown)
+
+        await endpoints.resume(PaykitOpenAttempt())
+        isTakenDown = await endpoints.isTakenDown
+        XCTAssertFalse(isTakenDown, "The next feed publishes again")
+    }
+
     func testWithThePaykitUiOffEveryEndpointIsWithdrawn() async {
         let source = FakeSources(address: address)
         let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
