@@ -2253,6 +2253,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(result, .refused(code: "deadline_passed"))
         XCTAssertEqual(PaymentRequestDisplay.refusalKey("deadline_passed", otherwise: "other"), "wallet__payment_request_expired")
         XCTAssertEqual(PaymentRequestObstacle(refusal: "deadline_passed"), .expired)
+        for code in ["may_be_paid", "may_be_paid_reconcile"] {
+            XCTAssertEqual(PaymentRequestObstacle(refusal: code), .mayBePaid)
+        }
     }
 
     func testAnyOtherRefusalPaysNothingAndIsNeverConfirmed() async throws {

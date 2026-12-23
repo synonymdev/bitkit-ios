@@ -133,11 +133,12 @@ final class PaymentRequestsModel {
             return .unavailable
         }
         if needsCheck(request) || opensByItself && !isCheckedRead {
-            return .beingPaid
+            return .mayBePaid
         }
         switch request.status {
         case .payable, .held: return nil
-        case .beingPaid, .handledElsewhere, .mayBePaid: return .beingPaid
+        case .beingPaid, .handledElsewhere: return .beingPaid
+        case .mayBePaid: return .mayBePaid
         case .paid: return .alreadyPaid
         case .expired:
             reportedExpirations.insert(id)
@@ -183,9 +184,10 @@ final class PaymentRequestsModel {
     }
 
     /// Whether the request can't be paid any more, so its review closes: also once the wallet doesn't list it, as when its
-    /// subscription turned unavailable. A payment under way ends the review itself.
+    /// subscription turned unavailable, and once another payment may have paid it. The review's own payment ends the review itself.
     func isOver(_ id: PaykitIncomingRequest.ID) -> Bool {
-        incoming.first { $0.id == id }?.isOver ?? (listedAt != .distantPast)
+        guard let request = incoming.first(where: { $0.id == id }) else { return listedAt != .distantPast }
+        return request.isOver || request.status == .mayBePaid && !host.requestsBeingPaid.contains(id)
     }
 
     /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load

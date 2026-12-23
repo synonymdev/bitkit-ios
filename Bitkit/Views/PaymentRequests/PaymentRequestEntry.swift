@@ -279,6 +279,7 @@ enum PaymentRequestDisplay {
 enum PaymentRequestObstacle {
     case alreadyPaid
     case beingPaid
+    case mayBePaid
     case expired
     case unavailable
     case waitingForDetails
@@ -289,7 +290,7 @@ enum PaymentRequestObstacle {
     init(refusal code: String?) {
         switch code {
         case "waiting_for_list", "waiting_for_list_clock_behind", "client_not_now", "value_awaits_key": self = .waitingForDetails
-        case "may_be_paid", "may_be_paid_reconcile": self = .beingPaid
+        case "may_be_paid", "may_be_paid_reconcile": self = .mayBePaid
         case "deadline_passed": self = .expired
         default: self = .unavailable
         }
@@ -302,6 +303,11 @@ enum PaymentRequestObstacle {
             app.toast(type: .info, title: t("subscriptions__allowance_request_already_paid"))
         case .beingPaid:
             app.toast(type: .info, title: t("subscriptions__allowance_payment_in_progress"))
+        case .mayBePaid:
+            app.toast(
+                type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_needs_check"),
+                accessibilityIdentifier: "PaymentRequestPendingToast"
+            )
         case .expired:
             app.toast(
                 type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_expired"),

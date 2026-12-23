@@ -313,7 +313,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
 
         await model.load()
 
-        XCTAssertEqual(periods.map { model.obstacle(toPaying: $0.id) }, [.beingPaid, nil], "The other period can still be paid")
+        XCTAssertEqual(periods.map { model.obstacle(toPaying: $0.id) }, [.mayBePaid, nil], "The other period can still be paid")
         XCTAssertEqual(model.pending.map(\.id), [.incoming(periods[1].id)])
     }
 

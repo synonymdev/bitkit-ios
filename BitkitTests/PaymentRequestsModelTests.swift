@@ -295,6 +295,21 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.expirations, 1, "One request's expiry is told once")
     }
 
+    func testAReviewClosesOnceAnotherPaymentMayHavePaidItsRequest() async {
+        let request = received(1)
+        host.incoming = [request]
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id))
+
+        host.incoming = [received(1, status: .mayBePaid)]
+        host.beingPaid = [request.id]
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id), "Its own payment shows how it ended")
+        host.beingPaid = []
+
+        XCTAssertTrue(model.isOver(request.id))
+    }
+
     func testARequestThatLeftTheListIsOver() async {
         let request = received(1)
         XCTAssertFalse(model.isOver(request.id), "Nothing was read yet")
@@ -699,15 +714,17 @@ final class PaymentRequestsModelTests: XCTestCase {
     func testWhatKeepsARequestFromOpeningIsNamed() async throws {
         host.incoming = [
             received(1), received(2, status: .paid), received(3, status: .expired), received(4, status: .rejected),
-            received(5, status: .beingHandledByOtherWallet), received(6), received(7),
+            received(5, status: .beingHandledByOtherWallet), received(6), received(7), received(8, status: .mayBePaid),
         ]
         host.beingPaid = [received(6).id]
         try checks.save(PaykitPaymentCheck(attemptId: "a", requestHash: Data(repeating: 7, count: 32), activity: nil))
         await model.load()
 
-        let obstacles = (1 ... 8).map { model.obstacle(toPaying: received(UInt8($0)).id) }
+        let obstacles = (1 ... 9).map { model.obstacle(toPaying: received(UInt8($0)).id) }
 
-        XCTAssertEqual(obstacles, [nil, .alreadyPaid, .expired, .unavailable, .beingPaid, .beingPaid, .beingPaid, .unavailable])
+        XCTAssertEqual(obstacles, [
+            nil, .alreadyPaid, .expired, .unavailable, .beingPaid, .beingPaid, .mayBePaid, .mayBePaid, .unavailable,
+        ])
     }
 
     func testDismissingARequestTakesItOffTheList() async throws {
