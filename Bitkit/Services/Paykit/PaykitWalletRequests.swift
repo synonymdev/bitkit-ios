@@ -1356,7 +1356,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     orders[index].status = Self.status(record.status, current: orders[index].status, isSubscription: record.recurring)
                     orders[index].stopReason = PaykitPaymentReference.stopReason(record.stopReason)
                     if record.recurring {
-                        orders[index].paidPeriods = record.periods.filter(\.paid)
+                        orders[index].paidPeriods = record.periods.filter(\.credited)
                             .map { .init(startsAt: $0.billingPeriod.startsAt, endsAt: $0.billingPeriod.endsAt) }
                     }
                 }

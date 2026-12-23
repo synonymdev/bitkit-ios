@@ -3832,6 +3832,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed, [Data([20])])
     }
 
+    func testAPeriodCountsAsPaidOnlyOnceThisWalletConfirmedItsPayment() async throws {
+        let hash = Data(repeating: 6, count: 32)
+        var order = sentOrder(to: key(2).publicKey)
+        order.frequency = .monthly
+        order.requestHash = hash
+        try orders.save([order])
+        var request = payee(2, hash: hash, status: .accepted, recurring: true)
+        request.periods = [
+            PeriodView(
+                record: Data([20]), billingPeriod: BillingPeriod(startsAt: 0, endsAt: 1), details: [], paid: true, credited: true, receipt: nil
+            ),
+            PeriodView(
+                record: Data([21]), billingPeriod: BillingPeriod(startsAt: 1, endsAt: 2), details: [], paid: true, credited: false, receipt: nil
+            ),
+        ]
+        await wallet.set(activity: [[request], [request]])
+
+        await host().afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.first?.paidPeriods, [.init(startsAt: 0, endsAt: 1)], "A proof alone doesn't show that the money came")
+    }
+
     func testAShopsPaidPeriodIsNotConfirmed() async {
         var request = payee(2, hash: Data(repeating: 6, count: 32), status: .accepted, recurring: true)
         request.label = "shop"
