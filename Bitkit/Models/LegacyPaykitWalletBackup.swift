@@ -349,8 +349,11 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         try changeProof(of: attempt, in: storage) { $0.merging(settled) { $1 } }
     }
 
+    /// Whether `attempt` still has to settle this proof. A settled one stays as it is: another phone may have paid.
     private static func isProof(_ fields: [String: JSONValue], of attempt: OnchainSendAttempt) -> Bool {
-        guard let request = attempt.requestId.map(OnchainSendAttemptBackup.RequestID.init) else { return false }
+        guard fields["onchainAcceptanceVerified"] != .bool(true),
+              let request = attempt.requestId.map(OnchainSendAttemptBackup.RequestID.init)
+        else { return false }
         return proof(
             fields, startedBy: attempt.recoveryContext?.paymentIdentity, for: request, to: attempt.address,
             amountSats: String(attempt.amountSats)
