@@ -192,11 +192,9 @@ final class PaykitWalletService: Sendable {
         }
         // The wake unregistration of a wipe still has to reach its own server.
         let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
-        async let ended: Void = PaykitRingShopApproval.shared.end()
-        await Self.shutDown(ringSignIn, lifecycle, identityLeaves: identityLeaves) { wallet in
+        await Self.shutDown(ringSignIn, .shared, lifecycle, identityLeaves: identityLeaves) { wallet in
             await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }
-        await ended
         await Self.forgetIdentityState()
     }
 
@@ -220,12 +218,15 @@ final class PaykitWalletService: Sendable {
     /// of the identity signed in next. `teardown` takes back what the identity published, so it runs only when that one leaves.
     static func shutDown<Wallet: Sendable>(
         _ ringSignIn: PaykitRingSignIn,
+        _ ringShops: PaykitRingShopApproval,
         _ lifecycle: PaykitWalletLifecycle<Wallet>,
         identityLeaves: Bool = false,
         teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil
     ) async {
         async let ended: Void = ringSignIn.stop()
         await lifecycle.shutdown(identityLeaves: identityLeaves, teardown: identityLeaves ? teardown : nil)
+        // Only now: a call that still ran in the wallet may have asked Ring for a shop.
+        await ringShops.end()
         await ended
     }
 

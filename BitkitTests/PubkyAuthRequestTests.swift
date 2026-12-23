@@ -636,6 +636,7 @@ final class PubkyAuthRequestTests: XCTestCase {
                 XCTAssertEqual(request.shop?.appId, Data(repeating: 7, count: 16))
                 XCTAssertEqual(request.shop?.requestHash, Data(repeating: 8, count: 32))
                 XCTAssertEqual(request.shop?.label, "shop-1")
+                XCTAssertEqual(request.serviceNames, ["paykit"], "As on Bitkit 3.2, whatever the shop calls itself")
                 XCTAssertNil(request.bitkitClaim)
             }
         }

@@ -112,7 +112,13 @@ final class PaykitShopConnectionTests: XCTestCase {
                 shop.visit.end()
             }
 
-            await assertThrows(PaykitRingShopApproval.Ending.failed) { try await shop.connect(shopTestAuthUrl()) }
+            do {
+                try await shop.connect(shopTestAuthUrl())
+                XCTFail("Expected the approval to end")
+            } catch {
+                // Someone who left hears nothing of it.
+                XCTAssertTrue(isMissing ? error as? PaykitRingShopApproval.Ending == .failed : error is CancellationError, "\(error)")
+            }
 
             XCTAssertEqual(ring.opened.count, isMissing ? 1 : 0)
             XCTAssertNil(try ring.state())
@@ -177,6 +183,40 @@ final class PaykitShopConnectionTests: XCTestCase {
     }
 
     /// Bitkit was closed while Ring had the link: the choice made before counts, whatever the new sheet has.
+    /// Ring approved Bitkit itself behind the lock screen, and then Bitkit signs for the pubky.
+    @MainActor
+    func testShopBitkitApprovesItselfLeavesNothingWaitingForRing() async throws {
+        let ring = FakeRing()
+        try ring.save(.init(
+            link: shopTestAuthUrl(), pubky: ring.pubky, returnNonce: "n", expiresAt: ring.now + 1,
+            choice: .init(accountName: "paykit account"), step: .signingIn
+        ))
+        let shop = FakeShopApproval(manager: makeManager(), ring: ring)
+        XCTAssertEqual(shop.ring.signedIn()?.ending, .signedIn)
+
+        let outcome = try await shop.connect(shopTestAuthUrl())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertNil(shop.ring.approvedLink)
+        XCTAssertNil(try ring.state())
+    }
+
+    @MainActor
+    func testRingsApprovalIsKeptUntilTheSetupIsFinished() async throws {
+        let ring = FakeRing()
+        // The saved account is gone once the shop has it.
+        let shop = makeShop(makeManager(), ring) { [defaults] _ in Bitkit.WatchOnlyAccountStore.clear(defaults: defaults) }
+        _ = try await shop.connect(shopTestAuthUrl())
+        _ = try shop.ring.receive(ring.returnLink("x-success"))
+
+        do {
+            try await shop.connect(shopTestAuthUrl())
+            XCTFail("Expected the setup to fail")
+        } catch {}
+
+        XCTAssertEqual(try ring.state()?.step, .approved)
+    }
+
     @MainActor
     func testRelaunchedAppSharesWhatTheUserChose() async throws {
         let choices: [(String?, Bool)] = [(usdtAddress, false), (nil, true)]
@@ -261,6 +301,42 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertTrue(manager.accounts.isEmpty)
     }
 
+    /// A sign-out during the read of the address has forgotten what Ring had, and nothing may save it again.
+    @MainActor
+    func testRingGetsNoShopOnceThePaykitWalletClosed() async {
+        let (manager, ring) = (makeManager(), FakeRing())
+        var shop = makeShop(manager, ring, usdtAddress: usdtAddress)
+        shop.currentUsdtAddress = { [host = shop.host] in
+            host.signOut()
+            return usdtAddress
+        }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) {
+            try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
+        }
+
+        XCTAssertEqual(ring.opened, [])
+        XCTAssertNil(try ring.state())
+    }
+
+    /// Ring took over the signing after Bitkit had made the answer itself.
+    @MainActor
+    func testRetryRingHasToApproveKeepsTheAccountOfItsAnswer() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        let shop = FakeShopApproval(manager: manager, usdtAddress: usdtAddress, ring: ring) { _ in
+            throw PubkyCompanionClaimError.RelayDeliveryFailure(reason: "")
+        }
+        let url = shopTestAuthUrl(claim: .bitcoinAndUsdt)
+        await assertDeliveryFails { try await shop.connect(url) }
+        shop.host.reviewErrors = [WalletError.NotSigner]
+
+        let asked = try await shop.connect(url, hasChoice: false)
+
+        XCTAssertNil(asked)
+        XCTAssertEqual(try ring.state()?.choice.accountId, manager.accounts.first?.id)
+        XCTAssertNil(try ring.state()?.choice.usdtAddress)
+    }
+
     @MainActor
     func testShopWithoutAClaimIsDoneOnceRingApprovedIt() async throws {
         let (manager, ring) = (makeManager(), FakeRing())
@@ -317,7 +393,12 @@ final class PaykitShopConnectionTests: XCTestCase {
     @MainActor
     func testUsdtAddressThatIsNotTwentyBytesIsNotSent() async {
         let manager = makeManager()
-        for address in ["0x1111", "", "1111111111111111111111111111111111111111", "0xzz11111111111111111111111111111111111111"] {
+        let twentyBytes = String(repeating: "11", count: 20)
+        let addresses = [
+            "0x1111", "", twentyBytes, "0xzz" + twentyBytes.dropFirst(2), "11" + twentyBytes, "0x" + twentyBytes.dropLast(),
+            "0x" + twentyBytes + "zz",
+        ]
+        for address in addresses {
             let shop = FakeShopApproval(manager: manager, usdtAddress: address) { _ in XCTFail("\(address) must not be sent") }
             await assertThrows(PubkyAuthRequestError.invalidPaymentDetails) {
                 try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
@@ -577,6 +658,24 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertEqual(shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey), "shop.test")
     }
 
+    @MainActor
+    func testShopGetsItsNameOnlyOnceItIsApproved() async throws {
+        UserDefaults.standard.removePersistentDomain(forName: FakeShopApproval.recordsSuite)
+        let ring = FakeRing()
+        let shop = makeShop(makeManager(), ring) { _ in }
+        let name = { shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey) }
+        let changes = countAppListChanges()
+
+        _ = try await shop.connect(shopTestAuthUrl())
+        XCTAssertNil(name(), "Ring only has the link")
+        XCTAssertEqual(changes(), 0)
+
+        _ = try shop.ring.receive(ring.returnLink("x-success"))
+        try await shop.connect(shopTestAuthUrl())
+        XCTAssertEqual(name(), "shop.test")
+        XCTAssertEqual(changes(), 1, "An open list shows it")
+    }
+
     private func connectedShop(_ shop: UInt8, label: String, _ standing: AppStandingView = .listed) -> AppSummaryView {
         AppSummaryView(
             appId: Data(repeating: shop, count: 16), standing: standing,
@@ -633,6 +732,55 @@ final class PaykitShopConnectionTests: XCTestCase {
         shop.host.signOut()
 
         XCTAssertNil(try shop.answer(for: shopTestAuthUrl()))
+    }
+
+    /// The sheet of a retry asked nothing, and the wallet can close and open again while it is open.
+    @MainActor
+    func testARetryWhoseAnswerIsGoneNeedsTheUsersChoice() async throws {
+        let manager = makeManager()
+        let url = shopTestAuthUrl(claim: .bitcoinAndUsdt)
+        var sent: [Data] = []
+        let shop = FakeShopApproval(manager: manager, usdtAddress: usdtAddress) {
+            sent.append($0.bytes)
+            if sent.count == 1 {
+                throw PubkyCompanionClaimError.RelayDeliveryFailure(reason: "")
+            }
+        }
+        await assertDeliveryFails { try await shop.connect(url) }
+
+        let reopened = FakeShopApproval(manager: manager, usdtAddress: usdtAddress) { _ in XCTFail("Nothing must be sent") }
+        do {
+            _ = try await reopened.connect(url, hasChoice: false)
+            XCTFail("Expected the user to be asked first")
+        } catch is CancellationError {}
+        XCTAssertFalse(reopened.host.calls.contains("approve"))
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.authorizing])
+
+        _ = try await shop.connect(url, hasChoice: false)
+        XCTAssertEqual(sent.count, 2)
+        XCTAssertEqual(sent.first, sent.last)
+    }
+
+    /// The Bitcoin wallet is switched after the answer was found.
+    @MainActor
+    func testAnAnswerWhoseAccountIsGoneIsNotSentForAnother() async throws {
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = makeManager(node)
+        var sent = 0
+        let shop = FakeShopApproval(manager: manager) { _ in
+            sent += 1
+            throw PubkyCompanionClaimError.RelayDeliveryFailure(reason: "")
+        }
+        await assertDeliveryFails { try await shop.connect(shopTestAuthUrl()) }
+        node.nextWalletIndex = 1
+
+        do {
+            _ = try await shop.connect(shopTestAuthUrl())
+            XCTFail("Expected the account to be missing")
+        } catch Bitkit.WatchOnlyAccountError.authorizationAccountMissing {}
+
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(manager.accounts.count, 1)
     }
 
     @MainActor
@@ -739,6 +887,25 @@ final class PaykitShopConnectionTests: XCTestCase {
         }
     }
 
+    /// The first delivery may have reached the shop.
+    @MainActor
+    func testAKeptAnswerStaysWhenItsRetryIsNeverSent() async throws {
+        let manager = makeManager()
+        var failures: [PubkyCompanionClaimError] = [.RelayDeliveryFailure(reason: ""), .EncryptionFailure(reason: "")]
+        let shop = FakeShopApproval(manager: manager) { _ in throw failures.removeFirst() }
+
+        for _ in 1 ... 2 {
+            do {
+                try await shop.connect(shopTestAuthUrl())
+                XCTFail("Expected the delivery to fail")
+            } catch is PubkyCompanionClaimError {}
+        }
+
+        XCTAssertNotNil(try shop.answer(for: shopTestAuthUrl()))
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.authorizing])
+        XCTAssertEqual(manager.accounts.map(\.isTrackingEnabled), [true])
+    }
+
     @MainActor
     func testNewLinkOfTheShopGoesOnWithItsUnfinishedAccount() async throws {
         let manager = makeManager()
@@ -772,6 +939,33 @@ final class PaykitShopConnectionTests: XCTestCase {
         await approval.resume()
 
         XCTAssertEqual(manager.accounts.map(\.setupState), [.active, .authorizing, .authorizing])
+    }
+
+    /// An earlier approval of the shop can complete while a new link is on its way.
+    @MainActor
+    func testAnotherApprovalDoesNotFinishASetupThatRuns() async {
+        let manager = makeManager()
+        let shop = FakeShopApproval(manager: manager) { _ in
+            try await manager.finishSetup(shop: shopTestOwner())
+            throw PubkyCompanionClaimError.InvalidClaim(reason: "")
+        }
+
+        _ = try? await shop.connect(shopTestAuthUrl())
+
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.pendingDelivery])
+        XCTAssertEqual(manager.accounts.map(\.isTrackingEnabled), [false])
+    }
+
+    @MainActor
+    func testAnApprovalFinishesNoSetupOfAnotherBitcoinWallet() async throws {
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = makeManager(node)
+        try await FakeShopApproval(manager: manager, outcome: .success(.pending)).connect(shopTestAuthUrl())
+
+        node.currentWalletIndex = 1
+        try await manager.finishSetup(shop: shopTestOwner())
+
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.authorizing])
     }
 
     // MARK: - An account per shop
@@ -890,6 +1084,27 @@ final class PaykitShopConnectionTests: XCTestCase {
         isRelayDown = false
         try await shop.connect(url)
         XCTAssertEqual(manager.accounts.map(\.shop), try [shopTestOwner(shop: 8), nil])
+    }
+
+    @MainActor
+    func testACanceledDeliveryLeavesTheAccountsWithTheirShops() async throws {
+        let manager = makeManager()
+        for shop: UInt8 in [7, 8] {
+            try await FakeShopApproval(manager: manager).connect(shopTestAuthUrl(shop: shop))
+        }
+        let accounts = manager.accounts
+        let shop = FakeShopApproval(manager: manager) { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            try Task.checkCancellation()
+        }
+
+        let result = await Task {
+            try await shop.connect(shopTestAuthUrl(secret: otherSecret, shop: 8), accountId: accounts.first?.id)
+        }.result
+
+        XCTAssertThrowsError(try result.get())
+        XCTAssertEqual(manager.accounts, accounts)
+        XCTAssertEqual(try Bitkit.WatchOnlyAccountStore.load(defaults: defaults), accounts)
     }
 
     /// The shop may have it, so its next link goes on with it.
@@ -1095,11 +1310,12 @@ struct FakeShopApproval {
     }
 
     @discardableResult
-    func connect(_ url: String, accountId: UUID? = nil) async throws -> AppApprovalOutcome? {
+    func connect(_ url: String, accountId: UUID? = nil, hasChoice: Bool = true) async throws -> AppApprovalOutcome? {
         host.answers = [outcome]
+        let choice = PaykitShopConnection.Choice(accountName: "paykit account", accountId: accountId, usdtAddress: usdtAddress)
         return try await connection.connect(
             parseShopTestUrl(url, requestHash: requestHash), shownPublicKey: FakeAppHost.publicKey(secretKeyHex),
-            choice: ring.approvedChoice(for: url) ?? .init(accountName: "paykit account", accountId: accountId, usdtAddress: usdtAddress),
+            choice: ring.approvedChoice(for: url) ?? (hasChoice ? choice : nil),
             usdtAddress: currentUsdtAddress, isUsdtEnabled: isUsdtEnabled
         )
     }

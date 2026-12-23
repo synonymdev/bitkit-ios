@@ -133,7 +133,7 @@ struct PubkyChoiceView: View {
         .onDisappear {
             visit.end()
             // Back ends the wait for Ring. Its request stays open, for the next tap on the row or Ring's return.
-            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }

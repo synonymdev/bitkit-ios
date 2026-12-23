@@ -872,6 +872,18 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertEqual(states, [.authorize])
     }
 
+    @MainActor
+    func testShopRingApprovesWhileTheSheetStillWorksGoesOn() async throws {
+        var answers: [AppApprovalOutcome?] = [nil, .completed]
+        var states: [PubkyAuthApprovalSheet.ApprovalState] = []
+
+        try await PubkyAuthShopAuthorization(
+            approve: { answers.removeFirst() }, isApprovedByRing: { true }, show: { states.append($0) }
+        ).run()
+
+        XCTAssertEqual(states, [.success])
+    }
+
     /// A Bitkit Ring hasn't approved asks for that first, and only once.
     @MainActor
     func testRingApprovesBitkitItselfFirst() async throws {
@@ -929,7 +941,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let request = try parseShopTestUrl(link)
         let answers: [(PaykitRingShopApproval.Ending, toast: String?, closes: Bool, opens: Bool)] = [
             (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.signedIn, nil, false, true), (.cancelled, nil, false, false),
-            (.refused, "pubky_auth__service_sign_in_again", false, false), (.failed, "other__try_again", false, false),
+            (.refused, "pubky_auth__service_sign_in_again", true, false), (.failed, "other__try_again", false, false),
             (.timedOut, "pubky_auth__service_sign_in_again", true, false),
             (.unusable, "pubky_auth__service_sign_in_again", true, false),
         ]
@@ -942,7 +954,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
                     sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
                 }
 
-                app.continueShopApproval(link: link, after: ending, whileLocked: isLocked)
+                app.continueShopApproval(link: link, after: ending, afterLock: isLocked)
 
                 XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, toast.map { t($0) }, "\(ending)")
                 XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem != nil, isOpen && !closes, "\(ending)")
@@ -1040,6 +1052,46 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOpenSheetShowsTheSuccessOfItsShopWithoutAToast() throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        let appId = try XCTUnwrap(request.shop?.appId)
+        let ended: [(appId: Data, AppApprovalOutcome, isOpen: Bool, isTold: Bool)] = [
+            (appId, .completed, true, false), (appId, .completed, false, true), (appId, .unconfirmed, true, true),
+            (Data(repeating: 1, count: 16), .completed, true, true),
+        ]
+        for (appId, outcome, isOpen, isTold) in ended {
+            ToastWindowManager.shared.hideToast()
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            if isOpen {
+                sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            }
+
+            app.tellResumedShopApproval(ResumedAppApproval(appId: appId, outcome: outcome))
+
+            XCTAssertEqual(ToastWindowManager.shared.currentToast != nil, isTold, "\(outcome)")
+        }
+    }
+
+    /// Behind the lock the sheet would start over, though the approval goes on.
+    @MainActor
+    func testSheetOfAnApprovalThatGoesOnClosesWithTheLock() throws {
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        for isLockedSince in [false, true] {
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            let sheet = try XCTUnwrap(sheets.pubkyAuthApprovalSheetItem?.presentationID)
+
+            app.shopApprovalGoesOn(presentationID: UUID(), isLockedSince: isLockedSince)
+            XCTAssertNotNil(sheets.pubkyAuthApprovalSheetItem)
+            app.shopApprovalGoesOn(presentationID: sheet, isLockedSince: isLockedSince)
+            XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem == nil, isLockedSince)
+        }
+    }
+
+    @MainActor
     func testApprovalThatGoesThroughAfterItsSheetWasClosedIsTold() throws {
         defer { ToastWindowManager.shared.hideToast() }
         let request = try parseShopTestUrl(approvalTestAuthUrl())
@@ -1131,7 +1183,17 @@ private actor ApprovalCompanionGate {
 }
 
 final class ApprovalFakeWatchOnlyAccountNode: Bitkit.WatchOnlyAccountNodeHandling {
-    var currentWalletIndex = 0
+    /// The wallet from the second read on, as when it is switched between two steps.
+    var nextWalletIndex: Int?
+    private var walletIndex = 0
+    var currentWalletIndex: Int {
+        get {
+            defer { walletIndex = nextWalletIndex ?? walletIndex }
+            return walletIndex
+        }
+        set { walletIndex = newValue }
+    }
+
     var failNextTrackingPreparation = false
     var checkCancellationWhenDisabling = false
     private(set) var trackingChanges: [Bool] = []

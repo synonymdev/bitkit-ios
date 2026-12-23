@@ -18,6 +18,11 @@ final class AuthorizedAppsViewTests: XCTestCase {
         XCTAssertEqual(app(name: nil).title, t("authorized_apps__unnamed", variables: ["id": "3f2a…9c1d"]))
         XCTAssertNil(app(name: nil).subtitle)
         XCTAssertEqual(app(name: "shop\u{202E}\n.test").title, "shop.test")
+        for blank in ["", "  ", "\u{202E}\n", "<accent></accent>"] {
+            XCTAssertNil(app(name: blank).displayName)
+            XCTAssertEqual(app(name: blank).title, app(name: nil).title)
+            XCTAssertNil(app(name: blank).subtitle)
+        }
     }
 
     func testThisPhonesRowIsBitkitAndItsDetailsShowTheRealClientId() {
@@ -56,6 +61,10 @@ final class AuthorizedAppsViewTests: XCTestCase {
     func testConfirmationSaysWhatTheAppLoses() {
         XCTAssertEqual(
             app(scopes: serviceScopes).disconnectDescription, t("authorized_apps__disconnect_service", variables: ["name": "shop.test"])
+        )
+        XCTAssertEqual(
+            app(name: "", scopes: serviceScopes).disconnectDescription,
+            t("authorized_apps__disconnect_service", variables: ["name": app(name: nil).title])
         )
         XCTAssertEqual(
             app(scopes: [.pay, .request, .manageContacts]).disconnectDescription, t("authorized_apps__disconnect_wallet")
