@@ -9,8 +9,6 @@ protocol PaykitPublicEndpointsWallet: Sendable {
     func ownPublicEndpoints() async throws -> [PublicEndpoint]
     func setPublicEndpoints(endpoints: [PublicEndpoint], expiresAtMs: UInt64?) async throws -> PublicationState
     func removePublicEndpoint(identifier: String) async throws -> PublicationState
-    /// Tries a publication the homeserver still owes again.
-    func updateOwnRecord() async throws -> PublicationState
     func notices() async throws -> [WalletNotice]
     func acknowledgeNotice(id: String) async throws
     /// Reads the feed once, so a `record_read_owed` edit can go again.
@@ -306,12 +304,9 @@ actor PaykitPublicEndpoints {
                     break
                 }
             } while true
-            let isChanged = Set(wanted) != Set(own)
-            if isChanged || isPublicationOwed {
+            if isPublicationOwed || Set(wanted) != Set(own) {
                 isPublicationOwed = true
-                let state = isChanged
-                    ? try await wallet.setPublicEndpoints(endpoints: wanted, expiresAtMs: nil)
-                    : try await wallet.updateOwnRecord()
+                let state = try await wallet.setPublicEndpoints(endpoints: wanted, expiresAtMs: nil)
                 try Self.check(generation, attempt)
                 isPublicationOwed = state != .published
                 Logger.info("Asked to publish \(wanted.count) public Paykit endpoints: \(state)", context: Self.context)
@@ -348,17 +343,14 @@ actor PaykitPublicEndpoints {
     private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
         while (try? Self.check(generation)) != nil {
             do {
-                let own = try await wallet.ownPublicEndpoints()
-                try Self.check(generation)
                 let state = try await PaykitRecordReadOwed.retrying(receive: {
                     try Self.check(generation)
                     try await wallet.catchUp()
                 }) {
                     try Self.check(generation)
-                    // An empty own copy only says that the withdrawal was signed, not that payers can't read the old one.
-                    return own.isEmpty
-                        ? try await wallet.updateOwnRecord()
-                        : try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
+                    // The empty set also when the own copy is empty already: that one only says that a withdrawal was
+                    // signed, and the edit may first read a newer record that offers endpoints again.
+                    return try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
                 }
                 Logger.info("Asked to withdraw the public Paykit endpoints: \(state)", context: Self.context)
                 guard state != .published else { return }
