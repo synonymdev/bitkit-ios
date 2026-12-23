@@ -165,6 +165,8 @@ actor PaykitContactLists {
         var isWatched: @Sendable (_ address: String) -> Bool
         /// Whether no other phone on this wallet may have given out the address `contact` got here.
         var isTheirsAlone: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
+        /// Asked right before a list goes out, with the same answer; from then on the address stays theirs.
+        var startSending: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
         /// True when a backup was completed, false while the server can't be reached.
         var backUp: @Sendable () async -> Bool
         var now: @Sendable () -> UInt64
@@ -505,7 +507,7 @@ actor PaykitContactLists {
         for contact in contacts {
             guard let list = try file.load().lists[contact], !list.isSent else { continue }
             // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since.
-            let isTheirs = await sources.isTheirsAlone(list.address, contact, list.isBackedUp)
+            let isTheirs = await sources.startSending(list.address, contact, list.isBackedUp)
             try attempt.check()
             guard isTheirs else {
                 try drop(list, of: contact)
@@ -587,7 +589,7 @@ extension PaykitContactLists.Sources {
         isReady: { await PaykitContactLists.isWalletReady() },
         rails: { await PaykitContactLists.Rails.live() },
         newInvoice: { try await PaykitContactLists.newInvoice() },
-        newAddress: { try await ReceiveAddressReservationStore.shared.newAddress(for: $0, isCurrent: $1) },
+        newAddress: { try await ReceiveAddressReservationStore.shared.newAddress(for: $0, isForList: true, isCurrent: $1) },
         usdtAddress: {
             Env.isUsdtEnabled && UsdtPreference.isEnabled() ? try await PaykitUsdtLiveRail.shared.ownAddress() : nil
         },
@@ -598,6 +600,7 @@ extension PaykitContactLists.Sources {
             return ([types.selectedType] + types.monitoredTypes).contains { $0.matchesAddressFormat(address, network: Env.network) }
         },
         isTheirsAlone: { await ReceiveAddressReservationStore.shared.isHeld($0, onlyBy: $1, isBackedUp: $2) },
+        startSending: { await ReceiveAddressReservationStore.shared.startSending($0, to: $1, isBackedUp: $2) },
         backUp: { await BackupService.shared.backUpWalletBeforeSending() },
         now: { UInt64(Date().timeIntervalSince1970) }
     )

@@ -168,6 +168,7 @@ final class PaykitContactListsTests: XCTestCase {
                 receivedPaymentHashes: { self.update { $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
                 isTheirsAlone: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
+                startSending: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
                 backUp: {
                     await self.update { $0.duringBackup }?()
                     return self.update { state in
@@ -520,7 +521,27 @@ final class PaykitContactListsTests: XCTestCase {
 
             let tries = await wallet.tries
             XCTAssertEqual(tries.map(\.address), ["bcrt1qindex1"], copy.name)
+            let holder = await store.contact(forAddresses: ["bcrt1qindex0"])
+            XCTAssertEqual(holder, copy.given.keys.first, "\(copy.name): a payment shows who got the address, never Alice")
         }
+    }
+
+    func testAnAddressStaysTheContactsOnceItsListStartedToGoOut() async throws {
+        let alice = try key(1)
+        let store = try makeReservations()
+        let wallet = try makeWallet([alice])
+        let sending = expectation(description: "Sending")
+        await wallet.holdNextPublish { sending.fulfill() }
+        let lists = PaykitContactLists(sources: sources(store), file: PaykitContactListFile(url: file))
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [sending], timeout: 5)
+
+        await store.mergeBackup(["nativeSegwit": 0], legacyPublicAddresses: [])
+
+        let holder = await store.contact(forAddresses: ["bcrt1qindex0"])
+        XCTAssertEqual(holder, alice.publicKey)
+        await wallet.releasePublish()
+        await lists.passEnded()
     }
 
     func testABackedUpListIsReplacedBeforeItsNextTryOnlyOnceTheOtherPhoneGaveItsAddressToAnother() async throws {
@@ -565,8 +586,9 @@ final class PaykitContactListsTests: XCTestCase {
 
     private func sources(_ store: ReceiveAddressReservationStore) -> PaykitContactLists.Sources {
         var sources = source.sources
-        sources.newAddress = { try await store.newAddress(for: $0, isCurrent: $1) }
+        sources.newAddress = { try await store.newAddress(for: $0, isForList: true, isCurrent: $1) }
         sources.isTheirsAlone = { await store.isHeld($0, onlyBy: $1, isBackedUp: $2) }
+        sources.startSending = { await store.startSending($0, to: $1, isBackedUp: $2) }
         return sources
     }
 

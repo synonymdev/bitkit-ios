@@ -636,7 +636,37 @@ final class BackupWalletMergeTests: XCTestCase {
             bob: [["addressType": "nativeSegwit", "receiveIndex": 1, "address": "\(prefix)1"]],
             carol: [["addressType": "nativeSegwit", "receiveIndex": 2, "address": "\(prefix)2"]],
         ]
-        let stored = try JSONSerialization.data(withJSONObject: json)
+        let written = try await writtenRecord(of: reservations, mergedWith: JSONSerialization.data(withJSONObject: json), defaults: defaults)
+
+        let bobs = await [reservations.contact(forAddresses: [mine]), reservations.contact(forAddresses: ["\(prefix)1"])]
+        let carols = await reservations.contact(forAddresses: ["\(prefix)2"])
+        XCTAssertEqual(bobs, [bob, bob])
+        XCTAssertEqual(carols, carol)
+        XCTAssertEqual(defaults.string(forKey: "onchainAddress"), "\(prefix)9", "Joining the record alone leaves Receive as it is")
+        XCTAssertEqual(written?[bob]?.map(\.receiveIndex), [0, 1])
+        XCTAssertEqual(written?[carol]?.map(\.receiveIndex), [2])
+    }
+
+    func testTheUploadLeavesOutAnAddressTheOtherPhoneGaveWhoseListNeverWentOutHere() async throws {
+        let bob = "pubky" + String(repeating: "y", count: 52)
+        let carol = "pubky" + String(repeating: "y", count: 51) + "b"
+        let defaults = try makeIsolatedDefaults()
+        let reservations = ReceiveAddressReservationStore(defaults: defaults, operations: .init(
+            resolve: { _, index in "index\(index)" }, reveal: { _, _, _ in }, derive: { _, _ in .init(address: "index0", index: 0) }
+        ))
+        _ = try await reservations.newAddress(for: bob, addressType: .nativeSegwit, isForList: true)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: wallet(transfer: "a", sdkState: "sdk-mine")) as? [String: Any])
+        json["paykitGivenAddresses"] = [carol: [["addressType": "nativeSegwit", "receiveIndex": 0, "address": "index0"]]]
+
+        let written = try await writtenRecord(of: reservations, mergedWith: JSONSerialization.data(withJSONObject: json), defaults: defaults)
+
+        XCTAssertEqual(written, [carol: [PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 0, address: "index0")]])
+    }
+
+    /// Who got which address in the copy a backup writes after it merged `stored`.
+    private func writtenRecord(
+        of reservations: ReceiveAddressReservationStore, mergedWith stored: Data, defaults: UserDefaults
+    ) async throws -> [String: [PaykitGivenAddress]]? {
         let writes = WrittenCopies()
         let service = BackupService(
             defaults: defaults,
@@ -657,15 +687,8 @@ final class BackupWalletMergeTests: XCTestCase {
         let outcome = await service.triggerBackup(category: .wallet)
 
         XCTAssertTrue(outcome == .completed)
-        let bobs = await [reservations.contact(forAddresses: [mine]), reservations.contact(forAddresses: ["\(prefix)1"])]
-        let carols = await reservations.contact(forAddresses: ["\(prefix)2"])
-        XCTAssertEqual(bobs, [bob, bob])
-        XCTAssertEqual(carols, carol)
-        XCTAssertEqual(defaults.string(forKey: "onchainAddress"), "\(prefix)9", "Joining the record alone leaves Receive as it is")
         let copies = await writes.copies
-        let written = try JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(copies.last)).paykitGivenAddresses
-        XCTAssertEqual(written?[bob]?.map(\.receiveIndex), [0, 1])
-        XCTAssertEqual(written?[carol]?.map(\.receiveIndex), [2])
+        return try JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(copies.last)).paykitGivenAddresses
     }
 
     func testAnUnreadableRecordOfGivenAddressesLeavesTheRestToMerge() throws {
