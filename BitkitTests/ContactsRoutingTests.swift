@@ -511,6 +511,11 @@ final class ContactsRoutingTests: XCTestCase {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
+        // The app's own setup flag, read as the manager starts: a pending setup offers no import.
+        let setupKey = "pubky_profile_setup_pending"
+        let savedSetup = UserDefaults.standard.object(forKey: setupKey)
+        defer { UserDefaults.standard.set(savedSetup, forKey: setupKey) }
+        UserDefaults.standard.set(false, forKey: setupKey)
         let profile = PubkyProfileManager()
         profile.publicKey = ownKey
         let contacts = DiscoveryCountingContactsManager()
