@@ -228,7 +228,7 @@ struct PubkyAuthApprovalSheet: View {
 
     init(config: PubkyAuthApprovalSheetItem) {
         self.config = config
-        let answer = config.request.shop.flatMap { PaykitShopConnection().answer(for: $0) }
+        let answer = PaykitShopConnection().answer(for: config.request)
         _answer = State(initialValue: answer)
         _state = State(initialValue: Self.initialState(for: config.request, answer: answer))
         _shareUsdt = State(initialValue: config.request.bitkitClaim?.sharesUsdt == true && Env.isUsdtEnabled && UsdtPreference.isEnabled())
@@ -917,7 +917,7 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private func loadAnswer() {
-        answer = config.request.shop.flatMap { PaykitShopConnection().answer(for: $0) }
+        answer = PaykitShopConnection().answer(for: config.request)
         loadAccounts()
     }
 

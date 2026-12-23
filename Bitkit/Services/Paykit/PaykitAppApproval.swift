@@ -24,6 +24,8 @@ extension WalletHost: PaykitAppApprovalHost {}
 /// One opening of the Paykit wallet, for the calls its identity's key signs. From its close on none starts. The close waits a
 /// little for those that run and then takes the store from them, so the key signs nothing new after a sign-out or a wipe.
 final class PaykitSigningWallet: Sendable {
+    typealias Sign = @Sendable (_ label: String, _ fields: [Data]) async throws -> SignedStatement
+
     /// Without a connection a call can take minutes.
     private static let closeLimit: Duration = .seconds(3)
 
@@ -36,14 +38,20 @@ final class PaykitSigningWallet: Sendable {
 
     /// The identity the wallet opened with.
     let publicKey: String
+    /// The answers made for shops while the wallet is open, so none outlasts a sign-out or a wipe.
+    let shopAnswers = OSAllocatedUnfairLock(initialState: [PaykitShopAnswer.Key: PaykitShopAnswer]())
     private let host: PaykitAppApprovalHost
+    private let sign: Sign
     private let revokeStore: @Sendable () -> Void
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    /// - Parameter revokeStore: Takes the wallet's store from the calls that still run.
-    init(host: PaykitAppApprovalHost, publicKey: String, revokeStore: @escaping @Sendable () -> Void) {
+    /// - Parameters:
+    ///   - sign: Signs a statement with the wallet's own app.
+    ///   - revokeStore: Takes the wallet's store from the calls that still run.
+    init(host: PaykitAppApprovalHost, publicKey: String, sign: @escaping Sign, revokeStore: @escaping @Sendable () -> Void) {
         self.host = host
         self.publicKey = publicKey
+        self.sign = sign
         self.revokeStore = revokeStore
     }
 
@@ -57,6 +65,10 @@ final class PaykitSigningWallet: Sendable {
         guard isOpen else { throw PaykitAppApprovalError.walletUnavailable }
         defer { callEnded() }
         return try await call(host)
+    }
+
+    func signStatement(label: String, fields: [Data]) async throws -> SignedStatement {
+        try await run { _ in try await sign(label, fields) }
     }
 
     /// Lets no call start anymore, and answers until when the close waits for those that run.

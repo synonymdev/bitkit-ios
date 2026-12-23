@@ -646,11 +646,12 @@ final class WatchOnlyAccountManager {
     }
 
     /// The account whose setup for this request, or for this shop with an earlier link, has not finished. Approving the shop
-    /// goes on with that account.
+    /// goes on with that account. An earlier link's counts only if the shop may have it.
     func unfinishedAccount(authUrl: String, shop: WatchOnlyAccountShop) -> WatchOnlyAccountRecord? {
         let fingerprint = Self.requestFingerprint(authUrl)
         let unfinished = accounts(for: node.currentWalletIndex).filter { $0.setupState != .active }
-        return unfinished.first { $0.requestFingerprint == fingerprint } ?? unfinished.first { $0.shop == shop }
+        return unfinished.first { $0.requestFingerprint == fingerprint }
+            ?? unfinished.first { $0.shop == shop && $0.setupState == .authorizing }
     }
 
     /// The accounts of the current wallet that a shop can be given again.
@@ -663,23 +664,47 @@ final class WatchOnlyAccountManager {
         reusableAccounts.first { $0.shop == shop }
     }
 
-    /// Saves which shop an account is shared with, so that shop's next link finds it. No other account keeps the shop.
-    func setShop(_ shop: WatchOnlyAccountShop, id: UUID) async throws {
-        try await lifecycleCoordinator.withLock {
-            let walletIndex = node.currentWalletIndex
-            let previous = accounts
-            for index in accounts.indices where accounts[index].walletIndex == walletIndex {
-                guard accounts[index].id == id || accounts[index].shop == shop else { continue }
-                accounts[index].appId = accounts[index].id == id ? shop.appId : nil
-                accounts[index].sellerPubky = accounts[index].id == id ? shop.sellerPubky : nil
-            }
-            guard accounts != previous else { return }
+    func currentAccount(id: UUID) -> WatchOnlyAccountRecord? {
+        accounts(for: node.currentWalletIndex).first { $0.id == id }
+    }
+
+    /// Saves which shop an account is shared with, so that shop's next link finds it, and then shares it. No other account
+    /// keeps the shop. When `share` fails, the accounts get their earlier shops back; only one whose setup hasn't finished
+    /// keeps the new shop, since it goes on with that shop's next link.
+    func setShop(_ shop: WatchOnlyAccountShop, id: UUID, share: () async throws -> Void) async throws {
+        let earlier = try await lifecycleCoordinator.withLock {
+            guard currentAccount(id: id) != nil else { throw WatchOnlyAccountError.authorizationAccountMissing }
+            let changed = accounts(for: node.currentWalletIndex).filter { $0.id == id || $0.shop == shop }
+            try saveShops(changed.map { ($0.id, $0.id == id ? shop : nil) })
+            return changed
+        }
+        do {
+            try await share()
+        } catch {
             do {
-                try persist()
+                try await lifecycleCoordinator.withLock {
+                    try saveShops(earlier.filter { $0.id != id || $0.setupState == .active }.map { ($0.id, $0.shop) })
+                }
             } catch {
-                accounts = previous
-                throw error
+                Logger.error("Failed to restore the shops of the accounts: \(error)", context: "WatchOnlyAccountManager")
             }
+            throw error
+        }
+    }
+
+    private func saveShops(_ shops: [(id: UUID, shop: WatchOnlyAccountShop?)]) throws {
+        let previous = accounts
+        for (id, shop) in shops {
+            guard let index = accounts.firstIndex(where: { $0.id == id }) else { continue }
+            accounts[index].appId = shop?.appId
+            accounts[index].sellerPubky = shop?.sellerPubky
+        }
+        guard accounts != previous else { return }
+        do {
+            try persist()
+        } catch {
+            accounts = previous
+            throw error
         }
     }
 
