@@ -1183,6 +1183,31 @@ final class PaykitShopConnectionTests: XCTestCase {
         }
     }
 
+    /// The earlier approval ends in the resume after the failed second try, which says nothing about the link's own account.
+    @MainActor
+    func testAnEarlierApprovalFinishesNoSetupOfALinkThatIsTriedAgain() async throws {
+        for (named, expected) in [
+            ([AppApprovalOutcome.completed, .pending], AppApprovalOutcome.pending), ([.completed], nil),
+        ] {
+            let manager = makeManager()
+            var shop = FakeShopApproval(manager: manager)
+            await shop.approval.resume()
+            try await shop.connect(shopTestAuthUrl())
+            let used = try XCTUnwrap(manager.accounts.first?.id)
+            shop.outcome = .success(.pending)
+            try await shop.connect(shopTestAuthUrl(secret: otherSecret), accountId: used)
+            try await shop.connect(shopTestAuthUrl(secret: thirdSecret))
+            shop.outcome = .failure(WalletError.Storage(failure: .Full))
+            shop.host.resumed = named.map { ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: $0) }
+
+            let outcome = try? await shop.connect(shopTestAuthUrl(secret: thirdSecret))
+
+            XCTAssertEqual(outcome, expected)
+            XCTAssertEqual(manager.accounts.map(\.setupState), [.active, .authorizing], "\(named)")
+            Bitkit.WatchOnlyAccountStore.clear(defaults: defaults)
+        }
+    }
+
     /// The account waits for the link that took it over, not for the one it was set up for.
     @MainActor
     func testAnAccountOfALinkThatFailedWaitsForTheNextLinksApproval() async throws {
