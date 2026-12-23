@@ -51,7 +51,17 @@ extension AppViewModel {
             show(details, of: refreshed)
         }
         contactPaymentContext = refreshed
-        return paykitDestination?.endpoint == paid?.endpoint && paykitDestination?.payload == paid?.payload
+        return isPaid(at: paid)
+    }
+
+    private func isPaid(at destination: PaykitDestination?) -> Bool {
+        paykitDestination?.endpoint == destination?.endpoint && paykitDestination?.payload == destination?.payload
+    }
+
+    /// For after a payment's warnings and authentication: an answer that came meanwhile may have moved it elsewhere than to
+    /// `reviewed`, the destination shown at the swipe. The one now shown gets its own swipe, so this one is reset.
+    func ensurePaysReviewed(_ reviewed: PaykitDestination?) throws {
+        guard isPaid(at: reviewed) else { throw CancellationError() }
     }
 
     /// What the send holds of the ways to pay in bitcoin, decoded.

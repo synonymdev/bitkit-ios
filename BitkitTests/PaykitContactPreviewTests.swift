@@ -162,6 +162,43 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertNil(SendSheet.routeWithoutLnurl(app: app, currency: currency, settings: .shared), "Nothing is left to pay")
     }
 
+    func testADestinationThatCameDuringTheWarningsOrTheAuthenticationIsNotPaid() async throws {
+        let cases: [(shown: PaykitDestination, now: PaykitDestination)] = [
+            (way(.onchain, address, sats: 1), way(.onchain, otherAddress, sats: 1500)),
+            (way(.onchain, address, sats: 1), way(.bolt11, "invoice", sats: 1500)),
+            (way(.lnurl, "lnurl-a", sats: 1), way(.lnurl, "lnurl-b", sats: 1500)),
+            (way(.lnurl, "lnurl-a", sats: 1), way(.onchain, address, sats: 1500)),
+        ]
+        for (shown, now) in cases {
+            open([shown])
+            if shown.kind == .lnurl {
+                app.lnurlPayData = lnurl(minimumSats: 1, uri: shown.payload)
+                app.selectedWalletToPayFrom = .lightning
+            }
+            let reviewed = try XCTUnwrap(app.paykitDestination)
+
+            host.contactAnswer = { _, _ in [now] }
+            _ = try await preview(1500)
+
+            XCTAssertThrowsError(try app.ensurePaysReviewed(reviewed), "\(shown.payload) \(now.payload)") {
+                XCTAssertTrue($0 is CancellationError, "It resets the swipe, and the one now shown gets its own")
+            }
+            XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination))
+        }
+    }
+
+    func testTheReviewedDestinationIsPaidOnceItHasThePriceOfTheAmount() async throws {
+        open([way(.onchain, address, sats: 1)])
+        let reviewed = app.paykitDestination
+        host.contactAnswer = { [way = way(.onchain, address, sats: 1500)] _, _ in [way] }
+
+        _ = try await preview(1500)
+
+        XCTAssertNoThrow(try app.ensurePaysReviewed(reviewed))
+        app.resetSendState()
+        XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination), "A payment to no contact")
+    }
+
     func testUsdtIsAskedForByItselfAndLeavesTheBitcoinDetails() async throws {
         open([way(.onchain, address, sats: 1), usdt("0x1111111111111111111111111111111111111111", units: 1)])
         app.paykitUsesUsdt = true
