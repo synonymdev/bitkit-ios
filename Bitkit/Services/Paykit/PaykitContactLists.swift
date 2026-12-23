@@ -36,6 +36,8 @@ struct PaykitContactListRecords: Codable, Equatable {
         let madeAt: UInt64
         /// A completed wallet backup holds whose address this is.
         var isBackedUp = false
+        /// Paykit kept it at a try that failed, so its invoice can't change any more.
+        var isHeld = false
         /// Paykit took it, so it is out or goes out by itself.
         var isSent = false
 
@@ -588,7 +590,7 @@ actor PaykitContactLists {
     private func withFreshInvoice(
         _ list: PaykitContactListRecords.List, of contact: String, _ attempt: PaykitOpenAttempt
     ) async throws -> PaykitContactListRecords.List {
-        guard let invoice = list.invoice,
+        guard let invoice = list.invoice, !list.isHeld,
               invoice.expiresAt + Self.unsentInvoiceMaxAgeSecs < sources.now() + UInt64(Self.invoiceExpirySecs)
         else { return list }
         var fresh = list
@@ -628,9 +630,11 @@ actor PaykitContactLists {
                 } catch where list != kept && Self.isEndpointReused(error) {
                     // Paykit holds the list since an earlier try, and takes it only unchanged.
                     try attempt.check()
-                    try file.update { $0.lists[contact] = kept }
-                    try await wallet.publishListTo(recipient: peer, endpoints: kept.endpoints)
-                    return kept
+                    var held = kept
+                    held.isHeld = true
+                    try file.update { $0.lists[contact] = held }
+                    try await wallet.publishListTo(recipient: peer, endpoints: held.endpoints)
+                    return held
                 }
             }
             sending[contact] = send
