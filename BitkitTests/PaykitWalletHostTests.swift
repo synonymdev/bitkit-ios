@@ -427,7 +427,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
     func testAWalletWithoutAUsableBackupIsEnrolled() async throws {
         let refusals: [WalletError?] = [
-            nil, .InvalidInput(field: "backup"), .OutcomeUnknown(failure: PaykitFakeFailure(code: "invalid_data")),
+            nil, .InvalidInput(field: "backup"), .NeedsUser(failure: PaykitFakeFailure(code: "backup_unusable")),
             .Recovery(failure: PaykitFakeFailure(code: "certificate_refused")), .NotSent(failure: PaykitFakeFailure(code: "client_usage")),
         ]
         for refusal in refusals {
@@ -444,6 +444,24 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             XCTAssertNil(opened.unfinished)
             XCTAssertEqual(steps.calls, (refusal == nil ? [] : [.restore]) + [.begin, .prepare, .approve, .accept, .complete])
             XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
+        }
+    }
+
+    func testAnyOtherFailureOfARestoreEnrollsNoNewWallet() async throws {
+        let failures: [WalletError] = [
+            .NeedsUser(failure: PaykitFakeFailure(code: "backup_outdated")), .OutcomeUnknown(failure: PaykitFakeFailure(code: "invalid_data")),
+        ]
+        for failure in failures {
+            let steps = FakeSteps()
+            let stateStore = MemoryStateStore()
+            steps.killAt = .restore
+            steps.killWith = failure
+            do {
+                _ = try await open(opening(steps, stateStore) { self.stored })
+                XCTFail("expected the wallet to stay closed")
+            } catch is WalletError {}
+            XCTAssertEqual(steps.calls, [.restore], "\(failure)")
+            XCTAssertNil(stateStore.state)
         }
     }
 

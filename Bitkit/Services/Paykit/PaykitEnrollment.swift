@@ -217,7 +217,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     private static func isRefusal(ofBackup error: Error) -> Bool {
         switch error as? WalletError {
         case .InvalidInput, .NotSent, .Permanent, .Recovery: true
-        case let .OutcomeUnknown(failure): failure.code() == "invalid_data"
+        case let .NeedsUser(failure): failure.code() == "backup_unusable"
         default: false
         }
     }
