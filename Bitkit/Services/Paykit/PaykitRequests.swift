@@ -325,6 +325,8 @@ protocol PaykitRequestsHost: Sendable {
     var isWalletAway: Bool { get }
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
+    /// The same, and hands over the one-time ones as soon as they are read, which the rest can keep waiting for a while.
+    func incomingRequests(oneTimeRead: @MainActor ([PaykitIncomingRequest]) async -> Void) async throws -> [PaykitIncomingRequest]
     /// Every request the wallet has, subscriptions and those of a blocked payee included; nil while it can't read some.
     func listedRequests() async throws -> Set<RequestId>?
     /// The recurring requests both ways, those the user pays and those the user created.
@@ -375,6 +377,12 @@ protocol PaykitRequestsHost: Sendable {
 extension PaykitRequestsHost {
     var isWalletAway: Bool {
         false
+    }
+
+    func incomingRequests(oneTimeRead: @MainActor ([PaykitIncomingRequest]) async -> Void) async throws -> [PaykitIncomingRequest] {
+        let requests = try await incomingRequests()
+        await oneTimeRead(requests.filter { $0.period == nil })
+        return requests
     }
 
     func listedRequests() async throws -> Set<RequestId>? {

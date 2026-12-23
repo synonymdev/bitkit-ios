@@ -5,13 +5,71 @@ import Paykit
 /// reloaded when they change. The scene follows one for every screen.
 @Observable @MainActor
 final class PaymentRequestsModel {
-    private(set) var incoming: [PaykitIncomingRequest] = []
-    private(set) var sent: [PaykitSentRequest] = []
-    private(set) var legacy: [LegacyPaykitPayment] = []
+    var incoming: [PaykitIncomingRequest] {
+        lists.periods.value + lists.oneTime.value
+    }
+
+    var sent: [PaykitSentRequest] {
+        lists.sent.value
+    }
+
+    var legacy: [LegacyPaykitPayment] {
+        lists.legacy.value
+    }
+
     /// The payments that may already have gone out and need checking, whose requests are never offered again.
-    private(set) var checked: [PaykitPaymentCheck] = []
+    var checked: [PaykitPaymentCheck] {
+        lists.checked.value ?? []
+    }
+
     /// Whether `checked` could be read. Until it can, no request opens unless the user opens it from the list.
-    private var isCheckedRead = true
+    private var isCheckedRead: Bool {
+        lists.checked.value != nil
+    }
+
+    private var lists = Lists()
+
+    /// What the loads read, each part shown once it is there: every call to the wallet can wait for a while.
+    private struct Lists {
+        var oneTime = Part<[PaykitIncomingRequest]>([])
+        var periods = Part<[PaykitIncomingRequest]>([])
+        var sent = Part<[PaykitSentRequest]>([])
+        var legacy = Part<[LegacyPaykitPayment]>([])
+        var checked = Part<[PaykitPaymentCheck]?>([])
+        /// As they were last read, which say when the next payment falls due.
+        var subscriptions = Part<[PaykitSubscription]>([])
+        /// When the last load that worked began, `distantPast` without one since the wallet opened. A payment that fell due
+        /// since isn't listed yet.
+        var readAt = Part(Date.distantPast)
+
+        mutating func clear(of load: Int) {
+            oneTime.take([], of: load)
+            periods.take([], of: load)
+            sent.take([], of: load)
+            legacy.take([], of: load)
+            checked.take([], of: load)
+            subscriptions.take([], of: load)
+            readAt.take(.distantPast, of: load)
+        }
+    }
+
+    /// Of several loads under way, the newest that has this part already counts.
+    private struct Part<Value> {
+        var value: Value
+        private var load = 0
+
+        init(_ value: Value) {
+            self.value = value
+        }
+
+        @discardableResult
+        mutating func take(_ value: Value, of load: Int) -> Bool {
+            guard load >= self.load else { return false }
+            (self.value, self.load) = (value, load)
+            return true
+        }
+    }
+
     /// Whether an empty list means that there is nothing. Until then, also while the wallet opens, the screens load.
     var hasLoaded: Bool {
         listRead != .unread && !walletStarts.isOpening
@@ -38,14 +96,8 @@ final class PaymentRequestsModel {
     /// How long, in seconds, to wait before the list is read again for a payment that fell due while it couldn't be.
     private let retryDelay: TimeInterval
     private let now: () -> Date
-    /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
     @ObservationIgnored private var latestLoad: Task<Bool, Never>?
-    /// The subscriptions as they were last read, which say when the next payment falls due.
-    @ObservationIgnored private var subscriptions: [PaykitSubscription] = []
-    /// When the last load that worked began, `distantPast` without one since the wallet opened. A payment that fell due since
-    /// isn't listed yet.
-    @ObservationIgnored private var listedAt = Date.distantPast
     @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
     @ObservationIgnored private var nextExpiration: Task<Void, Never>?
     @ObservationIgnored private var nextRenewal: Task<Void, Never>?
@@ -186,7 +238,7 @@ final class PaymentRequestsModel {
     /// Whether the request can't be paid any more, so its review closes: also once the wallet doesn't list it, as when its
     /// subscription turned unavailable, and once another payment may have paid it. The review's own payment ends the review itself.
     func isOver(_ id: PaykitIncomingRequest.ID) -> Bool {
-        guard let request = incoming.first(where: { $0.id == id }) else { return listedAt != .distantPast }
+        guard let request = incoming.first(where: { $0.id == id }) else { return lists.readAt.value != .distantPast }
         return request.isOver || request.status == .mayBePaid && !host.requestsBeingPaid.contains(id)
     }
 
@@ -222,28 +274,19 @@ final class PaymentRequestsModel {
         // A payment that falls due during the load isn't in it yet, so the next one is counted from here.
         let started = now()
         var isRead = false
-        var listRead = PaykitListRead.read
         do {
-            let incoming = try await host.incomingRequests()
+            let incoming = try await host.incomingRequests { await self.take($0, isWhole: false, of: load) }
+            await take(incoming, isWhole: true, of: load)
             let sent = try await host.sentRequests()
-            let legacy = await host.legacyPayments()
-            let subscriptions = try? await host.subscriptions()
-            // A file read, so off the main actor, as `PaykitPaymentCheckRefresh` reads it.
-            let checks = checks
-            let checked = await Task.detached { try? checks.stored() }.value
-            guard load == loads else { return false }
-            // Before the new list replaces the one that still had them payable.
+            lists.sent.take(sent, of: load)
+            await lists.legacy.take(host.legacyPayments(), of: load)
+            if let subscriptions = try? await host.subscriptions() {
+                lists.subscriptions.take(subscriptions, of: load)
+            }
             update()
-            // One can have expired, or started being paid, since the host read it.
-            let beingPaid = host.requestsBeingPaid
-            let date = now()
-            self.incoming = incoming.map { $0.shown(beingPaid: beingPaid, at: date) }
-            self.sent = sent
-            self.legacy = legacy
-            self.checked = checked ?? []
-            isCheckedRead = checked != nil
-            self.subscriptions = subscriptions ?? self.subscriptions
-            listedAt = started
+            if lists.readAt.take(started, of: load) {
+                listRead = .read
+            }
             isRead = true
         } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
             // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
@@ -252,22 +295,36 @@ final class PaymentRequestsModel {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
             // notification loads them once it opens.
             guard load == loads else { return false }
-            incoming = []
-            sent = []
-            legacy = []
-            checked = []
-            subscriptions = []
-            listedAt = .distantPast
+            lists.clear(of: load)
             listRead = .noWallet
         } catch {
             guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
             listRead = PaykitListRead(failure: error)
         }
-        self.listRead = listRead
         scheduleNextExpiration()
         scheduleNextRenewal(afterFailure: !isRead)
         return isRead
+    }
+
+    /// Shows the received requests, of which only the one-time ones are there unless the list `isWhole`.
+    private func take(_ requests: [PaykitIncomingRequest], isWhole: Bool, of load: Int) async {
+        // Read after them, so none is offered that one of these may have paid. A file read, so off the main actor, as
+        // `PaykitPaymentCheckRefresh` reads it.
+        let checks = checks
+        let checked = await Task.detached { try? checks.stored() }.value
+        // Before the new list replaces the one that still had them payable.
+        update()
+        lists.checked.take(checked, of: load)
+        // One can have expired, or started being paid, since the host read it.
+        let beingPaid = host.requestsBeingPaid
+        let date = now()
+        let shown = requests.map { $0.shown(beingPaid: beingPaid, at: date) }
+        lists.oneTime.take(shown.filter { $0.period == nil }, of: load)
+        if isWhole {
+            lists.periods.take(shown.filter { $0.period != nil }, of: load)
+        }
+        scheduleNextExpiration()
     }
 
     func decline(_ request: PaykitIncomingRequest) async throws {
@@ -282,7 +339,8 @@ final class PaymentRequestsModel {
         let beingPaid = host.requestsBeingPaid
         let date = now()
         let payable = Set(pending.compactMap(\.actionable?.id))
-        incoming = incoming.map { $0.shown(beingPaid: beingPaid, at: date) }
+        lists.oneTime.value = lists.oneTime.value.map { $0.shown(beingPaid: beingPaid, at: date) }
+        lists.periods.value = lists.periods.value.map { $0.shown(beingPaid: beingPaid, at: date) }
         let newlyExpired = incoming
             .filter { $0.status == .expired && payable.contains($0.id) && !reportedExpirations.contains($0.id) }
             .map(\.id)
@@ -310,7 +368,9 @@ final class PaymentRequestsModel {
     private func scheduleNextRenewal(afterFailure: Bool) {
         nextRenewal?.cancel()
         nextRenewal = nil
-        let periods = subscriptions.filter { $0.isPayer && $0.isActive(at: listedAt) }.compactMap { $0.recurrence.nextPeriod(after: listedAt) }
+        let readAt = lists.readAt.value
+        let periods = lists.subscriptions.value.filter { $0.isPayer && $0.isActive(at: readAt) }
+            .compactMap { $0.recurrence.nextPeriod(after: readAt) }
         guard let next = periods.map(\.startDate).min() else { return }
         let wait = next.timeIntervalSince(now())
         let delay = wait > 0 ? wait : afterFailure ? retryDelay : 0

@@ -286,6 +286,12 @@ final class MemoryPaymentTags: @unchecked Sendable {
     }
 }
 
+extension PaykitAutomaticPayments {
+    func covered(among requests: [OneTimeRequest]) async -> Covered {
+        await coverage()(requests)
+    }
+}
+
 extension OneTimeRequest {
     /// A request with none of the terms this wallet only shows.
     init(
