@@ -215,7 +215,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             isAppActive: { isAppActive.withLock { $0 } },
             canPay: ready ?? { _ in canPay.withLock { $0 } },
             isBehind: { _ in isBehind.withLock { $0 } },
-            pay: { request, record, sats, _ in try await payer.pay(request, record, sats) },
+            pay: { request, record, sats, isDue in
+                guard await isDue() else { return nil }
+                return try await payer.pay(request, record, sats)
+            },
             tell: { event in told.withLock { $0.append(event) } },
             now: { date.withLock { $0 } },
             sleep: sleep
@@ -1242,6 +1245,48 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await read([request()], by: service)
 
         XCTAssertEqual(payer.payments.map(\.allowance), [3])
+    }
+
+    func testARequestAtTheLimitOfOneAllowanceWaitsForAnotherThatCantPayJustNow() async throws {
+        for other in try [allowance(2, paidSats: nil), allowance(2, consented: false)] {
+            try? FileManager.default.removeItem(at: file.url)
+            await wallet.set(requests: [])
+            let paidBefore = payer.payments.count
+            let service = try await service(paying: [allowance(1), other])
+            let request = try request(UInt8(paidBefore + 1))
+            payer.answer(.success(.refused(code: "allowance_limit")))
+            await read([request], by: service)
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init(waiting: [request.id]), "The user can pay it from the list")
+
+            payer.answer(.success(.refused(code: "allowance_limit")))
+            try await wallet.set(allowances: [allowance(1), allowance(2)])
+            await read([request], by: service)
+
+            XCTAssertEqual(payer.payments.dropFirst(paidBefore).map(\.allowance), [1, 1, 2])
+            XCTAssertEqual(told.withLock { $0 }, [], "Not every limit was reached")
+        }
+    }
+
+    func testARequestTheMoneyRunsOutForWaits() async throws {
+        let payer = try XCTUnwrap(payer)
+        let canPay = canPay
+        canPay.withLock { $0 = false }
+        let service = service(canPay: { _ in canPay.withLock { $0 } || payer.payments.isEmpty })
+        try await wallet.set(allowances: [allowance()])
+        await service.afterReceive(wallet).value
+        let requests = try [request(1), request(2)]
+
+        await read(requests, by: service)
+
+        XCTAssertEqual(payer.payments.count, 1, "The first payment takes the money of the second")
+        let covered = await service.covered(among: requests)
+        XCTAssertEqual(covered.waiting.count, 1)
+
+        canPay.withLock { $0 = true }
+        await read(requests, by: service)
+
+        XCTAssertEqual(Set(payer.payments.map(\.request)), Set(requests.map(\.id)), "Paid once there is money again")
     }
 
     func testARequestWaitsForTheFirstGrantOfANewAllowance() async throws {
