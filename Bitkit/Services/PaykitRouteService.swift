@@ -385,6 +385,7 @@ extension AppViewModel {
                     return false
                 }
                 lnurlPayData = data
+                contactLnurlPayload = endpoint.value
                 paykitRoute?.lnurl = data
             }
             scannedLightningInvoice = nil
