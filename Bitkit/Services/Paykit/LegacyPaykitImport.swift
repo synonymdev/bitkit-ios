@@ -219,10 +219,7 @@ final class LegacyPaykitImport {
         // Without those the user added here: a later run could take them for contacts of 3.2 and block them.
         try saved.update {
             $0.addLegacyContacts(names.filter { new.contains($0.key) || taken[$0.key] != nil }, except: here.blocked, of: identity)
-            $0.addLegacyPayments(
-                LegacyPaykitPayment.payments(in: old.state), failed: Set(old.state.paymentAttempts.filter { $0.outcome == .failed }.map(\.attemptId)),
-                of: identity
-            )
+            $0.addLegacyPayments(LegacyPaykitPayment.payments(in: old.state), of: identity)
         }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         if !old.isOutdated {

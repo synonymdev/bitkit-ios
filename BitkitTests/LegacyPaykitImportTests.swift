@@ -364,10 +364,17 @@ final class LegacyPaykitImportTests: XCTestCase {
         try await run(start())
         XCTAssertEqual(try payments, ["a1": .pending])
 
+        // The wallet backup can't be read this time, so the import isn't done and runs again.
         state = .success(old(attempts: [attempt("a1", for: "r1", .failed), attempt("a2", for: "r1", .succeeded)]))
+        walletBackup = .failure(Dropped())
         try await run(start())
-
         XCTAssertEqual(try payments, ["a2": .paid], "The payment made again isn't listed twice")
+        XCTAssertFalse(try isDone)
+
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        walletBackup = backupWithCopy()
+        try await run(start())
+        XCTAssertEqual(try payments, ["a2": .paid], "The older copy still says it is pending")
     }
 
     func testAPaymentThatWasStillPendingInTheBackupsCopyIsPaidOnceTheHomeserverSaysSo() async throws {
