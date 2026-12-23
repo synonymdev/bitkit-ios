@@ -937,8 +937,11 @@ struct PubkyAuthApprovalSheet: View {
         link: String, choice: PaykitShopConnection.Choice, visit: PaykitOpenAttempt
     ) -> (@MainActor () async throws -> Void)? {
         guard let pubky = pubkyProfile.publicKey, ring.isLinked(pubky) else { return nil }
+        let isStillUnlocked = app.lockCheck()
         return { [ring, pubkyProfile] in
-            try await ring.signIn(link: link, pubky: pubky, choice: choice) { try await pubkyProfile.retryPaykitWallet(visit: visit) }
+            try await ring.signIn(link: link, pubky: pubky, choice: choice, isLockedSince: { !isStillUnlocked() }) {
+                try await pubkyProfile.retryPaykitWallet(visit: visit)
+            }
         }
     }
 

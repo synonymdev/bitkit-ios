@@ -507,7 +507,8 @@ struct AppScene: View {
 
     private func resumeRingSignIn() async {
         do {
-            try await pubkyProfile.resumeRingSignIn()
+            guard try await pubkyProfile.resumeRingSignIn() else { return }
+            continueRingShopApproval(PaykitRingShopApproval.shared.signedIn())
         } catch is CancellationError {
             return
         } catch {

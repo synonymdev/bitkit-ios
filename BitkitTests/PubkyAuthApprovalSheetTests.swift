@@ -928,7 +928,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let link = approvalTestAuthUrl()
         let request = try parseShopTestUrl(link)
         let answers: [(PaykitRingShopApproval.Ending, toast: String?, closes: Bool, opens: Bool)] = [
-            (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.cancelled, nil, false, false),
+            (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.signedIn, nil, false, true), (.cancelled, nil, false, false),
             (.refused, "pubky_auth__service_sign_in_again", false, false), (.failed, "other__try_again", false, false),
             (.timedOut, "pubky_auth__service_sign_in_again", true, false),
             (.unusable, "pubky_auth__service_sign_in_again", true, false),

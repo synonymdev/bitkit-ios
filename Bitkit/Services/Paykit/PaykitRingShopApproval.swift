@@ -34,6 +34,8 @@ final class PaykitRingShopApproval {
     enum Ending: Error, Equatable {
         case approved
         case unconfirmed
+        /// Ring approved Bitkit itself, and the shop is next.
+        case signedIn
         case cancelled
         /// Ring refused the link for good.
         case refused
@@ -60,7 +62,8 @@ final class PaykitRingShopApproval {
     private static let lifetime: TimeInterval = 5 * 60
     private static let context = "PaykitRingShopApproval"
 
-    /// The link Ring approved, until what the user chose is shared. The sheet showing it goes on by itself.
+    /// The link Ring approved, until what the user chose is shared, or the one whose turn it is now that Ring approved Bitkit
+    /// itself. The sheet showing it goes on by itself.
     private(set) var approvedLink: String?
 
     @ObservationIgnored private let calls: Calls
@@ -105,13 +108,29 @@ final class PaykitRingShopApproval {
         }
     }
 
-    /// Keeps the link while Ring approves Bitkit itself, so a relaunched Bitkit can say that the shop didn't get its turn.
+    /// Keeps the link while Ring approves Bitkit itself, so a relaunched Bitkit can say that the shop didn't get its turn. A lock
+    /// ends the wait without the user's doing, so then it stays for `signedIn`.
     func signIn(
-        link: String, pubky: String, choice: PaykitShopConnection.Choice, _ signIn: () async throws -> Void
+        link: String, pubky: String, choice: PaykitShopConnection.Choice, isLockedSince: () -> Bool, _ signIn: () async throws -> Void
     ) async throws {
         _ = try keep(link: link, pubky: pubky, choice: choice, step: .signingIn)
-        defer { end() }
+        defer {
+            if !isLockedSince() {
+                end()
+            }
+        }
         try await signIn()
+    }
+
+    /// The shop's turn once Ring approved Bitkit itself; nil when none waits for it.
+    func signedIn() -> (link: String, ending: Ending)? {
+        guard let state = load(), state.step == .signingIn else { return nil }
+        guard isUsable(state) else {
+            end()
+            return (state.link, .timedOut)
+        }
+        approvedLink = state.link
+        return (state.link, .signedIn)
     }
 
     /// Takes note of a return from Ring; nil when it isn't the one of the link Ring has.
