@@ -117,14 +117,6 @@ struct PaykitIncomingRequest: Identifiable {
         expiresAt.map { $0 <= date } ?? false
     }
 
-    /// The request as shown once the user dismissed it here: Paykit reads it like one its payee cancelled.
-    func shownDismissed() -> PaykitIncomingRequest {
-        guard status == .cancelled else { return self }
-        var request = self
-        request.status = .declined
-        return request
-    }
-
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.
     var asset: String {
         amount.asset
@@ -149,7 +141,7 @@ struct PaykitIncomingRequest: Identifiable {
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
         isAutoPaid = request.allowance != nil
-        status = Self.status(request.status, receipted: request.receipt != nil)
+        status = Self.status(of: request)
     }
 
     private init(_ request: RecurringRequest, payee: String, period: BillingPeriod, status: Status) {
@@ -228,18 +220,19 @@ struct PaykitIncomingRequest: Identifiable {
         }
     }
 
-    static func status(_ status: OneTimeRequestStatus, receipted: Bool) -> Status {
-        if receipted {
+    private static func status(of request: OneTimeRequest) -> Status {
+        if request.receipt != nil {
             return .paid
         }
-        switch status {
+        switch request.status {
         case .open: return .payable
         case .beingPaidHere: return .beingPaid
         case .beingHandledByOtherWallet: return .handledElsewhere
         case .mayBePaid: return .mayBePaid
         case .paid: return .paid
         case .rejected: return .declined
-        case .cancelled: return .cancelled
+        // The user ends a request already tried to be paid with a cancel, which Paykit rejects no more.
+        case .cancelled: return request.stoppedBy == .payer ? .declined : .cancelled
         case .expired: return .expired
         case .held: return .held
         case .blocked: return .blocked

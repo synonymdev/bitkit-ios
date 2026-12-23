@@ -46,7 +46,7 @@ enum PaykitRingRemoval {
     private static var ownFiles: [String] {
         [
             PaykitMethodJournalFile.live.url, PaykitOutcomeLedgerFile.live.url, PaykitPaymentChecks.live.url,
-            PaykitSentRequestFile.live.url, PaykitDismissedRequestFile.live.url, PaykitSubscriptionStates.live.url,
+            PaykitSentRequestFile.live.url, PaykitSubscriptionStates.live.url,
             PaykitStateFile<PaykitAutomaticPaymentState>.live.url, PaykitStateFile<PaykitAllowanceState>.live.url,
         ].map(\.lastPathComponent)
     }

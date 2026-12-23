@@ -476,7 +476,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private var orders: PaykitMemorySentRequests!
     private var journalStore: PaykitMemoryJournalStore!
     private var ledger: PaykitMemoryLedger!
-    private var dismissed: PaykitMemoryDismissedRequests!
     private var wallet: FakeWallet!
     private var effects: FakeEffects!
     private let subscriptionStates = PaykitSubscriptionStates(
@@ -498,7 +497,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         orders = PaykitMemorySentRequests()
         journalStore = PaykitMemoryJournalStore()
         ledger = PaykitMemoryLedger()
-        dismissed = PaykitMemoryDismissedRequests()
         wallet = FakeWallet(plans: plans, orders: orders)
         effects = FakeEffects()
     }
@@ -526,7 +524,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             subscriptionStates: subscriptionStates,
             journal: PaykitMethodJournal(store: journalStore),
             ledger: ledger,
-            dismissed: dismissed,
             plans: plans,
             effects: { effects },
             uploadIcon: uploadIcon,
@@ -576,22 +573,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         payee: Data,
         value: String = "0.000015",
         status: OneTimeRequestStatus = .open,
+        stoppedBy: StoppedBy? = nil,
         held: PaymentRefusal? = nil,
         receipt: Receipt? = nil
     ) -> OneTimeRequest {
         OneTimeRequest(
             id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
             amount: Amount(asset: PaykitBitcoin.asset, value: value), paymentReference: "Coffee", label: nil,
-            proposalExpiresAtMs: 1_800_000_000_000, status: status, held: held, manualOnly: true, divergent: false, receipt: receipt
+            proposalExpiresAtMs: 1_800_000_000_000, status: status, stoppedBy: stoppedBy, held: held, manualOnly: true, divergent: false,
+            receipt: receipt
         )
     }
 
     private func payee(
-        _ record: UInt8, hash: Data?, status: PayeeStatus, recurring: Bool = false, attemptId: String? = nil
+        _ record: UInt8, hash: Data?, status: PayeeStatus, stoppedBy: StoppedBy? = nil, recurring: Bool = false, attemptId: String? = nil
     ) -> PayeeRequest {
         PayeeRequest(
             record: Data([record]), payer: Data(repeating: 4, count: 32), requestHash: hash, amount: nil, label: nil, attemptId: attemptId,
-            status: status, divergent: false, recurring: recurring, periods: []
+            status: status, stoppedBy: stoppedBy, divergent: false, recurring: recurring, periods: []
         )
     }
 
@@ -843,7 +842,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             orders: orders,
             journal: PaykitMethodJournal(store: journalStore),
             ledger: ledger,
-            dismissed: dismissed,
             plans: plans
         )
         await host.afterReceive(first)
@@ -932,6 +930,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testRequestStatusMapsWhatTheUserCanDo() {
+        let receipt = Receipt(
+            record: Data([1]), payee: Data([7]), requestHash: nil, period: nil, attemptId: "a1", messageId: "m1", acceptedAtMs: nil,
+            paymentReference: nil, metadataJson: nil
+        )
         let cases: [(OneTimeRequestStatus, PaykitIncomingRequest.Status)] = [
             (.open, .payable),
             (.beingPaidHere, .beingPaid),
@@ -947,8 +949,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             (.other, .unavailable),
         ]
         for (status, expected) in cases {
-            XCTAssertEqual(PaykitIncomingRequest.status(status, receipted: false), expected, "\(expected)")
-            XCTAssertEqual(PaykitIncomingRequest.status(status, receipted: true), .paid, "a receipt means paid")
+            XCTAssertEqual(PaykitIncomingRequest(oneTime(payee: Data([7]), status: status), payee: "a").status, expected, "\(expected)")
+            let receipted = PaykitIncomingRequest(oneTime(payee: Data([7]), status: status, receipt: receipt), payee: "a")
+            XCTAssertEqual(receipted.status, .paid, "a receipt means paid")
         }
     }
 
@@ -2187,7 +2190,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (rejected, cancelled) = await (wallet.rejectedRequests, wallet.cancelledRequests)
         XCTAssertEqual(rejected, [request.id])
         XCTAssertEqual(cancelled, [])
-        dismissed = PaykitMemoryDismissedRequests()
         let restored = try await host().incomingRequests()
         XCTAssertEqual(restored.map(\.status), [.declined])
         let text = LocalizationHelper.inEnglish { restored.map { t(PaymentRequestDisplay.statusKey($0.status)) } }
@@ -2225,10 +2227,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(cancelled, [], "It isn't cancelled instead")
     }
 
-    func testARequestDismissedBeforeRejectionsReadsRejectedAndOneItsSenderCancelledCanceled() async throws {
-        let requests = try (1 ... 2).map { try oneTime(payee: key($0).bytes, status: .cancelled) }
-        await wallet.set(requests: requests)
-        dismissed = PaykitMemoryDismissedRequests(["\(requests[0].id.payee.hex):\(requests[0].id.requestHash.hex)"])
+    func testARequestTheUserEndedReadsRejectedAndOneItsSenderCancelledCanceled() async throws {
+        try await wallet.set(requests: [
+            oneTime(payee: key(1).bytes, status: .cancelled, stoppedBy: .payer),
+            oneTime(payee: key(2).bytes, status: .cancelled, stoppedBy: .payee),
+        ])
 
         let shown = try await host().incomingRequests()
 
@@ -3007,10 +3010,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return order
     }
 
-    private func start(_ order: PaykitSentRequest, _ status: PayeeStatus) async {
+    private func start(_ order: PaykitSentRequest, _ status: PayeeStatus, stoppedBy: StoppedBy? = nil) async {
         orders = PaykitMemorySentRequests([order])
         wallet = FakeWallet(plans: plans, orders: orders)
-        await wallet.set(activity: [[payee(1, hash: order.requestHash, status: status)]])
+        await wallet.set(activity: [[payee(1, hash: order.requestHash, status: status, stoppedBy: stoppedBy)]])
     }
 
     func testARequestPaidWithoutAProofShowsPaidAndIsCancelledAtThePayerAnHourLater() async {
@@ -3067,7 +3070,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAProofForARequestThatReadsCancelledIsCreditedAndShowsPaid() async {
         let order = sentOrder()
-        await start(order, .cancelled)
+        await start(order, .cancelled, stoppedBy: .payer)
         let host = host()
         await host.afterReceive(wallet)
         XCTAssertEqual(orders.saved.first?.shownStatus(), .declined)
@@ -3690,22 +3693,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testPayeeStatusMapsOntoTheOrder() {
-        let cases: [(PayeeStatus, PaykitSentRequest.Status, PaykitSentRequest.Status)] = [
-            (.requested, .requested, .requested),
-            (.requested, .cancelled, .cancelled),
-            (.requested, .failed, .failed),
-            (.accepted, .requested, .accepted),
-            (.rejected, .requested, .declined),
-            // The payer dismisses with a cancel; only a cancel this wallet made reads cancelled.
-            (.cancelled, .requested, .declined),
-            (.cancelled, .accepted, .declined),
-            (.cancelled, .cancelled, .cancelled),
-            (.proofReceived, .requested, .proofReceived),
-            (.receipted, .proofReceived, .paid),
-            (.other, .accepted, .accepted),
+        let cases: [(PayeeStatus, StoppedBy?, PaykitSentRequest.Status, PaykitSentRequest.Status)] = [
+            (.requested, nil, .requested, .requested),
+            (.requested, nil, .cancelled, .cancelled),
+            (.requested, nil, .failed, .failed),
+            (.accepted, nil, .requested, .accepted),
+            (.rejected, .payer, .requested, .declined),
+            (.cancelled, .payer, .accepted, .declined),
+            (.cancelled, .payee, .accepted, .cancelled),
+            (.cancelled, .payee, .cancelled, .cancelled),
+            (.proofReceived, nil, .requested, .proofReceived),
+            (.receipted, nil, .proofReceived, .paid),
+            (.other, nil, .accepted, .accepted),
         ]
-        for (status, current, expected) in cases {
-            XCTAssertEqual(PaykitWalletRequests.status(status, current: current), expected)
+        for (status, stoppedBy, current, expected) in cases {
+            let record = payee(1, hash: nil, status: status, stoppedBy: stoppedBy)
+            XCTAssertEqual(PaykitWalletRequests.status(record, current: current), expected)
+        }
+        for side in [StoppedBy.payer, .payee] {
+            let record = payee(1, hash: nil, status: .cancelled, stoppedBy: side, recurring: true)
+            XCTAssertEqual(PaykitWalletRequests.status(record, current: .accepted), .cancelled, "Either side ends a subscription")
         }
     }
 
