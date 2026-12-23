@@ -124,13 +124,20 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             acceptErrorAfterwards = afterwards
         }
 
+        /// What an accepted Allowance reads as.
+        private var acceptedStatus = AllowanceStatus.accepted
+
+        func setAcceptedStatus(_ status: AllowanceStatus) {
+            acceptedStatus = status
+        }
+
         func acceptAllowance(record: Data) async throws -> String {
             calls.append("accept \(record.hex)")
             if let acceptError {
                 throw acceptError
             }
             if let index = views.firstIndex(where: { $0.record == record }) {
-                views[index].status = .accepted
+                views[index].status = acceptedStatus
             }
             if cancelsOnAccept {
                 withUnsafeCurrentTask { $0?.cancel() }
@@ -685,6 +692,20 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(calls, ["accept 01"])
         XCTAssertEqual(told.withLock { $0 }, try [.offersAccepted(counterparties: [counterparty().publicKey])])
         XCTAssertEqual(try PaykitStateFile<PaykitAllowanceState>(url: url).load().unannouncedOffers, [])
+    }
+
+    func testAnAcceptedOfferPaykitStillChecksIsAnnouncedOnceItCounts() async throws {
+        try await wallet.set(views: [offer()])
+        await wallet.setAcceptedStatus(.awaitingConflictCheck)
+        let host = host()
+        await host.afterReceive(wallet)
+        XCTAssertEqual(told.withLock { $0 }, [], "It can still turn out to conflict")
+
+        try await wallet.set(views: [view(1, role: .allowee, status: .accepted, proposedHere: false)])
+        await host.afterReceive(wallet)
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(told.withLock { $0 }, try [.offersAccepted(counterparties: [counterparty().publicKey])])
     }
 
     func testAnOfferIsNotAnnouncedAgainWhenClearingItsMarkFails() async throws {
