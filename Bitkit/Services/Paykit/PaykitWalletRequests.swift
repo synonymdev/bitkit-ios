@@ -399,6 +399,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             lock.withLock { reviewedRequests[request.id] }?()?.close()
         }
+        storeChanged()
         notifyChanged()
     }
 

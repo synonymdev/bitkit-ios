@@ -1031,6 +1031,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let outcome = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
         await wallet.set(payments: [paymentEntry("a1")], outcomes: [outcome])
         try await asks("outcome of a payment") { await host.afterReceive(wallet) }
+        try await asks("accept a subscription") { try await host.acceptSubscription(requestId, isHoldShown: false) }
+        try await asks("end a subscription") { try await host.endSubscription(requestId) }
     }
 
     @MainActor

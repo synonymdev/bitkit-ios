@@ -216,6 +216,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let automaticPayments: PaykitAutomaticPayments
     private let isEnabled: @Sendable () -> Bool
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
+    /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
+    private let storeChanged: @Sendable () -> Void
     private let lock = NSLock()
     private var alarm: DispatchAlarm?
     /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
@@ -226,13 +228,15 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         state: PaykitStateFile<PaykitAllowanceState> = .live,
         automaticPayments: PaykitAutomaticPayments = .shared,
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
-        tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) }
+        tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
+        storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() }
     ) {
         self.wallet = wallet
         self.state = state
         self.automaticPayments = automaticPayments
         self.isEnabled = isEnabled
         self.tell = tell
+        self.storeChanged = storeChanged
     }
 
     static func tell(_ event: PaykitAllowanceEvent) {
@@ -267,9 +271,11 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard case .OutcomeUnknown = error else { throw error }
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
             _ = try? await wallet.catchUp()
+            storeChanged()
             notifyChanged()
             return
         }
+        storeChanged()
         do {
             try mutateState { $0.limits[sent.record.hex] = limits }
         } catch {
@@ -305,6 +311,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 try await wallet.acceptAllowance(record: allowance.record)
             }
         }
+        storeChanged()
         if allowance.isAllower {
             await automaticPayments.leaveOlderRequests()
         }
@@ -316,6 +323,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
             try await wallet.rejectAllowance(record: allowance.record)
         }
+        storeChanged()
         notifyChanged()
     }
 
@@ -324,6 +332,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
             try await wallet.endAllowance(record: allowance.record)
         }
+        storeChanged()
         notifyChanged()
     }
 
@@ -378,6 +387,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 failure = failure ?? error
             }
         }
+        storeChanged()
         await automaticPayments.leaveOlderRequests()
         notifyChanged()
         if let failure {
@@ -439,6 +449,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard !Task.isCancelled else { return }
             do {
                 try await wallet.resumeAllowanceExecutor(record: allowance.record)
+                storeChanged()
             } catch {
                 if Self.isNotResumed(error) {
                     automaticPayments.setNotResumed(allowance.record)
@@ -462,6 +473,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
                     try await wallet.acceptAllowance(record: offer.record)
                 }
+                storeChanged()
             } catch {
                 Logger.warn("Offered Allowance not accepted: \(PaykitWalletService.describe(error))", context: Self.context)
             }
