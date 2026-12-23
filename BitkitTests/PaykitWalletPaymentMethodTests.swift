@@ -53,6 +53,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _onchainGate: (@Sendable () async -> Void)?
         private var _lightningGate: (@Sendable () async -> Void)?
         private var _sparkAttemptsGate: (@Sendable () async -> Void)?
+        private var _beforeAdmission: (@Sendable () -> Void)?
         private var _onchainLookupGate: (@Sendable () async -> Void)?
         private var _receivedLightning: [String: (at: UInt64, msats: UInt64)] = [:]
         private var _receivedOnchain: (address: String, paidSats: UInt64, at: UInt64)?
@@ -162,6 +163,12 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         var sparkAttemptsGate: (@Sendable () async -> Void)? {
             get { locked { _sparkAttemptsGate } }
             set { locked { _sparkAttemptsGate = newValue } }
+        }
+
+        /// Runs inside `payLightning` right before the send is admitted.
+        var beforeAdmission: (@Sendable () -> Void)? {
+            get { locked { _beforeAdmission } }
+            set { locked { _beforeAdmission = newValue } }
         }
 
         /// Runs inside `payLightning` once the send is admitted, before it answers.
@@ -282,6 +289,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             }
             // A send that ends as not sent was never admitted.
             if !(error is PaykitRailError) {
+                beforeAdmission?()
                 do {
                     try onAdmitted(sentOn)
                 } catch {
@@ -305,7 +313,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             return sparkAttemptCount
         }
 
-        func nodeRecordMs(paymentHash _: String) async -> UInt64? {
+        func nodeRecordMs(paymentHash _: String) -> UInt64? {
             nodeRecordMs
         }
 
@@ -1889,6 +1897,25 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
+    func testAFailureOfAnotherSendRecordedRightBeforeThisOneGoesOutNeverEndsIt() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.nodeRecordMs = 19000
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .pending, preimage: nil, timestampMs: 19000)
+        rails.beforeAdmission = { [rails] in
+            rails?.nodeRecordMs = 25000
+            rails?.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 25000)
+        }
+        rails.lightningSendError = Unanswered()
+        _ = try? await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+
+        let underWay = try await method().payment(attemptId: "attempt-1")
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 30000)
+        let ended = try await method().payment(attemptId: "attempt-1")
+
+        XCTAssertEqual(underWay, .pending, "The node shows the other send's failure, while this one may be under way")
+        XCTAssertEqual(ended, .failed)
+    }
+
     func testTheRailsAdmissionIsSavedBeforeTheSendGoesOut() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningSendError = Unanswered()
@@ -1906,8 +1933,8 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         store = PaykitMemoryJournalStore([sender("attempt-0", order: 0, state: .failed)])
         journal = PaykitMethodJournal(store: store)
 
-        XCTAssertThrowsError(try journal.admitLightningSend("attempt-0", on: .ldk), "A lookup closed it as never sent")
-        XCTAssertThrowsError(try journal.admitLightningSend("attempt-1", on: .ldk), "A reset removed it")
+        XCTAssertThrowsError(try journal.admitLightningSend("attempt-0", on: .ldk, nodeRecordMsBefore: 0), "A lookup closed it as never sent")
+        XCTAssertThrowsError(try journal.admitLightningSend("attempt-1", on: .ldk, nodeRecordMsBefore: 0), "A reset removed it")
         XCTAssertEqual(store.saved.first?.state, .failed)
     }
 

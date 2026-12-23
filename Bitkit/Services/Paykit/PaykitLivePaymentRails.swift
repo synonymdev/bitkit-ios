@@ -231,8 +231,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return Self.outboundAttempts(payments, paymentHash: paymentHash)
     }
 
-    func nodeRecordMs(paymentHash: String) async -> UInt64? {
-        switch await ldkOutbound(paymentHash: paymentHash) {
+    func nodeRecordMs(paymentHash: String) -> UInt64? {
+        Self.nodeRecordMs(in: lightning.nodePaymentsInQueue(), paymentHash: paymentHash)
+    }
+
+    static func nodeRecordMs(in payments: [PaymentDetails]?, paymentHash: String) -> UInt64? {
+        switch ldkOutbound(payments, paymentHash: paymentHash) {
         case let .found(payment): payment.timestampMs
         case .unknown: 0
         case .unavailable: nil
@@ -291,13 +295,17 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     private func ldkOutbound(paymentHash: String) async -> LookedUp {
-        guard let payments = await lightning.nodePayments() else { return .unavailable }
+        await Self.ldkOutbound(lightning.nodePayments(), paymentHash: paymentHash)
+    }
+
+    private static func ldkOutbound(_ payments: [PaymentDetails]?, paymentHash: String) -> LookedUp {
+        guard let payments else { return .unavailable }
         guard let payment = payments.first(where: {
-            $0.direction == .outbound && Self.hash(of: $0.kind)?.caseInsensitiveCompare(paymentHash) == .orderedSame
+            $0.direction == .outbound && hash(of: $0.kind)?.caseInsensitiveCompare(paymentHash) == .orderedSame
         }) else { return .unknown }
         return .found(PaykitRailPayment(
-            status: Self.status(payment.status),
-            preimage: Self.preimage(of: payment.kind),
+            status: status(payment.status),
+            preimage: preimage(of: payment.kind),
             timestampMs: payment.latestUpdateTimestamp * 1000
         ))
     }

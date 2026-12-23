@@ -39,7 +39,8 @@ protocol PaykitPaymentRails: Sendable {
     /// How many outbound attempts of `paymentHash` Spark lists; nil when Spark can't be read now.
     func sparkAttempts(paymentHash: String) async -> Int?
     /// When the node last changed its record of paying `paymentHash`, 0 without one; nil when the node can't be read now.
-    func nodeRecordMs(paymentHash: String) async -> UInt64?
+    /// Only inside the node's queue, where `onAdmitted` runs for a send over the node.
+    func nodeRecordMs(paymentHash: String) -> UInt64?
     /// Whether `attempt`'s own send surely paid nothing and never will. The node keeps one record per invoice, which a send
     /// resets, and Spark lists one per attempt, so a failure is this send's only once that differs from before it. False
     /// when that can't be told.
@@ -683,15 +684,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             _ = try? await lookUp(earlier.attemptId)
         }
         try failIfCancelled(attempt)
-        // Unreadable, either leaves a failure of its rail unattributed, so it never fails the attempt.
+        // Unreadable, it leaves a failure on Spark unattributed, so it never fails the attempt.
         let sparkAttemptsBefore = await rails.sparkAttempts(paymentHash: paymentHash)
-        let nodeRecordMsBefore = await rails.nodeRecordMs(paymentHash: paymentHash)
         try failIfCancelled(attempt)
         let begun: PaykitMethodAttempt?
         do {
             begun = try journal.beginLightningSend(
-                attempt.attemptId, bolt11: bolt11, paymentHash: paymentHash, sparkAttemptsBefore: sparkAttemptsBefore,
-                nodeRecordMsBefore: nodeRecordMsBefore
+                attempt.attemptId, bolt11: bolt11, paymentHash: paymentHash, sparkAttemptsBefore: sparkAttemptsBefore
             )
         } catch let PaykitRailError.notSent(reason) {
             return try markFailed(attempt, reason: reason)
@@ -704,8 +703,11 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             try await rails.payLightning(
                 bolt11: bolt11, amountMsats: msats, maxFeeMsats: attempt.lightningFeeCapMsats, attemptId: attempt.attemptId,
                 tags: attempt.tags ?? []
-            ) { [journal] rail in
-                try journal.admitLightningSend(attempt.attemptId, on: rail)
+            ) { [journal, rails] rail in
+                // Read here, where no earlier send of the invoice can still end before this one goes out, so its failure is
+                // never taken for this one's.
+                let nodeRecordMsBefore = rail == .ldk ? rails.nodeRecordMs(paymentHash: paymentHash) : nil
+                try journal.admitLightningSend(attempt.attemptId, on: rail, nodeRecordMsBefore: nodeRecordMsBefore)
             }
         } catch let PaykitRailError.notSent(reason) {
             // Nothing went out, so this attempt gives up its place, in the same save that fails it, and an earlier

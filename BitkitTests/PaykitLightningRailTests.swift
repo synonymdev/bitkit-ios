@@ -303,13 +303,10 @@ final class PaykitLightningRailTests: XCTestCase {
             XCTAssertEqual(isRead, isOver, "\(status.map { "\($0)" } ?? "none") at \(changedAt), before: \(before.map(String.init) ?? "nil")")
         }
 
-        listNodePayment(.failed, changedAt: 20)
-        let listed = await rails.nodeRecordMs(paymentHash: invoiceHash)
-        listNodePayment(nil)
-        let none = await rails.nodeRecordMs(paymentHash: invoiceHash)
-        Bitkit.LightningService.shared.nodePayments = { nil }
-        let unread = await rails.nodeRecordMs(paymentHash: invoiceHash)
-        XCTAssertEqual([listed, none, unread], [20000, 0, nil])
+        let recordTimes = [[nodePayment(.failed, changedAt: 20)], [], nil].map {
+            PaykitLivePaymentRails.nodeRecordMs(in: $0, paymentHash: invoiceHash)
+        }
+        XCTAssertEqual(recordTimes, [20000, 0, nil], "Changed at 20 s, no record, and a node that can't be read")
     }
 
     func testASendSparkNeverListsIsOverOnlyOnceItsInvoiceExpired() async throws {
@@ -750,14 +747,15 @@ final class PaykitLightningRailTests: XCTestCase {
 
     /// Has the node list one payment of the invoice, changed at `changedAt` seconds, or with no `status` none.
     private func listNodePayment(_ status: PaymentStatus?, changedAt: UInt64 = 0) {
-        let hash = invoiceHash
-        let payments = status.map {
-            [LDKNode.PaymentDetails(
-                id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: Self.invoice),
-                amountMsat: Self.sats * 1000, feePaidMsat: nil, direction: .outbound, status: $0, latestUpdateTimestamp: changedAt
-            )]
-        }
+        let payments = status.map { [nodePayment($0, changedAt: changedAt)] }
         Bitkit.LightningService.shared.nodePayments = { payments ?? [] }
+    }
+
+    private func nodePayment(_ status: PaymentStatus, changedAt: UInt64) -> LDKNode.PaymentDetails {
+        LDKNode.PaymentDetails(
+            id: invoiceHash, kind: .bolt11(hash: invoiceHash, preimage: nil, secret: nil, description: nil, bolt11: Self.invoice),
+            amountMsat: Self.sats * 1000, feePaidMsat: nil, direction: .outbound, status: status, latestUpdateTimestamp: changedAt
+        )
     }
 
     private func method() -> PaykitWalletPaymentMethod {
