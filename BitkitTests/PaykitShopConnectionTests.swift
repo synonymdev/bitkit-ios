@@ -261,6 +261,42 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertTrue(manager.accounts.isEmpty)
     }
 
+    /// A sign-out during the read of the address has forgotten what Ring had, and nothing may save it again.
+    @MainActor
+    func testRingGetsNoShopOnceThePaykitWalletClosed() async {
+        let (manager, ring) = (makeManager(), FakeRing())
+        var shop = makeShop(manager, ring, usdtAddress: usdtAddress)
+        shop.currentUsdtAddress = { [host = shop.host] in
+            host.signOut()
+            return usdtAddress
+        }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) {
+            try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
+        }
+
+        XCTAssertEqual(ring.opened, [])
+        XCTAssertNil(try ring.state())
+    }
+
+    /// Ring took over the signing after Bitkit had made the answer itself.
+    @MainActor
+    func testRetryRingHasToApproveKeepsTheAccountOfItsAnswer() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        let shop = FakeShopApproval(manager: manager, usdtAddress: usdtAddress, ring: ring) { _ in
+            throw PubkyCompanionClaimError.RelayDeliveryFailure(reason: "")
+        }
+        let url = shopTestAuthUrl(claim: .bitcoinAndUsdt)
+        await assertDeliveryFails { try await shop.connect(url) }
+        shop.host.reviewErrors = [WalletError.NotSigner]
+
+        let asked = try await shop.connect(url, hasChoice: false)
+
+        XCTAssertNil(asked)
+        XCTAssertEqual(try ring.state()?.choice.accountId, manager.accounts.first?.id)
+        XCTAssertNil(try ring.state()?.choice.usdtAddress)
+    }
+
     @MainActor
     func testShopWithoutAClaimIsDoneOnceRingApprovedIt() async throws {
         let (manager, ring) = (makeManager(), FakeRing())

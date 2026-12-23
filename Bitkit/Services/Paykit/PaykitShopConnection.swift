@@ -93,7 +93,8 @@ struct PaykitShopConnection {
         }
         if case .ring(nil) = approver {
             guard visit.isCurrent else { throw PaykitRingShopApproval.Ending.failed }
-            try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice)
+            // In the wallet, too: once it closed, what Ring had is forgotten and stays so.
+            try await signer.wallet.run { _ in try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice) }
             return nil
         }
         guard let claim = request.bitkitClaim else { return try await approve(request.rawUrl, of: shop, by: approver, signer: signer) }
