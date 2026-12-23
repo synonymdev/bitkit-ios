@@ -960,6 +960,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             do {
                 try await orderWork {
                     _ = try await wallet.cancelSentRequest(record: record, reason: Self.paidOutsideReason)
+                    storeChanged()
                     try setCancelled(order.id)
                 }
             } catch {
