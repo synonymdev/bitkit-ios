@@ -120,6 +120,10 @@ final class PaykitContactListsTests: XCTestCase {
             var isRail = false
             var usdtAddress: String?
             var paid: Set<String> = []
+            /// Those the server says hold money, and each it was asked about.
+            var funded: Set<String> = []
+            var asked: [String] = []
+            var duringAsk: (@Sendable () async -> Void)?
             var unwatched: Set<String> = []
             var now: UInt64 = 1_800_000_000
             var addresses: [String] = []
@@ -167,6 +171,13 @@ final class PaykitContactListsTests: XCTestCase {
                 },
                 usdtAddress: { self.update { $0.usdtAddress } },
                 usedAddresses: { addresses in self.update { addresses.intersection($0.paid) } },
+                isFunded: { address in
+                    await self.update { $0.duringAsk }?()
+                    return self.update { state in
+                        state.asked.append(address)
+                        return state.funded.contains(address)
+                    }
+                },
                 receivedPaymentHashes: { self.update { $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
                 isTheirsAlone: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
@@ -774,6 +785,73 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.passEnded()
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAPaymentTheActivitiesMissIsFoundAtTheNextOpen() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+        await lists.walletClosed()
+        source.update { $0.funded = ["bcrt1qlist1"] }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testTheServerIsAskedAboutAnUnpaidAddressOnceADayAndNotAtEverySync() async throws {
+        let wallet = try makeWallet([key(1), key(2)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        for _ in 0 ..< 5 {
+            await lists.paymentsChanged()
+            await receive(lists, wallet)
+        }
+        XCTAssertEqual(source.update { $0.asked }.sorted(), ["bcrt1qlist1", "bcrt1qlist2"])
+
+        source.update {
+            $0.asked = []
+            $0.now += PaykitContactLists.balanceMaxAgeSecs
+            $0.funded = ["bcrt1qlist2"]
+        }
+        await lists.paymentsChanged()
+        await lists.passEnded()
+
+        XCTAssertEqual(source.update { Set($0.asked) }, ["bcrt1qlist1", "bcrt1qlist2"])
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2", "bcrt1qlist3"])
+    }
+
+    func testAnAddressOnlyTheServerKnowsAsPaidStaysDueUntilItsListIsReplaced() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update {
+            $0.funded = ["bcrt1qlist1"]
+            $0.failsInvoices = true
+        }
+        for _ in 0 ..< 3 {
+            await receive(lists, wallet)
+        }
+        source.update { $0.failsInvoices = false }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAClosedWalletAsksTheServerAboutNoMoreAddresses() async throws {
+        let wallet = try makeWallet([key(1), key(2), key(3)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.duringAsk = { await lists.walletClosed() } }
+
+        await receive(lists, wallet)
+
+        XCTAssertEqual(source.update { $0.asked.count }, 1)
     }
 
     private func waitForPublished(_ count: Int, by wallet: FakeWallet) async throws {
