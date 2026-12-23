@@ -784,14 +784,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         Logger.warn("A Paykit request's send ended unclear: \(PaykitWalletService.describe(error))", context: Self.context)
         let records: [PayeeRequest]
+        let saved: [PaykitSentRequest]
         do {
             guard let read = try await activityOfWholeFeed(wallet) else { return order }
             records = read
+            saved = try lock.withLock { try orders.load() }
         } catch {
             Logger.warn("A Paykit request's send not looked up: \(PaykitWalletService.describe(error))", context: Self.context)
             return order
         }
-        guard let record = try Self.record(of: order, in: records, orders: lock.withLock { try orders.load() }) else {
+        guard let record = Self.record(of: order, in: records, orders: saved) else {
             try? dropOrder(order.id)
             throw error
         }

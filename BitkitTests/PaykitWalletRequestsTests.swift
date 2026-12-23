@@ -2186,6 +2186,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAnUnansweredSendStaysSendingWhileTheSentRequestsCantBeRead() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        let orders = try XCTUnwrap(orders)
+        await wallet.set(recordsOfSent: { [Self.record(of: $0, hash: hash)] })
+        await wallet.set(beforeActivity: { orders.set(loadError: CocoaError(.fileReadUnknown)) })
+        let host = host()
+
+        let sent = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+
+        XCTAssertEqual(sent.status, .sending)
+        XCTAssertEqual(orders.saved, [sent], "The request may be out, so the user isn't told to send it again")
+
+        orders.set(loadError: nil)
+        await wallet.set(beforeActivity: {})
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.map(\.requestHash), [hash])
+        XCTAssertEqual(orders.saved.map(\.status), [.requested])
+    }
+
     func testARequestWhoseSendTheAppWasClosedDuringIsDecidedByTheFeed() async throws {
         let payer = try key(2)
         func order(_ address: String) -> PaykitSentRequest {
