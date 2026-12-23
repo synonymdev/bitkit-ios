@@ -192,6 +192,24 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(model.subscriptions.map(\.id), [], "After a sign-out nothing shows")
     }
 
+    func testTheSubscriptionsLoadUntilTheWalletHasReadWhatItHolds() async {
+        let host = FakeHost()
+        let starts = PaykitWalletStarts()
+        let model = SubscriptionsModel(host: host, walletStarts: starts)
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+
+        await host.fail(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "records_not_listed")), isAway: false)
+        await model.load()
+        XCTAssertFalse(model.hasLoaded, "An empty list would say that there is nothing")
+
+        await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+        starts.begin()
+        XCTAssertFalse(model.hasLoaded, "The wallet is still to open")
+    }
+
     func testAcceptingASubscriptionGivesItsPaymentDueNow() async throws {
         let due = payments(1)
         let host = try FakeHost(incoming: payments(2) + due, subscriptions: [[subscription(1)]])

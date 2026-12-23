@@ -85,9 +85,11 @@ final class PaymentRequestsModelTests: XCTestCase {
     )
 
     private var isWalletPaused = false
+    private let walletStarts = PaykitWalletStarts()
 
     private lazy var model = PaymentRequestsModel(
-        host: host, checks: checks, isWalletPaused: { [unowned self] in isWalletPaused }, now: { [unowned self] in date }
+        host: host, checks: checks, isWalletPaused: { [unowned self] in isWalletPaused }, walletStarts: walletStarts,
+        now: { [unowned self] in date }
     )
 
     private func received(
@@ -169,6 +171,48 @@ final class PaymentRequestsModelTests: XCTestCase {
         await model.load()
 
         XCTAssertFalse(model.hasLoaded, "Empty lists would say that there is nothing")
+    }
+
+    func testTheListsLoadUntilTheWalletHasReadWhatItHolds() async {
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+
+        // As when the wallet is taken back from another phone: closed, then open with nothing read yet.
+        walletStarts.begin()
+        host.failure = PaykitRequestsError.walletUnavailable
+        await model.load()
+        XCTAssertFalse(model.hasLoaded, "The wallet is still to open")
+        host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "records_not_listed"))
+        await model.load()
+        await endStart()
+        XCTAssertFalse(model.hasLoaded, "Empty lists would say that there is nothing")
+
+        host.failure = nil
+        host.incoming = [received(1)]
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertEqual(model.active.map(\.id), [.incoming(received(1).id)])
+
+        host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
+        await model.load()
+        XCTAssertTrue(model.hasLoaded, "Any other failure ends the load, as before")
+    }
+
+    func testAWalletThatDidntOpenLeavesTheListsEmpty() async {
+        walletStarts.begin()
+        host.failure = PaykitRequestsError.walletUnavailable
+        await model.load()
+
+        await endStart()
+
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    private func endStart() async {
+        walletStarts.end()
+        let ended = expectation(description: "The start ended")
+        RunLoop.main.perform { ended.fulfill() }
+        await fulfillment(of: [ended], timeout: 2)
     }
 
     func testAReceivedRequestSaysWhenItWasMadeAndWhyItWasStopped() {

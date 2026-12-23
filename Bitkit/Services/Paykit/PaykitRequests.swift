@@ -295,6 +295,30 @@ struct PaykitFirstPayment {
     let destinations: [PaykitDestination]?
 }
 
+/// What the last load of a list told a screen of the Paykit wallet.
+enum PaykitListRead {
+    /// Nothing yet: no load ended, or the wallet itself hasn't read what it holds, as after a restore. The first feed read ends
+    /// that and has the screens load again.
+    case unread
+    case read
+    /// There was no wallet, which says nothing about one that opened since.
+    case noWallet
+
+    init(failure: Error) {
+        self = if case let WalletError.RetryLater(failure) = failure, failure.code() == "records_not_listed" {
+            .unread
+        } else {
+            .read
+        }
+    }
+
+    mutating func loadStarts() {
+        if self == .noWallet {
+            self = .unread
+        }
+    }
+}
+
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
     /// Whether the wallet is closed only while the app is in the background, so the lists stay as last read.

@@ -368,6 +368,9 @@ final class PaykitWalletService: Sendable {
             throw PaykitRequestsError.walletUnavailable
         }
         let peer = try PaykitWalletContacts.peer(identity)
+        // From here on, as the wallet is closed for most of it.
+        await PaykitWalletStarts.shared.begin()
+        defer { PaykitWalletStarts.end() }
         try await PaykitTakeBack(
             newestBackup: {
                 // The other phone may sign for the identity by now, by an ID this one doesn't know yet.

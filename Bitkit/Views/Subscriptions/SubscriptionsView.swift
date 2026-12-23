@@ -28,19 +28,28 @@ struct SubscriptionSheetItem: SheetItem {
 @Observable @MainActor
 final class SubscriptionsModel {
     private(set) var subscriptions: [PaykitSubscription] = []
-    private(set) var hasLoaded = false
+    /// Whether an empty list means that there is nothing. Until then, also while the wallet opens, the screens load.
+    var hasLoaded: Bool {
+        listRead != .unread && !walletStarts.isOpening
+    }
+
+    private var listRead = PaykitListRead.unread
 
     private let host: PaykitRequestsHost
+    private let walletStarts: PaykitWalletStarts
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
 
-    init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
+    init(host: PaykitRequestsHost = PaykitWalletRequests.shared, walletStarts: PaykitWalletStarts? = nil) {
         self.host = host
+        self.walletStarts = walletStarts ?? .shared
     }
 
     func load() async {
         loads += 1
         let load = loads
+        listRead.loadStarts()
+        var listRead = PaykitListRead.read
         do {
             let subscriptions = try await host.subscriptions()
             guard load == loads else { return }
@@ -51,13 +60,15 @@ final class SubscriptionsModel {
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             guard load == loads else { return }
             subscriptions = []
+            listRead = .noWallet
         } catch {
             // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
             guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.warn("Subscriptions not loaded: \(PaykitWalletService.describe(error))", context: "SubscriptionsModel")
+            listRead = PaykitListRead(failure: error)
         }
         guard load == loads else { return }
-        hasLoaded = true
+        self.listRead = listRead
     }
 
     /// Accepts a proposal, which pays nothing, and gives the payment due at once, if any. Throws unless the subscription

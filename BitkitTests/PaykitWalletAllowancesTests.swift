@@ -455,6 +455,30 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     @MainActor
+    func testTheAllowancesLoadUntilTheWalletHasReadWhatItHolds() async {
+        let isOpen = OSAllocatedUnfairLock(initialState: true)
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet] in isOpen.withLock { $0 } ? wallet : nil }, state: stateFile, walletBackup: walletBackup, identity: { nil },
+            automaticPayments: PaykitAutomaticPayments(wallet: { nil }), isEnabled: { true }, tell: { _ in }, storeChanged: {},
+            isAway: { false }
+        )
+        let starts = PaykitWalletStarts()
+        let model = PaykitAllowancesModel(host: host, walletStarts: starts)
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+
+        await wallet.failReads(after: 0, with: .RetryLater(failure: PaykitFakeFailure(code: "records_not_listed")))
+        await model.load()
+        XCTAssertFalse(model.hasLoaded, "An empty list would say that there is nothing")
+
+        isOpen.withLock { $0 = false }
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+        starts.begin()
+        XCTAssertFalse(model.hasLoaded, "The wallet is still to open")
+    }
+
+    @MainActor
     func testTheAllowancesAndTheirPauseNoticeAreShownAsOfOneRead() async throws {
         for error in [WalletError.Closed, .RetryLater(failure: PaykitFakeFailure(code: "busy"))] {
             wallet = FakeWallet()

@@ -12,7 +12,12 @@ final class PaymentRequestsModel {
     private(set) var checked: [PaykitPaymentCheck] = []
     /// Whether `checked` could be read. Until it can, no request opens unless the user opens it from the list.
     private var isCheckedRead = true
-    private(set) var hasLoaded = false
+    /// Whether an empty list means that there is nothing. Until then, also while the wallet opens, the screens load.
+    var hasLoaded: Bool {
+        listRead != .unread && !walletStarts.isOpening
+    }
+
+    private var listRead = PaykitListRead.unread
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
     private(set) var expired: [PaykitIncomingRequest.ID] = []
     private(set) var expirations = 0
@@ -29,6 +34,7 @@ final class PaymentRequestsModel {
     private let host: PaykitRequestsHost
     private let checks: PaykitPaymentChecks
     private let isWalletPaused: () -> Bool
+    private let walletStarts: PaykitWalletStarts
     /// How long, in seconds, to wait before the list is read again for a payment that fell due while it couldn't be.
     private let retryDelay: TimeInterval
     private let now: () -> Date
@@ -48,12 +54,14 @@ final class PaymentRequestsModel {
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
         checks: PaykitPaymentChecks = .live,
         isWalletPaused: @escaping () -> Bool = { PaykitWalletPause.shared.stands },
+        walletStarts: PaykitWalletStarts? = nil,
         retryDelay: TimeInterval = 30,
         now: @escaping () -> Date = { Date() }
     ) {
         self.host = host
         self.checks = checks
         self.isWalletPaused = isWalletPaused
+        self.walletStarts = walletStarts ?? .shared
         self.retryDelay = retryDelay
         self.now = now
     }
@@ -197,6 +205,7 @@ final class PaymentRequestsModel {
     func load() async -> Bool {
         loads += 1
         let load = loads
+        listRead.loadStarts()
         var latest = Task { await read(load) }
         latestLoad = latest
         var isRead = await latest.value
@@ -211,6 +220,7 @@ final class PaymentRequestsModel {
         // A payment that falls due during the load isn't in it yet, so the next one is counted from here.
         let started = now()
         var isRead = false
+        var listRead = PaykitListRead.read
         do {
             let incoming = try await host.incomingRequests()
             let sent = try await host.sentRequests()
@@ -246,11 +256,13 @@ final class PaymentRequestsModel {
             checked = []
             subscriptions = []
             listedAt = .distantPast
+            listRead = .noWallet
         } catch {
             guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
+            listRead = PaykitListRead(failure: error)
         }
-        hasLoaded = true
+        self.listRead = listRead
         scheduleNextExpiration()
         scheduleNextRenewal(afterFailure: !isRead)
         return isRead
