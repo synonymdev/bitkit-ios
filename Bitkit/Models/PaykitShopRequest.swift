@@ -3,6 +3,9 @@ import Paykit
 
 /// A shop's server asking to join this identity, the one kind of app Bitkit approves.
 struct PaykitShopRequest: Equatable {
+    /// Names every shop in the user's wallet, such as the account made for it. What a shop calls itself isn't kept there.
+    static let serviceName = "paykit"
+
     let appId: Data
     /// Names this one request in what is signed for it.
     let requestHash: Data

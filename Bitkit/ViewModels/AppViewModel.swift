@@ -5,6 +5,7 @@ import os
 import enum Paykit.DispatchApprovalError
 import enum Paykit.HomeserverError
 import enum Paykit.MethodError
+import struct Paykit.ResumedAppApproval
 import enum Paykit.StorageError
 import enum Paykit.WalletError
 import SwiftUI
@@ -1696,15 +1697,31 @@ extension AppViewModel {
         toastResumedShopApproval(.completed)
     }
 
+    /// Tells of an approval that Bitkit finished by itself. The shop's open sheet shows or tells the success itself.
+    func tellResumedShopApproval(_ approval: ResumedAppApproval) {
+        if approval.outcome == .completed, sheetViewModel.pubkyAuthApprovalSheetItem?.request.shop?.appId == approval.appId {
+            return
+        }
+        toastResumedShopApproval(approval.outcome)
+    }
+
+    /// Closes the sheet of a shop's approval that takes long when the app locked meanwhile, for the same reason. How it ends is
+    /// told then.
+    func shopApprovalGoesOn(presentationID: UUID, isLockedSince: Bool) {
+        guard isLockedSince else { return }
+        sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approval goes on")
+    }
+
     /// Goes on with a shop's link Pubky Ring had. One that isn't finished needs its sheet, which asks Ring for the shop or
     /// shares what the user chose.
-    func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, whileLocked: Bool) {
+    /// - Parameter approvedByRing: The link that still has Ring's approval. Behind a lock its approval can have ended by now.
+    func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, approvedByRing: String?) {
         let openSheet = sheetViewModel.pubkyAuthApprovalSheetItem.flatMap { $0.request.rawUrl == link ? $0 : nil }
         switch ending {
         case .approved, .unconfirmed, .signedIn:
-            // A lock may have closed the sheet.
-            guard openSheet == nil || whileLocked, let url = URL(string: link) else { return }
-            retainDeepLink(url, whileLocked: whileLocked)
+            // An open sheet goes on by itself, also one that shows again after a lock.
+            guard openSheet == nil, approvedByRing == link, let url = URL(string: link) else { return }
+            retainDeepLink(url)
         case .cancelled:
             return
         case .refused, .failed, .timedOut, .unusable:

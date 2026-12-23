@@ -19,6 +19,11 @@ final class PaykitAppApprovalTests: XCTestCase {
             "&x-pubky-dispatch-claim=pubky-dispatch.v1.approval&x-pubky-dispatch-request=e30\(extraQuery)"
     }
 
+    /// The shop's next link.
+    private var otherLink: String {
+        link("&n=2")
+    }
+
     private func wallet(
         _ host: FakeAppHost, publicKey: String = FakeAppHost.publicKey, revokeStore: @escaping @Sendable () -> Void = {}
     ) -> PaykitSigningWallet {
@@ -99,15 +104,31 @@ final class PaykitAppApprovalTests: XCTestCase {
         let host = FakeAppHost()
         let busy = WalletError.Storage(failure: .InUse)
         host.reviewErrors = [busy, busy]
+        let start = ContinuousClock.now
 
         let outcome = try await approval(host).approve(shop, link: link())
 
         XCTAssertEqual(outcome, .completed)
+        XCTAssertGreaterThan(ContinuousClock.now - start, .seconds(1.9), "A busy signer is asked once a second")
         XCTAssertEqual(host.calls, Array(repeating: "review", count: 3) + ["prepare", "approve"])
     }
 
+    /// The signer didn't start on it, so the review and the user's yes still count.
+    func testABusySignerIsAskedAgainForTheSameApproval() async throws {
+        let host = FakeAppHost()
+        host.answers = [.failure(WalletError.Storage(failure: .InUse)), .success(.completed)]
+        // An earlier link of the shop.
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .unconfirmed)]
+
+        let outcome = try await approval(host).approve(shop, link: link())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.calls, ["review", "prepare", "approve", "approve"])
+        XCTAssertEqual(host.approvedReviews, [1])
+    }
+
     func testResumeTellsHowAnApprovalWithAStorageErrorEnded() async throws {
-        for error in [WalletError.Storage(failure: .InUse), .Storage(failure: .Full)] {
+        for error in [WalletError.Storage(failure: .Unavailable), .Storage(failure: .Full)] {
             for outcome in [AppApprovalOutcome.completed, .pending, .unconfirmed, .dropped] {
                 let host = FakeAppHost()
                 host.answers = [.failure(error)]
@@ -380,6 +401,7 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 1)
 
         host.answers = [.success(.pending)]
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .pending)]
         _ = try await approval.approve(shop, link: link())
         await approval.resume()
         XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 2)
@@ -413,6 +435,7 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(count, 0, "nothing is pending")
 
         host.answers = [.success(.pending)]
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .pending)]
         _ = try await approval.approve(shop, link: link())
         count = await resumes(after: 1)
         XCTAssertEqual(count, 1)
@@ -429,6 +452,203 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(count, 3)
         count = await resumes(after: 3600)
         XCTAssertEqual(count, 3, "it has ended")
+    }
+
+    /// The next wallet can be another pubky's.
+    func testEachOpenWalletKeepsItsOwnTimesAndOutcomes() async throws {
+        let host = FakeAppHost()
+        host.answers = [.success(.pending)]
+        _ = try await approval(host).approve(shop, link: link())
+        await approval(host).resume()
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 1)
+
+        host.signOut()
+
+        await approval(host).resume(onlyPending: true)
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 1, "nothing is pending there")
+        await approval(host).resume()
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 2, "its first one doesn't wait")
+    }
+
+    /// The app's return to the front and the wallet's opening can both resume, and Paykit names a finished approval no more.
+    func testTwoResumesAtOnceTellHowAnApprovalEndedOnce() async throws {
+        let host = FakeAppHost()
+        host.answers = [.success(.pending)]
+        var approval = approval(host)
+        _ = try await approval.approve(shop, link: link())
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+        let second = OSAllocatedUnfairLock(initialState: Task<[ResumedAppApproval], Never>?.none)
+        approval.onResumed = { [approval] _, _ in
+            host.resumed = []
+            second.withLock { $0 = Task { await approval.resume() } }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+
+        let ended = await approval.resume()
+
+        XCTAssertEqual(ended.map(\.outcome), [.completed])
+        let late = await second.withLock { $0 }?.value
+        XCTAssertEqual(late?.map(\.outcome), [])
+    }
+
+    /// Paykit goes on with the earlier one for its hour, whatever comes of the new link.
+    func testAFailedNewTryKeepsTheEarlierPendingApproval() async throws {
+        for error in [WalletError.ApprovalRefused, .Closed, .InvalidInput(field: "app id")] {
+            let host = FakeAppHost()
+            let approval = approval(host)
+            host.answers = [.success(.pending), .failure(error)]
+            _ = try await approval.approve(shop, link: link())
+            _ = try? await approval.approve(shop, link: otherLink)
+            XCTAssertEqual(host.calls.filter { $0 == "approve" }.count, 2)
+            host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+
+            let ended = await approval.resume(onlyPending: true)
+
+            XCTAssertEqual(ended.map(\.outcome), [.completed])
+        }
+    }
+
+    /// The user's last word can end while an earlier approval still goes on.
+    func testAnEarlierPendingApprovalIsResumedAfterOneThatEnded() async throws {
+        let host = FakeAppHost()
+        let approval = approval(host)
+        host.answers = [.success(.pending), .success(.unconfirmed)]
+        _ = try await approval.approve(shop, link: link())
+        _ = try await approval.approve(shop, link: otherLink)
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+
+        let ended = await approval.resume(onlyPending: true)
+
+        XCTAssertEqual(ended.map(\.outcome), [.completed])
+    }
+
+    /// Paykit names each open approval of an app, the newest last, and an unconfirmed one again for an hour.
+    func testOnlyTheNewestApprovalOfAnAppCounts() async throws {
+        for end in [AppApprovalOutcome.completed, .dropped] {
+            let host = FakeAppHost()
+            var approval = approval(host)
+            host.answers = [.success(.pending)]
+            _ = try await approval.approve(shop, link: link())
+            let start = Date()
+            let resumes: [([AppApprovalOutcome], ended: [AppApprovalOutcome])] = [
+                ([.unconfirmed, .pending], []), ([.unconfirmed, end], [end]), ([.unconfirmed], []), ([.completed], []),
+            ]
+            for (index, (named, ended)) in resumes.enumerated() {
+                approval.now = { start + TimeInterval(index * 60 * 60) }
+                host.resumed = named.map { ResumedAppApproval(appId: shop.appId, outcome: $0) }
+
+                let answered = await approval.resume()
+
+                XCTAssertEqual(answered.map(\.outcome), ended, "\(named)")
+            }
+            XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, resumes.count)
+        }
+    }
+
+    /// The shop has joined through it.
+    func testAnOpenListHearsOfAnEarlierApprovalThatCompletes() async throws {
+        let host = FakeAppHost()
+        let approval = approval(host)
+        host.answers = [.success(.pending)]
+        _ = try await approval.approve(shop, link: link())
+        host.resumed = [.completed, .pending].map { ResumedAppApproval(appId: shop.appId, outcome: $0) }
+        let changes = countAppListChanges()
+
+        let ended = await approval.resume()
+
+        XCTAssertEqual(ended.map(\.outcome), [])
+        XCTAssertEqual(changes(), 1)
+        XCTAssertEqual(host.calls.last, "finish")
+    }
+
+    /// Paykit names only the app, so a new approval that failed can't take the end of an earlier one for its own.
+    func testAFailedNewTryDoesntEndAsTheEarlierApprovalDid() async throws {
+        let host = FakeAppHost()
+        let approval = approval(host)
+        host.answers = [.success(.pending), .failure(WalletError.Storage(failure: .Full))]
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+        _ = try await approval.approve(shop, link: link())
+        var ended: [AppApprovalOutcome] = []
+        let subscription = PaykitAppApproval.ended.sink { ended.append($0.outcome) }
+        defer { subscription.cancel() }
+
+        do {
+            let outcome = try await approval.approve(shop, link: otherLink)
+            XCTFail("The new approval didn't end with \(outcome)")
+        } catch WalletError.Storage(failure: .Full) {}
+
+        XCTAssertEqual(ended, [.completed])
+    }
+
+    func testAFailedNewTryThatPaykitKeptStandsAsItIsNamedLast() async throws {
+        for (retried, named) in [(otherLink, [AppApprovalOutcome.completed, .pending]), (link(), [.pending])] {
+            let host = FakeAppHost()
+            let approval = approval(host)
+            host.answers = [.success(.pending), .failure(WalletError.Storage(failure: .Full))]
+            host.resumed = named.map { ResumedAppApproval(appId: shop.appId, outcome: $0) }
+            _ = try await approval.approve(shop, link: link())
+
+            let outcome = try await approval.approve(shop, link: retried)
+
+            XCTAssertEqual(outcome, .pending)
+        }
+    }
+
+    /// A shop approved before is told of again once its new approval ends.
+    func testAnApprovalPaykitMayHaveKeptIsToldOfWhenItEnds() async throws {
+        let host = FakeAppHost()
+        let approval = approval(host)
+        host.answers = [.success(.completed), .failure(WalletError.Storage(failure: .Full))]
+        _ = try await approval.approve(shop, link: link())
+        host.resumeErrors = [WalletError.Storage(failure: .Unavailable)]
+        _ = try? await approval.approve(shop, link: link())
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+
+        let ended = await approval.resume(onlyPending: true)
+
+        XCTAssertEqual(ended.map(\.outcome), [.completed])
+    }
+
+    func testAResumeThatFailedIsRepeatedWhileTheAppStaysOpen() async {
+        let host = FakeAppHost()
+        host.resumeErrors = [WalletError.Storage(failure: .Unavailable)]
+        var approval = approval(host)
+        await approval.resume()
+
+        approval.now = { Date() + 60 }
+        await approval.resume(onlyPending: true)
+        await approval.resume(onlyPending: true)
+
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 2)
+    }
+
+    /// The feed asks after each of its reads.
+    func testTheKeyIsReadOnlyForAResumeThatIsDue() async {
+        let host = FakeAppHost()
+        var approval = approval(host)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        approval.secretKeyHex = { [secretKeyHex] in
+            reads.withLock { $0 += 1 }
+            return secretKeyHex
+        }
+
+        await approval.resume(onlyPending: true)
+
+        XCTAssertEqual(reads.withLock { $0 }, 0)
+    }
+
+    /// A resume that fails after it ended an approval doesn't say so, and the next one no longer names it.
+    func testAPendingApprovalPaykitNoLongerNamesIsUnconfirmed() async throws {
+        let host = FakeAppHost()
+        host.answers = [.success(.pending)]
+        _ = try await approval(host).approve(shop, link: link())
+
+        let ended = await approval(host).resume()
+
+        XCTAssertEqual(ended.map(\.appId), [shop.appId])
+        XCTAssertEqual(ended.map(\.outcome), [.unconfirmed])
+        await approval(host).resume(onlyPending: true)
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 1, "nothing is pending anymore")
     }
 
     /// Paykit names an unconfirmed approval again at every resume, for an hour.
@@ -474,7 +694,7 @@ final class PaykitAppApprovalTests: XCTestCase {
         let host = FakeAppHost()
         host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
         var approval = approval(host)
-        approval.onResumed = { _ in throw WatchOnlyAccountError.authorizationAccountMissing }
+        approval.onResumed = { _, _ in throw WatchOnlyAccountError.authorizationAccountMissing }
 
         let resumed = await approval.resume()
 
@@ -637,13 +857,15 @@ final class PaykitAppApprovalTests: XCTestCase {
 }
 
 private extension PaykitAppApproval {
-    /// The steps a shop without a claim goes through.
+    /// The steps a shop without a claim goes through, in the wallet's turn.
     func approve(
         _ shop: PaykitShopRequest, link: String, shownPublicKey: String? = FakeAppHost.publicKey
     ) async throws -> AppApprovalOutcome {
         let signer = try await open(link: link, shownPublicKey: shownPublicKey)
-        let app = try await review(link: link, signer: signer)
-        return try await approve(app, of: shop, signer: signer)
+        return try await signer.wallet.takeTurn {
+            let app = try await review(link: link, signer: signer)
+            return try await approve(app, of: shop, link: link, signer: signer)
+        }
     }
 }
 
@@ -675,6 +897,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     /// What the approvals answer, one after the other.
     var answers: [Result<AppApprovalOutcome, Error>] = [.success(.completed)]
     var onReview: () -> Void = {}
+    var onApprove: () async -> Void = {}
     var onApps: () -> Void = {}
     var onRevoke: () -> Void = {}
     var sign: PaykitSigningWallet.Sign = { _, _ in throw WalletError.Closed }
@@ -709,10 +932,12 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
             return self.openFailure
         }
         approval.prepareGrants = { _ in self.record("prepare") }
-        approval.approveReviewed = { app, identitySecret, _ in try self.approve(app, identitySecret: identitySecret) }
+        approval.approveReviewed = { app, identitySecret, _ in
+            await self.onApprove()
+            return try self.approve(app, identitySecret: identitySecret)
+        }
         approval.approveGrant = { _, _, _, _ in self.record("grant") }
-        approval.onResumed = { _ in self.record("finish") }
-        approval.progress = PaykitAppApprovalProgress()
+        approval.onResumed = { _, _ in self.record("finish") }
         return approval
     }
 
@@ -728,7 +953,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         return FakeReviewedApp(number: reviews)
     }
 
-    /// Paykit approves a review once and refuses it after that.
+    /// Paykit approves a review once and refuses it after that. A busy signer leaves it as it is.
     func approve(_ app: ReviewedApp, identitySecret: Data) throws -> AppApprovalOutcome {
         record("approve")
         let number = try XCTUnwrap(app as? FakeReviewedApp).number
@@ -736,9 +961,13 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
             XCTFail("A review is approved only once")
             throw WalletError.InvalidInput(field: "review")
         }
+        let answer = answers.removeFirst()
+        if case .failure(WalletError.Storage(failure: .InUse)) = answer {
+            return try answer.get()
+        }
         approvedReviews.append(number)
         identitySecrets.append(identitySecret)
-        return try answers.removeFirst().get()
+        return try answer.get()
     }
 
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals {

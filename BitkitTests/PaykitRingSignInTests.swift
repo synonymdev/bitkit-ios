@@ -656,6 +656,20 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.saved, saved)
     }
 
+    /// The screen that is left can say so only once the next one has asked Ring.
+    func testLeavingLateEndsNoNewerWait() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let earlier = PaykitOpenAttempt()
+        world.ring = { [world] url in
+            await signIn.pause(earlier)
+            world.approve(url)
+        }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+    }
+
     func testLeavingWhileAnEarlierSignInEndsOpensNothing() async {
         world.installFailures = [WalletError.Storage(failure: .Unavailable)]
         world.ring = { [world] url in world.approve(url) }

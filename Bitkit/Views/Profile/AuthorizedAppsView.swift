@@ -11,13 +11,14 @@ extension PaykitAuthorizedApp {
 
     /// Nil when the title already shows the App ID.
     var subtitle: String? {
-        guard status == .thisDevice || name != nil else { return nil }
+        guard status == .thisDevice || displayName != nil else { return nil }
         return t("authorized_apps__app_id_short", variables: ["id": shortId])
     }
 
-    /// The app chose its name itself, so it is shown literally.
+    /// The app chose its name itself, so it is shown literally. Nil when nothing of it can be seen.
     var displayName: String? {
-        name.map(pubkyAuthLiteralText)
+        guard let text = name.map(pubkyAuthLiteralText)?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        return text
     }
 
     var statusText: String? {
@@ -73,7 +74,7 @@ struct AuthorizedAppsView: View {
 
     @State private var content = Content.loading
     @State private var selectedApp: PaykitAuthorizedApp?
-    @State private var isDisconnecting = false
+    @State private var disconnecting: Set<Data> = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -99,9 +100,15 @@ struct AuthorizedAppsView: View {
         }
         .background(Color.customBlack)
         .navigationBarHidden(true)
-        .task { await load() }
+        .task {
+            let changes = NotificationCenter.default.notifications(named: PaykitAuthorizedApps.changedNotification)
+            await load()
+            for await _ in changes {
+                await load(keepsList: true)
+            }
+        }
         .sheet(item: $selectedApp) { selected in
-            AuthorizedAppDetailsSheet(app: selected, isDisconnecting: isDisconnecting) {
+            AuthorizedAppDetailsSheet(app: selected, isDisconnecting: disconnecting.contains(selected.id)) {
                 Task { await disconnect(selected) }
             }
         }
@@ -115,6 +122,7 @@ struct AuthorizedAppsView: View {
                         selectedApp = app
                     } label: {
                         SettingsRow(title: app.title, subtitle: app.subtitle, rightText: app.statusText)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("AuthorizedApp_\(app.appId.hex)")
@@ -149,27 +157,44 @@ struct AuthorizedAppsView: View {
         .padding(.horizontal, 16)
     }
 
-    private func load() async {
+    /// - Parameter keepsList: For a list the user already sees, which stays when it can't be read again.
+    private func load(keepsList: Bool = false) async {
         do {
-            content = try await .apps(authorizedApps.load())
+            try await show(.apps(authorizedApps.load()))
         } catch is CancellationError {
             return
         } catch {
             Logger.error("Failed to load the apps: \(PaykitWalletService.describe(error))", context: Self.context)
-            content = Content(error)
+            if keepsList, case .apps = content {
+                return
+            }
+            show(Content(error))
+        }
+    }
+
+    /// The details that are open follow: they close with their app.
+    private func show(_ newContent: Content) {
+        content = newContent
+        guard let selectedApp else { return }
+        self.selectedApp = if case let .apps(apps) = newContent {
+            apps.first { $0.id == selectedApp.id }
+        } else {
+            nil
         }
     }
 
     /// Goes on when the user leaves the screen: they already confirmed it.
     private func disconnect(_ selected: PaykitAuthorizedApp) async {
-        guard !isDisconnecting else { return }
-        isDisconnecting = true
-        defer { isDisconnecting = false }
+        guard disconnecting.insert(selected.id).inserted else { return }
+        defer { disconnecting.remove(selected.id) }
         do {
             try await authorizedApps.disconnect(selected.appId)
         } catch {
             Logger.error("Failed to disconnect an app: \(PaykitWalletService.describe(error))", context: Self.context)
             let isOtherSigner = Content(error) == .otherSigner
+            if isOtherSigner {
+                show(.otherSigner)
+            }
             app.toast(
                 type: .error,
                 title: t("authorized_apps__disconnect_error_title"),
@@ -177,14 +202,8 @@ struct AuthorizedAppsView: View {
             )
             return
         }
-        await load()
         // An app with a part of its access left stays in the list, and its details say so.
-        guard selectedApp?.id == selected.id else { return }
-        selectedApp = if case let .apps(apps) = content {
-            apps.first { $0.id == selected.id }
-        } else {
-            nil
-        }
+        await load()
     }
 }
 

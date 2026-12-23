@@ -114,6 +114,8 @@ struct AppScene: View {
     @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
     @State private var connectionEditor: ConnectionRecoveryService.Editor?
     @State private var isPinVerified: Bool = false
+    /// What Pubky Ring answered about a shop behind the lock screen, which would hide the messages about it.
+    @State private var ringAnswerBehindLock: (link: String, ending: PaykitRingShopApproval.Ending)?
     @State private var showRecoveryScreen = false
     /// Lets only a return from the background retry a failed node start, not a brief inactive phase.
     @State private var foregroundReturnTracker = ForegroundReturnTracker()
@@ -307,6 +309,8 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 updateHwQrOverlay()
                 if verified {
+                    continueRingShopApproval(ringAnswerBehindLock)
+                    ringAnswerBehindLock = nil
                     showPendingExpiryToast()
                     showPendingProfileUpdateToast()
                     showPendingSubscriptionsEndedToast()
@@ -451,7 +455,7 @@ struct AppScene: View {
                 // The session becomes active as its last change ends, which no published value may show.
                 presentIfReady()
             }
-            .onReceive(PaykitAppApproval.ended) { app.toastResumedShopApproval($0.outcome) }
+            .onReceive(PaykitAppApproval.ended) { app.tellResumedShopApproval($0) }
             // A read got through to the Dispatch, so an approval that couldn't may now.
             .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppChanges(onlyPendingApprovals: true) }
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
@@ -538,7 +542,11 @@ struct AppScene: View {
 
     private func continueRingShopApproval(_ answer: (link: String, ending: PaykitRingShopApproval.Ending)?) {
         guard let answer else { return }
-        app.continueShopApproval(link: answer.link, after: answer.ending, whileLocked: isLockedForDeepLinks)
+        guard !isLockedForDeepLinks else {
+            ringAnswerBehindLock = answer
+            return
+        }
+        app.continueShopApproval(link: answer.link, after: answer.ending, approvedByRing: PaykitRingShopApproval.shared.approvedLink)
     }
 
     private func resumeRingSignIn() async {
@@ -816,7 +824,7 @@ struct AppScene: View {
 
             let initializePubkyTask = Task {
                 await pubkyProfile.initialize()
-                continueRingShopApproval(PaykitRingShopApproval.shared.resume())
+                await continueRingShopApproval(PaykitRingShopApproval.shared.resume())
                 await resumeRingSignIn()
             }
 

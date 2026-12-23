@@ -50,6 +50,8 @@ final class PaykitRingShopApproval {
     struct Calls {
         var openRing: (URL) async -> Bool = { await UIApplication.shared.open($0) }
         var isLinked: (_ pubky: String) -> Bool = { PubkyProfileManager.isRingAdopted(publicKey: $0) }
+        /// Whether Ring may still approve Bitkit itself for `pubky`.
+        var isSigningIn: (_ pubky: String) async -> Bool = { await PaykitWalletService.shared.ringSignIn.isOpen(for: $0) }
         var load: () throws -> Data? = { try Keychain.load(key: .paykitRingShop) }
         var save: (Data) throws -> Void = { try Keychain.upsert(key: .paykitRingShop, data: $0) }
         var delete: () throws -> Void = { try Keychain.delete(key: .paykitRingShop) }
@@ -68,7 +70,7 @@ final class PaykitRingShopApproval {
         approved?.link
     }
 
-    private var approved: (link: String, choice: PaykitShopConnection.Choice)?
+    private var approved: (link: String, pubky: String, choice: PaykitShopConnection.Choice)?
 
     @ObservationIgnored private let calls: Calls
     /// Whether the saved link is this launch's own.
@@ -102,6 +104,11 @@ final class PaykitRingShopApproval {
         approved?.link == link ? approved?.choice : nil
     }
 
+    /// The pubky Ring approved `link` with. At a cold start Ring's return can come before the profile is loaded.
+    func approvedPubky(for link: String) -> String? {
+        approved?.link == link ? approved?.pubky : nil
+    }
+
     /// Opens Ring with the shop's own link. Asking again for a link goes on with the time it has left.
     func ask(link: String, pubky: String, choice: PaykitShopConnection.Choice) async throws {
         guard try await calls.openRing(keep(link: link, pubky: pubky, choice: choice, step: .waiting)) else {
@@ -112,17 +119,25 @@ final class PaykitRingShopApproval {
     }
 
     /// Keeps the link while Ring approves Bitkit itself, so a relaunched Bitkit can say that the shop didn't get its turn. A lock
-    /// ends the wait without the user's doing, so then it stays for `signedIn`.
+    /// ends the wait without the user's doing, so then it stays for `signedIn`. When Ring approved in that moment, the sheet that
+    /// opens after the unlock goes on.
     func signIn(
         link: String, pubky: String, choice: PaykitShopConnection.Choice, isLockedSince: () -> Bool, _ signIn: () async throws -> Void
     ) async throws {
         _ = try keep(link: link, pubky: pubky, choice: choice, step: .signingIn)
-        defer {
+        do {
+            try await signIn()
+        } catch {
             if !isLockedSince() {
                 end(link)
             }
+            throw error
         }
-        try await signIn()
+        guard isLockedSince() else {
+            end(link)
+            return
+        }
+        throw signedIn()?.ending == .timedOut ? Ending.timedOut : CancellationError()
     }
 
     /// The shop's turn once Ring approved Bitkit itself; nil when none waits for it.
@@ -132,23 +147,23 @@ final class PaykitRingShopApproval {
             end()
             return (state.link, .timedOut)
         }
-        approved = (state.link, state.choice)
+        approved = (state.link, state.pubky, state.choice)
         return (state.link, .signedIn)
     }
 
     /// Ring didn't approve Bitkit itself, so the shop that waited for it gets no turn.
-    func signInEnded() {
-        if load()?.step == .signingIn {
-            end()
-        }
+    /// - Parameter link: The shop whose turn is over; nil for whichever waited.
+    func signInEnded(of link: String? = nil) {
+        guard let state = load(), state.step == .signingIn, link == nil || link == state.link else { return }
+        end()
     }
 
     /// Takes note of a return from Ring; nil when it isn't the one of the link Ring has.
     func receive(_ url: URL) -> (link: String, ending: Ending)? {
         guard let state = load(), state.step == .waiting, let returned = PaykitRingReturn(url, nonce: state.returnNonce) else { return nil }
-        guard returned != .cancelled else {
+        guard returned != .cancelled, returned != .refused else {
             end()
-            return (state.link, .cancelled)
+            return (state.link, returned == .cancelled ? .cancelled : .refused)
         }
         guard isUsable(state) else {
             end()
@@ -157,13 +172,15 @@ final class PaykitRingShopApproval {
         return switch returned {
         case .sent: (state.link, advance(state, to: .approved) ? .approved : .failed)
         case .unconfirmed: (state.link, advance(state, to: .unconfirmed) ? .unconfirmed : .failed)
-        case .refused: (state.link, .refused)
-        case .cancelled, .failed, .pending: (state.link, .failed)
+        case .cancelled, .refused, .failed, .pending: (state.link, .failed)
         }
     }
 
-    /// Goes on with the link an earlier launch left once Ring approved it. One Ring still has waits for its return.
-    func resume() -> (link: String, ending: Ending)? {
+    /// Goes on with the link an earlier launch left once Ring approved it. One Ring still has waits for its return, and one whose
+    /// sign-in is still open waits for that.
+    func resume() async -> (link: String, ending: Ending)? {
+        guard !isOwn, let pubky = load()?.pubky else { return nil }
+        let isSigningIn = await calls.isSigningIn(pubky)
         guard !isOwn, let state = load() else { return nil }
         guard isUsable(state) else {
             end()
@@ -171,11 +188,12 @@ final class PaykitRingShopApproval {
         }
         switch state.step {
         case .waiting: return nil
+        case .signingIn where isSigningIn: return nil
         case .signingIn:
             end()
             return (state.link, .timedOut)
         case .approved, .unconfirmed:
-            approved = (state.link, state.choice)
+            approved = (state.link, state.pubky, state.choice)
             return (state.link, state.step == .approved ? .approved : .unconfirmed)
         }
     }
@@ -226,7 +244,7 @@ final class PaykitRingShopApproval {
             Logger.warn("Approved shop link not saved: \(type(of: error))", context: Self.context)
             return false
         }
-        approved = (state.link, state.choice)
+        approved = (state.link, state.pubky, state.choice)
         return true
     }
 

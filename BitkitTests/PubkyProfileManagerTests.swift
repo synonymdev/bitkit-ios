@@ -4369,6 +4369,21 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testASignInFromTheProfileEndsTheTurnOfAShopThatWaited() async throws {
+        let ring = FakeRing()
+        let shops = ring.approval()
+        try? await shops.signIn(
+            link: shopTestAuthUrl(), pubky: ring.pubky, choice: .init(accountName: "Shop"), isLockedSince: { true }
+        ) { throw CancellationError() }
+        XCTAssertNotNil(try ring.state())
+
+        // No Pubky Ring secret is stored under test, so signing in fails.
+        _ = try? await PubkyChoiceView.adoptRingIdentity(bareRingKeyA, pubkyProfile: PubkyProfileManager(), shops: shops) {}
+
+        XCTAssertNil(try ring.state())
+    }
+
+    @MainActor
     func testAdoptingStopsOnlyTheOtherRowLookupsAndAFailedAdoptReloadsTheRows() async {
         let stub = RemoteProfileStub(profiles: [ringKeyA: makeProfile(publicKey: ringKeyA, name: "Alice")], holdsRequests: true)
         let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) })

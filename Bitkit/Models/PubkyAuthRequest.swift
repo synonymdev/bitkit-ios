@@ -321,7 +321,7 @@ struct PubkyAuthRequest {
     ) throws -> PubkyAuthRequest {
         let permissions = parseCapabilities(capabilities)
         var seenServiceNames = Set<String>()
-        let serviceNames = permissions
+        let serviceNames = shop != nil ? [PaykitShopRequest.serviceName] : permissions
             .compactMap { extractServiceName($0.path) }
             .filter { seenServiceNames.insert($0).inserted }
         let bitkitClaim = try parseBitkitClaim(url: url, requiresBitkitClaim: requiresBitkitClaim)
