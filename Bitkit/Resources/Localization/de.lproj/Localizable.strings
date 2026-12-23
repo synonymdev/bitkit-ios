@@ -1799,6 +1799,7 @@
 "subscriptions__description_placeholder" = "Wofür ist dieses Abonnement?";
 "subscriptions__empty_description" = "Derzeit hast du keine aktiven Abonnements bei Anbietern.";
 "subscriptions__empty_headline" = "Willkommen bei\n<accent>Abonnements</accent>";
+"subscriptions__ended_by_update" = "Dieses Update hat deine bisherigen Abonnements und Kontingente beendet. Bitte richte sie neu ein. Offene Zahlungsanforderungen von vorher können nicht mehr bezahlt werden.";
 "subscriptions__every_days" = "Alle {count} Tage";
 "subscriptions__every_months" = "Alle {count} Monate";
 "subscriptions__every_weeks" = "Alle {count} Wochen";

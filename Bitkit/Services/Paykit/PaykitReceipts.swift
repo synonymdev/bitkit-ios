@@ -52,13 +52,16 @@ final class PaykitReceipts {
     private(set) var states: [String: PaykitSentReceipt.State] = [:]
 
     private let restored: PaykitRestoredReceipts
+    private let isUIEnabled: () -> Bool
 
-    init(restored: PaykitRestoredReceipts = PaykitRestoredReceipts()) {
+    init(restored: PaykitRestoredReceipts = PaykitRestoredReceipts(), isUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }) {
         self.restored = restored
+        self.isUIEnabled = isUIEnabled
     }
 
+    /// Nil while Paykit is switched off. A view that reads it follows the switch.
     func state(_ payment: String) -> PaykitSentReceipt.State? {
-        states[payment.lowercased()]
+        isUIEnabled() ? states[payment.lowercased()] : nil
     }
 
     /// Reads the receipts, and again at each change until cancelled.

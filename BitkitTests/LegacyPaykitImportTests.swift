@@ -101,6 +101,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     private var wallet = FakeWallet()
     private var defaults: UserDefaults!
     private let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    private let isLocked = OSAllocatedUnfairLock(initialState: false)
     private var walletBackup: Result<LegacyPaykitWalletBackup, Error> = .success(LegacyPaykitWalletBackup())
     private var copy: Result<LegacyPaykitBackup, Error> = .failure(LegacyPaykitBackupError.InvalidBackup)
     private var state: Result<LegacyPaykitBackup?, Error> = .success(nil)
@@ -133,6 +134,37 @@ final class LegacyPaykitImportTests: XCTestCase {
         LegacyPaykitBackup(contacts: contacts, blockedPublicKeys: blocked, paymentAttempts: [], receipts: [])
     }
 
+    private struct Period {
+        var startsAt: String
+        var endsAt: String
+
+        static let june = Period(startsAt: "2026-06-22T12:00:00Z", endsAt: "2026-07-22T12:00:00Z")
+        static let july = Period(startsAt: "2026-07-22T12:00:00Z", endsAt: "2026-08-22T12:00:00Z")
+    }
+
+    private func attempt(
+        _ id: String, for request: String, _ outcome: LegacyPaykitPaymentOutcome, period: Period? = nil
+    ) -> LegacyPaykitPaymentAttempt {
+        LegacyPaykitPaymentAttempt(
+            counterparty: Self.alex, paymentRequestId: request, periodStartsAt: period?.startsAt, periodEndsAt: period?.endsAt,
+            attemptId: id, amount: "12.34", asset: "usd", admittedAt: "2026-06-22T13:00:00Z", outcome: outcome
+        )
+    }
+
+    private func receipt(
+        _ id: String, for request: String?, madeHere: Bool = false, period: Period? = nil, amount: String? = "0.00015"
+    ) -> LegacyPaykitReceipt {
+        LegacyPaykitReceipt(
+            counterparty: Self.alex, appId: "bitkit", receiptId: id, paymentReference: "reference", paymentRequestId: request,
+            periodStartsAt: period?.startsAt, periodEndsAt: period?.endsAt, paymentEndpointIdentifier: nil, amount: amount,
+            asset: amount.map { _ in "btc" }, preparedLocally: madeHere, recordedAt: "2026-06-23T08:30:00.250987Z"
+        )
+    }
+
+    private func old(attempts: [LegacyPaykitPaymentAttempt] = [], receipts: [LegacyPaykitReceipt] = []) -> LegacyPaykitBackup {
+        LegacyPaykitBackup(contacts: [], blockedPublicKeys: [], paymentAttempts: attempts, receipts: receipts)
+    }
+
     private func contact(_ publicKey: String, _ label: String?, _ displayName: String? = nil) -> LegacyPaykitContact {
         LegacyPaykitContact(publicKey: publicKey, label: label, displayName: displayName)
     }
@@ -144,7 +176,13 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private var store: PaykitWalletBackupStore {
-        PaykitWalletBackupStore(load: { [saved] in saved.withLock { $0 } }, save: { [saved] data in saved.withLock { $0 = data } })
+        PaykitWalletBackupStore(
+            load: { [saved, isLocked] in
+                guard !isLocked.withLock({ $0 }) else { throw Dropped() }
+                return saved.withLock { $0 }
+            },
+            save: { [saved] data in saved.withLock { $0 = data } }
+        )
     }
 
     private var contacts: PaykitWalletContacts {
@@ -204,6 +242,21 @@ final class LegacyPaykitImportTests: XCTestCase {
             let names = try store.current().legacyContactNames(of: PaykitWalletContacts.peer(Self.owner))
             return Dictionary(uniqueKeysWithValues: names.map { (String($0.key.dropFirst(5)), $0.value) })
         }
+    }
+
+    /// The payments taken over, by ID.
+    private var payments: [String: LegacyPaykitPayment.Kind] {
+        get throws {
+            let payments = try store.current().legacyPayments(of: PaykitWalletContacts.peer(Self.owner))
+            return Dictionary(uniqueKeysWithValues: payments.map { ($0.id, $0.kind) })
+        }
+    }
+
+    /// How often the notice shows when the app is open and unlocked after `legacyImport` ran.
+    private func noticesShown(_ legacyImport: LegacyPaykitImport, for publicKey: String? = nil) -> Int {
+        var count = 0
+        legacyImport.showDueNotice(for: publicKey ?? Self.owner) { count += 1 }
+        return count
     }
 
     // MARK: - What comes over
@@ -279,6 +332,227 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(PaykitUsdtContacts(defaults: defaults).all(), [
             "0xsent:1": "pubky\(Self.alex)", "0xreceived:1": "pubky\(Self.robin)", "0xhere:1": "pubky\(Self.seller)",
         ], "They need neither the homeserver nor the old state")
+    }
+
+    // MARK: - The payments in the history
+
+    func testEachPaymentOf32ComesOverOnce() async throws {
+        let sameJune = Period(startsAt: "2026-06-22T12:00:00.000Z", endsAt: "2026-07-22T12:00:00.000Z")
+        state = .success(old(
+            attempts: [
+                attempt("a1", for: "r1", .succeeded), attempt("a2", for: "r2", .unresolved), attempt("a3", for: "r3", .failed),
+                attempt("a4", for: "r4", .unresolved, period: .june), attempt("a5", for: "r5", .failed),
+            ],
+            receipts: [
+                receipt("e1", for: "r1"), receipt("e3", for: "r3"), receipt("e4", for: "r4", period: sameJune),
+                receipt("e5", for: "r4", period: .july), receipt("e6", for: nil), receipt("e7", for: "r2", madeHere: true),
+                receipt("e8", for: "r8", amount: nil),
+            ]
+        ))
+
+        try await run(start())
+
+        XCTAssertEqual(try payments, [
+            "a1": .paid, "a2": .pending, "e3": .paid, "a4": .paid, "e5": .paid, "e6": .paid, "e7": .received,
+        ], "A payee's receipt is no second payment, but tells that its attempt went through")
+        let stored = try store.current().legacyPayments(of: PaykitWalletContacts.peer(Self.owner))
+        XCTAssertEqual(stored.first { $0.id == "a1" }, LegacyPaykitPayment(
+            id: "a1", contact: "pubky\(Self.alex)", amount: Amount(asset: "usd", value: "12.34"), at: 1_782_133_200_000, kind: .paid
+        ))
+        XCTAssertEqual(stored.first { $0.id == "e7" }, LegacyPaykitPayment(
+            id: "e7", contact: "pubky\(Self.alex)", amount: Amount(asset: "btc", value: "0.00015"), at: 1_782_203_400_250, kind: .received
+        ))
+    }
+
+    func testAPaymentPendingInTheBackupsCopyGoesOnceTheHomeserverSaysItFailed() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(old(attempts: [attempt("a1", for: "r1", .unresolved)]))
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        try await run(start())
+        XCTAssertEqual(try payments, ["a1": .pending])
+
+        // The wallet backup can't be read this time, so the import isn't done and runs again.
+        state = .success(old(attempts: [attempt("a1", for: "r1", .failed), attempt("a2", for: "r1", .succeeded)]))
+        walletBackup = .failure(Dropped())
+        try await run(start())
+        XCTAssertEqual(try payments, ["a2": .paid], "The payment made again isn't listed twice")
+        XCTAssertFalse(try isDone)
+
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        walletBackup = backupWithCopy()
+        try await run(start())
+        XCTAssertEqual(try payments, ["a2": .paid], "The older copy still says it is pending")
+    }
+
+    func testAPaymentThatWasStillPendingInTheBackupsCopyIsPaidOnceTheHomeserverSaysSo() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(old(attempts: [attempt("a1", for: "r1", .unresolved), attempt("a2", for: "r2", .succeeded)]))
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        try await run(start())
+        XCTAssertEqual(try payments, ["a1": .pending, "a2": .paid])
+
+        state = .success(old(attempts: [attempt("a1", for: "r1", .succeeded)]))
+        try await run(start())
+
+        XCTAssertEqual(try payments, ["a1": .paid, "a2": .paid])
+        XCTAssertTrue(try isDone)
+    }
+
+    // MARK: - The notice
+
+    /// The allowances `identity` granted alex, those that paid alex by themselves, and those that ended by their contact and
+    /// ID, as both apps' 3.2 wrote them.
+    private func allowances(
+        _ identity: String, ids: [String] = [], paid: [String] = [], ended: [(contact: String, id: String)]?
+    ) -> JSONValue {
+        let group = JSONValue.object([
+            "id": .string("group"), "counterparty": .string("pubky\(Self.alex)"), "createdAt": .string("2026-06-22T12:00:00.000Z"),
+            "allowanceIds": .array(ids.map { .string($0) }),
+        ])
+        let spends = paid.map { id in
+            JSONValue.object([
+                "attemptId": .string("attempt-\(id)"), "counterparty": .string("pubky\(Self.alex)"), "allowanceId": .string(id),
+                "amountSats": .int(1500), "admittedAt": .string("2026-08-01T12:00:00.000Z"),
+            ])
+        }
+        return .object([identity: .object([
+            "groups": .array(ids.isEmpty ? [] : [group]),
+            "automaticSpends": .array(spends),
+            "endedAllowanceIds": ended.map { .array($0.map { .string("pubky\($0.contact)/\($0.id)") }) } ?? .null,
+        ])])
+    }
+
+    func testOnlyWhoHadARunningSubscriptionOrAllowanceIsTold() async throws {
+        let owner = "pubky\(Self.owner)"
+        now = try XCTUnwrap(BackupTimestamp.date("2026-08-20T12:00:00Z"))
+        let oneTime = old(attempts: [attempt("a", for: "r", .unresolved)], receipts: [receipt("e", for: "s"), receipt("m", for: "t", madeHere: true)])
+        let request = JSONValue.object(["paymentRequestId": .string("r"), "counterparty": .string(Self.alex)])
+        let openRequests: [String: JSONValue] = [
+            "acceptedOneTimeRequests": .object([owner: .array([request])]), "pendingProofs": .array([request]),
+            "subscriptions": .object([owner: .object(["acceptances": .array([]), "presentedProposalIds": .array([request])])]),
+        ]
+        func accepted(by identity: String) -> [String: JSONValue] {
+            ["subscriptions": .object([identity: .object([
+                "acceptances": .array([.object(["id": request, "acceptedAt": .string("2026-01-19T12:00:00Z")])]),
+                "presentedProposalIds": .array([]),
+            ])])]
+        }
+        let cases: [(String, LegacyPaykitBackup, [String: JSONValue], Bool)] = [
+            ("nothing", old(), [:], false),
+            ("open requests, and an open proposal of a subscription", oneTime, openRequests, false),
+            ("an accepted subscription whose periods were paid by hand", oneTime, accepted(by: owner), true),
+            ("one another identity accepted", old(), accepted(by: "pubky\(Self.robin)"), false),
+            ("a running allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: [(Self.alex, "1")])], true),
+            ("a running allowance without a list of ended ones", old(), ["allowances": allowances(owner, ids: ["1"], ended: nil)], true),
+            ("an ended allowance", old(), ["allowances": allowances(owner, ids: ["1", "2"], ended: [(Self.alex, "2"), (Self.alex, "1")])], false),
+            ("a running one whose ID ended with another contact", old(),
+             ["allowances": allowances(owner, ids: ["1"], ended: [(Self.robin, "1")])], true),
+            ("one the payee asked for, known only by its payment", old(), ["allowances": allowances(owner, paid: ["1"], ended: [])], true),
+            ("an ended one the payee asked for", old(), ["allowances": allowances(owner, paid: ["1"], ended: [(Self.alex, "1")])], false),
+            ("another identity's allowance", old(), ["allowances": allowances("pubky\(Self.robin)", ids: ["1"], ended: [])], false),
+            ("a paid subscription", old(attempts: [attempt("a", for: "r", .succeeded, period: .july)]), [:], true),
+            ("one whose next payment is late", old(attempts: [attempt("a", for: "r", .succeeded, period: .june)]), [:], true),
+            ("one whose payment failed", old(attempts: [attempt("a", for: "r", .failed, period: .july)]), [:], false),
+            ("one only a receipt tells of", old(receipts: [receipt("e", for: "r", period: .july)]), [:], true),
+            ("the user's own", old(receipts: [receipt("e", for: "r", madeHere: true, period: .july)]), [:], true),
+        ]
+        for (name, old, paymentState, isTold) in cases {
+            saved.withLock { $0 = nil }
+            state = .success(old)
+            walletBackup = backupWithCopy(paymentState)
+            let legacyImport = start()
+
+            try await run(legacyImport)
+
+            XCTAssertEqual(noticesShown(legacyImport), isTold ? 1 : 0, name)
+            XCTAssertTrue(try isDone, name)
+        }
+
+        saved.withLock { $0 = nil }
+        now = try XCTUnwrap(BackupTimestamp.date("2026-08-21T12:00:01Z"))
+        state = .success(old(attempts: [attempt("a", for: "r", .succeeded, period: .june)]))
+        let legacyImport = start()
+        try await run(legacyImport)
+        XCTAssertEqual(noticesShown(legacyImport), 0, "A whole period went by without a payment")
+    }
+
+    func testAnAppClosedBehindThePinScreenStillShowsTheNoticeOnceAtTheNextStart() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+
+        let isIn = try await run(start())
+
+        XCTAssertTrue(isIn, "The Shop's sellers don't wait for the notice")
+        XCTAssertFalse(try isDone)
+
+        let nextStart = start()
+        try await run(nextStart)
+        XCTAssertEqual(noticesShown(nextStart, for: Self.robin), 0, "Not to another identity")
+        XCTAssertEqual(noticesShown(nextStart), 1)
+        XCTAssertEqual(noticesShown(nextStart), 0)
+        XCTAssertTrue(try isDone)
+        await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
+
+        let laterStart = start()
+        try await run(laterStart)
+        XCTAssertEqual(noticesShown(laterStart), 0)
+        XCTAssertEqual(fetches.count, 2)
+    }
+
+    func testTheNoticeShownFromTheBackupsCopyIsNotShownAgainFromTheHomeserver() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        let offline = start()
+        try await run(offline)
+        XCTAssertEqual(noticesShown(offline), 1)
+        XCTAssertFalse(try isDone, "The homeserver is still to be asked")
+
+        state = .success(current)
+        let online = start()
+        try await run(online)
+
+        XCTAssertEqual(noticesShown(online), 0)
+        XCTAssertTrue(try isDone)
+    }
+
+    func testANoticeTheUsersOtherPhoneShowedMeanwhileIsNotShownAgain() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let legacyImport = start()
+        try await run(legacyImport)
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try store.update { $0.setLegacyNoticeShown(of: identity) }
+
+        XCTAssertEqual(noticesShown(legacyImport), 0)
+        XCTAssertTrue(try isDone)
+    }
+
+    func testANoticeStaysDueWhileItCannotBeReadWhetherItWasShown() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let legacyImport = start()
+        try await run(legacyImport)
+
+        isLocked.withLock { $0 = true }
+        XCTAssertEqual(noticesShown(legacyImport), 0, "The user's other phone may have shown it")
+
+        isLocked.withLock { $0 = false }
+        XCTAssertEqual(noticesShown(legacyImport), 1)
+        XCTAssertTrue(try isDone)
+    }
+
+    func testANoticeNotShownYetGoesWithASignOut() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let legacyImport = start()
+        try await run(legacyImport)
+
+        legacyImport.reset()
+
+        XCTAssertEqual(noticesShown(legacyImport), 0)
+        try await run(legacyImport)
+        XCTAssertEqual(noticesShown(legacyImport), 1)
     }
 
     // MARK: - What can't be read
@@ -700,7 +974,7 @@ final class LegacyPaykitImportTests: XCTestCase {
                 fetchFile: { _, _ in Data() },
                 saveContacts: { _, _, _ in false }
             ),
-            legacyPaykitImport: start(), isPaykitUIEnabled: false
+            legacyPaykitImport: start(), isPaykitUIEnabled: { false }
         )
     }
 

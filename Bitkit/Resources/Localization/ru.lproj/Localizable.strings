@@ -1796,6 +1796,7 @@
 "subscriptions__description_placeholder" = "Для чего эта подписка?";
 "subscriptions__empty_description" = "Сейчас у вас нет активных подписок ни у одного поставщика.";
 "subscriptions__empty_headline" = "Добро пожаловать в\n<accent>Подписки</accent>";
+"subscriptions__ended_by_update" = "Это обновление завершило ваши прежние подписки и лимиты автооплаты. Настройте их заново. Прежние открытые запросы на оплату больше нельзя оплатить.";
 "subscriptions__every_days" = "Каждые {count} дн.";
 "subscriptions__every_months" = "Каждые {count} мес.";
 "subscriptions__every_weeks" = "Каждые {count} нед.";

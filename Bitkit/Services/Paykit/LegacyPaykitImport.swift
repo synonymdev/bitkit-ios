@@ -15,8 +15,8 @@ protocol LegacyPaykitImportHost: Sendable {
 }
 
 /// Takes over, once for each identity, what Bitkit 3.2 kept in Paykit v0.1: the people the user deleted there, which blocked
-/// them, the contacts with their names, and whom each USDT payment went to or came from. What the user did here since stands.
-/// It only reads the old data, and sends, accepts and pays nothing.
+/// them, the contacts with their names, the payments for the requests' history, and whom each USDT payment went to or came
+/// from. What the user did here since stands. It only reads the old data, and sends, accepts and pays nothing.
 @MainActor
 final class LegacyPaykitImport {
     private nonisolated static let context = "LegacyPaykitImport"
@@ -71,6 +71,8 @@ final class LegacyPaykitImport {
     private var blocksIn: Set<String> = []
     private var finished: Set<String> = []
     private var retryAt: Date?
+    /// Whom to tell that the update ended their subscriptions and allowances, and whether everything else is in.
+    private var dueNotice: (publicKey: String, identity: Data, isAll: Bool)?
     /// Whom the user added here since the start, by identity, so a run that began before never counts them as contacts of 3.2.
     private var addedHere: [String: Set<String>] = [:]
 
@@ -100,12 +102,35 @@ final class LegacyPaykitImport {
         finished = []
         addedHere = [:]
         retryAt = nil
+        dueNotice = nil
     }
 
     /// The names 3.2 had for `publicKey`'s contacts, by their public keys.
     func contactNames(of publicKey: String) -> [String: String] {
         guard let identity = try? PaykitWalletContacts.peer(publicKey), let backup = try? saved.current() else { return [:] }
         return backup.legacyContactNames(of: identity).filter { !$0.value.isEmpty }
+    }
+
+    /// Calls `show` once for each identity whose subscriptions or allowances the update ended. The import isn't done before,
+    /// so when the app closes behind the PIN screen, the next start finds the notice still due.
+    func showDueNotice(for publicKey: String, _ show: () -> Void) {
+        guard let notice = dueNotice, PubkyPublicKeyFormat.matches(notice.publicKey, publicKey) else { return }
+        do {
+            // The user's other phone may have shown it since, which its backup says. While that can't be read, it stays due.
+            let isShown = try saved.current().isLegacyNoticeShown(of: notice.identity)
+            dueNotice = nil
+            if !isShown {
+                show()
+            }
+            try saved.update {
+                $0.setLegacyNoticeShown(of: notice.identity)
+                if notice.isAll {
+                    $0.setLegacyImportDone(of: notice.identity)
+                }
+            }
+        } catch {
+            Logger.warn("The notice about Paykit v0.1 not saved as shown: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
     /// The user added `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
@@ -196,7 +221,9 @@ final class LegacyPaykitImport {
         // Without those the user added here: a later run could take them for contacts of 3.2 and block them.
         try saved.update {
             $0.addLegacyContacts(names.filter { new.contains($0.key) || taken[$0.key] != nil }, except: here.blocked, of: identity)
+            $0.addLegacyPayments(LegacyPaykitPayment.payments(in: old.state), of: identity)
         }
+        NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         if !old.isOutdated {
             blocksIn.insert(publicKey)
         }
@@ -214,11 +241,56 @@ final class LegacyPaykitImport {
         }
         try check()
 
-        if old.isAll {
+        let paymentState = backup?.paykitPaymentState ?? [:]
+        let hadPlans = Self.hadAllowance(in: paymentState, of: publicKey)
+            || Self.hasAcceptedSubscription(in: paymentState, of: publicKey) || Self.hadSubscription(in: old.state, at: currentDate())
+        if try hadPlans && !saved.current().isLegacyNoticeShown(of: identity) {
+            dueNotice = (publicKey, identity, old.isAll)
+        } else if old.isAll {
             try saved.update { $0.setLegacyImportDone(of: identity) }
         }
-        Logger.info("Took over the Paykit v0.1 contacts, all: \(old.isAll)", context: Self.context)
+        Logger.info("Took over what Paykit v0.1 left, all: \(old.isAll)", context: Self.context)
         return !old.isOutdated && backup != nil
+    }
+
+    /// Whether `publicKey` had granted an allowance that hadn't ended. 3.2 kept those the user proposed in groups and named one
+    /// accepted at a payee's request only in its payments, and the ended ones as `<contact>/<allowance ID>`.
+    private static func hadAllowance(in state: [String: JSONValue], of publicKey: String) -> Bool {
+        func strings(_ list: JSONValue?) -> [String] {
+            (list?.array ?? []).compactMap(\.string)
+        }
+        return (state["allowances"]?.object ?? [:]).contains { identity, allowances in
+            guard PubkyPublicKeyFormat.matches(publicKey, identity) else { return false }
+            let ended = Set(strings(allowances.object?["endedAllowanceIds"]))
+            func records(_ key: String) -> [[String: JSONValue]] {
+                (allowances.object?[key]?.array ?? []).compactMap(\.object)
+            }
+            func isRunning(_ id: String, in record: [String: JSONValue]) -> Bool {
+                let contact = record["counterparty"]?.string.map { PubkyPublicKeyFormat.normalized($0) ?? $0 } ?? ""
+                return !ended.contains("\(contact)/\(id)")
+            }
+            return records("groups").contains { group in strings(group["allowanceIds"]).contains { isRunning($0, in: group) } }
+                || records("automaticSpends").contains { spend in spend["allowanceId"]?.string.map { isRunning($0, in: spend) } == true }
+        }
+    }
+
+    /// Whether `publicKey` had accepted a subscription. 3.2 kept no payment of a period that was paid by hand, and it kept the
+    /// acceptance after a cancellation: better one notice too many than a subscription that ends unnoticed.
+    private static func hasAcceptedSubscription(in state: [String: JSONValue], of publicKey: String) -> Bool {
+        (state["subscriptions"]?.object ?? [:]).contains { identity, subscriptions in
+            PubkyPublicKeyFormat.matches(publicKey, identity) && subscriptions.object?["acceptances"]?.array?.isEmpty == false
+        }
+    }
+
+    /// Whether a subscription, the user's own or one they paid, was still running at `date`. The old state doesn't tell, so
+    /// one counts until a whole period went by without a payment.
+    private static func hadSubscription(in old: LegacyPaykitBackup, at date: Date) -> Bool {
+        let paid = old.paymentAttempts.filter { $0.outcome != .failed }.map { ($0.periodStartsAt, $0.periodEndsAt) }
+            + old.receipts.map { ($0.periodStartsAt, $0.periodEndsAt) }
+        return paid.contains { start, end in
+            guard let start = start.flatMap(BackupTimestamp.date), let end = end.flatMap(BackupTimestamp.date) else { return false }
+            return end.addingTimeInterval(end.timeIntervalSince(start)) > date
+        }
     }
 
     private func walletBackup() async -> LegacyPaykitWalletBackup? {

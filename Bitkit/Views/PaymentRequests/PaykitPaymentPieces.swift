@@ -45,11 +45,17 @@ extension View {
 }
 
 private struct PaykitPaymentCheckRefresh: ViewModifier {
+    /// Paykit's switch starts the check anew too.
+    private struct Check: Equatable {
+        let activityId: String
+        let isOn: Bool
+    }
+
     let activityId: String
     @Binding var needsCheck: Bool
 
     func body(content: Content) -> some View {
-        content.task(id: activityId) {
+        content.task(id: Check(activityId: activityId, isOn: PaykitFeatureFlags.isUIEnabled)) {
             await refresh()
             for await _ in NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification) {
                 await refresh()
@@ -58,7 +64,10 @@ private struct PaykitPaymentCheckRefresh: ViewModifier {
     }
 
     private func refresh() async {
-        guard PaykitFeatureFlags.isUIEnabled else { return }
+        guard PaykitFeatureFlags.isUIEnabled else {
+            needsCheck = false
+            return
+        }
         let activityId = activityId
         let hasCheck = await Task.detached { PaykitPaymentChecks.live.check(activityId: activityId) != nil }.value
         guard !Task.isCancelled else { return }

@@ -1551,6 +1551,7 @@
 "subscriptions__description_placeholder" = "Για τι είναι αυτή η συνδρομή;";
 "subscriptions__empty_description" = "Αυτή τη στιγμή δεν έχεις ενεργές συνδρομές από κανέναν πάροχο.";
 "subscriptions__empty_headline" = "Καλώς ήρθες στις\n<accent>συνδρομές</accent>";
+"subscriptions__ended_by_update" = "Αυτή η ενημέρωση τερμάτισε τις προηγούμενες συνδρομές και προεγκρίσεις σου. Ρύθμισέ τες ξανά. Τα ανοιχτά αιτήματα πληρωμής από πριν δεν μπορούν πλέον να πληρωθούν.";
 "subscriptions__every_days" = "Κάθε {count} ημέρες";
 "subscriptions__every_months" = "Κάθε {count} μήνες";
 "subscriptions__every_weeks" = "Κάθε {count} εβδομάδες";

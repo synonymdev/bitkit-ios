@@ -168,7 +168,7 @@ class ContactsManager: ObservableObject {
     /// Sent whenever a load completes, the loader stops or a reset comes, so each waiting caller checks its turn again.
     private let loadSignal = CurrentValueSubject<Void, Never>(())
     private let shopContactImporter: ShopContactImporter
-    private let legacyPaykitImport: LegacyPaykitImport
+    let legacyPaykitImport: LegacyPaykitImport
     /// The names Bitkit 3.2 had for the owner's contacts, shown for those without an edit or a public name.
     private var legacyNames: [String: String] = [:]
     private var isApplyingProfileRefresh = false
@@ -202,7 +202,7 @@ class ContactsManager: ObservableObject {
     /// The sign-in in force now, nil while none is or one is changing. The loader's one check: a load applies only while
     /// the sign-in it was asked for is still this one.
     private let currentSignIn: @MainActor () -> AnyHashable?
-    private let isPaykitUIEnabled: Bool
+    private let isPaykitUIEnabled: () -> Bool
 
     init(
         contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
@@ -216,7 +216,7 @@ class ContactsManager: ObservableObject {
         legacyPaykitImport: LegacyPaykitImport? = nil,
         walletStarts: PaykitWalletStarts? = nil,
         currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" },
-        isPaykitUIEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+        isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }
     ) {
         self.currentSignIn = currentSignIn
         self.isPaykitUIEnabled = isPaykitUIEnabled
@@ -240,7 +240,7 @@ class ContactsManager: ObservableObject {
             contactsRevision += 1
             forgetPaymentRequestReach(of: Set(oldValue.map(\.publicKey)).subtracting(contacts.map(\.publicKey)))
             // A contact added or imported here is checked at once, not only after the next load.
-            if isPaykitUIEnabled, Set(contacts.map(\.publicKey)) != Set(oldValue.map(\.publicKey)) {
+            if isPaykitUIEnabled(), Set(contacts.map(\.publicKey)) != Set(oldValue.map(\.publicKey)) {
                 refreshPaymentRequestReach()
             }
         }
@@ -503,7 +503,7 @@ class ContactsManager: ObservableObject {
                     for: keys.filter { overrides[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true }
                 )
 
-                if isPaykitUIEnabled {
+                if isPaykitUIEnabled() {
                     refreshPaymentRequestReach()
                 }
 

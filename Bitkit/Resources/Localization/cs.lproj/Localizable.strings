@@ -1801,6 +1801,7 @@
 "subscriptions__description_placeholder" = "K čemu toto předplatné slouží?";
 "subscriptions__empty_description" = "Momentálně nemáte žádná aktivní předplatná od žádných poskytovatelů.";
 "subscriptions__empty_headline" = "Vítejte v\n<accent>předplatných</accent>";
+"subscriptions__ended_by_update" = "Tato aktualizace ukončila vaše dřívější předplatná a povolení plateb. Nastavte je prosím znovu. Dřívější otevřené žádosti o platbu už nelze zaplatit.";
 "subscriptions__every_days" = "Každých {count} dní";
 "subscriptions__every_months" = "Každých {count} měsíců";
 "subscriptions__every_weeks" = "Každých {count} týdnů";

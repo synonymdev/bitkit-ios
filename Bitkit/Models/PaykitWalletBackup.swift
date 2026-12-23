@@ -110,6 +110,53 @@ struct PaykitWalletBackup: Codable, Equatable {
         setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
     }
 
+    /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
+    func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
+        (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
+            .filter { $0.kind != .failed }
+    }
+
+    /// Adds payments taken over, each in place of one with its ID that knows less, as a later run can read a newer state.
+    mutating func addLegacyPayments(_ payments: [LegacyPaykitPayment], of identity: Data) {
+        let new = Dictionary(payments.map { ($0.id, $0.json) }) { first, _ in first }
+        let all = Self.settled(legacyImport(of: identity)["rows"]?.object ?? [:], new)
+        setLegacyImport("rows", to: all.isEmpty ? nil : .object(all), of: identity)
+    }
+
+    /// The payments of both: one that ended is never pending again, whoever still says so.
+    private static func settled(_ here: [String: JSONValue], _ new: [String: JSONValue]) -> [String: JSONValue] {
+        here.merging(new) { certainty(of: $0) < certainty(of: $1) ? $1 : $0 }
+    }
+
+    /// How much a payment's row tells of how it ended. One that went through counts over one that failed, and so does a kind
+    /// this version doesn't know.
+    private static func certainty(of payment: JSONValue) -> Int {
+        switch payment.object?["kind"]?.string {
+        case LegacyPaykitPayment.Kind.pending.rawValue: 0
+        case LegacyPaykitPayment.Kind.failed.rawValue: 1
+        default: 2
+        }
+    }
+
+    /// `imports` of Bitkit 3.2 with each payment as `other` has it where that knows more.
+    private static func settlingPayments(in imports: JSONValue, from other: JSONValue) -> JSONValue {
+        guard let all = imports.object, let others = other.object else { return imports }
+        return .object(all.merging(others) { here, theirs in
+            guard var fields = here.object, let payments = fields["rows"]?.object else { return here }
+            fields["rows"] = .object(settled(payments, theirs.object?["rows"]?.object ?? [:]))
+            return .object(fields)
+        })
+    }
+
+    /// The user was told that the update ended their subscriptions and allowances.
+    func isLegacyNoticeShown(of identity: Data) -> Bool {
+        legacyImport(of: identity)["notice"] == .bool(true)
+    }
+
+    mutating func setLegacyNoticeShown(of identity: Data) {
+        setLegacyImport("notice", to: .bool(true), of: identity)
+    }
+
     mutating func setLegacyImportDone(of identity: Data) {
         setLegacyImport("done", to: .bool(true), of: identity)
     }
@@ -133,7 +180,8 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
     /// one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added entry by entry
-    /// and field by field, and a part this version doesn't know as a whole.
+    /// and field by field, where a payment ends as the one that knows more of it says, and a part this version doesn't know as
+    /// a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -142,8 +190,10 @@ struct PaykitWalletBackup: Codable, Equatable {
                 .object(own.merging(theirs) { Self.savedAt($1) > Self.savedAt($0) ? $1 : $0 })
             case let (Part.receipts, .array(own), .array(theirs)):
                 .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
-            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _), (Part.legacyImport, _, _):
+            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _):
                 own.addingMissing(from: theirs)
+            case (Part.legacyImport, _, _):
+                Self.settlingPayments(in: own.addingMissing(from: theirs), from: theirs)
             default:
                 own == .null ? theirs : own
             }

@@ -1812,6 +1812,7 @@
 "subscriptions__description_placeholder" = "À quoi sert cet abonnement ?";
 "subscriptions__empty_description" = "Pour le moment, vous n'avez aucun abonnement actif auprès d'un fournisseur.";
 "subscriptions__empty_headline" = "Bienvenue dans\n<accent>Abonnements</accent>";
+"subscriptions__ended_by_update" = "Cette mise à jour a mis fin à vos abonnements et allocations précédents. Veuillez les configurer à nouveau. Les demandes de paiement encore ouvertes d'avant ne peuvent plus être payées.";
 "subscriptions__every_days" = "Tous les {count} jours";
 "subscriptions__every_months" = "Tous les {count} mois";
 "subscriptions__every_weeks" = "Toutes les {count} semaines";

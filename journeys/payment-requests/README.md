@@ -6,7 +6,7 @@ the payer's review in Send, the Payment Requests list, and what follows a paymen
 ## Setup
 
 Run Bitkit against regtest on two instances with separate Pubky identities created in Bitkit, saved
-as each other's contacts. Build both with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled`
+as each other's contacts. Build both with Paykit UI enabled (`PaykitFeatureFlags.isUIAvailable`
 returning true); every build has it off today, and with it off no Paykit screen is reachable. Give
 the payer enough balance for the journey's request, and no Spark balance unless a journey asks for
 one: with one, a request that accepts both Savings and Spending asks for the source on the Send amount

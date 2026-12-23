@@ -1652,6 +1652,7 @@
 "subscriptions__description_placeholder" = "ما الغرض من هذا الاشتراك؟";
 "subscriptions__empty_description" = "ليس لديك حاليًا أي اشتراكات نشطة من أي مزودين.";
 "subscriptions__empty_headline" = "مرحبًا بك في\n<accent>الاشتراكات</accent>";
+"subscriptions__ended_by_update" = "أنهى هذا التحديث اشتراكاتك ومخصصاتك السابقة. يُرجى إعدادها من جديد. لم يعد من الممكن دفع طلبات الدفع السابقة التي ما زالت مفتوحة.";
 "subscriptions__every_days" = "كل {count} أيام";
 "subscriptions__every_months" = "كل {count} أشهر";
 "subscriptions__every_weeks" = "كل {count} أسابيع";

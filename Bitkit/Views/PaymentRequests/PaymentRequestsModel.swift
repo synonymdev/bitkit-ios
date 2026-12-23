@@ -1,12 +1,13 @@
 import Foundation
 import Paykit
 
-/// The requests this identity received and sent, read through `PaykitWalletRequests` and reloaded when they change. The
-/// scene follows one for every screen.
+/// The requests this identity received and sent, and its payments from Bitkit 3.2, read through `PaykitWalletRequests` and
+/// reloaded when they change. The scene follows one for every screen.
 @Observable @MainActor
 final class PaymentRequestsModel {
     private(set) var incoming: [PaykitIncomingRequest] = []
     private(set) var sent: [PaykitSentRequest] = []
+    private(set) var legacy: [LegacyPaykitPayment] = []
     /// Requests whose payment may already have been paid and needs checking.
     private(set) var checked: Set<Data> = []
     private(set) var hasLoaded = false
@@ -40,7 +41,7 @@ final class PaymentRequestsModel {
     }
 
     private var entries: [PaymentRequestEntry] {
-        incoming.map { .incoming($0, needsCheck: checked.contains($0.id.requestHash)) } + sent.map { .sent($0) }
+        incoming.map { .incoming($0, needsCheck: checked.contains($0.id.requestHash)) } + sent.map { .sent($0) } + legacy.map { .legacy($0) }
     }
 
     /// The requests the user can pay or dismiss, newest first.
@@ -122,6 +123,7 @@ final class PaymentRequestsModel {
         do {
             let incoming = try await host.incomingRequests()
             let sent = try await host.sentRequests()
+            let legacy = await host.legacyPayments()
             // A file read, so off the main actor, as `PaykitPaymentCheckRefresh` reads it.
             let checks = checks
             let checked = await Task.detached { Set(checks.all().compactMap(\.requestHash)) }.value
@@ -133,6 +135,7 @@ final class PaymentRequestsModel {
             let date = now()
             self.incoming = incoming.map { $0.shown(beingPaid: beingPaid, at: date) }
             self.sent = sent
+            self.legacy = legacy
             self.checked = checked
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
@@ -140,6 +143,7 @@ final class PaymentRequestsModel {
             guard load == loads else { return }
             incoming = []
             sent = []
+            legacy = []
             checked = []
         } catch {
             guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }

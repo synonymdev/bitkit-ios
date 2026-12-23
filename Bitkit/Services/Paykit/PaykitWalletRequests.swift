@@ -191,6 +191,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let canPayWithoutRequest: @Sendable () -> Bool
     private let lnurl: PaykitLnurlPay
     private let received: PaykitReceivedPayments
+    private let walletBackup: PaykitWalletBackupStore
+    private let openIdentity: @Sendable () -> String?
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -239,9 +241,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         canPayWithoutRequest: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.canPayWithoutRequest },
         lnurl: PaykitLnurlPay = .live,
         received: PaykitReceivedPayments = .live,
+        walletBackup: PaykitWalletBackupStore = .keychain,
+        openIdentity: @escaping @Sendable () -> String? = { PaykitWalletService.openWalletIdentity },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
+        self.walletBackup = walletBackup
+        self.openIdentity = openIdentity
         self.now = now
         self.destinationWallet = destinationWallet
         self.canPayWithoutRequest = canPayWithoutRequest
@@ -791,6 +797,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let sent = try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
         guard let blocked = try await wallet()?.blockedCounterparties(), !blocked.isEmpty else { return sent }
         return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !blocked.contains($0) } ?? true }
+    }
+
+    func legacyPayments() async -> [LegacyPaykitPayment] {
+        guard let wallet = await wallet(), let identity = openIdentity().flatMap({ try? PaykitWalletContacts.peer($0) }) else { return [] }
+        do {
+            let blocked = try await wallet.blockedCounterparties()
+            return try walletBackup.current().legacyPayments(of: identity).filter { payment in
+                (try? PaykitWalletContacts.peer(payment.contact)).map { !blocked.contains($0) } ?? false
+            }
+        } catch {
+            Logger.warn("The payments of Bitkit 3.2 not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            return []
+        }
     }
 
     /// Adds a wallet backup's requests that are missing here. The feed finds their records by request hash.

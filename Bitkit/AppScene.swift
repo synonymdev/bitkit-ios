@@ -125,6 +125,8 @@ struct AppScene: View {
     @State private var isSceneActive = false
     @State private var isSheetSlidingOut = false
     @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
+    /// The Paykit wallet's shutdown the Dev Settings switch asked for last.
+    @State private var paykitShutdown: Task<Void, Never>?
     @State private var paymentRequests = PaymentRequestsModel()
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
@@ -307,6 +309,7 @@ struct AppScene: View {
                 if verified {
                     showPendingExpiryToast()
                     showPendingProfileUpdateToast()
+                    showPendingSubscriptionsEndedToast()
                     Task { await hwWalletManager.reconnectOnForeground() }
                 }
             }
@@ -369,6 +372,7 @@ struct AppScene: View {
             .onChange(of: scenePhase) { _, phase in
                 showPendingExpiryToast()
                 showPendingProfileUpdateToast()
+                showPendingSubscriptionsEndedToast(isActive: phase == .active)
                 if phase == .active {
                     presentIfReady()
                 }
@@ -393,17 +397,18 @@ struct AppScene: View {
                 isSheetSlidingOut = false
                 presentIfReady()
             }
-            .task {
+            .onChange(of: PaykitFeatureFlags.isUIEnabled) { _, isEnabled in handlePaykitSwitch(isEnabled) }
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
                 if PaykitFeatureFlags.isUIEnabled {
                     await paymentRequests.follow()
                 }
             }
-            .task {
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
                 if PaykitFeatureFlags.isUIEnabled {
                     await PaykitReceipts.shared.follow()
                 }
             }
-            .task {
+            .task(id: PaykitFeatureFlags.isUIEnabled) {
                 guard PaykitFeatureFlags.isUIEnabled else { return }
                 let changes = CoreService.shared.activity.activitiesChangedPublisher
                     .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
@@ -1251,6 +1256,25 @@ struct AppScene: View {
         }
     }
 
+    /// The Dev Settings switch. Off ends what a sign-out ends, while the user stays signed in and keeps the profile.
+    private func handlePaykitSwitch(_ isEnabled: Bool) {
+        guard isEnabled else {
+            contactsManager.reset()
+            paymentRequestPresenter.reset()
+            paykitShutdown = Task {
+                await PaykitWalletService.shared.shutdown()
+                // Without its wallet the list is empty, so nothing more expires.
+                await paymentRequests.load()
+            }
+            return
+        }
+        Task {
+            // Switched on again at once, the wallet must not open before the shutdown closes it.
+            await paykitShutdown?.value
+            PubkyProfileManager.startPaykitWallet()
+        }
+    }
+
     /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list
     /// is local, so this needs no network, and nothing reads while a wipe runs.
     private var localContactSession: PubkyProfileManager.SignedInSession? {
@@ -1292,6 +1316,7 @@ struct AppScene: View {
                 if contactImport?.id == id {
                     contactImport = nil
                 }
+                showPendingSubscriptionsEndedToast()
             }
             do {
                 try await contactsManager.importSavedContacts(for: session.publicKey) {
@@ -1563,6 +1588,19 @@ struct AppScene: View {
         else { return }
         pubkyProfile.sessionRestorationNeedsUpdate = false
         app.toast(type: .error, title: t("common__error"), description: t("profile__update_required"), interruptible: false)
+    }
+
+    /// Tells once, from the import, that the update ended the user's subscriptions and allowances. It stays until closed.
+    /// A task's `scenePhase` is the one it started with, so by default this goes by the live one.
+    private func showPendingSubscriptionsEndedToast(isActive: Bool? = nil) {
+        guard isActive ?? isSceneActive, isPinVerified || !settings.pinEnabled, let session = pubkyProfile.automaticPaykitSession
+        else { return }
+        contactsManager.legacyPaykitImport.showDueNotice(for: session.publicKey) {
+            app.toast(
+                type: .info, title: t("subscriptions__title"), description: t("subscriptions__ended_by_update"), autoHide: false,
+                accessibilityIdentifier: "SubscriptionsEndedToast", interruptible: false
+            )
+        }
     }
 
     /// The QR overlay has its own window above the app, so it stays hidden behind the PIN lock and the wipe gate.
