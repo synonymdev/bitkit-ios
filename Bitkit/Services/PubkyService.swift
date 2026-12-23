@@ -461,6 +461,10 @@ actor PubkySessionService {
             try await self.configureClient()
             try self.check(epoch)
             self.backend.startRepublish(nil)
+            // Signing in again with Ring's shared key would undo what the user did in Ring.
+            if try PaykitRingRemoval.stands(for: AdoptedPubkyReference.current?.pubky) {
+                return .removedByRing
+            }
             // Read inside the change: a session another change activated first is the one stored now, and restores as is.
             let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
             let storedSecretKeyHex = PubkyProfileManager.activeSecretKeyHex()

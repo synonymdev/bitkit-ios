@@ -4,7 +4,7 @@ import XCTest
 
 final class PubkySessionServiceTests: XCTestCase {
     private static let rawPublicKey = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
+    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey, .paykitEnrollment]
 
     // The service writes the device's own keychain entries, so the ones there before a test come back after it.
     private var savedKeychain: [(KeychainEntryType, Data?)] = []
@@ -41,6 +41,35 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(result, .restored(publicKey: "pubky\(Self.rawPublicKey)"))
         let publicKey = await service.publicKey
         XCTAssertEqual(publicKey, "pubky\(Self.rawPublicKey)")
+    }
+
+    func testARestoreNeitherUsesTheSessionNorSignsInWhileARemovalByRingStands() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, Self.rawPublicKey)
+        var marker = PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubky\(Self.rawPublicKey)"
+        )
+        let service = PubkySessionService(backend: .stub(importSession: { secret, _ in Self.grantSession(secret: secret) }))
+        let removing = PubkySessionService(backend: .stub(
+            importSession: { _, _ in
+                XCTFail("The saved session stays unused")
+                throw CancellationError()
+            },
+            signIn: { _ in
+                XCTFail("Bitkit may not sign in by itself")
+                throw CancellationError()
+            }
+        ))
+
+        marker.removedAppId = marker.appId
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        let removed = try await removing.restorePersistedSession()
+        XCTAssertEqual(removed, .removedByRing)
+
+        marker.appId = Data([5])
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        let approved = try await service.restorePersistedSession()
+        XCTAssertEqual(approved, .restored(publicKey: "pubky\(Self.rawPublicKey)"), "Ring approved Bitkit again")
     }
 
     func testSignOutDuringRestoreDoesNotPersistSession() async throws {

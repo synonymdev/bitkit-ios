@@ -458,6 +458,9 @@ struct AppScene: View {
                     paymentRequestPresenter.reset()
                 }
             }
+            .onReceive(PaykitRingRemoval.removedPublisher) {
+                Task { await pubkyProfile.disconnectRemovedIdentity() }
+            }
             .onReceive(PubkyProfileManager.sessionSettledPublisher) {
                 Task { await refreshForegroundContacts() }
                 // The session becomes active as its last change ends, which no published value may show.

@@ -510,6 +510,27 @@ final class PaykitRingSignInTests: XCTestCase {
         }
     }
 
+    func testASignInThatStillNamesARemovedAppIsNotGoneOnWith() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky)
+
+        await signIn.end(appId: Data([0xB2]))
+        let isOpenForAnotherApp = await signIn.isOpen(for: Self.pubky)
+        XCTAssertTrue(isOpenForAnotherApp, "Another app's removal leaves it")
+
+        await signIn.end(appId: Data([0xA1]))
+        let resumed = await signIn.resume()
+        XCTAssertNil(resumed)
+        XCTAssertNil(world.saved)
+
+        let again = await signIn.signIn(pubky: Self.pubky)
+        XCTAssertEqual(again, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 2, "Ring is asked for a new approval")
+        XCTAssertEqual(Set(world.requests.values.map(\.reference)).count, 2, "With a new reference")
+    }
+
     // MARK: - Return links
 
     func testOnlyTheWaitingSignInsOwnReturnLinkCounts() async {

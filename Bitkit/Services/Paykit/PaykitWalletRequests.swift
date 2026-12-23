@@ -186,8 +186,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
-    /// A recovery notice held the wallet's writes, so nothing was written.
-    private static let writesHeldCodes: Set<String> = ["recovery_required", "own_recovery_required", "dispatch_recovery_required"]
+    /// Recovery codes after which nothing was written: a recovery notice held the wallet's writes, Dispatch no longer takes this
+    /// app as current, doesn't know the identity, or this app left it.
+    private static let nothingSentCodes: Set<String> = [
+        "recovery_required", "own_recovery_required", "dispatch_recovery_required", "dispatch_not_current", "gone", "left",
+    ]
 
     private static let context = "PaykitWalletRequests"
 
@@ -211,6 +214,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let openIdentity: @Sendable () -> String?
     /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
     private let storeChanged: @Sendable () -> Void
+    private let isRemoved: @Sendable (Error) -> Bool
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -273,12 +277,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         walletBackup: PaykitWalletBackupStore = .keychain,
         openIdentity: @escaping @Sendable () -> String? = { PaykitWalletService.openWalletIdentity },
         storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
+        isRemoved: @escaping @Sendable (Error) -> Bool = { PaykitWalletService.isRemoved($0) },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
         self.walletBackup = walletBackup
         self.openIdentity = openIdentity
         self.storeChanged = storeChanged
+        self.isRemoved = isRemoved
         self.now = now
         self.destinationWallet = destinationWallet
         self.canPayWithoutRequest = canPayWithoutRequest
@@ -784,10 +790,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether a request may have gone out despite `error`. Besides an unknown outcome, Paykit answers the other three also
-    /// when it did and only the record of that couldn't be written. A recovery that holds writes let nothing out.
+    /// when it did and only the record of that couldn't be written. A recovery with one of `nothingSentCodes` let nothing out.
     private static func leavesOutcomeOpen(_ error: WalletError) -> Bool {
         if case let .Recovery(failure) = error {
-            return !writesHeldCodes.contains(failure.code())
+            return !nothingSentCodes.contains(failure.code())
         }
         return leavesPaymentOpen(error)
     }
@@ -978,7 +984,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             switch error as? WalletError {
             case .Closed: throw error
-            case let refusal? where !Self.leavesOutcomeOpen(refusal):
+            case let refusal? where isRemoved(refusal) || !Self.leavesOutcomeOpen(refusal):
                 try? dropOrder(order.id)
                 throw Self.failure(of: refusal)?.code() == Self.notAdmittedCode ? PaykitRequestsError.contactCantReceive : error
             default:

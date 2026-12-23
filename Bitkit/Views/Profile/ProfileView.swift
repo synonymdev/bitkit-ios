@@ -56,6 +56,8 @@ struct ProfileView: View {
     @State private var hideCopiedPopupTask: Task<Void, Never>?
     /// Whether the key the Paykit wallet opens with can be read; Pubky Ring can stop sharing it.
     @State private var hasPaykitKey = false
+    /// One showing of the screen, during which Ring may open.
+    @State private var visit = PaykitOpenAttempt()
 
     private var canEditProfile: Bool {
         pubkyProfile.currentSession != nil && pubkyProfile.profile != nil
@@ -94,6 +96,12 @@ struct ProfileView: View {
         .navigationBarHidden(true)
         .onAppear {
             hasPaykitKey = PaykitWalletService.heldSecretKeyHex() != nil
+            visit = PaykitOpenAttempt()
+        }
+        .onDisappear {
+            visit.end()
+            // As on the choice screen, leaving ends the wait for Ring that a retry started.
+            Task { await PaykitWalletService.shared.ringSignIn.pause() }
         }
         .task {
             await refreshProfile()
@@ -421,9 +429,26 @@ struct ProfileView: View {
             isDisabled: isSigningOut,
             isLoading: isRefreshing || pubkyProfile.isRestoringSession || pubkyProfile.isLoadingProfile
         ) {
-            await refreshProfile()
+            await retryLoad()
         }
         .accessibilityIdentifier("ProfileRetry")
+    }
+
+    /// Asks Pubky Ring to approve Bitkit again after it removed Bitkit; otherwise loads the profile again.
+    private func retryLoad() async {
+        guard pubkyProfile.isRemovedByRing else {
+            await refreshProfile()
+            return
+        }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            try await pubkyProfile.reconnectRemovedIdentity(visit: visit)
+        } catch is CancellationError {
+            return
+        } catch {
+            app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
+        }
     }
 
     // MARK: - Sign Out & Share

@@ -505,6 +505,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         uploadIcon: @escaping @Sendable (Data) async throws -> String = { _ in throw PaykitRequestsError.walletUnavailable },
         automaticPayments: PaykitAutomaticPayments = PaykitAutomaticPayments(wallet: { nil }),
         openWallet: (@Sendable () async -> PaykitRequestsWallet?)? = nil,
+        isRemoved: @escaping @Sendable (Error) -> Bool = { PaykitWalletService.isRemoved($0) },
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> PaykitWalletRequests {
         let wallet = wallet
@@ -532,6 +533,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             walletBackup: PaykitWalletBackupStore(load: { try JSONEncoder().encode(walletBackup) }, save: { _ in }),
             openIdentity: { openIdentity },
             storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
+            isRemoved: isRemoved,
             now: now
         )
     }
@@ -2054,6 +2056,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAPaymentAnAppThatIsNotCurrentCannotMakePaidNothing() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        for code in ["dispatch_not_current", "gone", "left"] {
+            await wallet.set(payError: WalletError.Recovery(failure: PaykitFakeFailure(code: code)))
+
+            let result = try await host().pay(request.id, plan: lightningPlan).result
+
+            XCTAssertEqual(result, .refused(code: code))
+        }
+    }
+
     func testAnErrorSaysThatNothingWasPaidOnlyWhileThePaymentHadNotBegun() async throws {
         let plans = try XCTUnwrap(plans)
         for error in [WalletError.Closed, CancellationError()] as [Error] {
@@ -2599,6 +2613,35 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let drafts = await wallet.drafts
         XCTAssertEqual(drafts.count, errors.count, "The payer never gets a second one")
+    }
+
+    func testARequestAnAppThatIsNotCurrentCannotSendIsNotKept() async throws {
+        for code in ["dispatch_not_current", "gone", "left"] {
+            await wallet.set(sendResult: .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: code))))
+            do {
+                _ = try await host().sendRequest(
+                    to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints
+                )
+                XCTFail("The user sees that it wasn't sent: \(code)")
+            } catch is WalletError {}
+            XCTAssertEqual(orders.saved, [], code)
+        }
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains("receive"), "Nothing went out, so there is nothing to look up")
+    }
+
+    func testARequestSentAfterRingRemovedBitkitIsNotKept() async throws {
+        await wallet.set(sendResult: .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: "removed"))))
+        do {
+            _ = try await host(isRemoved: { _ in true }).sendRequest(
+                to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints
+            )
+            XCTFail("The user sees that it wasn't sent")
+        } catch is WalletError {}
+
+        XCTAssertEqual(orders.saved, [])
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains("receive"), "Nothing went out, so there is nothing to look up")
     }
 
     func testARequestPaykitRefusedToSendIsNotKept() async throws {

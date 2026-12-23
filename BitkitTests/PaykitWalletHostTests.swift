@@ -1883,6 +1883,73 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAPublicFileOfTheSignedInIdentityIsReadPubliclyOnceItsSessionIsRefused() async throws {
+        for refusal in [PubkyError.Identity(reason: "HTTP 403"), .AuthFailed(reason: "HTTP 401")] {
+            let read = await readOwnFile("/pub/pubky-dispatch/v1/identity.json", failing: refusal)
+
+            XCTAssertEqual(try read.result.get(), Data("public".utf8), "\(refusal)")
+            XCTAssertEqual(read.publicReads, ["pubky://\(read.publicKey)/pub/pubky-dispatch/v1/identity.json"], "\(refusal)")
+        }
+    }
+
+    func testAPrivateFileIsNeverReadPublicly() async {
+        for refusal in [PubkyError.Identity(reason: "HTTP 403"), .AuthFailed(reason: "HTTP 401")] {
+            let read = await readOwnFile("/priv/paykit/file", failing: refusal)
+
+            XCTAssertEqual(read.failure, .Refused, "\(refusal)")
+            XCTAssertEqual(read.publicReads, [], "\(refusal)")
+        }
+    }
+
+    func testOnlyARefusedSessionMakesAPublicFileOfTheSignedInIdentityReadPublicly() async {
+        let failures: [(Error, HomeserverError)] = [
+            (PubkyError.Transport(reason: ""), .Unavailable),
+            (PubkyError.FetchFailed(reason: "HTTP 500"), .Unavailable),
+            (PubkyError.InvalidInput(reason: "bad path"), .Refused),
+            (CancellationError(), .Unavailable),
+        ]
+        for (failure, expected) in failures {
+            let read = await readOwnFile("/pub/paykit/file", failing: failure)
+
+            XCTAssertEqual(read.failure, expected, "\(failure)")
+            XCTAssertEqual(read.publicReads, [], "\(failure)")
+        }
+    }
+
+    private struct OwnFileRead {
+        let publicKey: String
+        let result: Result<Data?, Error>
+        let publicReads: [String]
+
+        var failure: HomeserverError? {
+            guard case let .failure(error) = result else { return nil }
+            return error as? HomeserverError
+        }
+    }
+
+    /// Reads a file of the signed-in identity whose session answers `failure`, with a public copy there.
+    private func readOwnFile(_ path: String, failing failure: Error) async -> OwnFileRead {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let publicReads = OSAllocatedUnfairLock(initialState: [String]())
+        let homeserver = PaykitHomeserver(
+            sessionSecret: { _ in "secret" },
+            getOwnFile: { _, _ in throw failure },
+            getPublicFile: { uri in
+                publicReads.withLock { $0.append(uri) }
+                return Data("public".utf8)
+            }
+        )
+        let result: Result<Data?, Error>
+        do {
+            result = try await .success(homeserver.get(identity: identity, path: path))
+        } catch {
+            result = .failure(error)
+        }
+        return OwnFileRead(
+            publicKey: (try? pubkyPublicKeyFromBytes(bytes: identity)) ?? "", result: result, publicReads: publicReads.withLock { $0 }
+        )
+    }
+
     func testHomeserverWritesThatMayHaveAppliedAreTimeouts() {
         guard case .Timeout = PaykitHomeserver.writeError(PubkyError.Transport(reason: "")) else { return XCTFail("Transport write") }
         guard case .Timeout = PaykitHomeserver.writeError(CancellationError()) else { return XCTFail("unexpected write error") }

@@ -1021,6 +1021,144 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// Signed in with a pubky of Pubky Ring, whose `body` runs with the app's Pubky state set back after it.
+    @MainActor
+    private func withRingIdentity(_ body: @MainActor (_ manager: PubkyProfileManager, _ publicKey: String) async throws -> Void) async throws {
+        try await withEmptyIdentityStorage {
+            let key = String(repeating: "y", count: 52)
+            // Ring still shares the pubky: without its record, a start drops the identity.
+            let record: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: SharedPubkyKeychain.service,
+                kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
+                kSecAttrAccount as String: "\(SharedPubkyKeychain.ringSourceApp):\(key)",
+            ]
+            SecItemDelete(record as CFDictionary)
+            XCTAssertEqual(SecItemAdd(record.merging([kSecValueData as String: Data([1])]) { $1 } as CFDictionary, nil), errSecSuccess)
+            defer { SecItemDelete(record as CFDictionary) }
+            AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, key)
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky\(key)"
+            manager.authState = .authenticated
+            try await body(manager, "pubky\(key)")
+        }
+    }
+
+    @MainActor
+    func testARemovalByRingDisconnectsTheProfileAndTellsOnce() async throws {
+        try await withRingIdentity { manager, publicKey in
+            let calls = TeardownEvents()
+            let endSession: @Sendable () async throws -> Void = { calls.record("session ended") }
+
+            await manager.disconnectRemovedIdentity(isRemoved: { _ in false }, endSession: endSession)
+            XCTAssertEqual(manager.publicKey, publicKey, "Nothing changes without a kept removal")
+            XCTAssertFalse(manager.sessionRestorationFailed)
+
+            await manager.disconnectRemovedIdentity(isRemoved: { $0 == publicKey }, endSession: endSession)
+            XCTAssertTrue(manager.sessionRestorationFailed, "The toast of a failed restore")
+            XCTAssertNil(manager.publicKey)
+            XCTAssertEqual(manager.authState, .idle)
+            XCTAssertTrue(manager.isRemovedByRing)
+            XCTAssertTrue(manager.isProfileSignInPending)
+            XCTAssertTrue(PubkyPublicKeyFormat.matches(AdoptedPubkyReference.current?.pubky, publicKey), "The identity stays")
+
+            manager.sessionRestorationFailed = false
+            await manager.disconnectRemovedIdentity(isRemoved: { _ in true }, endSession: endSession)
+            XCTAssertFalse(manager.sessionRestorationFailed, "Told once")
+            XCTAssertEqual(calls.take(), ["session ended"])
+        }
+    }
+
+    @MainActor
+    func testARemovalLeavesAPubkyMadeInBitkitSignedIn() async throws {
+        try await withRingIdentity { manager, publicKey in
+            AdoptedPubkyReference.current = nil
+
+            await manager.disconnectRemovedIdentity(isRemoved: { _ in true }, endSession: { XCTFail("Bitkit signs for it itself") })
+
+            XCTAssertEqual(manager.publicKey, publicKey)
+            XCTAssertFalse(manager.sessionRestorationFailed)
+        }
+    }
+
+    @MainActor
+    func testARemovalFoundDuringARestoreDisconnectsOnceItEnds() async throws {
+        try await withRingIdentity { manager, publicKey in
+            manager.publicKey = nil
+            manager.authState = .idle
+            let (restored, finish) = AsyncStream<Void>.makeStream()
+            let restore = Task {
+                await manager.initialize {
+                    for await _ in restored {}
+                    return .restored(publicKey: publicKey)
+                }
+            }
+            while !manager.isRestoringSession {
+                await Task.yield()
+            }
+            let disconnect = Task { await manager.disconnectRemovedIdentity(isRemoved: { _ in true }, endSession: {}) }
+            finish.finish()
+            await restore.value
+            await disconnect.value
+
+            XCTAssertNil(manager.publicKey)
+            XCTAssertTrue(manager.sessionRestorationFailed)
+        }
+    }
+
+    @MainActor
+    func testARestartAfterARemovalStaysDisconnectedWithoutAnotherToast() async throws {
+        try await withRingIdentity { _, _ in
+            let manager = PubkyProfileManager()
+
+            await manager.initialize { .removedByRing }
+
+            XCTAssertFalse(manager.sessionRestorationFailed)
+            XCTAssertNil(manager.publicKey)
+            XCTAssertTrue(manager.isRemovedByRing)
+            XCTAssertTrue(manager.isProfileSignInPending)
+            var attempts = 0
+            await manager.retrySessionRestoration(sleep: { _ in attempts += 1 }, hasStoredIdentity: { true }, initializeSession: { .removedByRing })
+            XCTAssertEqual(attempts, 0, "Only the user connects it again")
+        }
+    }
+
+    @MainActor
+    func testConnectingAPubkyRingRemovedAsksRingWithoutSigningInFirst() async throws {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        var steps: [String] = []
+
+        let adopted = try await PubkyProfileManager().signInWithRingIdentity(
+            pubky: profile.publicKey,
+            isRequestOpen: { _ in false },
+            isRemoved: { $0 == profile.publicKey },
+            askRing: { _ in
+                steps.append("ask")
+                return .signedIn
+            },
+            adopt: { _ in
+                steps.append("adopt")
+                return profile
+            }
+        )
+
+        XCTAssertEqual(steps, ["ask", "adopt"])
+        XCTAssertEqual(adopted?.publicKey, profile.publicKey)
+    }
+
+    @MainActor
+    func testRetryingADisconnectedProfileConnectsThePubkyAgain() async throws {
+        try await withRingIdentity { _, publicKey in
+            let manager = PubkyProfileManager()
+            try await manager.reconnectRemovedIdentity(visit: PaykitOpenAttempt()) { _ in XCTFail("Ring removed nothing") }
+            await manager.initialize { .removedByRing }
+            var asked: [String] = []
+
+            try await manager.reconnectRemovedIdentity(visit: PaykitOpenAttempt()) { asked.append($0) }
+
+            XCTAssertEqual(asked.map { "pubky\($0)" }, [publicKey])
+        }
+    }
+
     @MainActor
     func testDroppingALostAdoptedIdentityEndsPendingSignIn() async throws {
         try await withEmptyIdentityStorage {

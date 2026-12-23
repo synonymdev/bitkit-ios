@@ -131,7 +131,9 @@ extension PaykitRingSignInCalls {
             saveEnrollment: {
                 // The store `adoptStore` replaces next holds the records of whoever the marker still names.
                 PaykitWalletService.keepBackedUpRecords()
-                try KeychainPaykitEnrollmentStateStore().save($0)
+                let marker = KeychainPaykitEnrollmentStateStore()
+                try PaykitRingRemoval.setStoreAside(of: marker.load(), for: PaykitRingWallet.pendingStorage)
+                try marker.save($0)
             }
         )
     }

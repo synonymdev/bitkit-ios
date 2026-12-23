@@ -18,6 +18,12 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var ringSession: String?
     /// Set from a restore out of the wallet backup until the restored app read its feed to the end and signs again.
     var isRestoring: Bool?
+    /// The App ID whose approval Pubky Ring took back (`PaykitRingRemoval`).
+    var removedAppId: Data?
+
+    var isRemoved: Bool {
+        appId != nil && removedAppId == appId
+    }
 
     static func fresh(
         identity: String,
