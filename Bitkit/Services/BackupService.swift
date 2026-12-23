@@ -782,6 +782,18 @@ class BackupService {
 
     // MARK: - Paykit store
 
+    /// The Paykit app the wallet backup keeps for `identity`, nil when it keeps none that can be read. Throws when the backup
+    /// can't be reached, which says nothing about what it holds.
+    func storedPaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
+        guard let stored = try await fetchBackup(BackupCategory.paykitStore.rawValue) else { return nil }
+        do {
+            return try PaykitStoreBackup(stored: stored).store(of: identity)
+        } catch {
+            Logger.warn("Paykit's store not read from the backup: \(error)", context: "BackupService")
+            return nil
+        }
+    }
+
     /// Puts the open wallet's store in the stored copy, which keeps those of other identities. One that must not go there
     /// leaves the stored copy as it is and isn't tried again before its next change.
     private func backUpPaykitStore(wipeGeneration: UInt64) async throws {

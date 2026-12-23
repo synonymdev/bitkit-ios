@@ -434,4 +434,24 @@ final class PaykitStoreUploadTests: XCTestCase {
         stores.closed()
         XCTAssertEqual(model.getStatus(for: .wallet), synced)
     }
+
+    func testTheRestoreTellsNoBackupFromOneItCannotReach() async throws {
+        let service = service(PaykitStoreBackups(defaults: defaults))
+        let none = try await service.storedPaykitStore(of: identity)
+        XCTAssertNil(none)
+        for unusable in try [Data("no json".utf8), Data(#"{"version":2}"#.utf8), entry(sequence: 1, of: other)] {
+            server.stored = unusable
+            let store = try await service.storedPaykitStore(of: identity)
+            XCTAssertNil(store)
+        }
+        server.stored = try entry(sequence: 4, of: identity)
+        let store = try await service.storedPaykitStore(of: identity)
+        XCTAssertEqual(store?.data, Data([9]))
+
+        server.error = VssError.NetworkError(errorDetails: "offline")
+        do {
+            _ = try await service.storedPaykitStore(of: identity)
+            XCTFail("expected the failure")
+        } catch is VssError {}
+    }
 }
