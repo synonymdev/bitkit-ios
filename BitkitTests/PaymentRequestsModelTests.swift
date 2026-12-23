@@ -535,6 +535,17 @@ final class PaymentRequestsModelTests: XCTestCase {
         }
     }
 
+    func testARequestAnAllowanceIsPayingIsInNoListButSaysSoWhenOpened() async {
+        host.incoming = [received(1).shownBeingPaidAutomatically(), received(2)]
+        await model.load()
+
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(received(2).id)])
+        XCTAssertEqual(model.active.map(\.id), [.incoming(received(2).id)])
+        XCTAssertTrue(model.history.isEmpty)
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .beingPaid)
+        XCTAssertEqual(model.entry(.incoming(received(1).id))?.statusText, t("wallet__payment_request_status_pending"))
+    }
+
     func testARequestWhoseDeliveryFailedDoesNotReadAsSent() {
         let sent = PaymentRequestSentView.content(for: .requested)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(sent.title) }, "Sent")

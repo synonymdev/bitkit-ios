@@ -6,11 +6,10 @@ import Paykit
 /// The wallet calls public endpoints need (Paykit host guide, "Publish a public endpoint").
 protocol PaykitPublicEndpointsWallet: Sendable {
     func identity() async throws -> Data
+    func appId() async throws -> Data
     func ownPublicEndpoints() async throws -> [PublicEndpoint]
     func setPublicEndpoints(endpoints: [PublicEndpoint], expiresAtMs: UInt64?) async throws -> PublicationState
     func removePublicEndpoint(identifier: String) async throws -> PublicationState
-    /// Tries a publication the homeserver still owes again.
-    func updateOwnRecord() async throws -> PublicationState
     func notices() async throws -> [WalletNotice]
     func acknowledgeNotice(id: String) async throws
     /// Reads the feed once, so a `record_read_owed` edit can go again.
@@ -58,7 +57,7 @@ actor PaykitPublicEndpoints {
         var publicKey: @Sendable (Data) throws -> String = { try pubkyPublicKeyFromBytes(bytes: $0) }
 
         static let live = Sources(
-            isPublishing: { PaykitFeatureFlags.isUIEnabled },
+            isPublishing: { PaykitPublicEndpoints.isPublishing() },
             includesUsdt: { Env.isUsdtEnabled && UsdtPreference.isEnabled() },
             invoice: { try await PaykitPublicEndpoints.newInvoice() },
             isInvoicePaid: { try await PaykitLivePaymentRails.shared.receivedLightning(paymentHash: $0, msats: 0) != nil },
@@ -66,6 +65,11 @@ actor PaykitPublicEndpoints {
             usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() },
             now: { UInt64(Date().timeIntervalSince1970) }
         )
+    }
+
+    /// A pubky without a profile publishes nothing: its owner hasn't saved one yet, or deleted it.
+    static func isPublishing(isEnabled: Bool = PaykitFeatureFlags.isUIEnabled) -> Bool {
+        isEnabled && !PubkyProfileManager.isStoredProfileSetupPending
     }
 
     private static let context = "PaykitPublicEndpoints"
@@ -99,6 +103,8 @@ actor PaykitPublicEndpoints {
     private var generation = PaykitOpenAttempt()
     /// Set from a withdrawal until the feed of a wallet opened later resumes: the closing wallet's feed publishes nothing.
     private var isStopped = false
+    /// The app record whose withdrawal the homeserver took last, while nothing was published since.
+    private var takenDown: (identity: String, appId: Data)?
 
     init(sources: Sources = .live, defaults: UserDefaults = .standard) {
         self.sources = sources
@@ -238,6 +244,7 @@ actor PaykitPublicEndpoints {
     func resume(_ attempt: PaykitOpenAttempt) {
         guard attempt.isCurrent else { return }
         isStopped = false
+        takenDown = nil
         // The first receive checks the kept invoice, which may have been paid while the wallet was closed. A sync that
         // finds nothing changed writes nothing.
         markStale()
@@ -297,7 +304,7 @@ actor PaykitPublicEndpoints {
             repeat {
                 let drops = invoiceDrops
                 wanted = isPublishing ? try await endpoints(
-                    identity: identity, includesUsdt: includesUsdt, generation: generation, attempt: attempt
+                    wallet, identity: identity, includesUsdt: includesUsdt, generation: generation, attempt: attempt
                 ) : []
                 try Self.check(generation, attempt)
                 own = try await wallet.ownPublicEndpoints()
@@ -306,12 +313,9 @@ actor PaykitPublicEndpoints {
                     break
                 }
             } while true
-            let isChanged = Set(wanted) != Set(own)
-            if isChanged || isPublicationOwed {
+            if isPublicationOwed || Set(wanted) != Set(own) {
                 isPublicationOwed = true
-                let state = isChanged
-                    ? try await wallet.setPublicEndpoints(endpoints: wanted, expiresAtMs: nil)
-                    : try await wallet.updateOwnRecord()
+                let state = try await wallet.setPublicEndpoints(endpoints: wanted, expiresAtMs: nil)
                 try Self.check(generation, attempt)
                 isPublicationOwed = state != .published
                 Logger.info("Asked to publish \(wanted.count) public Paykit endpoints: \(state)", context: Self.context)
@@ -335,6 +339,7 @@ actor PaykitPublicEndpoints {
         let generation = PaykitOpenAttempt()
         self.generation = generation
         isStopped = true
+        takenDown = nil
         for task in queuedTasks.values {
             task.cancel()
         }
@@ -345,23 +350,33 @@ actor PaykitPublicEndpoints {
         await queued(releasingOnCancel: true) { await self.withdrawNow(wallet, generation: generation) }
     }
 
+    /// Whether the endpoints this app of `identity` published are down, so nothing is left to withdraw.
+    func isTakenDown(identity: String, appId: Data) -> Bool {
+        guard let takenDown else { return false }
+        return takenDown.appId == appId && PubkyPublicKeyFormat.matches(takenDown.identity, identity)
+    }
+
     private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
         while (try? Self.check(generation)) != nil {
             do {
-                let own = try await wallet.ownPublicEndpoints()
-                try Self.check(generation)
                 let state = try await PaykitRecordReadOwed.retrying(receive: {
                     try Self.check(generation)
                     try await wallet.catchUp()
                 }) {
                     try Self.check(generation)
-                    // An empty own copy only says that the withdrawal was signed, not that payers can't read the old one.
-                    return own.isEmpty
-                        ? try await wallet.updateOwnRecord()
-                        : try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
+                    // The empty set also when the own copy is empty already: that one only says that a withdrawal was
+                    // signed, and the edit may first read a newer record that offers endpoints again.
+                    return try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
                 }
                 Logger.info("Asked to withdraw the public Paykit endpoints: \(state)", context: Self.context)
-                guard state != .published else { return }
+                if state == .published {
+                    let record = try? await (identity: sources.publicKey(wallet.identity()), appId: wallet.appId())
+                    // A withdrawal that a later one overtook says nothing about it.
+                    if generation.isCurrent {
+                        takenDown = record
+                    }
+                    return
+                }
             } catch {
                 guard (try? Self.check(generation)) != nil else { return }
                 Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -370,22 +385,52 @@ actor PaykitPublicEndpoints {
         }
     }
 
+    /// Runs a read of the node or a rail, which ignores cancellation, and stops waiting for it once this sync is
+    /// cancelled: a withdrawal runs after the sync and has only so long.
+    private static func untilCancelled<T: Sendable>(
+        _ read: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let result = await withDeadline(until: { throw CancellationError() }) { () -> Result<T, Error> in
+            do {
+                return try await .success(read())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let result else { throw CancellationError() }
+        return try result.get()
+    }
+
+    /// Each option fails on its own, so a paid invoice or an option turned off goes down whatever the others do.
     private func endpoints(
-        identity: String, includesUsdt: Bool, generation: PaykitOpenAttempt, attempt: PaykitOpenAttempt?
+        _ wallet: PaykitPublicEndpointsWallet, identity: String, includesUsdt: Bool, generation: PaykitOpenAttempt,
+        attempt: PaykitOpenAttempt?
     ) async throws -> [PublicEndpoint] {
+        let sources = sources
         var endpoints: [PublicEndpoint] = []
         if let bolt11 = try await invoice(generation: generation, attempt: attempt) {
             endpoints.append(PublicEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: bolt11))
         }
         try Self.check(generation, attempt)
-        let address = try await sources.address(identity) { generation.isCurrent && attempt?.isCurrent ?? true }
-        try Self.check(generation, attempt)
-        if let identifier = PaykitBitcoin.onchainIdentifier(address: address) {
-            endpoints.append(PublicEndpoint(identifier: identifier, payload: address))
+        do {
+            let address = try await Self.untilCancelled {
+                try await sources.address(identity) { generation.isCurrent && attempt?.isCurrent ?? true }
+            }
+            try Self.check(generation, attempt)
+            if let identifier = PaykitBitcoin.onchainIdentifier(address: address) {
+                endpoints.append(PublicEndpoint(identifier: identifier, payload: address))
+            }
+        } catch {
+            try Self.check(generation, attempt)
+            // The published address stays until it can be checked, which the next receive tries again.
+            Logger.warn("Public address not checked: \(error)", context: Self.context)
+            markStale()
+            endpoints += try await wallet.ownPublicEndpoints().filter { PaykitBitcoin.isOnchain($0.identifier) }
+            try Self.check(generation, attempt)
         }
         if includesUsdt {
             do {
-                let usdtAddress = try await sources.usdtAddress()
+                let usdtAddress = try await Self.untilCancelled { try await sources.usdtAddress() }
                 try Self.check(generation, attempt)
                 endpoints.append(PublicEndpoint(identifier: PaykitUsdt.identifier, payload: usdtAddress))
             } catch {
@@ -401,10 +446,11 @@ actor PaykitPublicEndpoints {
     /// payment removes it. A replacement that fails or finds none leaves it published and the set stale, so a later sync
     /// tries again.
     private func invoice(generation: PaykitOpenAttempt, attempt: PaykitOpenAttempt?) async throws -> String? {
+        let sources = sources
         if let stored = storedInvoice, stored.expiresAt > sources.now() {
             var isPaid = false
             do {
-                isPaid = try await sources.isInvoicePaid(stored.paymentHash)
+                isPaid = try await Self.untilCancelled { try await sources.isInvoicePaid(stored.paymentHash) }
             } catch {
                 // The node or the rail isn't readable yet: the invoice stays published and the next receive checks again.
                 try Self.check(generation, attempt)
@@ -421,7 +467,7 @@ actor PaykitPublicEndpoints {
             let dropsAtStart = invoiceDrops
             let invoice: StoredInvoice?
             do {
-                invoice = try await sources.invoice()
+                invoice = try await Self.untilCancelled { try await sources.invoice() }
             } catch {
                 try Self.check(generation, attempt)
                 // A failure that may pass keeps the invoice published while it is valid, and the next receive tries again.

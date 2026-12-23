@@ -349,7 +349,7 @@ struct AppScene: View {
                 showPendingProfileUpdateToast()
                 if phase == .active {
                     presentIfReady()
-                    Task { await PaykitAutomaticPayments.shared.appBecameActive() }
+                    Task { await PaykitAutomaticPayments.shared.payWaiting() }
                 }
             }
             .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
@@ -1206,6 +1206,7 @@ struct AppScene: View {
                 // The node can now take the public invoice and address a stopped node left out.
                 await PaykitPublicEndpoints.shared.markStale()
                 await PaykitWalletService.shared.start()
+                await PaykitAutomaticPayments.shared.payWaiting()
             }
             Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
         } else {
