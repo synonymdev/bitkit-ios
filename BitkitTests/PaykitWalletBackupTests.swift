@@ -174,6 +174,37 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(backup.isLegacyNoticeShown(of: identity), "Shown on one phone is shown")
     }
 
+    func testAPaymentKnownToHaveGoneThroughIsNeverPendingAgainWhoeverStillSaysSo() async throws {
+        func payments(_ first: LegacyPaykitPayment.Kind, _ second: LegacyPaykitPayment.Kind) -> [LegacyPaykitPayment] {
+            [("1", first), ("2", second)].map { id, kind in
+                LegacyPaykitPayment(id: id, contact: "pubkya", amount: Amount(asset: "usd", value: "1"), at: 5, kind: kind)
+            }
+        }
+        func shown(_ backup: PaykitWalletBackup) -> [LegacyPaykitPayment] {
+            backup.legacyPayments(of: identity).sorted { $0.id < $1.id }
+        }
+        let settled = payments(.paid, .received)
+        var backup = PaykitWalletBackup()
+        for payments in [payments(.pending, .pending), settled, payments(.pending, .pending)] {
+            backup.addLegacyPayments(payments, of: identity)
+        }
+        XCTAssertEqual(shown(backup), settled)
+
+        // This phone read only the wallet backup's older copy. The other one read the homeserver and finished the import.
+        var others = backup
+        others.setLegacyImportDone(of: identity)
+        try store.update { $0.addLegacyPayments(payments(.pending, .pending), of: identity) }
+        let local = try wallet(String(decoding: JSONEncoder().encode(store.current()), as: UTF8.self))
+        let stored = try wallet(String(decoding: JSONEncoder().encode(others), as: UTF8.self))
+        let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
+        try await BackupService.applyMergedWallet(
+            BackupMerge.walletAdditions(merged: merged, local: local, stored: stored), paykitWallet: store
+        )
+
+        XCTAssertTrue(try store.current().isLegacyImportDone(of: identity), "No later run here reads the homeserver")
+        XCTAssertEqual(try shown(store.current()), settled)
+    }
+
     /// Two phones, one wallet: the new phone took signing over, then the old one writes the shared backup again.
     func testTheOldPhonesBackupKeepsTheSignerIdOfThePhoneThatSignsNow() async throws {
         func phone() -> PaykitWalletBackupStore {
