@@ -211,6 +211,7 @@ enum PaymentRequestDisplay {
         switch code {
         case "identity_unconfirmed": "wallet__payment_request_identity_unconfirmed"
         case "deadline_passed": "wallet__payment_request_expired"
+        case "client_not_now": "wallet__payment_request_waiting_for_details"
         default: otherwise
         }
     }
@@ -277,7 +278,7 @@ enum PaymentRequestObstacle {
     /// What Paykit's refusal to say where a request can be paid means to the user.
     init(refusal code: String?) {
         switch code {
-        case "waiting_for_list", "waiting_for_list_clock_behind": self = .waitingForDetails
+        case "waiting_for_list", "waiting_for_list_clock_behind", "client_not_now": self = .waitingForDetails
         case "may_be_paid", "may_be_paid_reconcile": self = .beingPaid
         case "deadline_passed": self = .expired
         default: self = .unavailable

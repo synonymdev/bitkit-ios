@@ -608,8 +608,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, 1)
     }
 
-    func testARequestWaitsForTheContactsPaymentListWithoutShowingBetweenReads() async throws {
-        payer.answer(.success(.refused(code: "waiting_for_list")), .success(.refused(code: "waiting_for_list")))
+    func testARequestWaitsForTheContactsPaymentListAndForPaykitWithoutShowingBetweenReads() async throws {
+        payer.answer(.success(.refused(code: "waiting_for_list")), .success(.refused(code: "client_not_now")))
         let service = try await service(paying: [allowance()])
         let request = try request()
 

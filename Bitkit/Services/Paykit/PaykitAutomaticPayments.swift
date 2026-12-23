@@ -51,8 +51,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private static let context = "PaykitAutomaticPayments"
 
-    /// Refusals the next read can lift: the contact's private list, or a record, hasn't arrived yet.
-    private static let waitingCodes: Set<String> = ["waiting_for_list", "record_read_owed", "read_again"]
+    /// Refusals the next read can lift: the contact's private list, or a record, hasn't arrived yet, or Paykit waits for one.
+    private static let waitingCodes: Set<String> = ["waiting_for_list", "record_read_owed", "read_again", "client_not_now"]
     /// How long a request that waits for that stays out of the user's requests.
     static let hiddenWait: TimeInterval = 60
     /// How far the clocks of a request's sender and of who accepted the Allowance may be apart, as in 3.2.

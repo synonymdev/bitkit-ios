@@ -334,6 +334,7 @@ final class PaykitSendTests: XCTestCase {
             (.RetryLater(failure: failure("waiting_for_list_clock_behind")), "wallet__contact_pay_clock_behind"),
             (.RetryLater(failure: failure("transport")), "other__try_again"),
             (.RetryLater(failure: failure("homeserver")), "other__try_again"),
+            (.RetryLater(failure: failure("client_not_now")), "wallet__payment_request_waiting_for_details"),
             (.NeedsUser(failure: failure("identity_unconfirmed")), "wallet__payment_request_identity_unconfirmed"),
             (.NotSent(failure: failure("unsupported_endpoint")), "slashtags__error_pay_not_opened_msg"),
             (.Permanent(failure: failure("anything_else")), "wallet__contact_pay_refused"),
