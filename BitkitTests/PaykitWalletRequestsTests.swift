@@ -3081,7 +3081,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             []
         }
 
-        func saveContact(publicKey: String) async throws {
+        func saveContact(publicKey: String, onSaved _: @escaping @Sendable () async -> Void) async throws {
             save(publicKey)
         }
 

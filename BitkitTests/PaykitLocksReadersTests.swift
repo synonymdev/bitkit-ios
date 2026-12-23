@@ -39,7 +39,7 @@ final class PaykitLocksReadersTests: XCTestCase {
             saved.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
         }
 
-        func saveContact(publicKey: String) async throws {
+        func saveContact(publicKey: String, onSaved _: @escaping @Sendable () async -> Void) async throws {
             saved.append(publicKey)
         }
 

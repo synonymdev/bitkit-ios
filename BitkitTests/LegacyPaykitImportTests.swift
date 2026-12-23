@@ -30,6 +30,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         private(set) var writes: [Write] = []
         private var failing: Set<String> = []
         private var beforeNextBlock: (@Sendable () async -> Void)?
+        private var duringNextKeep: (@Sendable () async -> Void)?
 
         var savedAndBlocked: [Set<String>] {
             [Set(kept.filter { !denied.contains($0) }.map(key)), Set(denied.map(key))]
@@ -41,6 +42,10 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         func beforeNextBlock(_ run: @escaping @Sendable () async -> Void) {
             beforeNextBlock = run
+        }
+
+        func duringNextKeep(_ run: @escaping @Sendable () async -> Void) {
+            duringNextKeep = run
         }
 
         func forgetWrites() {
@@ -61,6 +66,10 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
 
         func keepPeer(peer: Data) async throws {
+            if let run = duringNextKeep {
+                duringNextKeep = nil
+                await run()
+            }
             try write(.keep(key(peer)), of: peer)
             kept.append(peer)
         }
@@ -89,9 +98,10 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
     }
 
-    private let wallet = FakeWallet()
+    private var wallet = FakeWallet()
     private var defaults: UserDefaults!
     private let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    private let isLocked = OSAllocatedUnfairLock(initialState: false)
     private var walletBackup: Result<LegacyPaykitWalletBackup, Error> = .success(LegacyPaykitWalletBackup())
     private var copy: Result<LegacyPaykitBackup, Error> = .failure(LegacyPaykitBackupError.InvalidBackup)
     private var state: Result<LegacyPaykitBackup?, Error> = .success(nil)
@@ -166,7 +176,13 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private var store: PaykitWalletBackupStore {
-        PaykitWalletBackupStore(load: { [saved] in saved.withLock { $0 } }, save: { [saved] data in saved.withLock { $0 = data } })
+        PaykitWalletBackupStore(
+            load: { [saved, isLocked] in
+                guard !isLocked.withLock({ $0 }) else { throw Dropped() }
+                return saved.withLock { $0 }
+            },
+            save: { [saved] data in saved.withLock { $0 = data } }
+        )
     }
 
     private var contacts: PaykitWalletContacts {
@@ -355,10 +371,17 @@ final class LegacyPaykitImportTests: XCTestCase {
         try await run(start())
         XCTAssertEqual(try payments, ["a1": .pending])
 
+        // The wallet backup can't be read this time, so the import isn't done and runs again.
         state = .success(old(attempts: [attempt("a1", for: "r1", .failed), attempt("a2", for: "r1", .succeeded)]))
+        walletBackup = .failure(Dropped())
         try await run(start())
-
         XCTAssertEqual(try payments, ["a2": .paid], "The payment made again isn't listed twice")
+        XCTAssertFalse(try isDone)
+
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        walletBackup = backupWithCopy()
+        try await run(start())
+        XCTAssertEqual(try payments, ["a2": .paid], "The older copy still says it is pending")
     }
 
     func testAPaymentThatWasStillPendingInTheBackupsCopyIsPaidOnceTheHomeserverSaysSo() async throws {
@@ -505,6 +528,20 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
     }
 
+    func testANoticeStaysDueWhileItCannotBeReadWhetherItWasShown() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let legacyImport = start()
+        try await run(legacyImport)
+
+        isLocked.withLock { $0 = true }
+        XCTAssertEqual(noticesShown(legacyImport), 0, "The user's other phone may have shown it")
+
+        isLocked.withLock { $0 = false }
+        XCTAssertEqual(noticesShown(legacyImport), 1)
+        XCTAssertTrue(try isDone)
+    }
+
     func testANoticeNotShownYetGoesWithASignOut() async throws {
         walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
         state = .success(current)
@@ -620,18 +657,48 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
         XCTAssertEqual(try store.current().legacyContactNames(of: PaykitWalletContacts.peer(Self.owner)), [:])
 
-        for (generation, backup, saves) in [
-            (UInt64(1), Result<LegacyPaykitWalletBackup, Error>.success(LegacyPaykitWalletBackup()), false),
-            (nil, backupWithCopy(), true), (nil, .failure(Dropped()), true),
+        for (generation, backup, isRead, saves) in [
+            (UInt64(1), Result<LegacyPaykitWalletBackup, Error>.success(LegacyPaykitWalletBackup()), true, false),
+            (nil, backupWithCopy(), true, true), (nil, .failure(Dropped()), false, false),
         ] {
             saved.withLock { $0 = nil }
+            wallet = FakeWallet()
             savedGeneration = generation
             walletBackup = backup
             copy = .success(uploaded)
             let isIn = try await run(start())
-            XCTAssertTrue(isIn, "Whatever can be read is in, so the Shop's sellers may come")
+            XCTAssertEqual(isIn, isRead, "Once whatever can be read is in, the Shop's sellers may come")
             XCTAssertFalse(try isDone)
             await assertLists(saved: saves ? [Self.alex, Self.robin] : [], blocked: saves ? [Self.blocked] : [])
+        }
+    }
+
+    func testWithoutAStateTheShopsSellersWaitUntilTheBackupIsRead() async throws {
+        for (backup, saved, blocked) in [
+            (backupWithCopy(), Set([Self.alex, Self.robin]), Set([Self.blocked])),
+            (.success(LegacyPaykitWalletBackup()), [], []),
+        ] {
+            self.saved.withLock { $0 = nil }
+            wallet = FakeWallet()
+            fetches = []
+            walletBackup = .failure(Dropped())
+            copy = .success(uploaded)
+            let legacyImport = start()
+            for _ in 0 ..< 2 {
+                for _ in 0 ..< 2 {
+                    let isIn = try await run(legacyImport)
+                    XCTAssertFalse(isIn, "The backup can still name a seller the user deleted on 3.2")
+                }
+                now += 61
+            }
+            XCTAssertEqual(fetches.count, 2, "Asked again after a minute")
+            XCTAssertFalse(try isDone)
+
+            walletBackup = backup
+            let isIn = try await run(legacyImport)
+
+            XCTAssertTrue(isIn)
+            await assertLists(saved: saved, blocked: blocked)
         }
     }
 
@@ -789,6 +856,44 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
     }
 
+    func testAContactTheUserCouldNotAddStillComesOverWithItsName() async throws {
+        state = .success(uploaded)
+        await wallet.fail([Self.alex])
+        let manager = manager()
+        let picked = [Self.robin, Self.alex].map { PubkyContact(publicKey: "pubky\($0)", profile: profile($0, name: "Public")) }
+        for add in [
+            { try await manager.importContacts(contacts: picked) },
+            { try await manager.addContact(publicKey: Self.alex, ownPublicKey: Self.owner) },
+        ] {
+            do {
+                try await add()
+                XCTFail("The failed contact is reported")
+            } catch {}
+        }
+        await assertLists(saved: [Self.robin], blocked: [])
+
+        await wallet.fail([])
+        try await manager.importSavedContacts(for: Self.owner) { true }
+
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
+        XCTAssertEqual(try names, [Self.alex: "Alex"], "Robin, saved before the failure, is the user's own")
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAContactSavedAsAWipeBeginsIsNotedNowhere() async throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try store.update { $0.addLegacyContacts(["pubky\(Self.robin)": "Robin"], except: [], of: identity) }
+        let manager = manager()
+        await wallet.duringNextKeep { await manager.reset() }
+
+        do {
+            try await manager.addContact(publicKey: Self.robin, ownPublicKey: Self.owner)
+            XCTFail("The reset ends it")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(try names, [Self.robin: "Robin"])
+    }
+
     func testAContactAddedBackRightBeforeItWouldBeBlockedStays() async throws {
         walletBackup = backupWithCopy()
         copy = .success(uploaded)
@@ -813,8 +918,11 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private func addBack(_ contact: String) async {
+        try? await contacts.saveContact(publicKey: contact) { await self.forget(contact) }
+    }
+
+    private func forget(_ contact: String) {
         running?.forget(contact, of: Self.owner)
-        try? await contacts.saveContact(publicKey: contact)
     }
 
     func testAContactAddedWhileItIsBeingBlockedStays() async throws {
@@ -906,6 +1014,23 @@ final class LegacyPaykitImportTests: XCTestCase {
             Self.blocked: Bitkit.PubkyProfile.placeholder(publicKey: "pubky\(Self.blocked)").name,
         ])
         XCTAssertEqual(manager.contacts.first { $0.displayName == "Robin" }?.profile.bio, "Bio")
+    }
+
+    func testTheShopsSellersWaitUntilTheNamesAreSaved() async throws {
+        state = .success(current)
+        deletionsError = Dropped()
+        let legacyImport = start()
+        await assertRunFails(legacyImport)
+        await assertLists(saved: [], blocked: [Self.robin, Self.blocked])
+
+        var isIn = try await run(legacyImport)
+        XCTAssertFalse(isIn, "A seller saved now would lose the name from 3.2")
+
+        deletionsError = nil
+        now += 61
+        isIn = try await run(legacyImport)
+        XCTAssertTrue(isIn)
+        XCTAssertEqual(try names, [Self.alex: "Alex work"])
     }
 
     func testTheShopsSellersAndLocksReadersWaitForTheBlocks() async throws {

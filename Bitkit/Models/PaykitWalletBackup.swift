@@ -111,30 +111,35 @@ struct PaykitWalletBackup: Codable, Equatable {
         setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
     }
 
-    /// The payments made and received on Bitkit 3.2, but for one this version doesn't know.
+    /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
     func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
         (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
+            .filter { $0.kind != .failed }
     }
 
-    /// Adds payments taken over, each in place of a pending one with its ID, as a later run can read a newer state, and drops
-    /// the pending ones that `failed`.
-    mutating func addLegacyPayments(_ payments: [LegacyPaykitPayment], failed: Set<String> = [], of identity: Data) {
+    /// Adds payments taken over, each in place of one with its ID that knows less, as a later run can read a newer state.
+    mutating func addLegacyPayments(_ payments: [LegacyPaykitPayment], of identity: Data) {
         let new = Dictionary(payments.map { ($0.id, $0.json) }) { first, _ in first }
-        let kept = (legacyImport(of: identity)["rows"]?.object ?? [:]).filter { !failed.contains($0.key) || !Self.isPending($0.value) }
-        let all = Self.settled(kept, new)
+        let all = Self.settled(legacyImport(of: identity)["rows"]?.object ?? [:], new)
         setLegacyImport("rows", to: all.isEmpty ? nil : .object(all), of: identity)
     }
 
-    private static func isPending(_ payment: JSONValue) -> Bool {
-        payment.object?["kind"] == .string(LegacyPaykitPayment.Kind.pending.rawValue)
-    }
-
-    /// The payments of both: one known to have gone through is never pending again, whoever still says so.
+    /// The payments of both: one that ended is never pending again, whoever still says so.
     private static func settled(_ here: [String: JSONValue], _ new: [String: JSONValue]) -> [String: JSONValue] {
-        here.merging(new) { isPending($0) ? $1 : $0 }
+        here.merging(new) { certainty(of: $0) < certainty(of: $1) ? $1 : $0 }
     }
 
-    /// `imports` of Bitkit 3.2 with each payment still pending there as `other` has it.
+    /// How much a payment's row tells of how it ended. One that went through counts over one that failed, and so does a kind
+    /// this version doesn't know.
+    private static func certainty(of payment: JSONValue) -> Int {
+        switch payment.object?["kind"]?.string {
+        case LegacyPaykitPayment.Kind.pending.rawValue: 0
+        case LegacyPaykitPayment.Kind.failed.rawValue: 1
+        default: 2
+        }
+    }
+
+    /// `imports` of Bitkit 3.2 with each payment as `other` has it where that knows more.
     private static func settlingPayments(in imports: JSONValue, from other: JSONValue) -> JSONValue {
         guard let all = imports.object, let others = other.object else { return imports }
         return .object(all.merging(others) { here, theirs in
@@ -186,8 +191,8 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
     /// one saved later stays. USDT contacts, sent requests, Locks readers and what was taken over from Bitkit 3.2 are added
-    /// entry by entry and field by field, where a payment pending here ends as it did there, and a part this version doesn't
-    /// know as a whole.
+    /// entry by entry and field by field, where a payment ends as the one that knows more of it says, and a part this version
+    /// doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null

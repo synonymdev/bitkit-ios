@@ -9,6 +9,8 @@ struct LegacyPaykitPayment: Equatable, Identifiable {
         /// Bitkit 3.2 never learned whether it went through.
         case pending
         case received
+        /// Kept, so an older copy that calls it pending doesn't bring it back. The history leaves it out.
+        case failed
     }
 
     /// The payment attempt's or the receipt's.
@@ -41,24 +43,27 @@ extension LegacyPaykitPayment {
         ])
     }
 
-    /// The payments of the old state: each attempt that didn't fail, each receipt made here, and each receipt a payee sent
-    /// for a payment without such an attempt. A payee's receipt also tells that an unresolved attempt went through.
+    /// The payments of the old state: each attempt, each receipt made here, and each receipt a payee sent for a payment without
+    /// an attempt that didn't fail. A payee's receipt also tells that an unresolved attempt went through.
     static func payments(in old: LegacyPaykitBackup) -> [LegacyPaykitPayment] {
+        let failed = old.paymentAttempts.filter { $0.outcome == .failed }
         let attempts = old.paymentAttempts.filter { $0.outcome != .failed }
         let attempted = Set(attempts.map(Occasion.init))
         let receipted = Set(old.receipts.filter { !$0.preparedLocally }.compactMap(Occasion.init))
-        return attempts.compactMap {
-            let isPaid = $0.outcome == .succeeded || receipted.contains(Occasion($0))
-            return Self(
-                id: $0.attemptId, publicKey: $0.counterparty, value: $0.amount, asset: $0.asset, at: $0.admittedAt,
-                kind: isPaid ? .paid : .pending
+        func payment(_ attempt: LegacyPaykitPaymentAttempt, _ kind: Kind) -> Self? {
+            Self(
+                id: attempt.attemptId, publicKey: attempt.counterparty, value: attempt.amount, asset: attempt.asset, at: attempt.admittedAt,
+                kind: kind
             )
+        }
+        return attempts.compactMap {
+            payment($0, $0.outcome == .succeeded || receipted.contains(Occasion($0)) ? .paid : .pending)
         } + old.receipts.filter { $0.preparedLocally || Occasion($0).map { !attempted.contains($0) } ?? true }.compactMap {
             Self(
                 id: $0.receiptId, publicKey: $0.counterparty, value: $0.amount, asset: $0.asset, at: $0.recordedAt,
                 kind: $0.preparedLocally ? .received : .paid
             )
-        }
+        } + failed.compactMap { payment($0, .failed) }
     }
 
     private init?(id: String, publicKey: String, value: String?, asset: String?, at timestamp: String, kind: Kind) {
