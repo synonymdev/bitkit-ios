@@ -1851,6 +1851,33 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
+    func testANewAppsFirstReadOfTheFeedIsKept() async throws {
+        let store = KeychainPaykitEnrollmentStateStore()
+        let saved = try Keychain.load(key: .paykitEnrollment)
+        defer {
+            if let saved {
+                try? Keychain.upsert(key: .paykitEnrollment, data: saved)
+            } else {
+                try? Keychain.delete(key: .paykitEnrollment)
+            }
+        }
+        var marker = PaykitEnrollmentState(reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]))
+        marker.awaitsFirstRead = true
+        try store.save(marker)
+        let wallet = FeedWallet()
+        let attempt = PaykitOpenAttempt()
+
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+        await fulfillment(of: [wallet.noticesRead], timeout: 5)
+
+        marker.awaitsFirstRead = nil
+        XCTAssertEqual(try store.load(), marker)
+        attempt.end()
+        feed.cancel()
+        wallet.release()
+        await feed.value
+    }
+
     func testAFeedReadSendsItsMessagesBeforeItPublishesAndPublishesAlsoWhenThatFails() async {
         for flushError in [nil, URLError(.notConnectedToInternet)] {
             let wallet = FeedWallet(flushError: flushError)
