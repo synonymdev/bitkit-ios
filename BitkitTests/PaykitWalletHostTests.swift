@@ -1368,7 +1368,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     /// What waits behind the event could cancel a request.
     func testAutomaticPaymentsStartOnlyAfterAReadThatReachedTheEndOfTheFeed() async throws {
         for (isStopped, passes) in [(false, 1), (true, 0)] {
-            let wallet = FeedWallet(isStopped: isStopped)
+            let wallet = FeedWallet(isStopped: isStopped, hasMore: isStopped)
             let attempt = PaykitOpenAttempt()
 
             let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
@@ -1377,6 +1377,23 @@ final class PaykitWalletServiceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(300))
 
             XCTAssertEqual(wallet.passCount, passes, "stopped: \(isStopped)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
+    }
+
+    func testTheFeedNotesWhetherAReadLeftMore() async {
+        for (isStopped, hasMore, isBehind) in [(false, false, false), (true, false, true), (false, true, true)] {
+            let wallet = FeedWallet(isStopped: isStopped, hasMore: hasMore)
+            let attempt = PaykitOpenAttempt()
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+
+            let noted = PaykitWalletRequests.shared.isBehind(wallet)
+            XCTAssertEqual(noted, isBehind, "stopped: \(isStopped), more: \(hasMore)")
             attempt.end()
             feed.cancel()
             wallet.release()
@@ -1674,6 +1691,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     private let flushes = OSAllocatedUnfairLock(initialState: 0)
     private let passes = OSAllocatedUnfairLock(initialState: 0)
     private let isStopped: Bool
+    private let hasMore: Bool
     private let flushError: Error?
 
     var flushCount: Int {
@@ -1685,8 +1703,9 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         passes.withLock { $0 }
     }
 
-    init(isStopped: Bool = false, flushError: Error? = nil) {
+    init(isStopped: Bool = false, hasMore: Bool = false, flushError: Error? = nil) {
         self.isStopped = isStopped
+        self.hasMore = hasMore
         self.flushError = flushError
         super.init(noPointer: NoPointer())
     }
@@ -1701,7 +1720,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func receive() async throws -> WalletReceiveReport {
         WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: isStopped, more: isStopped, heldCursor: nil, events: [], applied: [],
+            generation: 1, sequence: 1, stopped: isStopped, more: hasMore, heldCursor: nil, events: [], applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
             accountGone: false, divergent: [], appRecordOwed: nil

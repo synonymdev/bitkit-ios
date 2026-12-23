@@ -450,7 +450,7 @@ final class PaykitWalletService: Sendable {
             do {
                 let report = try await wallet.receive()
                 guard !Task.isCancelled else { return }
-                let returnedAt = Date()
+                PaykitWalletRequests.shared.noteRead(wallet, end: PaykitFeedReadEnd(report))
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
                 }
@@ -468,7 +468,7 @@ final class PaykitWalletService: Sendable {
                         hasResumedPayments = await resumePayments(wallet)
                         guard !Task.isCancelled else { return }
                     }
-                    await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
+                    await PaykitWalletRequests.shared.afterReceive(wallet)
                     guard !Task.isCancelled else { return }
                     // Before the steps that can wait for the network, so the requests this read brought show at once.
                     feedReads.read()
