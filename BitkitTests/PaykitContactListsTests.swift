@@ -1482,6 +1482,23 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(try PaykitContactListFile(url: file).load().lists, [:])
     }
 
+    func testAListNotWithdrawnWhenTheIdentityLeftIsWithdrawnOnceItSignsInAgain() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.failNextWithdrawals([Offline(), Offline()])
+        await lists.withdrawAll(wallet)
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey))
+
+        // Bob was removed elsewhere meanwhile. Alice's new list takes the place of hers.
+        let reopened = try makeWallet([alice])
+        await receive(lists, reopened)
+        let (published, withdrawn) = await (reopened.published, reopened.withdrawn)
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist3"])
+        XCTAssertEqual(withdrawn, [bob.bytes])
+    }
+
     func testAnotherIdentityStartsWithoutTheListsAndNamesOfTheOneBefore() async throws {
         let (alice, bob) = try (key(1), key(2))
         try await receive(makeLists(), makeWallet([alice]))
