@@ -750,7 +750,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 }
                 var readSecret = false
                 do {
-                    _ = try await manager.adoptRingIdentity(pubky: original, loadSecret: { _, _ in
+                    _ = try await manager.adoptRingIdentity(pubky: XCTUnwrap(manager.publicKey), loadSecret: { _, _ in
                         readSecret = true
                         return nil
                     })
@@ -791,6 +791,26 @@ final class PubkyProfileManagerTests: XCTestCase {
                 XCTAssertEqual(manager.currentSession, failure == nil ? nil : session)
                 XCTAssertFalse(manager.isDeletingProfile)
             }
+        }
+    }
+
+    @MainActor
+    func testARefusedAdoptionLeavesTheSessionOfTheSignedInPubkyAlone() async throws {
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+
+            do {
+                _ = try await manager.adoptRingIdentity(pubky: String(repeating: "o", count: 52), loadSecret: { _, _ in
+                    XCTFail("Another pubky is signed in")
+                    return nil
+                })
+                XCTFail("Expected adoption to be refused")
+            } catch PubkyServiceError.identityChanged {}
+
+            XCTAssertEqual(manager.currentSession, session)
         }
     }
 
@@ -1306,16 +1326,17 @@ final class PubkyProfileManagerTests: XCTestCase {
                 try? Keychain.delete(key: .paykitSession)
             }
         }
+        let identity = "pubky" + String(repeating: "y", count: 52)
         let oldReference = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: "previous-ring-identity")
         for previousReference in [nil, oldReference] {
             AdoptedPubkyReference.current = previousReference
             try Keychain.upsert(key: .paykitSession, data: Data("previous-session".utf8))
             let manager = RecoveryProfileManager()
-            manager.publicKey = "previous-identity"
+            manager.publicKey = identity
             manager.authState = .authenticated
             do {
                 _ = try await manager.adoptRingIdentity(
-                    pubky: "new-identity",
+                    pubky: identity,
                     loadSecret: { _, _ in String(repeating: "02", count: 32) },
                     signIn: { _ in throw PubkyServiceError.authFailed("activation failed") }
                 )
@@ -1323,7 +1344,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             } catch {
                 XCTAssertEqual(error.localizedDescription, PubkyServiceError.authFailed("activation failed").localizedDescription)
             }
-            XCTAssertEqual(manager.publicKey, "previous-identity")
+            XCTAssertEqual(manager.publicKey, identity)
             XCTAssertEqual(manager.authState, .authenticated)
             XCTAssertEqual(AdoptedPubkyReference.current?.sourceApp, previousReference?.sourceApp)
             XCTAssertEqual(AdoptedPubkyReference.current?.pubky, previousReference?.pubky)
@@ -1407,6 +1428,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 try? Keychain.delete(key: .paykitSession)
             }
         }
+        let identity = "pubky" + String(repeating: "y", count: 52)
         let previousReference = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: "previous-ring-identity")
         AdoptedPubkyReference.current = previousReference
         try Keychain.upsert(key: .paykitSession, data: Data("previous-session".utf8))
@@ -1414,12 +1436,12 @@ final class PubkyProfileManagerTests: XCTestCase {
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         defer { continuation.finish() }
         let manager = RecoveryProfileManager()
-        manager.publicKey = "previous-ring-identity"
+        manager.publicKey = identity
         manager.authState = .authenticated
         let adoption = Task {
             do {
                 _ = try await manager.adoptRingIdentity(
-                    pubky: "pending-ring-identity",
+                    pubky: identity,
                     loadSecret: { _, _ in String(repeating: "02", count: 32) },
                     signIn: { _ in
                         adoptionStarted.fulfill()
@@ -1442,7 +1464,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         } catch {
             XCTAssertEqual(error.localizedDescription, PubkyServiceError.authFailed("sign-out failed").localizedDescription)
         }
-        XCTAssertEqual(AdoptedPubkyReference.current?.pubky, "pending-ring-identity")
+        XCTAssertEqual(AdoptedPubkyReference.current?.pubky, identity)
 
         continuation.finish()
         await adoption.value
@@ -1450,7 +1472,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(AdoptedPubkyReference.current?.sourceApp, previousReference.sourceApp)
         XCTAssertEqual(AdoptedPubkyReference.current?.pubky, previousReference.pubky)
         XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "previous-session")
-        XCTAssertEqual(manager.publicKey, "previous-ring-identity")
+        XCTAssertEqual(manager.publicKey, identity)
         XCTAssertEqual(manager.authState, .authenticated)
     }
 
@@ -1568,6 +1590,35 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTAssertNil(defaults.string(forKey: "pubky_profile_image_uri"))
             XCTAssertFalse(defaults.bool(forKey: "pubky_profile_setup_pending"))
         }
+    }
+
+    /// Its Paykit wallet would stay open under the other pubky.
+    @MainActor
+    func testAnotherPubkyIsNotAdoptedOverTheSignedInOne() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        let identity = "pubky" + String(repeating: "y", count: 52)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, identity)
+        let manager = RecoveryProfileManager()
+        manager.publicKey = identity
+        manager.authState = .authenticated
+
+        do {
+            _ = try await manager.adoptRingIdentity(
+                pubky: "pubky" + String(repeating: "o", count: 52),
+                loadSecret: { _, _ in
+                    XCTFail("The other pubky's key isn't needed")
+                    return nil
+                },
+                signIn: { _ in XCTFail("The user has to sign out first") }
+            )
+            XCTFail("Expected the adoption to be refused")
+        } catch PubkyServiceError.identityChanged {}
+
+        XCTAssertEqual(manager.publicKey, identity)
+        XCTAssertEqual(manager.authState, .authenticated)
+        XCTAssertEqual(AdoptedPubkyReference.current?.pubky, identity)
+        XCTAssertFalse(manager.isAdoptingRingIdentity)
     }
 
     @MainActor
@@ -1861,8 +1912,10 @@ final class PubkyProfileManagerTests: XCTestCase {
         manager.isInitialized = true
         manager.publicKey = pubky
 
-        let isSignedIn = try await manager.resumeRingSignIn(resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") })
-        XCTAssertTrue(isSignedIn)
+        let result = try await manager.resumeRingSignIn(
+            resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") }
+        )
+        XCTAssertEqual(result, .walletOpened)
         XCTAssertEqual(starts, 1)
 
         do {
@@ -1880,8 +1933,9 @@ final class PubkyProfileManagerTests: XCTestCase {
             manager.isInitialized = isInitialized
             manager.publicKey = signedIn
             var adopted: [String] = []
-            let isSignedIn = try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
-            XCTAssertEqual(isSignedIn, ending == .signedIn && isInitialized && signedIn != other)
+            let result = try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
+            let isWalletOpened = ending == .signedIn && isInitialized && signedIn == pubky
+            XCTAssertEqual(result, adopted.isEmpty ? (isWalletOpened ? .walletOpened : nil) : .signedIn)
             return adopted
         }
 
@@ -1928,12 +1982,12 @@ final class PubkyProfileManagerTests: XCTestCase {
         let manager = PubkyProfileManager()
         manager.isInitialized = true
 
-        let isSignedIn = try await manager.resumeRingSignIn(resume: {
+        let result = try await manager.resumeRingSignIn(resume: {
             await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: {})
             return ("pubky" + String(repeating: "y", count: 52), .signedIn)
         }, adopt: { _ in XCTFail("A sign-out or a wipe came first") })
 
-        XCTAssertFalse(isSignedIn)
+        XCTAssertNil(result)
         XCTAssertNil(manager.publicKey)
     }
 

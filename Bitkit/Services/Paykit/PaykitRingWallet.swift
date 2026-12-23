@@ -11,6 +11,9 @@ enum PaykitRingWallet {
         Env.paykitStorage.deletingLastPathComponent().appendingPathComponent("paykit-ring")
     }
 
+    /// The store a sign-in enrolled in is gone, so there is nothing to install.
+    struct StoreMissing: Error {}
+
     /// The enrollment to open for `pubky`, or nil when Ring didn't approve this installation for it.
     static func enrollment(
         of pubky: String,
@@ -63,13 +66,29 @@ enum PaykitRingWallet {
         return try !hasStoredIdentity()
     }
 
+    /// Whether the wallet's store is the one `state` enrolled: its marker is saved and its own store has moved in.
+    static func isInstalled(
+        _ state: PaykitRingSignInState,
+        session: String,
+        marker: PaykitEnrollmentState?,
+        pending: URL = pendingStorage,
+        storage: URL = Env.paykitStorage,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        let databaseExists = fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: storage).path)
+        guard !fileManager.fileExists(atPath: pending.path),
+              let installed = enrollment(of: state.pubky, marker: marker, databaseExists: databaseExists)
+        else { return false }
+        return installed == (state.appId, session)
+    }
+
     /// Replaces the wallet's store with the one at `pending`, and with it the contacts' payment lists, which the new one never
-    /// published. Nothing is left to do once that one is gone.
+    /// published.
     static func adoptStore(
         from pending: URL, to storage: URL, lists: PaykitContactListFile = .live, fileManager: FileManager = .default,
         storeRemoved: () -> Void = PaykitWalletService.storeRemoved
     ) throws {
-        guard fileManager.fileExists(atPath: pending.path) else { return }
+        guard fileManager.fileExists(atPath: pending.path) else { throw StoreMissing() }
         if fileManager.fileExists(atPath: storage.path) {
             try fileManager.removeItem(at: storage)
             storeRemoved()
@@ -100,9 +119,11 @@ extension PaykitRingSignInCalls {
                 try await enrollment().acceptApproval(reference: reference, identity: pubkyPublicKeyToBytes(value: pubky), claim: claim)
             },
             mayTakeWallet: { try PaykitRingWallet.mayTakeWallet(for: $0) },
+            isInstalled: { try PaykitRingWallet.isInstalled($0, session: $1, marker: KeychainPaykitEnrollmentStateStore().load()) },
             install: { state, session in
                 let pending = PaykitRingWallet.pendingStorage
-                guard FileManager.default.fileExists(atPath: pending.path) else { return }
+                guard FileManager.default.fileExists(atPath: pending.path) else { throw PaykitRingWallet.StoreMissing() }
+                try await PubkySessionService.shared.configureClient()
                 // It only enrolls, so it pays nothing.
                 let wallet = try await PaykitRingWallet.host(
                     pubky: state.pubky, session: session, store: PaykitWalletStore(directory: pending), isWalletOpen: { false }
@@ -120,7 +141,10 @@ extension PaykitRingSignInCalls {
             },
             awaitGrant: { try await pubkyAwaitGrantAuth(requestId: $0, timeoutSecs: $1) },
             cancelGrant: { _ = await pubkyCancelGrantAuth(requestId: $0) },
-            revoke: { try await pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
+            revoke: { session in
+                try await PubkySessionService.shared.configureClient()
+                try await pubkyRevokeGrantSession(sessionSecret: session, clientId: PubkySessionService.clientID)
+            },
             link: { try dispatchAuthUrl(grantUrl: $0, signedRequest: $1, dispatchOrigin: Env.paykitDispatchOrigin) },
             awaitApproval: { try await dispatchAwaitApproval(authUrl: $0, timeoutSecs: $1) },
             acknowledge: { try await dispatchAckApproval(authUrl: $0, receipt: $1) },
