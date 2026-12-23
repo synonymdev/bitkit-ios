@@ -148,6 +148,7 @@ final class PaykitAppApprovalTests: XCTestCase {
     func testAnotherAppsApprovalThatEndsMeanwhileIsToldToo() async throws {
         let host = FakeAppHost()
         let other = Data(repeating: 8, count: 16)
+        await approval(host).resume()
         host.answers = [.failure(WalletError.Storage(failure: .Full))]
         host.resumed = [
             ResumedAppApproval(appId: other, outcome: .dropped), ResumedAppApproval(appId: shop.appId, outcome: .completed),
