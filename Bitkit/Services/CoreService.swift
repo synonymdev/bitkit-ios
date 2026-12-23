@@ -108,13 +108,14 @@ class ActivityService {
     }
 
     /// Sets `contacts`, as `hardwareContacts` gives them, on the hardware payments without one, and keeps those of payments
-    /// still to be shown. A contact the user set or removed here stays that way. Returns whether anything changed; without
-    /// `notify` the caller marks the backup required.
+    /// still to be shown. A contact the user set or removed here stays that way. Those of the payments in `removed`, where
+    /// another device's user removed the contact, are kept no longer, unless a payment here has its own. Returns whether
+    /// anything changed; without `notify` the caller marks the backup required.
     @discardableResult
-    func keepHardwareContacts(_ contacts: [String: String], notify: Bool = true) async throws -> Bool {
-        guard !contacts.isEmpty else { return false }
+    func keepHardwareContacts(_ contacts: [String: String], removed: Set<String> = [], notify: Bool = true) async throws -> Bool {
+        guard !contacts.isEmpty || !removed.isEmpty else { return false }
         return try await ServiceQueue.background(.core) {
-            guard try self.addHardwareContacts(contacts) else { return false }
+            guard try self.addHardwareContacts(contacts, removed: removed) else { return false }
             if notify {
                 self.metadataChangedSubject.send()
             }
@@ -124,19 +125,20 @@ class ActivityService {
 
     /// Runs on the core queue. Stored only once the payments shown have theirs, so what Core couldn't store is tried again
     /// when it comes again.
-    private func addHardwareContacts(_ contacts: [String: String]) throws -> Bool {
+    private func addHardwareContacts(_ contacts: [String: String], removed: Set<String> = []) throws -> Bool {
         let detached = detachedContactsBackupSnapshot()
         let before = Self.keptHardwareContacts
-        var kept = before.merging(contacts.filter { !detached.contains($0.key) }) { own, _ in own }
+        var kept = before.filter { !removed.contains($0.key) }
+            .merging(contacts.filter { !detached.contains($0.key) }) { own, _ in own }
         guard kept != before else { return false }
         var shown: [Activity] = []
         for walletId in try Self.storedWalletIds().subtracting([WalletScope.default]) {
             for var payment in try Self.storedOnchainActivities(walletId: walletId) {
                 let key = "\(walletId):\(payment.id)"
-                guard let contact = kept[key] else { continue }
+                guard let contact = kept[key] ?? before[key] else { continue }
                 if let own = payment.contact {
                     kept[key] = own
-                } else {
+                } else if kept[key] != nil {
                     payment.contact = contact
                     shown.append(.onchain(payment))
                 }
@@ -147,7 +149,7 @@ class ActivityService {
             activitiesChangedSubject.send()
         }
         Self.keptHardwareContacts = kept
-        return true
+        return !shown.isEmpty || kept != before
     }
 
     /// Moves the contacts kept under a wallet's older id with its tags, in one step, so one kept there meanwhile isn't lost.

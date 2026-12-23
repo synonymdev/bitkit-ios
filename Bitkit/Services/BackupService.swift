@@ -2065,7 +2065,9 @@ class BackupService {
             let ring = RingContacts().merge(
                 payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all, deletedThere: payload.pubkyDeletedContacts ?? [:]
             )
-            let assigned = try await CoreService.shared.activity.keepHardwareContacts(payload.cache.hwActivityContacts, notify: false)
+            let assigned = try await CoreService.shared.activity.keepHardwareContacts(
+                payload.cache.hwActivityContacts, removed: payload.cache.detachedActivityContacts, notify: false
+            )
             let cached = try await mergeCacheAndWalletNames(stored: data)
             return merged.changed || marked || deleted || edited || ring || assigned || cached
         case .activity:
