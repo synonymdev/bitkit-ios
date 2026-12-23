@@ -5,8 +5,10 @@ import Foundation
 protocol LegacyPaykitImportHost: Sendable {
     func savedAndBlocked() async throws -> (saved: Set<String>, blocked: Set<String>)
     /// Blocks someone the user deleted on 3.2. A saved contact stays one, as the user added it here, unless `evenIfSaved`.
-    func blockContact(publicKey: String, evenIfSaved: Bool) async throws
-    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool
+    func blockContact(publicKey: String, evenIfSaved: Bool, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
+    func saveContactUnlessBlocked(
+        publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> Bool
 }
 
 /// Takes over, once for each identity, what Bitkit 3.2 kept in Paykit v0.1: the people the user deleted there, which blocked
@@ -136,7 +138,7 @@ final class LegacyPaykitImport {
         let blocked = try await host.savedAndBlocked().blocked
         for person in try old.blockedPublicKeys.map(Self.contactKey) where !blocked.contains(person) {
             try check()
-            try await host.blockContact(publicKey: person, evenIfSaved: taken[person] != nil)
+            try await host.blockContact(publicKey: person, evenIfSaved: taken[person] != nil, isStillCurrent: isCurrent)
         }
 
         try await readDeletions()
@@ -150,7 +152,9 @@ final class LegacyPaykitImport {
         }
         for (index, contact) in new.enumerated() {
             try check()
-            _ = try await host.saveContactUnlessBlocked(publicKey: contact, isDeleted: { [deleted] in deleted.contains(contact, of: publicKey) })
+            _ = try await host.saveContactUnlessBlocked(
+                publicKey: contact, isDeleted: { [deleted] in deleted.contains(contact, of: publicKey) }, isStillCurrent: isCurrent
+            )
             if index + 1 == new.count || (index + 1).isMultiple(of: Self.reloadsEvery) {
                 await contactsSaved()
             }

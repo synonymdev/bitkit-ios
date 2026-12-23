@@ -138,7 +138,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     /// The import as a start of the app has it.
-    private func start() -> LegacyPaykitImport {
+    private func start(host: PaykitWalletContacts? = nil) -> LegacyPaykitImport {
         var source = LegacyPaykitImport.Source()
         source.walletBackup = { try self.walletBackup.get() }
         source.readCopy = { state, publicKey in
@@ -153,7 +153,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
         source.keyGeneration = { _ in self.savedGeneration }
         return LegacyPaykitImport(
-            host: contacts, deleted: DeletedContacts(defaults: defaults),
+            host: host ?? contacts, deleted: DeletedContacts(defaults: defaults),
             readDeletions: {
                 if let error = self.deletionsError {
                     throw error
@@ -387,6 +387,34 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     private func signOut() {
         isSignedIn = false
+    }
+
+    func testAnotherIdentitysWalletThatOpensMeanwhileGetsNothing() async {
+        state = .success(current)
+        for call in 1 ... 4 {
+            openIdentity = Self.owner
+            let other = FakeWallet()
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let host = PaykitWalletContacts(wallet: { [wallet] in
+                let isOpen = calls.withLock { calls in
+                    calls += 1
+                    return calls < call
+                }
+                guard !isOpen else { return wallet }
+                await self.open(Self.seller)
+                return other
+            }, denyListRead: { _, _ in })
+
+            await assertRunFails(start(host: host))
+
+            let writes = await other.writes
+            XCTAssertEqual(writes, [], "Opened at call \(call)")
+        }
+        await assertLists(saved: [], blocked: [Self.robin, Self.blocked], "The last one opened when Alex was to be saved")
+    }
+
+    private func open(_ identity: String) {
+        openIdentity = identity
     }
 
     // MARK: - What the user did here stands
