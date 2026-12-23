@@ -1845,6 +1845,21 @@ class LightningService: NodeLifecycleService {
         eventCallbackLock.withLock { railAttemptsStore.object(forKey: Self.sparkHistoryUnseededSinceKey) as? Int }
     }
 
+    /// Whether this restored wallet hasn't read Spark's own list since, so nothing here shows what Spark paid before.
+    /// Never for a wallet that runs no Spark.
+    func isSparkHistoryUnread() async -> Bool {
+        guard sparkHistoryUnseededSince != nil else { return false }
+        return await channelFreeRailSupported()
+    }
+
+    /// Whether Spark's list can lack payments this wallet made before it was restored, for good: Spark also reports a sync
+    /// whose payment history failed, and tells the app nothing that sets the two apart. Never for a wallet that runs no
+    /// Spark.
+    func mayLackSparkPayments() async -> Bool {
+        guard sparkRestoredAt != nil else { return false }
+        return await channelFreeRailSupported()
+    }
+
     /// Reads Spark's sends after its sync, which keeps the ones made before a restore in `railAttemptsKey`.
     func listRailSendsIfUnseeded() async {
         guard sparkHistoryUnseededSince != nil else { return }
@@ -2878,6 +2893,14 @@ extension LightningService {
         try? await ServiceQueue.background(.ldk) { [self] in
             node?.listPayments()
         }
+    }
+
+    /// Whether the node ever synced its on-chain wallet. Until then, as right after a restore, it lists none of its
+    /// on-chain payments.
+    func hasSyncedOnchain() async -> Bool {
+        await (try? ServiceQueue.background(.ldk) { [self] in
+            node?.status().latestOnchainWalletSyncTimestamp != nil
+        }) ?? false
     }
 
     /// Refresh all cached values asynchronously

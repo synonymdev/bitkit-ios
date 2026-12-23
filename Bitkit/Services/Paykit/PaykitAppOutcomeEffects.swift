@@ -8,15 +8,15 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     enum Notice: Equatable {
         case paid
         case failed
-        /// Failed for a reason the user is told, with the least amount the endpoint takes when the payment was below it.
-        case refused(PaykitPaymentRefusal, minimumSats: UInt64? = nil)
+        /// Failed for a reason the user is told.
+        case refused(PaykitPaymentRefusal)
         case needsCheck
     }
 
     /// Where a paid attempt shows: a wallet activity, by payment hash or txid, or a USDT transfer.
     enum Activity: Equatable {
         /// A Lightning payment, by payment hash, or an on-chain send, by txid.
-        case wallet(id: String, isLightning: Bool)
+        case wallet(id: String)
         case usdt(transferId: String)
     }
 
@@ -30,14 +30,18 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
     /// The hold invoice hash of a swap-routed on-chain attempt, nil for others.
     var swapHoldHash: @Sendable (_ attemptId: String) -> String? = { PaykitRailOnchainSends.shared.send($0)?.holdHash }
+    /// Whether the app itself tells how an attempt it follows ended, so a notice would tell it twice.
+    var isToldByApp: @Sendable (_ attemptId: String, _ isPaid: Bool) async -> Bool = { attemptId, isPaid in
+        await AppViewModel.followingPayments?.tellsEnd(ofAttempt: attemptId, isPaid: isPaid) ?? false
+    }
 
     static let live = PaykitAppOutcomeEffects(
         checks: .live,
         linkContact: { publicKey, activity in
             switch activity {
-            case let .wallet(id, isLightning):
+            case let .wallet(id):
                 try await linkWalletActivity(
-                    publicKey: publicKey, id: id, isLightning: isLightning, contacts: ActivityService.sentPaymentContacts,
+                    publicKey: publicKey, id: id, contacts: ActivityService.sentPaymentContacts,
                     setContact: { publicKey, id in
                         // A Lightning payment reaches the activity list only once LDK's payments are synced into it.
                         if let payments = await LightningService.shared.listPayments() {
@@ -68,35 +72,37 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         }
     )
 
-    /// Puts the payee on a wallet activity. A Lightning payment's contact is remembered first, so a Spark row written
-    /// while the contact is set still takes it, and forgotten once set; kept when setting it fails, for the row written
-    /// later. Only Lightning rows read it, so an on-chain send's txid is never kept.
+    /// Puts the payee on a wallet activity. The contact is remembered first, so a row written while it is set still takes
+    /// it, and forgotten once set; kept when setting it fails, for the row written later.
     static func linkWalletActivity(
         publicKey: String,
         id: String,
-        isLightning: Bool,
         contacts: SentPaymentContacts,
         setContact: (_ publicKey: String, _ id: String) async throws -> Void
     ) async throws {
-        if isLightning {
-            contacts.remember(publicKey, forPaymentHash: id)
-        }
+        contacts.remember(publicKey, forPayment: id)
         try await setContact(publicKey, id)
-        if isLightning {
-            contacts.forget(paymentHash: id)
+        contacts.forget(payment: id)
+    }
+
+    /// What the user is told about `outcome`; nil while it can still change on its own.
+    static func notice(for outcome: PaymentOutcome, attempt: PaykitMethodAttempt?) -> Notice? {
+        switch PaykitOutcomeRank(outcome) {
+        case .paid: .paid
+        case .failed: attempt?.refusal.map { .refused($0) } ?? .failed
+        case .needsCheck: .needsCheck
+        case .open: nil
         }
     }
 
-    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async throws {
+    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws {
         let attemptId = PaykitOutcomeRank.attemptId(outcome)
         switch PaykitOutcomeRank(outcome) {
         case .paid:
             try checks.clear(attemptId: attemptId)
             await link(payment: payment, attempt: attempt)
-            await notify(.paid)
         case .failed:
             try checks.clear(attemptId: attemptId)
-            await notify(attempt?.refusal.map { .refused($0, minimumSats: attempt?.minimumSats) } ?? .failed)
         case .needsCheck:
             // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
             try checks.save(PaykitPaymentCheck(
@@ -104,17 +110,26 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 requestHash: payment?.requestHash,
                 activity: attempt.flatMap(activity(of:))
             ))
-            await notify(.needsCheck)
         case .open:
             break
         }
+        guard !isShown, let notice = Self.notice(for: outcome, attempt: attempt) else { return }
+        // A payment that needs a check is always told, whatever the app told before.
+        if notice != .needsCheck, await isToldByApp(attemptId, notice == .paid) {
+            return
+        }
+        await notify(notice)
+    }
+
+    func keepUnanswered(_ attempt: PaykitMethodAttempt, requestHash: Data?) throws {
+        try checks.save(PaykitPaymentCheck(attemptId: attempt.attemptId, requestHash: requestHash, activity: activity(of: attempt)))
     }
 
     /// The activity an attempt made, once its rail gave one.
     static func activity(_ attempt: PaykitMethodAttempt) -> Activity? {
         switch attempt.rail {
-        case .lightning: attempt.paymentHash.map { .wallet(id: $0, isLightning: true) }
-        case .onchain: attempt.txid.map { .wallet(id: $0, isLightning: false) }
+        case .lightning: attempt.paymentHash.map { .wallet(id: $0) }
+        case .onchain: attempt.txid.map { .wallet(id: $0) }
         case .usdt: attempt.usdtQuoteId.map { .usdt(transferId: $0) }
         }
     }
@@ -123,7 +138,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     /// activity lists for it, while its claim txid has none.
     func activity(of attempt: PaykitMethodAttempt) -> Activity? {
         if attempt.rail == .onchain, let holdHash = swapHoldHash(attempt.attemptId) {
-            return .wallet(id: holdHash, isLightning: true)
+            return .wallet(id: holdHash)
         }
         return Self.activity(attempt)
     }
@@ -156,8 +171,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             ))
         case .failed:
             showFailure(t("wallet__payment_request_failed"))
-        case let .refused(refusal, minimumSats):
-            showFailure(t(refusal.messageKey, variables: ["amount": CurrencyFormatter.formatSats(minimumSats ?? 0)]))
+        case let .refused(refusal):
+            showFailure(t(refusal.messageKey))
         case .needsCheck:
             Haptics.notify(.warning)
             ToastWindowManager.shared.showToast(Toast(
@@ -181,8 +196,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 }
 
-/// A payment Paykit reported as possibly paid, or paid with its record still awaiting confirmation (Paykit spec 7.2,
-/// 8.3), until a paid or failed outcome for the same attempt replaces it.
+/// A payment that may have paid, as Paykit reported it or gave no answer for it, or that paid with its record still
+/// awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it.
 struct PaykitPaymentCheck: Codable, Equatable {
     let attemptId: String
     let requestHash: Data?
@@ -193,7 +208,7 @@ struct PaykitPaymentCheck: Codable, Equatable {
         self.attemptId = attemptId
         self.requestHash = requestHash
         switch activity {
-        case let .wallet(id, _):
+        case let .wallet(id):
             activityId = id
             usdtTransferId = nil
         case let .usdt(transferId):
@@ -249,7 +264,7 @@ struct PaykitPaymentChecks: Sendable {
     }
 }
 
-/// The contact each USDT transfer paid through Paykit went to, by transfer ID; USDT transfers carry no contact.
+/// The contact each USDT transfer paid through Paykit went to or came from, by transfer ID; USDT transfers carry no contact.
 struct PaykitUsdtContacts: @unchecked Sendable {
     let defaults: UserDefaults
     static let key = "paykitUsdtContacts"

@@ -65,19 +65,6 @@ final class SheetViewModelTests: XCTestCase {
         XCTAssertTrue(discarded)
     }
 
-    func testALatePaymentClosesOnlyItsOwnContactPaymentSheet() throws {
-        let sheets = SheetViewModel()
-        sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: "pubky-a"))
-        let first = try XCTUnwrap(sheets.contactPaymentSheetItem)
-        XCTAssertEqual(first.presentationID, sheets.activeSheetConfiguration?.presentationID)
-        sheets.hideSheet()
-        sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: "pubky-b"))
-
-        sheets.hideSheetIfActive(presentationID: first.presentationID, reason: "First payment ended late")
-
-        XCTAssertEqual(sheets.contactPaymentSheetItem?.publicKey, "pubky-b", "The newer contact payment stays open")
-    }
-
     func testReceivedTransactionCanReplaceOnlyReceive() {
         let sheets = SheetViewModel()
         XCTAssertTrue(sheets.canPresentReceivedTx)

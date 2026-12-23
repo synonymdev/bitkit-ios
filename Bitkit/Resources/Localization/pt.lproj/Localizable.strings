@@ -1476,21 +1476,14 @@
 "wallet__payment_request_date" = "Data";
 "wallet__payment_request_time" = "Hora";
 "wallet__payment_request_status_pending" = "Pendente";
-"wallet__payment_request_status_pending_ask_new" = "Pendente. Peça um novo pedido.";
 "wallet__payment_request_status_paid" = "Pago";
 "wallet__payment_request_contact" = "Contato";
-"wallet__payment_request_pay_from" = "Pagar a partir de";
 "wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois da sua cópia de segurança.";
 "wallet__payment_request_refused" = "Este pedido não pode ser pago agora. Nada foi enviado.";
 "wallet__payment_request_identity_unconfirmed" = "Não é possível verificar os dados deste contacto agora. Nada foi enviado. Tente novamente mais tarde.";
-"wallet__payment_request_on_its_way" = "O seu pagamento está a caminho.";
 "wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito.";
-"wallet__payment_request_usdt_unavailable" = "O USDT não está disponível nesta versão da Bitkit, por isso este pedido só pode ser recusado.";
-"wallet__payment_request_spending_onchain_fee" = "Taxa se pago on-chain";
 "wallet__payment_request_paid" = "O seu pagamento foi concluído.";
 "wallet__payment_request_failed" = "O seu pagamento não foi concluído. Nada foi enviado.";
-"wallet__contact_pay_public_title" = "Endereço público";
-"wallet__contact_pay_public_description" = "De momento não é possível pagar a {name} de forma privada. Pode pagar para um dos seus endereços públicos, que qualquer pessoa pode ver.";
 "wallet__contact_pay_clock_behind" = "O relógio do seu dispositivo está atrasado. Corrija-o e tente novamente.";
 "wallet__contact_pay_refused" = "Este pagamento não pode ser feito agora. Nada foi enviado.";
 "subscriptions__active" = "Ativa";
@@ -1864,4 +1857,3 @@
 "wallet__balance_updating" = "A atualizar o saldo…";
 "other__error_keychain" = "Problema de Ligação de Dados";
 "other__error_keychain_msg" = "Não foi possível carregar a chave principal do porta-chaves.";
-"contacts__unavailable_ring" = "Os contactos ainda não estão disponíveis para um pubky ligado a partir do Pubky Ring.";

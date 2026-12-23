@@ -40,17 +40,19 @@ final class ShopContactImporterTests: XCTestCase {
         XCTAssertEqual(reads.count, 4)
     }
 
-    func testInvalidMarkersAreSkippedAndMissingStorefrontCanRetry() async throws {
+    func testInvalidMarkersAreReadOnceAndAMissingStorefrontCanRetry() async throws {
         let root = "pubky://\(buyer)\(ShopContactImporter.markerPath)"
         let uri = "\(root)\(seller).json"
         var marker = "{}"
         var storefrontAvailable = false
         var storefront: String?
         var saves: [[String]] = []
+        var markerReads = 0
         let importer = ShopContactImporter(listPage: { _, cursor, _ in
             cursor == nil ? ["\(root)\(self.buyer).json", "pubky://\(self.other)\(ShopContactImporter.markerPath)\(self.seller).json", uri] : []
         }, fetchFile: { path, _ in
             if path == uri {
+                markerReads += 1
                 return Data(marker.utf8)
             }
             guard storefrontAvailable else { throw PubkyServiceError.profileNotFound }
@@ -64,8 +66,12 @@ final class ShopContactImporterTests: XCTestCase {
         })
         for invalid in ["{}", "{\"seller\":\"\(other)\",\"completedAt\":1}", "{\"seller\":\"\(seller)\",\"completedAt\":0}"] {
             marker = invalid
-            _ = try await importer.importPage(publicKey: buyer) { true }
-            _ = try await importer.importPage(publicKey: buyer) { true }
+            markerReads = 0
+            for _ in 0 ..< 4 {
+                _ = try await importer.importPage(publicKey: buyer) { true }
+            }
+            XCTAssertEqual(markerReads, 1, "An invalid marker isn't read again on every pass")
+            importer.reset()
         }
         marker = "{\"seller\":\"\(seller)\",\"completedAt\":1}"
         _ = try await importer.importPage(publicKey: buyer) { true }
@@ -79,9 +85,13 @@ final class ShopContactImporterTests: XCTestCase {
             "{\"schemaVersion\":1,\"recordType\":\"shop\",\"ownerPubky\":\"\(other)\"}",
         ] {
             storefront = invalid
-            let changed = try await importer.importPage(publicKey: buyer) { true }
-            XCTAssertFalse(changed)
-            _ = try await importer.importPage(publicKey: buyer) { true }
+            markerReads = 0
+            for _ in 0 ..< 4 {
+                let changed = try await importer.importPage(publicKey: buyer) { true }
+                XCTAssertFalse(changed)
+            }
+            XCTAssertEqual(markerReads, 1, "Nor is that of a seller whose storefront doesn't count")
+            importer.reset()
         }
         storefront = nil
         let changed = try await importer.importPage(publicKey: buyer) { true }
@@ -185,7 +195,7 @@ final class ShopContactImporterTests: XCTestCase {
         let blocked = "pubky\(other)"
         let fresh = "pubky" + String(repeating: "r", count: 52)
         let host = RecordingContactsHost(saved: [saved], blocked: [blocked])
-        let save = try ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: makeIsolatedDefaults()))
+        let save = try ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: makeIsolatedDefaults())) {}
 
         let changed = try await save([saved, blocked, fresh], "pubky\(buyer)") { true }
         XCTAssertTrue(changed)
@@ -212,10 +222,43 @@ final class ShopContactImporterTests: XCTestCase {
         let host = RecordingContactsHost(saved: [], blocked: [])
         await host.whenSaving(first) { deleted.add(second, of: owner) }
 
-        _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted)([first, second], owner) { true }
+        _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted, readDeletions: {})([first, second], owner) { true }
 
         let saves = await host.saves
         XCTAssertEqual(saves, [first])
+    }
+
+    func testASellerDeletedOnAnotherDeviceStaysAwayUntilThatIsKnown() async throws {
+        let (sold, owner) = ("pubky\(seller)", "pubky\(buyer)")
+        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+        let host = RecordingContactsHost(saved: [], blocked: [])
+
+        do {
+            _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted) {
+                throw URLError(.notConnectedToInternet)
+            }([sold], owner) { true }
+            XCTFail("Nothing is saved before the other device's deletions are read")
+        } catch is URLError {}
+        let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted) {
+            deleted.merge([owner: [sold]])
+        }([sold], owner) { true }
+
+        XCTAssertFalse(changed)
+        let saves = await host.saves
+        XCTAssertTrue(saves.isEmpty)
+    }
+
+    func testAnImportWithNothingNewReadsNoDeletions() async throws {
+        let (sold, gone, owner) = ("pubky\(seller)", "pubky\(other)", "pubky\(buyer)")
+        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+        deleted.add(gone, of: owner)
+        let host = RecordingContactsHost(saved: [sold], blocked: [])
+
+        let changed = try await ShopContactImporter.saveContacts(to: host, deleted: deleted) {
+            XCTFail("The contact and the deleted seller need no read")
+        }([sold, gone], owner) { true }
+
+        XCTAssertFalse(changed)
     }
 
     func testADeletedSellerStaysAwayAfterARelaunchUntilTheUserAddsIt() async throws {
@@ -229,7 +272,7 @@ final class ShopContactImporterTests: XCTestCase {
             let importer = ShopContactImporter(
                 listPage: { _, _, _ in ["pubky://\(self.buyer)\(ShopContactImporter.markerPath)\(self.seller).json"] },
                 fetchFile: { uri, _ in self.file(uri: uri, seller: self.seller) },
-                saveContacts: ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: defaults))
+                saveContacts: ShopContactImporter.saveContacts(to: host, deleted: DeletedContacts(defaults: defaults)) {}
             )
             return try await importer.importPage(publicKey: owner) { true }
         }
@@ -281,11 +324,13 @@ private actor RecordingContactsHost: PaykitContactsHost {
         }
     }
 
-    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {
-        guard !blockedKeys.contains(publicKey) else { return false }
+    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard !isDeleted(), !blockedKeys.contains(publicKey) else { return false }
         try await saveContact(publicKey: publicKey)
         return true
     }
 
-    func removeContact(publicKey _: String) async throws {}
+    func removeContact(publicKey: String) async throws {
+        saved.removeAll { $0 == publicKey }
+    }
 }

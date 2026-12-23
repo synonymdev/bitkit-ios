@@ -8,7 +8,10 @@ struct HwSendSignView: View {
     @Environment(HwWalletManager.self) private var hwWalletManager
 
     @Binding var navigationPath: [SendRoute]
+    @Binding var isSubmittingPayment: Bool
     let hwSend: HwSendCoordinator
+    /// Shows the review of where the payment goes now, once the payee's details changed since the one approved.
+    var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
     @State private var signingTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
     @State private var hasRetainedRetry = false
@@ -118,7 +121,11 @@ struct HwSendSignView: View {
     private func startSigning() {
         guard signingTask == nil else { return }
         signingTask = Task { @MainActor in
-            defer { signingTask = nil }
+            isSubmittingPayment = true
+            defer {
+                isSubmittingPayment = false
+                signingTask = nil
+            }
             guard let invoice = app.scannedOnchainInvoice,
                   let amount = wallet.sendAmountSats,
                   let walletId = hwSend.walletId
@@ -127,6 +134,9 @@ struct HwSendSignView: View {
                 return
             }
             let tags = tagManager.selectedTagsArray
+            let contact = app.contactPaymentContext
+            // Where a Paykit payment that may have gone out is followed, once its broadcast had no clear answer.
+            var openRoute: SendRoute?
 
             do {
                 let retainedSignedTx = await hwSend.retainedRebroadcastTx(address: invoice.address, sats: amount)
@@ -135,19 +145,41 @@ struct HwSendSignView: View {
                 ) else {
                     throw AppError(message: t("other__try_again"), debugMessage: "No fee rate for the hardware send")
                 }
+                // A transaction an earlier Paykit payment holds is that payment, sent once more, and settles it.
+                let paykit = Self.isHeldByPaykit(retainedSignedTx) ? nil : contact
                 let result = try await HardwarePaymentOwnership.shared.withHardwarePaymentOwnership(walletId: walletId) {
                     try await hwSend.signAndBroadcast(
                         manager: hwWalletManager,
                         address: invoice.address,
                         sats: amount,
-                        satsPerVByte: UInt64(feeRate)
+                        satsPerVByte: UInt64(feeRate),
+                        broadcast: paykit.map { context in
+                            { signed in
+                                try await Self.pay(
+                                    signed, with: PaykitSend(context: context), walletId: walletId, sats: amount, satsPerVbyte: feeRate,
+                                    destination: app.paykitDestination, tags: tags, isShown: { app.ownsContactPaymentContext(context) },
+                                    onOpen: { openRoute = $0 }
+                                )
+                            }
+                        }
                     )
                 }
-                await Self.recordPaymentResult(result, walletId: walletId, address: invoice.address, amount: amount, tags: tags)
+                if paykit == nil {
+                    await Self.recordPaymentResult(
+                        result, walletId: walletId, address: invoice.address, amount: amount, contactPublicKey: contact?.publicKey, tags: tags
+                    )
+                }
                 hwSend.completeBroadcast()
                 navigationPath.append(.success(paymentId: result.txId, walletId: walletId))
+            } catch _ where openRoute != nil {
+                hwSend.completeBroadcast()
+                openRoute.map { navigationPath.append($0) }
             } catch is CancellationError {
                 return
+            } catch is PaykitDestinationChanged {
+                // The transaction signed for the old address is gone with its refusal, so the new one is signed anew.
+                guard let contact else { return }
+                await onDestinationChanged(contact)
             } catch is HwPassphraseError {
                 hwSend.requestPassphrase()
             } catch let error as HwTransferError {
@@ -156,6 +188,44 @@ struct HwSendSignView: View {
                 showHardwareError(error)
             }
         }
+    }
+
+    static func isHeldByPaykit(_ signed: HwFundingSignedTx?, sends: PaykitRailOnchainSends = .shared) -> Bool {
+        guard let signed, let txid = try? SignedTransactionId.fromHex(signed.serializedTx) else { return false }
+        return sends.holds(signedTxid: txid)
+    }
+
+    /// Hands the signed transaction to Paykit, which broadcasts it as the payment's only one. Throws
+    /// `PreparedOnchainSendNotSubmitted` when nothing went out, and another error after `onOpen` when it may have.
+    static func pay(
+        _ signed: HwFundingSignedTx, with send: PaykitSend, walletId: String, sats: UInt64, satsPerVbyte: UInt32,
+        destination: PaykitDestination?, tags: [String], isShown: () -> Bool, onOpen: (SendRoute) -> Void
+    ) async throws -> HwFundingBroadcastResult {
+        let txid: String
+        let payment: PaykitPayment?
+        do {
+            txid = try SignedTransactionId.fromHex(signed.serializedTx)
+            var plan = try send.plan(rail: .onchain, sats: sats, destination: destination)
+            plan.satsPerVbyte = satsPerVbyte
+            plan.tags = tags
+            plan.signedTransaction = PaykitSignedTransaction(
+                txid: txid, bytes: signed.serializedTx, feeSats: signed.miningFeeSats, walletId: walletId
+            )
+            payment = try await send.pay(plan, isShown: isShown)
+        } catch {
+            throw PreparedOnchainSendNotSubmitted(underlying: error)
+        }
+        guard let payment else { throw CancellationError() }
+        if let error = send.failure(payment) {
+            throw PreparedOnchainSendNotSubmitted(underlying: error)
+        }
+        if case let .outcome(outcome) = payment.result, case .paid = PaykitOutcomeRank(outcome) {
+            return HwFundingBroadcastResult(
+                txId: txid, miningFeeSats: signed.miningFeeSats, feeRate: UInt64(signed.feeRate.rounded(.up)), totalSpent: signed.totalSpent
+            )
+        }
+        await onOpen(send.route(after: payment))
+        throw HwTransferError.broadcastUncertain
     }
 
     private func reconnectWithPassphrase(_ passphrase: String) {

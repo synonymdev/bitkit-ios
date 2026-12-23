@@ -2145,6 +2145,103 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(attempt.proof?.transaction_hash, "0x1")
     }
 
+    /// The records of a device whose 3.2.1 never backed them up, as 3.2.1 stored them: dates as seconds since 2001, US dollar
+    /// limits as numbers, and each accepted subscription's id followed by its time.
+    private func neverUploadedStorage(journalStage: String = "succeeded") -> MemoryLegacyStorage {
+        let storage = MemoryLegacyStorage()
+        storage.subscriptions = Data(#"""
+        {"subscriptionsByIdentity":{"payer":{
+          "acceptedAt":[{"paymentRequestId":"new","counterparty":"c"},"2026-12-01T00:00:00.123456789Z",
+                        {"paymentRequestId":"dated","counterparty":"c"},818000000.5],
+          "presentedProposalIds":[{"paymentRequestId":"new","counterparty":"c"}],
+          "dismissedPaymentIds":[{"paymentRequestId":"new","counterparty":"c","billingPeriodStartsAt":1}]}}}
+        """#.utf8)
+        storage.acceptedRequests = Data(#"{"idsByIdentity":{"payer":[{"paymentRequestId":"accepted","counterparty":"c"}]}}"#.utf8)
+        storage.allowances = Data(#"""
+        {"payer":{
+          "groups":[{"id":"g","counterparty":"c","limits":{"perPaymentUsd":5,"monthlyUsd":12.35,"perPaymentSats":5000,"monthlySats":12000},
+                     "allowanceIds":["a2"],"createdAt":818000000.25}],
+          "journal":[{"attemptId":"j","isAutomatic":true,"requestId":{"paymentRequestId":"paid","counterparty":"c"},"allowanceId":"a2",
+                      "amountSats":700,"paymentEndpointIdentifier":"btc-lightning-bolt11","paymentHash":"hash","stage":"\#(journalStage)",
+                      "createdAt":818000001}],
+          "presentedProposalIds":["p2"],"unannouncedOfferIds":[],"notifiedRequestIds":["n"],"lastTrustedTime":818000002,
+          "ledgerRevisionFloor":9,"endedAllowanceIds":["c:ended"],
+          "automaticSpends":[{"attemptId":"j","counterparty":"c","allowanceId":"a2","amountSats":700,"admittedAt":818000001}]}}
+        """#.utf8)
+        storage.sentReceipts = ["payer": ["sentReceiptIds": ["receipt", "receipt-2"]], "other": ["sentReceiptIds": [String]()]]
+        return storage
+    }
+
+    func testRecordsThreeTwoNeverUploadedGoUpWithTheFirstBackup() async throws {
+        let updated = try await LegacyPaykitWalletBackup.retained(storage: neverUploadedStorage().storage) { self.masterBackup }
+        let state = try updated.paymentState(activeOnchainAttempt: nil)
+
+        let read = try readByThreeTwo(state)
+        let subscription = try XCTUnwrap(read.subscriptions["payer"])
+        XCTAssertEqual(subscription.acceptances.map(\.id.paymentRequestId), ["s", "new", "dated"])
+        XCTAssertEqual(subscription.acceptances.map(\.acceptedAt), [
+            "2025-01-01T00:00:00.123Z", "2026-12-01T00:00:00.123456789Z", "2026-12-03T14:13:20.500Z",
+        ])
+        XCTAssertEqual(subscription.presentedProposalIds.map(\.paymentRequestId), ["new"])
+        XCTAssertEqual(read.acceptedOneTimeRequests?["payer"]?.map(\.paymentRequestId), ["r", "accepted"])
+        XCTAssertEqual(read.sentReceipts, ["payer": ["receipt", "receipt-2"]])
+
+        let allowances = try XCTUnwrap(read.allowances?["payer"])
+        XCTAssertEqual(allowances.groups, [.init(
+            id: "g", counterparty: "c",
+            limits: .init(perPaymentUsd: "5", monthlyUsd: "12.35", perPaymentSats: 5000, monthlySats: 12000),
+            allowanceIds: ["a2"], createdAt: "2026-12-03T14:13:20.250Z"
+        )])
+        XCTAssertEqual(allowances.journal, [.init(
+            attemptId: "j", isAutomatic: true, requestId: .init(paymentRequestId: "paid", counterparty: "c", billingPeriodStartsAt: nil),
+            allowanceId: "a2", amountSats: 700, paymentEndpointIdentifier: "btc-lightning-bolt11", paymentHash: "hash",
+            stage: "succeeded", createdAt: "2026-12-03T14:13:21.000Z"
+        )])
+        XCTAssertEqual(allowances.automaticSpends, [
+            .init(attemptId: "j", counterparty: "c", allowanceId: "a2", amountSats: 700, admittedAt: "2026-12-03T14:13:21.000Z"),
+        ])
+        XCTAssertEqual(allowances.presentedProposalIds, ["p", "p2"])
+        XCTAssertEqual(allowances.notifiedRequestIds, ["n"])
+        XCTAssertEqual(allowances.endedAllowanceIds, ["c:ended"])
+        XCTAssertEqual(allowances.ledgerRevisionFloor, 9)
+        XCTAssertEqual(allowances.lastTrustedTime, "2026-12-03T14:13:22.000Z")
+        XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older"], "Records only the backup has stay")
+    }
+
+    func testAWalletThatNeverBackedUpItsRecordsWritesThemAll() async throws {
+        let updated = try await LegacyPaykitWalletBackup.retained(storage: neverUploadedStorage().storage) { nil }
+
+        let read = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: nil))
+        XCTAssertEqual(read.subscriptions["payer"]?.acceptances.map(\.id.paymentRequestId), ["new", "dated"])
+        XCTAssertEqual(read.acceptedOneTimeRequests?["payer"]?.map(\.paymentRequestId), ["accepted"])
+        XCTAssertEqual(read.allowances?["payer"]?.journal.map(\.attemptId), ["j"])
+        XCTAssertEqual(read.sentReceipts, ["payer": ["receipt", "receipt-2"]])
+    }
+
+    func testUnreadableAllowanceRecordsStayOutOfTheBackupWithoutHoldingItUp() async throws {
+        let storage = neverUploadedStorage()
+        storage.allowances = Data("[]".utf8)
+
+        let updated = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+
+        let read = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: nil))
+        XCTAssertNil(read.allowances)
+        XCTAssertEqual(read.sentReceipts, ["payer": ["receipt", "receipt-2"]])
+    }
+
+    func testAllowanceRecordsTheKeychainCantReadNowDeferTheUpload() async throws {
+        let storage = neverUploadedStorage()
+        var locked = storage.storage
+        locked.loadAllowances = { throw CocoaError(.fileReadNoPermission) }
+
+        do {
+            _ = try await LegacyPaykitWalletBackup.retained(storage: locked) { nil }
+            XCTFail("The upload has to wait")
+        } catch {
+            XCTAssertNil(storage.data)
+        }
+    }
+
     func testARequestPaymentNewerThanTheBackupGoesUpWithItsLocalProofAsThreeTwoRestoresIt() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
 
@@ -2153,6 +2250,61 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
 
         XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older", "r"], "The older remote proof stays")
         XCTAssertTrue(try read.restoresItsAttempt())
+    }
+
+    func testAStartedOnchainProofGoesUpOnlyWithItsAttempt() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        func proof(_ requestId: String, _ fields: [String: JSONValue] = [:]) -> [String: JSONValue] {
+            localProof(payer: payer).merging(fields) { $1 }
+                .merging(["requestId": .object(["paymentRequestId": .string(requestId), "counterparty": .string("c")])]) { $1 }
+        }
+        let storage = MemoryLegacyStorage()
+        storage.proofs = try JSONEncoder().encode(["proofs": [
+            proof("r"), proof("accepted", ["onchainAcceptanceVerified": .bool(true)]), proof("hardware", ["onchainWalletId": .string("trezor")]),
+            proof("unstarted", ["paymentStarted": .bool(false)]),
+        ]])
+        let updated = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { self.masterBackup }
+        let others = ["older", "accepted", "hardware", "unstarted"]
+
+        let during = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: requestAttempt(payer: payer)))
+        XCTAssertEqual(Set(during.pendingProofs.map(\.requestId.paymentRequestId)), Set(others + ["r"]))
+        XCTAssertTrue(try during.restoresItsAttempt())
+        XCTAssertTrue(try during.canBackUpAgain())
+
+        // The follow-up completed, or an ordinary send took the attempt's place.
+        let ordinary = try XCTUnwrap(JSONDecoder().decode(WalletBackupV1.self, from: masterBackup).paykitPaymentState?.activeOnchainAttempt)
+        for attempt in [nil, ordinary] {
+            let afterwards = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: attempt))
+            XCTAssertEqual(afterwards.pendingProofs.map(\.requestId.paymentRequestId), others)
+            XCTAssertTrue(try afterwards.canBackUpAgain(), "3.2.1 would never back up this wallet again")
+        }
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+        XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 5, "The phone's own store keeps the proof")
+    }
+
+    func testAReleasedRequestSendLeavesNoProofInTheBackupOrOnThePhone() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let storage = MemoryLegacyStorage()
+        let period = "2026-12-01T00:00:00.123456789Z"
+        var periodic = localProof(payer: payer)
+        periodic["billingPeriod"] = .object(["startsAtTimestamp": .string(period), "endsAtTimestamp": .string("2027-01-01T00:00:00Z")])
+        storage.proofs = try JSONEncoder().encode(["proofs": [periodic, localProof(payer: payer)]])
+        _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { self.masterBackup }
+        let interrupted = try requestAttempt(payer: payer, periodStartsAt: period).restored(wallet: wallet)
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore())
+        try await attempts.restoreBackup(interrupted)
+
+        try await OnchainFundingReleaseService(attemptService: attempts, legacyPaykit: storage.storage).abandonUnbroadcastOnchainPayment(
+            context: OnchainSendPendingContext(attemptId: interrupted.id, walletId: interrupted.walletId, txid: interrupted.txid),
+            wallet: SpentElsewhereWallet()
+        ) { _ in XCTFail("The coins are spent already") }
+
+        let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+        XCTAssertEqual(kept.paykitPaymentState?["pendingProofs"]?.array?.count, 2, "Only the released period's proof goes")
+        let read = try await readByThreeTwo(kept.paymentState(activeOnchainAttempt: attempts.backupSnapshot(wallet: wallet)))
+        XCTAssertNil(read.activeOnchainAttempt)
+        XCTAssertEqual(read.pendingProofs.map(\.requestId.paymentRequestId), ["older"])
+        XCTAssertTrue(try read.canBackUpAgain())
     }
 
     func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() async throws {
@@ -2171,7 +2323,7 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
 
         let updated = try await retained(remote: masterBackup, proofs: [periodic("2026-11-01T00:00:00Z"), periodic(startsAt)])
         let read = try readByThreeTwo(updated.paymentState(activeOnchainAttempt: attempt))
-        XCTAssertEqual(read.pendingProofs.map(\.billingPeriod?.startsAt), [nil, "2026-11-01T00:00:00Z", startsAt])
+        XCTAssertEqual(read.pendingProofs.map(\.billingPeriod?.startsAt), [nil, startsAt], "Another period's proof has no attempt left")
         XCTAssertEqual(read.pendingProofs.last?.billingPeriod?.endsAt, endsAt)
         XCTAssertTrue(try read.restoresItsAttempt())
 
@@ -2248,14 +2400,40 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
     }
 }
 
-private final class MemoryLegacyStorage: @unchecked Sendable {
+/// A wallet whose interrupted send never reached the network and whose coins another transaction spent.
+private struct SpentElsewhereWallet: OnchainReleasing {
+    func onchainCandidatesNeverReachedNetwork(_: OnchainSendAttempt) async throws -> Bool {
+        true
+    }
+
+    func walletKnowsTransaction(_: String) async -> Bool {
+        false
+    }
+
+    func originalCoinSpentElsewhere(_: OnchainSendAttempt) async throws -> Bool {
+        true
+    }
+
+    func prepareRelease(_: OnchainSendAttempt) async throws -> PreparedOnchainSendDispatch {
+        throw OnchainSendAttemptError.unresolved
+    }
+}
+
+final class MemoryLegacyStorage: @unchecked Sendable {
     var data: Data?
     var proofs: Data?
     var usdtPayments: Data?
+    var subscriptions: Data?
+    var acceptedRequests: Data?
+    var allowances: Data?
+    var sentReceipts: [String: Any]?
+    var paymentLists: Data?
 
     var storage: LegacyPaykitWalletBackup.Storage {
         LegacyPaykitWalletBackup.Storage(
-            load: { self.data }, save: { self.data = $0 }, loadProofs: { self.proofs }, loadUsdtPayments: { self.usdtPayments }
+            load: { self.data }, save: { self.data = $0 }, loadProofs: { self.proofs }, loadUsdtPayments: { self.usdtPayments },
+            loadSubscriptions: { self.subscriptions }, loadAcceptedRequests: { self.acceptedRequests },
+            loadAllowances: { self.allowances }, loadSentReceipts: { self.sentReceipts }, loadPaymentLists: { self.paymentLists }
         )
     }
 }
@@ -2379,10 +2557,58 @@ private struct ThreeTwoPaymentState: Decodable, Equatable {
         let receipts: [Receipt]
     }
 
+    struct Allowances: Decodable, Equatable {
+        struct Limits: Decodable, Equatable {
+            let perPaymentUsd: String
+            let monthlyUsd: String
+            let perPaymentSats: UInt64
+            let monthlySats: UInt64
+        }
+
+        struct Group: Decodable, Equatable {
+            let id: String
+            let counterparty: String
+            let limits: Limits
+            let allowanceIds: [String]
+            let createdAt: String
+        }
+
+        struct JournalEntry: Decodable, Equatable {
+            let attemptId: String
+            let isAutomatic: Bool
+            let requestId: RequestID
+            let allowanceId: String?
+            let amountSats: UInt64
+            let paymentEndpointIdentifier: String
+            let paymentHash: String?
+            let stage: String
+            let createdAt: String
+        }
+
+        struct AutomaticSpend: Decodable, Equatable {
+            let attemptId: String
+            let counterparty: String
+            let allowanceId: String
+            let amountSats: UInt64
+            let admittedAt: String
+        }
+
+        let groups: [Group]
+        let journal: [JournalEntry]
+        let presentedProposalIds: Set<String>
+        let unannouncedOfferIds: Set<String>
+        let notifiedRequestIds: Set<String>
+        let lastTrustedTime: String?
+        let ledgerRevisionFloor: UInt64?
+        let automaticSpends: [AutomaticSpend]?
+        let endedAllowanceIds: Set<String>?
+    }
+
     let subscriptions: [String: Subscription]
     let pendingProofs: [Proof]
     let activeOnchainAttempt: Attempt?
     let usdt: Usdt?
+    let allowances: [String: Allowances]?
     let acceptedOneTimeRequests: [String: [RequestID]]?
     let sentReceipts: [String: [String]]?
 
@@ -2397,6 +2623,17 @@ private struct ThreeTwoPaymentState: Decodable, Equatable {
             return proof.identity == attempt.payerIdentity && proof.kind == .onchain && proof.paymentStarted &&
                 proof.onchainWalletId == nil && proof.onchainAddress == attempt.address &&
                 proof.onchainAmountSats.map(String.init) == attempt.amountSats
+        }
+    }
+
+    /// Whether 3.2.1 can back up its wallet again once it restored this: only while every started on-chain proof it hasn't
+    /// seen accepted belongs to the restored attempt.
+    func canBackUpAgain() throws -> Bool {
+        try pendingProofs.allSatisfy { proof in
+            guard proof.kind == .onchain, proof.onchainWalletId ?? WalletScope.default == WalletScope.default, proof.paymentStarted,
+                  proof.onchainAcceptanceVerified != true
+            else { return true }
+            return try activeOnchainAttempt?.requestId?.paymentRequestId == proof.requestId.paymentRequestId && restoresItsAttempt()
         }
     }
 

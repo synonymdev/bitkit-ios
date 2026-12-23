@@ -36,6 +36,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var viaSpending = false
     /// The most an on-chain payment from spending may pay in fees, as the user reviewed it.
     var spendingFeeCapSats: UInt64?
+    /// The provider of the Pubky Swap that pays it from spending, as the user reviewed it; nil when Spark withdraws it.
+    var swapProvider: String?
     /// The most an on-chain payment from savings may pay in mining fees, as the user reviewed it.
     var savingsFeeCapSats: UInt64?
     /// The most a Lightning payment may pay in routing fees; nil when it has no limit of its own.
@@ -44,7 +46,7 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var coins: [OnchainSendInput]?
     /// A payment of everything in savings.
     var sendMax: Bool?
-    /// The tags a payment from savings gets in the activity.
+    /// The tags the payment gets in the activity.
     var tags: [String]?
     /// The transaction a hardware wallet signed for this payment, the only one it is ever made with.
     var signedTransaction: PaykitSignedTransaction?
@@ -54,6 +56,9 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var reviewedUsdtQuoteId: String?
     /// The USDT quote sent, saved before it is sent; the transfer it makes has the same ID.
     var usdtQuoteId: String?
+    /// The Pubky IDs of who pays and who is paid in USDT, saved before it is sent, as the proof signs them.
+    var usdtPayer: String?
+    var usdtPayee: String?
     var usdtProof: PaykitUsdt.Proof?
     /// The note the payment carries, shown on a swap's activity in place of the provider's invoice text.
     var note: String?
@@ -70,8 +75,6 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var lightningSentOn: PaykitLightningRail?
     /// Why the attempt failed.
     var failureReason: String?
-    /// The least amount the endpoint takes, when it refused a smaller one.
-    var minimumSats: UInt64?
 
     /// Why it failed, when the user is told more than that it did.
     var refusal: PaykitPaymentRefusal? {
@@ -141,7 +144,9 @@ final class PaykitMethodJournal: @unchecked Sendable {
         return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /// Saves the invoice `attemptId` is about to send, ordered after every attempt that sent the same invoice before.
+    /// Saves the invoice `attemptId` is about to send, once it is the only attempt that may: an invoice is paid once, so what
+    /// a rail shows of it is the payment of the one attempt that sent it. Throws `PaykitRailError.notSent` when another
+    /// attempt paid it or still may.
     @discardableResult
     func beginLightningSend(
         _ attemptId: String,
@@ -154,6 +159,13 @@ final class PaykitMethodJournal: @unchecked Sendable {
             guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return nil }
             // An attempt a lookup already closed sends nothing, so it takes no place among the invoice's senders.
             guard attempts[index].state == .submitting else { return attempts[index] }
+            let others = attempts.filter { $0.attemptId != attemptId && $0.state != .failed && Self.isSameHash($0.paymentHash, paymentHash) }
+            guard others.isEmpty else {
+                let isPaid = others.contains { $0.state == .paid }
+                throw PaykitRailError.notSent(
+                    isPaid ? PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue : "invoice being paid by another attempt"
+                )
+            }
             let latest = attempts.filter { Self.isSameHash($0.paymentHash, paymentHash) }.compactMap(\.lightningSendOrder).max()
             attempts[index].bolt11 = bolt11
             attempts[index].paymentHash = paymentHash

@@ -2,10 +2,13 @@ import SwiftUI
 
 struct ContactDetailView: View {
     @EnvironmentObject var app: AppViewModel
+    @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var settings: SettingsViewModel
     @EnvironmentObject var sheets: SheetViewModel
+    @Environment(HwWalletManager.self) private var hwWalletManager
 
     let publicKey: String
     var showsDeleteAction = false
@@ -16,6 +19,8 @@ struct ContactDetailView: View {
     @State private var hasResolvedContactFromContacts = false
     @State private var showDeleteConfirmation = false
     @State private var isDeleting = false
+    @State private var isPayLoading = false
+    @State private var payTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -43,6 +48,9 @@ struct ContactDetailView: View {
             }
             isLoading = false
             await contactsManager.resolvePendingContactProfile(publicKey: publicKey)
+        }
+        .onDisappear {
+            payTask?.cancel()
         }
         .onReceive(contactsManager.$contacts) { updatedContacts in
             if let cached = updatedContacts.first(where: { $0.publicKey == publicKey }) {
@@ -115,8 +123,8 @@ struct ContactDetailView: View {
     private var contactActions: some View {
         HStack(spacing: 16) {
             if PaykitFeatureFlags.isUIEnabled {
-                GradientCircleButton(icon: "coins", accessibilityLabel: t("wallet__send")) {
-                    sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: publicKey)))
+                GradientCircleButton(icon: "coins", accessibilityLabel: t("wallet__send"), isLoading: isPayLoading) {
+                    onPayTapped()
                 }
                 .accessibilityIdentifier("ContactPay")
             }
@@ -149,6 +157,19 @@ struct ContactDetailView: View {
                 }
             }
             .accessibilityIdentifier(showsDeleteAction ? "ContactDelete" : "ContactEdit")
+        }
+    }
+
+    private func onPayTapped() {
+        guard !isPayLoading, !isDeleting else { return }
+        if contactsManager.paymentRequestTarget(publicKey: publicKey) != nil || !PaykitFeatureFlags.canPayWithoutRequest {
+            sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: publicKey)))
+            return
+        }
+        payTask = Task {
+            isPayLoading = true
+            defer { isPayLoading = false }
+            await payContact()
         }
     }
 
@@ -228,6 +249,7 @@ struct ContactDetailView: View {
 
     private func deleteContact() async {
         guard !isDeleting else { return }
+        payTask?.cancel()
         isDeleting = true
         defer { isDeleting = false }
         do {
@@ -307,16 +329,33 @@ struct ContactDetailView: View {
             presentingVC.present(activityVC, animated: true)
         }
     }
+
+    private func payContact() async {
+        await PaymentNavigationHelper.openPrivateContactPayment(
+            publicKey: publicKey,
+            app: app,
+            currency: currency,
+            settings: settings,
+            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            isCurrent: PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: { navigation.pathGeneration }),
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled) }
+        ) { route, _ in
+            sheets.showSheet(.send, data: SendConfig(view: route))
+        }
+    }
 }
 
 #Preview {
     NavigationStack {
         ContactDetailView(publicKey: "z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
             .environmentObject(AppViewModel())
+            .environmentObject(CurrencyViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(SettingsViewModel.shared)
             .environmentObject(SheetViewModel())
+            .environment(HwWalletManager())
     }
     .preferredColorScheme(.dark)
 }

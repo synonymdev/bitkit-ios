@@ -1781,21 +1781,14 @@
 "wallet__payment_request_date" = "Data";
 "wallet__payment_request_time" = "Hora";
 "wallet__payment_request_status_pending" = "Pendente";
-"wallet__payment_request_status_pending_ask_new" = "Pendente. Peça uma nova solicitação.";
 "wallet__payment_request_status_paid" = "Paga";
 "wallet__payment_request_contact" = "Contato";
-"wallet__payment_request_pay_from" = "Pagar com";
 "wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois do seu backup.";
 "wallet__payment_request_refused" = "Esta solicitação não pode ser paga agora. Nada foi enviado.";
 "wallet__payment_request_identity_unconfirmed" = "Não é possível verificar os dados deste contato agora. Nada foi enviado. Tente novamente mais tarde.";
-"wallet__payment_request_on_its_way" = "Seu pagamento está a caminho.";
 "wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito.";
-"wallet__payment_request_usdt_unavailable" = "USDT não está disponível nesta versão do Bitkit, então esta solicitação só pode ser recusada.";
-"wallet__payment_request_spending_onchain_fee" = "Taxa se pago on-chain";
 "wallet__payment_request_paid" = "Seu pagamento foi concluído.";
 "wallet__payment_request_failed" = "Seu pagamento não foi concluído. Nada foi enviado.";
-"wallet__contact_pay_public_title" = "Endereço público";
-"wallet__contact_pay_public_description" = "No momento não é possível pagar {name} de forma privada. Você pode pagar para um dos endereços públicos, que qualquer pessoa pode ver.";
 "wallet__contact_pay_clock_behind" = "O relógio do seu dispositivo está atrasado. Corrija-o e tente de novo.";
 "wallet__contact_pay_refused" = "Este pagamento não pode ser feito agora. Nada foi enviado.";
 "subscriptions__active" = "Ativa";
@@ -2215,4 +2208,3 @@
 "onboarding__connection_settings" = "Configurações de conexão";
 "onboarding__connection_saved" = "Salvo. Tente novamente para continuar a restauração.";
 "wallet__balance_updating" = "Atualizando saldo…";
-"contacts__unavailable_ring" = "Os contatos ainda não estão disponíveis para um pubky vinculado pelo Pubky Ring.";

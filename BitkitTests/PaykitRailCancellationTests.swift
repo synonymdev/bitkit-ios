@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import enum BreezSdkSpark.SdkError
 import XCTest
 
 final class PaykitRailCancellationTests: XCTestCase {
@@ -32,13 +33,15 @@ final class PaykitRailCancellationTests: XCTestCase {
         )
     }
 
-    func testASparkWithdrawalCancelledBeforeItLeftEndsThePaymentInsteadOfASwap() {
-        let reason = PaykitLivePaymentRails.sparkRefusal(SparkWithdrawalNotSent(underlying: CancellationError()))
-        XCTAssertEqual(reason, "cancelled")
-
-        XCTAssertFalse(PaykitLivePaymentRails.fallsBackToSwap(.notSent("cancelled"), swapsEnabled: true))
-        XCTAssertTrue(PaykitLivePaymentRails.fallsBackToSwap(.notSent("spark withdrawal refused"), swapsEnabled: true))
-        XCTAssertFalse(PaykitLivePaymentRails.fallsBackToSwap(.notSent("spark withdrawal refused"), swapsEnabled: false))
+    func testARefusedSparkWithdrawalSaysWhetherItsReviewIsOutdated() {
+        let reasons: [(Error, String)] = [
+            (CancellationError(), "cancelled"),
+            (SparkWithdrawalFeeIncreased(feeSats: 400, shownFeeSats: 300), PaykitLivePaymentRails.feeAboveReviewed),
+            (SdkError.InsufficientFunds(tokenIdentifier: nil), PaykitPaymentRefusal.routeChanged.rawValue),
+        ]
+        for (error, reason) in reasons {
+            XCTAssertEqual(PaykitLivePaymentRails.sparkRefusal(SparkWithdrawalNotSent(underlying: error)), reason)
+        }
     }
 
     func testTheCheckRefusesOnlyACancelledPayment() async {

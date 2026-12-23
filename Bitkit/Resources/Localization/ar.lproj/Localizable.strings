@@ -1621,21 +1621,14 @@
 "wallet__payment_request_date" = "التاريخ";
 "wallet__payment_request_time" = "الوقت";
 "wallet__payment_request_status_pending" = "معلق";
-"wallet__payment_request_status_pending_ask_new" = "معلق. اطلب إرسال طلب جديد.";
 "wallet__payment_request_status_paid" = "مدفوع";
 "wallet__payment_request_contact" = "جهة الاتصال";
-"wallet__payment_request_pay_from" = "الدفع من";
 "wallet__payment_request_held_after_restore" = "ربما تم إلغاء هذا الطلب منذ نسختك الاحتياطية.";
 "wallet__payment_request_refused" = "لا يمكن دفع هذا الطلب الآن. لم يتم إرسال أي شيء.";
 "wallet__payment_request_identity_unconfirmed" = "لا يمكن التحقق من بيانات جهة الاتصال هذه الآن. لم يتم إرسال أي شيء. يرجى المحاولة لاحقًا.";
-"wallet__payment_request_on_its_way" = "دفعتك في الطريق.";
 "wallet__payment_request_needs_check" = "ربما تم دفع هذه الدفعة بالفعل.";
-"wallet__payment_request_usdt_unavailable" = "عملة USDT غير متاحة في هذا الإصدار من Bitkit، لذا يمكن رفض هذا الطلب فقط.";
-"wallet__payment_request_spending_onchain_fee" = "الرسوم إذا دُفعت على السلسلة";
 "wallet__payment_request_paid" = "اكتملت دفعتك.";
 "wallet__payment_request_failed" = "لم تكتمل دفعتك. لم يتم إرسال أي شيء.";
-"wallet__contact_pay_public_title" = "عنوان عام";
-"wallet__contact_pay_public_description" = "لا يمكن الدفع إلى {name} بشكل خاص الآن. يمكنك بدلًا من ذلك الدفع إلى أحد عناوينه العامة، التي يمكن لأي شخص رؤيتها.";
 "wallet__contact_pay_clock_behind" = "ساعة جهازك متأخرة. صحّحها ثم حاول مرة أخرى.";
 "wallet__contact_pay_refused" = "لا يمكن إجراء هذه الدفعة الآن. لم يتم إرسال أي شيء.";
 "subscriptions__active" = "نشط";
@@ -1884,4 +1877,3 @@
 "wallet__balance_updating" = "جارٍ تحديث الرصيد…";
 "other__error_keychain" = "مشكلة في الاتصال بالبيانات";
 "other__error_keychain_msg" = "تعذر تحميل المفتاح الأساسي من سلسلة المفاتيح.";
-"contacts__unavailable_ring" = "جهات الاتصال غير متاحة بعد لمعرّف pubky المرتبط من Pubky Ring.";

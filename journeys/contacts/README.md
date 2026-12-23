@@ -4,25 +4,25 @@ On Paykit v0.2 a contact is a peer the open Paykit wallet keeps, which alone let
 wallet. Deleting one removes the kept peer and its reply permission and blocks nobody; adding a
 blocked peer unblocks it. Contacts need the open wallet: while it is closed (a cancelled or failed
 start) Contacts shows the loading error with Retry (`ContactsRetry`), which starts the wallet again,
-and a delete fails with "Failed to delete contact". A pubky linked from Pubky Ring cannot use
-contacts on v0.2; Contacts shows the unavailable notice (`ContactsUnavailableRing`).
+and a delete fails with "Failed to delete contact". A pubky linked from Pubky Ring has contacts
+like one created in Bitkit. While Ring manages it and has not approved Bitkit, Retry opens Ring to ask.
 
 Every journey here needs a build with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled` set to
-true); with it off, Contacts and its screens show Coming Soon (`ComingSoon`). Use identities created
-in Bitkit, not Ring.
+true); with it off, Contacts and its screens show Coming Soon (`ComingSoon`).
 
 `link-contact-after-resume.xml` checks saving a new contact, leaving and reopening Bitkit, and
 finding the contact once, without adding it again, and reaching Request. It requires two disposable
 identities.
 
 `contact-pay-private-link-pending.xml` checks that a saved contact is paid through its private list
-first: while the contact has not saved this wallet back, the contact payment sheet offers the
-contact's public endpoints and pays one only on the user's pick, and the private list is paid once
-both sides have saved each other. It requires two disposable identities.
+first: while the contact has not saved this wallet back, Send opens on the contact's public
+endpoints without asking, and the private list is paid once both sides have saved each other. A
+device clock that is behind shows an error and never pays a public endpoint. It requires two disposable identities.
 
 Paying a contact without a request needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to
 true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With the flag off, as
-in every build today, Contact Detail and Add Contact show no Pay, Send offers no contact to pay, and
+in every build today, Contact Detail's Pay opens Request or Pay
+with its Pay disabled, Add Contact shows no Pay, Send offers no contact to pay, and
 `contact-pay-private-link-pending.xml` does not apply. iOS has no counterpart of Android's
 `contact-pay-font-scale-recreation.xml`: a Dynamic Type change does not recreate the screen.
 
@@ -39,9 +39,8 @@ the Contact deleted toast, then Contacts.
 Contacts list. It has not yet been ported to Android.
 
 The import journeys (`import-all-contacts.xml`, `import-selected-contacts.xml`,
-`import-friend-count.xml`) cannot run on Paykit v0.2: the import is offered only after adopting a
-Ring identity, and Ring identities cannot use contacts. They are kept for when the import comes back, and
-already finish on Profile as the import screens now do.
+`import-friend-count.xml`) need a disposable Pubky Ring identity with follows: the import is offered
+after adopting it, and finishes on Profile.
 `ContactImportUITests.swift` drives the import screens through the `-contact-import-ui-test` fixture,
 whose follows are saved through a Paykit contacts host the fixture holds.
 

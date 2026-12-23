@@ -4,12 +4,13 @@ import Paykit
 /// The `NativeWallet` calls the request flows make, so the mapping can run against a fake.
 protocol PaykitRequestsWallet: Sendable {
     func requests() async throws -> [OneTimeRequest]
-    /// The peers the user blocked, in this or another app.
-    func blockedPeers() async throws -> [Data]
     func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult
+    func rejectRequest(id: RequestId, reason: String?) async throws -> String
     func cancelRequest(id: RequestId, reason: String?) async throws -> String
     func sendRequest(to: Data, draft: RequestDraft) async throws -> SentRequest
     func payeeActivity() async throws -> [PayeeRequest]
+    /// How many records `payeeActivity` leaves out because this wallet can't open them.
+    func payeeActivityLeftOut() async throws -> UInt64
     func cancelSentRequest(record: Data, reason: String?) async throws -> String
     func confirmPayment(record: Data, details: ReceiptDetails?) async throws -> String?
     func payments() async throws -> [PaymentEntry]
@@ -17,17 +18,46 @@ protocol PaykitRequestsWallet: Sendable {
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
+    /// The peers the user blocked, in this or another app, from the wallet's own copy: nothing asks the server.
+    func blockedCounterparties() async throws -> [Data]
     /// Reads the feed once, so a `record_read_owed` edit can go again.
-    func catchUp() async throws
+    @discardableResult
+    func catchUp() async throws -> PaykitFeedReadEnd
+}
+
+/// Where one read of the feed ended.
+enum PaykitFeedReadEnd {
+    /// At the end of the feed, with every record listed and everything this wallet kept sent.
+    case complete
+    /// The next read goes on.
+    case more
+    /// Something still waits, so what the wallet's records lack may yet come.
+    case incomplete
 }
 
 extension NativeWallet: PaykitRequestsWallet {
-    func blockedPeers() async throws -> [Data] {
-        try await allowList().deny
+    func catchUp() async throws -> PaykitFeedReadEnd {
+        try await PaykitFeedReadEnd(receive())
     }
+}
 
-    func catchUp() async throws {
-        _ = try await receive()
+extension PaykitFeedReadEnd {
+    init(_ report: WalletReceiveReport) {
+        let keepsBatches = report.events.contains {
+            if case .delivery(.keptBatchesWaiting) = $0.data {
+                true
+            } else {
+                false
+            }
+        }
+        // Entries a refused certificate holds back aren't in the records either.
+        self = if report.stopped || report.certificateRefused != nil {
+            .incomplete
+        } else if report.more {
+            .more
+        } else {
+            report.recordsUnlisted == nil && !keepsBatches ? .complete : .incomplete
+        }
     }
 }
 
@@ -55,16 +85,39 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
     }
 }
 
+/// The requests the user dismissed here with a cancel, by payee and request hash. A rejected one says so itself.
+protocol PaykitDismissedRequestStoring: Sendable {
+    func load() throws -> Set<String>
+}
+
+struct PaykitDismissedRequestFile: PaykitDismissedRequestStoring {
+    let url: URL
+
+    static var live: PaykitDismissedRequestFile {
+        PaykitDismissedRequestFile(url: Env.paykitStorage.appendingPathComponent("dismissed-requests.json"))
+    }
+
+    func load() throws -> Set<String> {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: url))
+    }
+}
+
 /// What a payment outcome does in the app before Paykit is told it was handled: the payee's contact goes on the
 /// payment's activity, and request screens reload.
 protocol PaykitOutcomeEffects: Sendable {
-    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async throws
+    /// `isShown` when the screen that paid shows how it ended, so nothing else has to say it.
+    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws
+    /// Keeps, also across a restart, that `attempt` may have paid: it began, and Paykit didn't answer how it ended.
+    func keepUnanswered(_ attempt: PaykitMethodAttempt, requestHash: Data?) async throws
 }
 
 enum PaykitRequestsError: LocalizedError {
     case walletUnavailable
     case invalidPublicKey
     case unknownRequest
+    /// The payment names no destination the user reviewed.
+    case unnamedDestination
     case requestUnavailable
     case requestExpired
     case contactCantReceive
@@ -73,7 +126,7 @@ enum PaykitRequestsError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .walletUnavailable: t("contacts__error_unavailable")
-        case .invalidPublicKey, .unknownRequest: t("common__error")
+        case .invalidPublicKey, .unknownRequest, .unnamedDestination: t("common__error")
         case .requestUnavailable: t("wallet__payment_request_unavailable")
         case .requestExpired: t("wallet__payment_request_expired")
         case .contactCantReceive: t("wallet__payment_request_recipient_unavailable")
@@ -114,6 +167,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// How long after its expiry a request at a fixed rate still credits a payment made before it.
     static let confirmationTime: TimeInterval = 24 * 60 * 60
+    /// How old the last read of the feed may be when a payment starts.
+    static let freshRead: TimeInterval = 5
+    /// How many reads in a row look for a request, so a feed that keeps growing doesn't hold its screen.
+    private static let maxFeedReads = 20
 
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
@@ -124,11 +181,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let orders: PaykitSentRequestStoring
     private let journal: PaykitMethodJournal
     private let ledger: PaykitOutcomeLedgerStoring
+    private let dismissed: PaykitDismissedRequestStoring
     private let plans: PaykitPaymentPlans
     private let effects: @Sendable () -> PaykitOutcomeEffects?
-    private let contactPay: @Sendable () async -> PaykitContactPayWallet?
+    private let destinationWallet: @Sendable () async -> PaykitDestinationWallet?
+    private let canPayWithoutRequest: @Sendable () -> Bool
+    private let lnurl: PaykitLnurlPay
     private let received: PaykitReceivedPayments
-    private let usdtContacts: PaykitUsdtContacts
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -146,6 +205,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var reviewedRequests: [RequestId: () -> PaykitReviewedRequest?] = [:]
     /// Attempts that failed: the feed can learn it before `pay` returns the same attempt as still open.
     private var failedAttempts: Set<String> = []
+    /// What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept.
+    private var verifiedPayments: [String: [String]] = [:]
+    /// When the feed was last read to its end, and the wallet that read it.
+    private var lastRead: FeedRead?
+
+    private struct FeedRead {
+        weak var wallet: AnyObject?
+        let at: Date
+    }
+
     /// The check for payments without a proof: under way, asked for again meanwhile, and still owed an answer.
     private var isCheckingReceived = false
     private var isReceivedCheckWanted = false
@@ -160,21 +229,25 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         orders: PaykitSentRequestStoring = PaykitSentRequestFile.live,
         journal: PaykitMethodJournal = .live,
         ledger: PaykitOutcomeLedgerStoring = PaykitOutcomeLedgerFile.live,
+        dismissed: PaykitDismissedRequestStoring = PaykitDismissedRequestFile.live,
         plans: PaykitPaymentPlans = .shared,
         effects: @escaping @Sendable () -> PaykitOutcomeEffects? = { PaykitOutcomeEffectsRegistry.shared.effects },
-        contactPay: @escaping @Sendable () async -> PaykitContactPayWallet? = { nil },
+        destinationWallet: @escaping @Sendable () async -> PaykitDestinationWallet? = { await PaykitWalletService.shared.nativeWallet },
+        canPayWithoutRequest: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.canPayWithoutRequest },
+        lnurl: PaykitLnurlPay = .live,
         received: PaykitReceivedPayments = .live,
-        usdtContacts: PaykitUsdtContacts = .live,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
-        self.usdtContacts = usdtContacts
         self.now = now
-        self.contactPay = contactPay
+        self.destinationWallet = destinationWallet
+        self.canPayWithoutRequest = canPayWithoutRequest
+        self.lnurl = lnurl
         self.wallet = wallet
         self.orders = orders
         self.journal = journal
         self.ledger = ledger
+        self.dismissed = dismissed
         self.plans = plans
         self.effects = effects
     }
@@ -184,11 +257,51 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
         let wallet = try await openWallet()
         let requests = try await wallet.requests()
-        let blocked = try await wallet.blockedPeers()
+        let blocked = try await wallet.blockedCounterparties()
         let beingPaid = requestsBeingPaid
-        return requests.compactMap { request in
-            guard !blocked.contains(request.id.payee), let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
-            return PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
+        let dismissed = requests.contains { $0.status == .cancelled } ? dismissedRequests() : []
+        let listed: [PaykitIncomingRequest] = requests.compactMap { request in
+            // Paykit marks a blocked payee's open request from its own last read of the deny list.
+            guard request.status != .blocked, let payee = try? PaykitWalletContacts.publicKey(request.id.payee) else { return nil }
+            var shown = PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
+            if dismissed.contains(Self.key(request.id)) {
+                shown = shown.shownDismissed()
+            }
+            // As on Bitkit 3.2, nothing of a blocked contact stays in the history.
+            guard PaymentRequestDisplay.isActive(shown.status) || !blocked.contains(request.id.payee) else { return nil }
+            return shown
+        }
+        return await addingPaidEndpoints(listed, wallet: wallet)
+    }
+
+    /// Gives each paid request the endpoint it was paid to, and whether spending paid it. Only its icon needs that, so
+    /// payments that can't be read leave the list as it is.
+    private func addingPaidEndpoints(
+        _ requests: [PaykitIncomingRequest], wallet: PaykitRequestsWallet
+    ) async -> [PaykitIncomingRequest] {
+        guard requests.contains(where: { $0.status == .paid }) else { return requests }
+        let payments: [PaymentEntry]
+        do {
+            payments = try await wallet.payments()
+        } catch {
+            Logger.warn("Paykit can't tell how requests were paid: \(PaykitWalletService.describe(error))", context: Self.context)
+            return requests
+        }
+        var viaSpending: Set<String> = []
+        do {
+            viaSpending = try Set(journal.attempts().filter(\.viaSpending).map(\.attemptId))
+        } catch {
+            // The endpoint still tells the balance, but for an on-chain payment from spending.
+            Logger.warn("The payments from spending not read: \(error)", context: Self.context)
+        }
+        return requests.map { request in
+            guard request.status == .paid, let payment = payments.last(where: {
+                $0.paidByMethod && $0.payee == request.id.payee && $0.requestHash == request.id.requestHash
+            }) else { return request }
+            var paid = request
+            paid.paidEndpoint = payment.endpoint
+            paid.paidViaSpending = viaSpending.contains(payment.attemptId)
+            return paid
         }
     }
 
@@ -196,7 +309,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { paidRequests.union(paymentsInFlight.keys) }
     }
 
-    func pay(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult {
+    func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination] {
+        let payer = try await openDestinations()
+        return try await destinations(held: held) {
+            try await payer.requestDestinationPreview(id: id, options: $0)
+        }
+    }
+
+    func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         lock.withLock { paymentsInFlight[id, default: 0] += 1 }
         notifyChanged()
         defer {
@@ -207,81 +327,219 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             notifyChanged()
         }
         return try await orderWork {
-            let result = try await payNow(id, plan: plan, held: held)
+            let payment = try await payNow(id, plan: plan)
             lock.withLock {
-                if result.mayHaveGoneOut, !failedAttempts.contains(result.attemptId ?? "") {
+                if payment.result.mayHaveGoneOut, !failedAttempts.contains(payment.result.attemptId ?? "") {
                     paidRequests.insert(id)
                 }
             }
-            return result
+            return payment
         }
     }
 
-    private func payNow(_ id: RequestId, plan: PaykitPaymentPlan, held: PaymentRefusal?) async throws -> PaykitPayResult {
+    private func payNow(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         let wallet = try await openWallet()
-        let options = PaymentOptions(
-            endpoint: nil, listApp: nil, publicEndpointsConfirmed: false, unconfirmedIdentityConfirmed: false,
-            confirmedRefusals: held.map { [$0] } ?? []
-        )
+        guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
+        var plan = try await invoiced(plan, to: destination)
+        await readFeedUnlessFresh(wallet)
         let request = try await wallet.requests().first { $0.id == id }
-        let reviewed = PaykitReviewedRequest(expiresAtMs: request?.proposalExpiresAtMs)
+        plan.reviewedReference = request?.paymentReference
+        plan.note = request?.note
+        plan.paysFor = id.requestHash.hex
+        plan.request = review(id, expiresAtMs: request?.payableUntilMs)
+        return try await paying(plan, requestHash: id.requestHash, wallet: wallet) {
+            try await wallet.payRequest(id: id, options: Self.options(paying: destination))
+        }
+    }
+
+    func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest {
+        review(request.id, expiresAtMs: request.expiresAtMs)
+    }
+
+    private func review(_ id: RequestId, expiresAtMs: UInt64?) -> PaykitReviewedRequest {
+        let reviewed = PaykitReviewedRequest(
+            expiresAtMs: expiresAtMs, now: { [now] in UInt64(now().timeIntervalSince1970 * 1000) }
+        )
         lock.withLock {
             reviewedRequests = reviewedRequests.filter { $0.value() != nil }
             reviewedRequests[id] = { [weak reviewed] in reviewed }
         }
+        return reviewed
+    }
+
+    func destinations(
+        ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool
+    ) async throws -> [PaykitDestination] {
+        let payee = try Self.peer(publicKey)
+        let payer = try await openContactPay()
+        return try await destinations(judgesAmount: isEntered, isPublic: isPublic) {
+            try await payer.contactDestinationPreview(payee: payee, amount: amount, options: $0)
+        }
+    }
+
+    func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
+        try await orderWork {
+            let payee = try Self.peer(publicKey)
+            let payer = try await openContactPay()
+            let wallet = try await openWallet()
+            guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
+            let plan = try await invoiced(plan, to: destination)
+            return try await paying(plan, requestHash: nil, wallet: wallet) {
+                try await payer.payWithoutRequest(payee: payee, amount: destination.amount, options: Self.options(paying: destination))
+            }
+        }
+    }
+
+    /// `plan` with the invoice of the LNURL it pays. It is asked for before Paykit is told to pay: the wallet does nothing
+    /// else until the payment method returns, so a cancel that arrives while a server is slow would go unread.
+    private func invoiced(_ plan: PaykitPaymentPlan, to destination: PaykitDestination) async throws -> PaykitPaymentPlan {
+        guard destination.kind == .lnurl, let msats = PaykitBitcoin.msats(destination.amount) else { return plan }
         var plan = plan
-        plan.reviewedReference = request?.paymentReference
-        plan.paysFor = id.requestHash.hex
-        plan.request = reviewed
-        let result = try await plans.during(plan) { try await wallet.payRequest(id: id, options: options) }
-        return try await decide(result, wallet: wallet)
+        do {
+            plan.lnurlInvoice = try await lnurl.invoice(lnurl: destination.payload, amountMsats: msats, comment: plan.lnurlComment)
+        } catch let refused as PaykitSendRefused {
+            throw refused
+        } catch {
+            try Task.checkCancellation()
+            Logger.warn("No invoice from an LNURL: \(error)", context: Self.context)
+            throw AppError(paymentFailureReason: nil)
+        }
+        return plan
     }
 
-    func payContact(
-        _ publicKey: String,
-        plan: PaykitPaymentPlan,
-        publicEndpoint: PaykitPublicEndpoint?
-    ) async throws -> PaykitPayResult {
-        try await orderWork { try await payContactNow(publicKey, plan: plan, publicEndpoint: publicEndpoint) }
+    /// Reads the feed right before a payment, unless it was just read, so a request cancelled meanwhile isn't paid. A read
+    /// that fails doesn't stop the payment.
+    private func readFeedUnlessFresh(_ wallet: PaykitRequestsWallet) async {
+        let isFresh = lock.withLock {
+            lastRead.map { $0.wallet === wallet as AnyObject && (0 ..< Self.freshRead).contains(now().timeIntervalSince($0.at)) } ?? false
+        }
+        guard !isFresh else { return }
+        do {
+            try await wallet.catchUp()
+        } catch {
+            Logger.warn("Paykit feed not read before a payment: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
-    private func payContactNow(
-        _ publicKey: String,
-        plan: PaykitPaymentPlan,
-        publicEndpoint: PaykitPublicEndpoint?
-    ) async throws -> PaykitPayResult {
-        let payee = try Self.peer(publicKey)
-        let (wallet, payer) = try await openContactPay()
-        let amount = plan.rail == .usdt ? PaykitUsdt.amount(units: plan.usdtUnits ?? 0) : PaykitBitcoin.amount(sats: plan.amountSats)
-        // Public endpoints are paid only when the user picked one; the wallet never switches lists by itself.
-        let options = PaymentOptions(
-            endpoint: publicEndpoint?.identifier, listApp: publicEndpoint?.appId, publicEndpointsConfirmed: publicEndpoint != nil,
-            unconfirmedIdentityConfirmed: false, confirmedRefusals: []
+    /// Every way to pay, the wallet's first choice first, each with what the review shows before the user approves it. That
+    /// it goes to a blocked payee is never approved, so such a payment has none.
+    private func destinations(
+        judgesAmount: Bool = true, isPublic: Bool = false, held: PaymentRefusal? = nil,
+        _ ask: (PaymentOptions) async throws -> [ShownDestination]
+    ) async throws -> [PaykitDestination] {
+        let confirmed = held.map { [$0] } ?? []
+        let shown = try await plans.previewing(PaykitPreview(judgesAmount: judgesAmount)) {
+            try await ask(PaymentOptions(
+                endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false,
+                confirmedRefusals: confirmed
+            ))
+        }
+        let isBlocked = shown.flatMap(\.confirmations).contains {
+            if case .blocked = $0.kind() {
+                true
+            } else {
+                false
+            }
+        }
+        guard !isBlocked else { throw PaykitSendRefused(reason: "blocked", message: t("wallet__contact_pay_refused")) }
+        let destinations = shown.map {
+            PaykitDestination(
+                appId: $0.appId, endpoint: $0.identifier, payload: $0.payload, payloadHash: $0.payloadHash, amount: $0.amount,
+                isPublic: isPublic, confirmations: confirmed + $0.confirmations
+            )
+        }
+        return await withoutRefusingLnurls(destinations, judgesAmount: judgesAmount)
+    }
+
+    /// Leaves out an LNURL that can't be read or doesn't take the amount, while there is another way to pay.
+    private func withoutRefusingLnurls(_ destinations: [PaykitDestination], judgesAmount: Bool) async -> [PaykitDestination] {
+        guard destinations.count > 1 else { return destinations }
+        var payable: [PaykitDestination] = []
+        for destination in destinations {
+            if destination.kind == .lnurl {
+                guard let limits = try? await lnurl.limits(destination.payload) else { continue }
+                if judgesAmount, let msats = PaykitBitcoin.msats(destination.amount), limits.refusal(amountMsats: msats) != nil {
+                    continue
+                }
+            }
+            payable.append(destination)
+        }
+        return payable.isEmpty ? destinations : payable
+    }
+
+    /// Names the destination the user approved and its amount, so Paykit pays exactly that or nothing.
+    private static func options(paying destination: PaykitDestination) -> PaymentOptions {
+        PaymentOptions(
+            endpoint: destination.endpoint, listApp: destination.appId, publicEndpointsConfirmed: destination.isPublic,
+            unconfirmedIdentityConfirmed: false, confirmedRefusals: destination.confirmations,
+            expectedPayloadHash: destination.payloadHash, expectedAmount: destination.amount
         )
-        let result = try await plans.during(plan) { try await payer.payWithoutRequest(payee: payee, amount: amount, options: options) }
-        return try await decide(result, wallet: wallet)
     }
 
-    func publicEndpoints(of publicKey: String) async throws -> [PaykitPublicEndpoint] {
-        let payee = try Self.peer(publicKey)
-        return try await openContactPay().payer.payeePublicEndpoints(payee: payee, unconfirmedIdentityConfirmed: false)
+    private func paying(
+        _ plan: PaykitPaymentPlan, requestHash: Data?, wallet: PaykitRequestsWallet, _ body: () async throws -> PaymentResult
+    ) async throws -> PaykitPayment {
+        var attemptId: String?
+        let result: PaykitPayResult
+        do {
+            result = try await decide(wallet: wallet) {
+                try await plans.during(plan) {
+                    defer { attemptId = plans.attemptId }
+                    return try await body()
+                }
+            }
+        } catch where attemptId != nil {
+            // The method had begun to pay, so an error that decides nothing, as when the wallet closes, may hide a payment.
+            Logger.warn("A Paykit payment ended without an answer: \(PaykitWalletService.describe(error))", context: Self.context)
+            result = .unknown
+        }
+        if result == .unknown {
+            await keepUnanswered(attemptId, requestHash: requestHash)
+        }
+        return PaykitPayment(result: result, attempt: (attemptId ?? result.attemptId).flatMap { try? journal.attempt($0) })
     }
 
-    private func decide(_ result: PaymentResult, wallet: PaykitRequestsWallet) async throws -> PaykitPayResult {
+    /// Keeps the warning that a payment may have gone out, unless the method knows that it didn't or its outcome came
+    /// meanwhile. Nothing went out when the method never began one.
+    private func keepUnanswered(_ attemptId: String?, requestHash: Data?) async {
+        guard let attemptId else { return }
+        do {
+            try await inOutcomeOrder { [journal, ledger, effects] in
+                guard let attempt = try journal.attempt(attemptId), attempt.state != .failed,
+                      try ledger.load()[attemptId] ?? .open < .needsCheck
+                else { return }
+                try await effects()?.keepUnanswered(attempt, requestHash: requestHash)
+            }
+        } catch {
+            Logger.warn("Can't keep that a Paykit payment may have gone out: \(error)", context: Self.context)
+        }
         notifyChanged()
-        switch result.decision {
+    }
+
+    private func decide(wallet: PaykitRequestsWallet, _ pay: () async throws -> PaymentResult) async throws -> PaykitPayResult {
+        let decision: PaymentDecision
+        do {
+            decision = try await pay().decision
+        } catch let error as WalletError where Self.leavesOutcomeOpen(error) {
+            decision = .error(error: error)
+        }
+        notifyChanged()
+        switch decision {
         case let .outcome(outcome):
             // The payment is decided; an outcome not handled now comes back from the feed and is handled there.
             do {
-                try await handleOutcomes([outcome], wallet: wallet)
+                try await handleOutcomes([outcome], wallet: wallet, isShown: true)
             } catch {
                 Logger.warn("Paykit payment outcome not handled yet: \(PaykitWalletService.describe(error))", context: Self.context)
             }
             return .outcome(outcome)
         case let .error(error):
-            if case .OutcomeUnknown = error {
-                Logger.warn("Paykit can't tell whether a payment went out", context: Self.context)
+            if Self.leavesPaymentOpen(error) {
+                Logger.warn("Paykit can't tell whether a payment went out: \(PaykitWalletService.describe(error))", context: Self.context)
                 return .unknown
+            }
+            if case let .Recovery(failure) = error {
+                return .refused(code: failure.code())
             }
             guard let failure = Self.failure(of: error) else { throw error }
             Logger.warn("Paykit refused paying a request: code=\(failure.code())", context: Self.context)
@@ -289,13 +547,35 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             if case .mayBePaid = (refusal?.attemptedFailure() ?? refusal)?.kind() {
                 return .mayBePaid
             }
+            // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
+            if case .destination = refusal?.attemptedFailure()?.kind() {
+                return .refused(code: "destination_changed")
+            }
             return .refused(code: failure.code())
         }
     }
 
-    private static func failure(of error: WalletError) -> WalletFailure? {
+    /// Whether a request may have gone out despite `error`. Besides an unknown outcome, Paykit answers the other three also
+    /// when it did and only the record of that couldn't be written.
+    private static func leavesOutcomeOpen(_ error: WalletError) -> Bool {
+        if case .Recovery = error {
+            return true
+        }
+        return leavesPaymentOpen(error)
+    }
+
+    /// Whether a payment may have gone out despite `error`. Paykit answers one that may have with its outcome, also when the
+    /// wallet stopped meanwhile, so an error that names what failed paid nothing.
+    private static func leavesPaymentOpen(_ error: WalletError) -> Bool {
         switch error {
-        case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure), let .Recovery(failure):
+        case .OutcomeUnknown, .Storage, .RestoreQuestionOpen: true
+        default: false
+        }
+    }
+
+    static func failure(of error: WalletError) -> WalletFailure? {
+        switch error {
+        case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure):
             failure
         default:
             nil
@@ -303,22 +583,44 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func decline(_ id: RequestId) async throws {
-        let wallet = try await openWallet()
-        _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-            try await wallet.cancelRequest(id: id, reason: nil)
+        try await orderWork {
+            let wallet = try await openWallet()
+            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                do {
+                    return try await wallet.rejectRequest(id: id, reason: nil)
+                } catch let WalletError.NotSent(failure) where failure.code() == "usage" {
+                    // An earlier payment accepted the request and then failed, and Paykit ends an accepted one with a cancel.
+                    return try await wallet.cancelRequest(id: id, reason: nil)
+                }
+            }
+            lock.withLock { reviewedRequests[id] }?()?.close()
         }
-        lock.withLock { reviewedRequests[id] }?()?.close()
         notifyChanged()
+    }
+
+    private func dismissedRequests() -> Set<String> {
+        do {
+            return try dismissed.load()
+        } catch {
+            Logger.warn("Can't read which requests were dismissed: \(error)", context: Self.context)
+            return []
+        }
+    }
+
+    private static func key(_ id: RequestId) -> String {
+        "\(id.payee.hex):\(id.requestHash.hex)"
     }
 
     /// Closes the requests that can't be paid any more, so a payment of one still being prepared stops before it goes out.
     private func closeEndedRequests(_ wallet: PaykitRequestsWallet) async throws {
         let beingPrepared = lock.withLock { reviewedRequests.compactMapValues { $0() } }
         guard !beingPrepared.isEmpty else { return }
-        let blocked = try await Set(wallet.blockedPeers())
+        let blocked = try await wallet.blockedCounterparties()
         for request in try await wallet.requests() {
             guard let reviewed = beingPrepared[request.id] else { continue }
-            if blocked.contains(request.id.payee) || [.cancelled, .rejected].contains(request.status) {
+            // A payment under way here shows as being paid until it ended, so a paid request was paid another way.
+            let status = PaykitIncomingRequest.status(request.status, receipted: request.receipt != nil)
+            if blocked.contains(request.id.payee) || [.cancelled, .declined, .paid].contains(status) {
                 reviewed.close()
             }
         }
@@ -409,17 +711,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 try await wallet.sendRequest(to: peer, draft: draft)
             }
         } catch {
-            // Only a request Paykit didn't send loses its order; any other failure may still land, and the feed
-            // matches the order to its record.
-            if case let .NotSent(failure) = error as? WalletError {
-                try? mutateOrders { orders in
-                    orders.removeAll { $0.id == order.id }
-                }
-                if failure.code() == Self.notAdmittedCode {
-                    throw PaykitRequestsError.contactCantReceive
-                }
+            switch error as? WalletError {
+            case .Closed: throw error
+            case let refusal? where !Self.leavesOutcomeOpen(refusal):
+                try? dropOrder(order.id)
+                throw Self.failure(of: refusal)?.code() == Self.notAdmittedCode ? PaykitRequestsError.contactCantReceive : error
+            default: return try await lookedUp(order, after: error, wallet: wallet)
             }
-            throw error
         }
         // Only the hash, the message and the sending status change: the feed may have matched the order to its record
         // meanwhile. A request Paykit only queued stays sending until the payer's inbox accepts it.
@@ -427,25 +725,88 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.requestHash = requestHash
         order.msgId = sent.msgId
         order.status = Self.status(sending: sent.delivery)
-        try mutateOrders { orders in
-            if let index = orders.firstIndex(where: { $0.id == order.id }) {
-                orders[index].requestHash = orders[index].requestHash ?? requestHash
-                orders[index].msgId = sent.msgId
-                if orders[index].status == .sending {
-                    orders[index].status = Self.status(sending: sent.delivery)
+        do {
+            try mutateOrders { orders in
+                if let index = orders.firstIndex(where: { $0.id == order.id }) {
+                    orders[index].requestHash = orders[index].requestHash ?? requestHash
+                    orders[index].msgId = sent.msgId
+                    if orders[index].status == .sending {
+                        orders[index].status = Self.status(sending: sent.delivery)
+                    }
+                    order = orders[index]
                 }
-                order = orders[index]
+            }
+        } catch {
+            // The request is out, so a failure to record that never fails the send: the user would send a second one.
+            // The feed matches the kept order to its record.
+            Logger.warn("Failed to record a sent Paykit request: \(error)", context: Self.context)
+        }
+        notifyChanged()
+        return order
+    }
+
+    /// What became of `order`, whose send ended in `error` without saying whether the request went out. Asking again would
+    /// send the payer a second one, so this throws only once the wallet's records show that there is no first one. While
+    /// they can't, the order stays sending, and the feed decides it later.
+    private func lookedUp(_ order: PaykitSentRequest, after error: Error, wallet: PaykitRequestsWallet) async throws -> PaykitSentRequest {
+        if error is CancellationError {
+            throw error
+        }
+        Logger.warn("A Paykit request's send ended unclear: \(PaykitWalletService.describe(error))", context: Self.context)
+        let activity: Activity
+        do {
+            guard let read = try await activityOfWholeFeed(wallet) else { return order }
+            activity = read
+        } catch {
+            Logger.warn("A Paykit request's send not looked up: \(PaykitWalletService.describe(error))", context: Self.context)
+            return order
+        }
+        guard let record = try Self.record(of: order, in: activity.records, orders: lock.withLock { try orders.load() }) else {
+            guard activity.isWhole else { return order }
+            try? dropOrder(order.id)
+            throw error
+        }
+        var order = order
+        order.link(record)
+        try? mutateOrders { orders in
+            if let index = orders.firstIndex(where: { $0.id == order.id }) {
+                orders[index].link(record)
             }
         }
         notifyChanged()
         return order
     }
 
+    private struct Activity {
+        let records: [PayeeRequest]
+        /// False while the wallet holds records it can't open, any of which may be of a request it sent.
+        let isWhole: Bool
+    }
+
+    /// What this wallet sold, once its feed was read to the end; nil while something may still be missing.
+    private func activityOfWholeFeed(_ wallet: PaykitRequestsWallet) async throws -> Activity? {
+        for _ in 0 ..< Self.maxFeedReads {
+            switch try await wallet.catchUp() {
+            case .complete:
+                // Counted first, so a record opened between the two reads is in the activity.
+                let leftOut = try await wallet.payeeActivityLeftOut()
+                return try await Activity(records: ownActivity(wallet), isWhole: leftOut == 0)
+            case .incomplete: return nil
+            case .more: continue
+            }
+        }
+        return nil
+    }
+
+    private func dropOrder(_ id: UUID) throws {
+        try mutateOrders { orders in
+            orders.removeAll { $0.id == id }
+        }
+    }
+
     func sentRequests() async throws -> [PaykitSentRequest] {
         let sent = try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
-        guard let wallet = await wallet() else { return sent }
-        let blocked = try await wallet.blockedPeers()
-        guard !blocked.isEmpty else { return sent }
+        guard let blocked = try await wallet()?.blockedCounterparties(), !blocked.isEmpty else { return sent }
         return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !blocked.contains($0) } ?? true }
     }
 
@@ -455,13 +816,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private func cancelSentRequestNow(_ id: UUID) async throws {
         let wallet = try await openWallet()
+        var undecided: Set<UUID> = []
         if try order(id)?.record == nil {
+            undecided = try await decideUnclearSends(wallet)
             try await followOrders(wallet)
         }
-        // A request whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
-        guard let record = try order(id)?.record else { throw PaykitRequestsError.unknownRequest }
-        _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-            try await wallet.cancelSentRequest(record: record, reason: nil)
+        if let record = try order(id)?.record {
+            _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                try await wallet.cancelSentRequest(record: record, reason: nil)
+            }
+        } else if !undecided.contains(id) {
+            // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
+            throw PaykitRequestsError.unknownRequest
         }
         try setCancelled(id)
         notifyChanged()
@@ -470,8 +836,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     // MARK: Feed
 
     /// Runs after each `receive` and after payments resume: acts on and acknowledges payment outcomes, follows the
-    /// orders' records and credits each proof that arrived.
-    func afterReceive(_ wallet: PaykitRequestsWallet) async {
+    /// orders' records and credits each proof that arrived. `end` and `returnedAt` tell how far that receive read and when
+    /// it returned: only a feed read to its end is fresh, and only as of then.
+    func afterReceive(_ wallet: PaykitRequestsWallet, end: PaykitFeedReadEnd, returnedAt: Date) async {
+        if end == .complete {
+            lock.withLock { lastRead = FeedRead(wallet: wallet as AnyObject, at: returnedAt) }
+        }
         // What arrived shows even when a step below fails.
         defer { notifyChanged() }
         do {
@@ -486,6 +856,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try await handleOutcomes(isOpen ? wallet.resumePayments() : wallet.paymentOutcomes(), wallet: wallet)
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        do {
+            try await decideUnclearSends(wallet)
+        } catch {
+            Logger.warn("Paykit requests whose send ended unclear not looked up: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         do {
             try await followOrders(wallet)
@@ -582,11 +957,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Keeps each verified USDT transfer with the order it was made for, and its payer as the transfer's contact. One
-    /// transfer never counts for two orders.
+    /// Keeps each verified USDT transfer with the order it was made for. One transfer never counts for two orders.
     private func keepUsdtPayments(_ records: [PayeeRequest]) throws {
         guard lock.withLock({ !usdtPayments.isEmpty }) else { return }
-        var payers: [String: String] = [:]
         try mutateOrders { orders in
             for record in records {
                 guard let hash = record.requestHash, let attemptId = record.attemptId, let payment = usdtPayments[attemptId],
@@ -595,11 +968,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 usdtPayments[attemptId] = nil
                 guard !orders.contains(where: { $0.requestHash != hash && $0.usdtPayment?.transfer == payment.transfer }) else { continue }
                 orders[index].usdtPayment = payment
-                payers[payment.transfer] = orders[index].payer
             }
-        }
-        for (transfer, payer) in payers {
-            usdtContacts.set(payer, forTransfer: transfer)
         }
     }
 
@@ -611,19 +980,33 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
-    func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
+    /// `isShown` for the outcome of a payment whose own screen shows how it ended.
+    func handleOutcomes(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, isShown: Bool = false) async throws {
         guard !outcomes.isEmpty else { return }
+        try await inOutcomeOrder { try await self.handleOutcomesInOrder(outcomes, wallet: wallet, isShown: isShown) }
+    }
+
+    /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
+    private func inOutcomeOrder(_ body: @escaping @Sendable () async throws -> Void) async throws {
         let task = lock.withLock {
             let previous = outcomesTail
             let next = Task {
                 _ = await previous?.result
-                try await self.handleOutcomesInOrder(outcomes, wallet: wallet)
+                try await body()
             }
             outcomesTail = next
             return next
         }
         try await task.value
+    }
+
+    /// The Paykit store was deleted: the payments that went out were that store's, and the next one may list their
+    /// requests as open again.
+    func storeRemoved() {
+        lock.withLock {
+            paidRequests = []
+            failedAttempts = []
+        }
     }
 
     /// Returns once no payment, request send or cancel is under way.
@@ -664,7 +1047,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    private func handleOutcomesInOrder(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
+    private func handleOutcomesInOrder(_ outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet, isShown: Bool) async throws {
         let payments = try await wallet.payments()
         let handler = PaykitPaymentOutcomes(
             ledger: ledger,
@@ -677,7 +1060,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                         self.paidRequests.remove(RequestId(payee: payment.payee, requestHash: requestHash))
                     }
                 }
-                try await effects()?.apply(outcome, payment: payment, attempt: try? journal.attempt(attemptId))
+                try await effects()?.apply(outcome, payment: payment, attempt: try? journal.attempt(attemptId), isShown: isShown)
             },
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }
         )
@@ -690,14 +1073,54 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await wallet.payeeActivity().filter { $0.label == nil }
     }
 
+    /// Decides the requests whose send ended without an answer, also when the app was closed during it: one with a record
+    /// was sent, and one without never was. The feed is read after those sends ended, so none is judged by an older read.
+    /// Returns those left sending because the wallet holds records it can't open.
+    @discardableResult
+    private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws -> Set<UUID> {
+        let unclear = try lock.withLock {
+            try orders.load().filter { $0.isSendUnclear && !sendsInFlight.contains($0.id) }.map(\.id)
+        }
+        guard !unclear.isEmpty, let activity = try await activityOfWholeFeed(wallet) else { return [] }
+        var undecided: Set<UUID> = []
+        try mutateOrders { orders in
+            for index in orders.indices where unclear.contains(orders[index].id) && orders[index].isSendUnclear {
+                // The record found could be the one of a send still under way, so that one takes it first.
+                let isTwinInFlight = orders.contains { sendsInFlight.contains($0.id) && Self.isSameRequest($0, orders[index]) }
+                guard !isTwinInFlight else { continue }
+                if let record = Self.record(of: orders[index], in: activity.records, orders: orders) {
+                    orders[index].link(record)
+                } else if activity.isWhole {
+                    orders[index].status = .failed
+                } else {
+                    undecided.insert(orders[index].id)
+                }
+            }
+        }
+        return undecided
+    }
+
+    /// Keeps what the payment Paykit is about to credit for `attemptId` is known by, for the receipt it sends.
+    func paymentVerified(attemptId: String, payments: [String]) {
+        lock.withLock { verifiedPayments[attemptId] = payments }
+    }
+
+    /// For the receipt of that payment alone: another one to the same address was not credited.
+    private func takeVerifiedPayments(of record: PayeeRequest) -> [String]? {
+        guard let attemptId = record.attemptId else { return nil }
+        return lock.withLock { verifiedPayments.removeValue(forKey: attemptId) }
+    }
+
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         let records = try await ownActivity(wallet)
         var changed = false
-        var receipts: [Data: String] = [:]
         for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil {
             do {
-                receipts[record.record] = try await wallet.confirmPayment(record: record.record, details: nil)
+                let msgId = try await wallet.confirmPayment(record: record.record, details: nil)
                 changed = true
+                if let msgId {
+                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
+                }
             } catch {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
@@ -711,16 +1134,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         try mutateOrders { orders in
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
-                if orders[index].requestHash == nil, let hash = Self.unlinkedRecord(of: orders[index], in: current, orders: orders) {
-                    orders[index].requestHash = hash
-                }
                 let wasSending = orders[index].status == .sending
                 if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
                     orders[index].record = record.record
                     orders[index].status = Self.status(record.status, current: orders[index].status)
-                    if let msgId = receipts[record.record] {
-                        orders[index].receipt = PaykitSentReceipt(msgId: msgId)
-                    }
+                    orders[index].stopReason = PaykitPaymentReference.stopReason(record.stopReason)
                 }
                 // The payee's own record reads requested before the payer's inbox has the request: only its delivery says.
                 if wasSending, [.sending, .requested].contains(orders[index].status), let msgId = orders[index].msgId {
@@ -730,7 +1148,48 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         // Those of orders only now matched to their record.
         try keepUsdtPayments(current)
+        try await keepMissedReceipts(of: records, wallet)
         try await followReceipts(wallet)
+    }
+
+    /// Saved as soon as Paykit credited the payment, as the activity may not be readable after it.
+    private func keepReceipt(_ receipt: PaykitSentReceipt, of record: PayeeRequest) {
+        do {
+            try mutateOrders { orders in
+                if let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }) {
+                    orders[index].receipt = receipt
+                } else if let index = orders.firstIndex(where: {
+                    // The end of its send is still unclear, but what was paid was requested.
+                    $0.requestHash == nil && !sendsInFlight.contains($0.id) && Self.record(of: $0, in: [record], orders: orders) != nil
+                }) {
+                    orders[index].link(record)
+                    orders[index].receipt = receipt
+                }
+            }
+        } catch {
+            Logger.warn("A Paykit receipt not kept: \(error)", context: Self.context)
+        }
+    }
+
+    /// A receipt is sent before it is kept, so one its order couldn't take then is asked for again: Paykit checks the
+    /// payment once more and names the receipt it sent.
+    private func keepMissedReceipts(of records: [PayeeRequest], _ wallet: PaykitRequestsWallet) async throws {
+        let missing = try Set(lock.withLock { try orders.load() }.filter { $0.receipt == nil }.compactMap(\.requestHash))
+        let missed = records.filter { record in
+            record.status == .receipted && !record.recurring && record.requestHash.map(missing.contains) == true
+        }
+        guard !missed.isEmpty else { return }
+        // That a request is paid shows without waiting for the answers.
+        notifyChanged()
+        for record in missed {
+            do {
+                if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
+                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
+                }
+            } catch {
+                Logger.warn("A Paykit receipt not read again: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+        }
     }
 
     private func followReceipts(_ wallet: PaykitRequestsWallet) async throws {
@@ -758,22 +1217,25 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// The record an order whose send went unanswered made: the only one to that payer for that amount that no other
-    /// order holds, while no other order still unlinked asked that payer for that amount. A payee's record carries no
-    /// payment reference, so two such orders can't be told apart and both stay unlinked rather than risk swapping.
-    static func unlinkedRecord(of order: PaykitSentRequest, in records: [PayeeRequest], orders: [PaykitSentRequest]) -> Data? {
+    /// The record of an order's request, by the payment reference it was sent with. A note is the reference of every request
+    /// that carries it, so the payer, the amount and the order's own invoice or address must be the record's too, and one
+    /// that another order holds is not this one's.
+    static func record(of order: PaykitSentRequest, in records: [PayeeRequest], orders: [PaykitSentRequest]) -> PayeeRequest? {
         guard let peer = try? PaykitWalletContacts.peer(order.payer) else { return nil }
+        let reference = PaykitPaymentReference.make(note: order.note, orderId: order.id)
         let amount = order.price.wire
-        let isTwin = { (other: PaykitSentRequest) in
-            other.id != order.id && other.requestHash == nil && other.price.wire == amount
-                && PubkyPublicKeyFormat.matches(other.payer, order.payer)
-        }
-        guard !orders.contains(where: isTwin) else { return nil }
         let linked = Set(orders.compactMap(\.requestHash))
-        let matches = records.filter {
-            $0.payer == peer && $0.amount == amount && !$0.recurring && $0.requestHash.map { !linked.contains($0) } == true
+        return records.first { record in
+            guard let hash = record.requestHash, !linked.contains(hash), !record.recurring, record.paymentReference == reference,
+                  record.payer == peer, record.amount == amount, case let .endpoints(endpoints) = record.destination else { return false }
+            return Set([order.invoice, order.address].compactMap { $0 }).isSubset(of: endpoints.map(\.payload))
         }
-        return matches.count == 1 ? matches[0].requestHash : nil
+    }
+
+    /// Whether nothing in their records would tell the two orders apart.
+    private static func isSameRequest(_ one: PaykitSentRequest, _ other: PaykitSentRequest) -> Bool {
+        PubkyPublicKeyFormat.matches(one.payer, other.payer) && one.price == other.price && one.note == other.note &&
+            one.invoice == other.invoice && one.address == other.address
     }
 
     /// A sent request's status from its delivery: requested once the payer's inbox accepted it, failed once delivery
@@ -792,7 +1254,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case .requested: [.cancelled, .failed].contains(current) ? current : .requested
         case .accepted: .accepted
         case .rejected: .declined
-        case .cancelled: .cancelled
+        // Paykit doesn't say who cancelled: the payer ends a request it already tried to pay so, and this wallet marks its own
+        // as it makes one.
+        case .cancelled: current == .cancelled ? .cancelled : .declined
         case .proofReceived: .proofReceived
         case .receipted: .paid
         case .other: current
@@ -805,9 +1269,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try lock.withLock { try orders.load() }.first { $0.id == id }
     }
 
-    private func openContactPay() async throws -> (wallet: PaykitRequestsWallet, payer: PaykitContactPayWallet) {
-        guard PaykitFeatureFlags.canPayWithoutRequest, let payer = await contactPay() else { throw PaykitRequestsError.walletUnavailable }
-        return try await (openWallet(), payer)
+    private func openContactPay() async throws -> PaykitDestinationWallet {
+        guard canPayWithoutRequest() else { throw PaykitRequestsError.walletUnavailable }
+        return try await openDestinations()
+    }
+
+    private func openDestinations() async throws -> PaykitDestinationWallet {
+        guard let payer = await destinationWallet() else { throw PaykitRequestsError.walletUnavailable }
+        return payer
     }
 
     private static func peer(_ publicKey: String) throws -> Data {
@@ -831,7 +1300,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    private func notifyChanged() {
+    func notifyChanged() {
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
 }

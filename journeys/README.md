@@ -223,19 +223,13 @@ journeys are blocked on the feature existing, not on the harness.
 Pubky Profile" toast, which iOS does not show. `settings/applying-toast-close-button.xml` checks the same
 inset on the address-type toast, on both platforms.
 
-**Payment Requests on Paykit v0.2.** iOS moves Payment Requests to Paykit v0.2: a request is paid
-from the Payment Request sheet (`PaymentRequestSheet`) with Pay and Dismiss, not from the Send
-confirmation. These journeys describe v0.1 behaviour iOS v0.2 does not have, and Android dropped
-them too; [payment-requests](payment-requests/README.md#retired-on-paykit-v02) says why for each:
+**Payment Requests on Paykit v0.2.** A request is paid on the normal Send screens
+(`PaymentRequestConfirm`). These journeys describe v0.1 behaviour iOS v0.2 does not have, or need a
+fixture the environment lacks; [payment-requests](payment-requests/README.md#retired-on-paykit-v02) says why for each:
 `payment-requests/absolute-payment-deadline.xml`, `accepted-device-ownership.xml`,
 `definite-pre-broadcast-retry.xml`, `delete-contact-with-active-subscription.xml`,
 `fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`, `issuer-interoperability.xml`,
 `payment-deadline-history.xml`, `requested-resolution-failure.xml` and `unpayable-endpoint.xml`.
-
-**`hardware-wallet/shop-onchain-proof.xml`.** It pays an issuer's request from the paired hardware
-wallet through the Send confirmation's funding source. On iOS v0.2 the Payment Request sheet pays
-only from Spending or Savings, so a request can't be paid from a hardware wallet. Android still keeps
-the journey.
 
 **`subscriptions` Discover.** The subscriptions suite covers create, review, cancel/delete and
 the Payments tab, but not Discover — it is unimplemented on iOS. Two linked Bitkit instances are
@@ -300,9 +294,8 @@ every tab; start the swipes away from the edge.
 
 `payment-requests/success-dismissal.xml` has a matching Android journey with the same file and
 journey name. Both platforms close successful and unpaid requests without a send error or duplicate
-payment, and pay from the Payment Request sheet, which closes by itself after Pay. On iOS the
-requester follows each request on its Sent screen, and the payer dismisses the unpaid one from its
-list card.
+payment, and pay by swiping on the Send review. The requester reads each request's status on its
+details, and the payer dismisses the unpaid one from its list card.
 
 `usdt-payment-restoration.xml` has the same file name, journey name and actions on both platforms.
 Android restores an unpaid amount draft after process death, while iOS may return to the wallet.

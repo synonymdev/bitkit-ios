@@ -109,7 +109,9 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
 
         manager.refreshPaymentRequestReach()
         for _ in 0 ..< 300 {
-            if await calls.counts[key("y")] == 2 { break }
+            if await calls.counts[key("y")] == 2 {
+                break
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         try await Task.sleep(for: .milliseconds(50))
@@ -133,6 +135,10 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         try await waitUntil { manager.paymentRequestTargets.isEmpty }
     }
 
+    func testAnUncheckedContactIsOfferedAfterFiveSeconds() {
+        XCTAssertEqual(ContactsManager.paymentRequestReachTimeout, .seconds(5))
+    }
+
     @MainActor
     func testACheckThatEndsAfterAResetTellsNothing() async throws {
         let gate = AsyncStream<Void>.makeStream()
@@ -147,6 +153,55 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
 
         XCTAssertTrue(manager.paymentRequestReach.isEmpty)
+    }
+
+    @MainActor
+    func testAContactSavedAgainIsCheckedAnew() async throws {
+        let calls = Calls()
+        let (removed, kept) = (key("y"), key("b"))
+        let manager = manager([removed, kept]) { publicKey in
+            await calls.add(publicKey) == 1
+        }
+        let saved = manager.contacts
+        manager.refreshPaymentRequestReach()
+        try await waitUntil { manager.paymentRequestTargets.count == 2 }
+
+        manager.contacts = saved.filter { $0.publicKey == kept }
+        XCTAssertNil(manager.paymentRequestReach[removed])
+        manager.contacts = saved
+        manager.refreshPaymentRequestReach()
+        try await waitUntil { manager.paymentRequestTargetsStatus == .loaded }
+        XCTAssertEqual(manager.paymentRequestTargets.map(\.publicKey), [kept])
+
+        manager.contacts = []
+        XCTAssertTrue(manager.paymentRequestReach.isEmpty)
+    }
+
+    @MainActor
+    func testACheckOfARemovedContactTellsNothingOfItSavedAgain() async throws {
+        let calls = Calls()
+        let gate = AsyncStream<Void>.makeStream()
+        let started = AsyncStream<Void>.makeStream()
+        let publicKey = key("y")
+        let manager = manager([publicKey]) { publicKey in
+            guard await calls.add(publicKey) == 1 else { return false }
+            started.continuation.finish()
+            for await _ in gate.stream {}
+            return true
+        }
+        let saved = manager.contacts
+        manager.refreshPaymentRequestReach(timeout: .milliseconds(100))
+        // The held check must be the removed contact's, however late it starts.
+        for await _ in started.stream {}
+
+        manager.contacts = []
+        manager.contacts = saved
+        manager.refreshPaymentRequestReach()
+        try await waitUntil { manager.paymentRequestReach[publicKey] == .unreachable }
+        gate.continuation.finish()
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(manager.paymentRequestReach[publicKey], .unreachable)
     }
 
     func testTheIdentityDocumentListsAnApp() throws {

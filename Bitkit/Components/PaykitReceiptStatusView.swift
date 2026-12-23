@@ -14,12 +14,11 @@ struct PaykitReceiptStatusView: View {
 
     var body: some View {
         CaptionBText(text, textColor: status == .failed ? .redAccent : .white64)
-            .lineLimit(1)
             .accessibilityIdentifier("PaykitReceiptStatus")
     }
 }
 
-/// Shows the receipt line for a received payment, keyed by its hash, on-chain address or USDT transfer, once there is one.
+/// Shows the receipt line for a received payment, keyed by its hash or transaction ID, once there is one.
 struct PaykitReceiptStatusLine: View {
     let payment: String
 

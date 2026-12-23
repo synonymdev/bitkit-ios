@@ -1,14 +1,16 @@
 # Payment Request journeys
 
 Cover Paykit v0.2 Payment Requests between two Bitkit instances: sending a request from a contact,
-the payer's Payment Request sheet, the Payment Requests list, and what follows a payment.
+the payer's review in Send, the Payment Requests list, and what follows a payment.
 
 ## Setup
 
 Run Bitkit against regtest on two instances with separate Pubky identities created in Bitkit, saved
 as each other's contacts. Build both with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled`
 returning true); every build has it off today, and with it off no Paykit screen is reachable. Give
-the payer enough balance for the journey's request. Requests reach the payer through the Paykit
+the payer enough balance for the journey's request, and no Spark balance unless a journey asks for
+one: with one, a request that accepts both Savings and Spending asks for the source on the Send amount
+screen (`SendAmount`, `ContinueAmount`) before the review. Requests reach the payer through the Paykit
 feed, so keep both apps unlocked and in the foreground unless a step says otherwise.
 
 ## How it works
@@ -26,23 +28,26 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
 - A request can be sent to a saved contact that uses a Paykit app: its public Dispatch identity document
   (`/pub/pubky-dispatch/v1/identity.json`) lists one. A contact without the document, or whose list is empty, isn't in the
   recipient picker and its Request is disabled. One whose document can't be read, or doesn't answer within
-  10 seconds, is offered, and sending finds out. While contacts are checked, the picker shows a spinner.
-- A payable incoming request opens the Payment Request sheet (`PaymentRequestSheet`) by itself, once
-  per request, after unlock, when the app comes to the foreground, when another sheet closes, and on
-  every feed read once the Paykit wallet has read its feed, so one that arrives while the app is in
-  use opens too; never over another sheet, a sheet still closing or an open drawer, and never before
-  that first feed read. A request whose sheet was shown, by itself or from the bell, never opens by
-  itself again, across relaunches and identity switches, until the wallet is wiped. The sheet shows the amount, From, For ("Not specified"
-  without a note), Pay from (Spending or Savings) and the fee. Pay pays, after the PIN check when
-  payments ask for one, and the sheet closes; a toast says how it went. If Paykit refuses, the toast
-  says nothing was sent and the sheet stays open. If Paykit can't tell whether the payment went out,
-  the toast says it is on its way and the sheet closes. Dismiss declines the request;
-  closing the sheet with a downward swipe from its drag indicator leaves it pending.
-- The sheet is the only review: its Pay (`PaymentRequestConfirmPay`) asks nothing more after the PIN
-  check. A request the payee may have canceled since the backup this wallet was restored from says so
-  on the sheet (`PaymentRequestHeldAfterRestore`) and can be paid. One that may already have been paid
-  is never paid again: it has no Pay, and if that is found only while paying, a toast says so and the
-  sheet closes.
+  5 seconds, is offered, and sending finds out. While contacts are checked, the picker shows a spinner.
+- A payable incoming request opens in Send by itself, once per request, after unlock, when the app
+  comes to the foreground, when another sheet closes, and on every feed read once the Paykit wallet
+  has read its feed, so one that arrives while the app is in use opens too; never over another sheet,
+  a sheet still closing or an open drawer, and never before that first feed read. A request whose
+  review was shown, by itself or from the bell, never opens by itself again, across relaunches and
+  identity switches, until the wallet is wiped. One the user opens shows the review at once, its swipe
+  busy until the ways to pay it are known.
+- The review is Send's Confirm screen (`PaymentRequestConfirm`, titled Payment Request): the amount,
+  From and For ("Not specified" without a note), and the swipe (`GRAB`). Show details
+  (`SendConfirmToggleDetails`) has the source (`SendConfirmAssetButton`: Spending, Savings or a
+  hardware wallet), the contact, the fee and speed, tags and the note. Paying asks for the PIN when
+  payments require it and shows the usual sending warnings, then Send shows Sent (`SendSuccess`) or
+  Payment Pending. A payment that sent nothing shows Payment Failed (`SendFailure`) with Retry
+  (`Retry`), which opens the request again; one whose outcome is unclear shows Pending without Retry.
+  There is no Dismiss on the review: closing Send with a downward swipe from its drag indicator leaves
+  the request pending. App lock brings the unpaid review back after unlock.
+- A request the payee may have canceled since the backup this wallet was restored from says so on the
+  review (`PaymentRequestHeldAfterRestore`) and can be paid. One that may already have been paid is
+  never paid again: it has no Pay, and if that is found only while opening it, a toast says so.
 - The Home bell (`PaymentRequestsBell`) shows only while an incoming request waits to be paid or
   dismissed. It opens a sheet (`PaymentRequestsSheet`) with up to three of them, each with Pay and
   Dismiss, and See All (`PaymentRequestsSeeAll`), which opens the Payment Requests screen
@@ -51,8 +56,8 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   links to it, that screen is reachable only through the bell: to open it on an instance without a
   waiting request, send that instance one first.
 - Tapping a request opens its details (`PaymentRequestDetailScreen`) with its amount, status, note and,
-  while it can be paid, Pay and Dismiss. A request that may already be paid shows "Pending. Ask for a
-  new request." without Pay. A sent request has no Cancel. Requests to and from a blocked contact are
+  while it can be paid, Pay and Dismiss. A request that may already be paid shows "This
+  payment may already have been paid." without Pay. A sent request has no Cancel. Requests to and from a blocked contact are
   not listed.
 - A waiting request that expires shows one toast (`PaymentRequestExpiredToast`) and leaves the bell.
 - A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
@@ -63,7 +68,8 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   that the payer isn't asked to pay it again.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact
-Detail screen, opened through the `bitkit://contact?pubky=` deeplink. The Request or Pay sheet's Pay
+Detail screen, opened through the `bitkit://contact?pubky=` deeplink; it also needs a third saved
+contact without payment endpoints. The Request or Pay sheet's Pay
 and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit
 release that carries pay-without-request (pubky/paykit-rs#956), without which that Pay is disabled and the picker hidden.
 
@@ -79,11 +85,14 @@ pays nothing.
 
 `minimum-onchain-amount.xml` checks that Savings is offered only from 547 sats.
 
-`success-dismissal.xml` matches Android's journey: after paying a Lightning request the sheet closes
-with no error toast or duplicate payment; closing a later unpaid request sends nothing.
+`success-dismissal.xml` matches Android's journey: closing Sent after paying a Lightning request
+leaves no error toast or duplicate payment; closing a later unpaid request sends nothing.
 
-`request-summary.xml` checks From and For on the sheet, the Sent screen, and the request's status on
-its details.
+`refused-request-retry.xml` makes a Lightning payment fail by closing the requester, then pays the same
+request with Retry. It needs a Lightning channel on both instances.
+
+`request-summary.xml` checks From and For on the review, the recipient and note under its details, the
+Sent screen, and the request's status on its details.
 
 `expiry-toast.xml` checks the one toast for a request that expires unopened.
 
@@ -96,14 +105,18 @@ It does not send funds.
 
 ## Retired on Paykit v0.2
 
-These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what they test:
+These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what they test, or the
+journey environment can't produce it:
 
 - `absolute-payment-deadline.xml`: Bitkit honours no payment deadlines.
-- `accepted-device-ownership.xml`: no acceptance per install, failure screen or Retry.
-- `definite-pre-broadcast-retry.xml`: no failure screen or Try Again; a failed payment shows a toast.
-- `fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`: they need a review that shows the converted amount.
+- `accepted-device-ownership.xml`: no acceptance step, so no accepting install.
+- `definite-pre-broadcast-retry.xml`: needs a fixture issuer's LNURL endpoint;
+  `refused-request-retry.xml` covers Payment Failed and Retry.
+- `fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`: no issuer in the environment sends a
+  request at a rate of its own; `dollar-request.xml` covers Bitkit's dollar requests.
 - `issuer-interoperability.xml`: the v0.1 issuer contract gate is gone.
-- `requested-resolution-failure.xml`: no preparing confirmation or retry toast.
+- `requested-resolution-failure.xml`: an opened request is resolved once, without retries, and no
+  fixture can withhold a peer's payment details.
 - `unpayable-endpoint.xml`: no pre-check; Paykit judges an already-paid address when paying.
 - `payment-deadline-history.xml`: no payment deadlines.
 - `delete-contact-with-active-subscription.xml`: deleting a contact no longer checks for an active subscription.
@@ -119,29 +132,28 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - Payment Request details: `PaymentRequestDetailScreen`, `PaymentRequestDetailsAmount`,
   `PaymentRequestDetailsStatus`, `PaymentRequestDetailsPay`, `PaymentRequestDetailsDismiss`
 - Receipt line: `PaykitReceiptStatus`
-- Payment Request sheet: `PaymentRequestSheet`, its amount `PaymentRequestAmount`, `PaymentRequestFrom`,
-  `PaymentRequestFor`, `PaymentRequestPayFrom-spending` and `-savings`, `PaymentRequestFee` (the fee
-  speed row for Savings, or a USDT request's fee) or `PaymentRequestSpendingOnchainFee`, Dismiss
-  `PaymentRequestDecline`, Pay `PaymentRequestConfirmPay`
-- Outcome toasts: `PaymentRequestPaidToast`, `PaymentRequestFailedToast`, `PaymentRequestNeedsCheckToast`,
-  `PaymentRequestExpiredToast`, `PaymentRequestUnavailableToast`, `PaymentRequestWaitingForDetailsToast`.
-  The "Your payment is on its way." and "This request can't be paid right now." toasts have no identifier.
-- Request flow: the amount screen `PaymentRequestAmount` (the same identifier as the sheet's amount),
-  its field `PaymentRequestAmountField`, denomination `PaymentRequestDenominationToggle`, unit `PaymentRequestAmountUnit`, Continue
+- Review in Send: `PaymentRequestConfirm` (`SendConfirm` for a contact payment without a request),
+  `ReviewAmount`, `PaymentRequestFrom`, `PaymentRequestFor`, `PaymentRequestHeldAfterRestore`, Show
+  details `SendConfirmToggleDetails`, source `SendConfirmAssetButton`, contact
+  `ReviewContactRecipient`, note `PaymentRequestInvoiceNote`, swap route `ReviewSwapRoute`, swipe `GRAB`
+- Send screens after it: Sent `SendSuccess` with `Details` and
+  `Close`, failure `SendFailure`, `SendFailureMessage`, `Retry`, `Support`; hardware sign
+  `HardwareSendSign`
+- Toasts, shown when Send is not there to show the end: `PaymentRequestPaidToast`,
+  `PaymentRequestFailedToast`, `PaymentRequestNeedsCheckToast`; and `PaymentRequestExpiredToast`,
+  `PaymentRequestUnavailableToast`, `PaymentRequestWaitingForDetailsToast`
+- Request flow: the amount screen `PaymentRequestAmount`, its field `PaymentRequestAmountField`,
+  denomination `PaymentRequestDenominationToggle`, unit `PaymentRequestAmountUnit`, Continue
   `PaymentRequestAmountContinue`; details `PaymentRequestEditAmount`, `PaymentRequestNote`,
-  `PaymentRequestAccept-savings`, `-spending` and `-usdt`, `PaymentRequestSend`; Sent screen `PaymentRequestSent`,
-  `PaymentRequestSentCard`, `PaymentRequestStatus`, `PaymentRequestSentOk`
+  `PaymentRequestAccept-savings`, `-spending` and `-usdt`, `PaymentRequestSend`; Sent screen
+  `PaymentRequestSent`, `PaymentRequestSentCard`, `PaymentRequestStatus`, `PaymentRequestSentOk`
 - Contact Detail: `ContactPay`, its sheet `RequestOrPaySheet` with `RequestOrPayPay` and `RequestOrPayRequest`
 - Recipient picker rows: `PaymentRequestTarget-<pubky>`, Paste `PaymentRequestRecipientPaste`
-- Contact payment sheet: `ContactPaymentSheet`, its review amount `ContactPaymentReviewAmount`, sources
-  `ContactPaymentPayFrom-spending` and `ContactPaymentPayFrom-savings`, Pay button `ContactPaymentPay`,
-  public endpoint rows `ContactPaymentPublic-<identifier>`, and on review the picked public endpoint
-  `ContactPaymentPublicEndpoint` in place of the sources
-- Send contact picker rows: `SendContact-<pubky>`
+- Send contact picker rows: `SendContact-<pubky>`; amount screen `SendAmount`, `ContinueAmount`
 
-## Automatic refresh during review
+## Opening by itself
 
 `automatic-presentation.xml` checks that each received request is presented once and waits for an
-open sheet. `review-refresh.xml` sends a second request while the first sheet is open, then checks
-that the open review stays usable and the second request is presented once the first sheet has
-closed. These steps set no arrival deadline.
+open sheet or drawer. `review-refresh.xml` sends a second request while the first review is open, then
+checks that the open review stays usable, also across app lock, and the second request is presented
+once the first has closed. These steps set no arrival deadline.

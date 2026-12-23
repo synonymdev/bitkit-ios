@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Paykit
 import SwiftUI
 import XCTest
 
@@ -268,6 +269,24 @@ final class SendSheetLifecycleTests: XCTestCase {
         ), "An edit while the rate loads")
     }
 
+    func testImmediateOwnedResetDismissalReleasesContactContext() async throws {
+        let (app, sheets, _, window, _) = makeHost()
+        defer { sheets.hideSheet(reason: "Test cleanup"); app.resetSendState(); window.isHidden = true; window.rootViewController = nil }
+        sheets.showSheet(.send, data: SendConfig(view: .options))
+        try await Task.sleep(for: .seconds(1))
+        let presentationID = try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
+        XCTAssertTrue(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "first-contact")))
+        app.resetSendState(preservingContactPaymentContext: true, ownerID: presentationID)
+        app.lnurlPayData = makeLnurlData()
+        app.selectedWalletToPayFrom = .lightning
+        // Real dismissal can happen before SwiftUI delivers the generation onChange.
+        sheets.hideSheet(reason: "Close immediately after own scan reset")
+        XCTAssertNil(app.lnurlPayData)
+        XCTAssertNil(app.contactPaymentContext, "Closing must release this Send's contact operation")
+        XCTAssertTrue(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "next-contact")),
+                      "A later contact payment must not be blocked by the dismissed Send")
+    }
+
     func testOnlyATapOfAvailableTakesTheRecoveredMaximum() {
         XCTAssertTrue(SendAmountView.tookAvailable(tapSats: 32000, amountSats: 32000))
         XCTAssertFalse(SendAmountView.tookAvailable(tapSats: nil, amountSats: 32000), "The same number typed")
@@ -290,6 +309,7 @@ final class SendSheetLifecycleTests: XCTestCase {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             window.rootViewController = UIHostingController(rootView: NavigationStack { screen }
                 .environment(HwWalletManager())
+                .environment(PaymentRequestsModel())
                 .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
                 .environmentObject(app)
                 .environmentObject(wallet)
@@ -425,6 +445,59 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(sheets.activeSheetConfiguration, "Recheck unavailable data after the active submission ends")
     }
 
+    func testTheFirstSyncChecksAnLnurlOnlyWhenItIsPaid() {
+        let app = AppViewModel()
+        app.lnurlPayData = makeLnurlData()
+        app.selectedWalletToPayFrom = .lightning
+        XCTAssertEqual(SendSheet.paidLnurl(app: app), app.lnurlPayData, "It is the only way to pay")
+
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        XCTAssertEqual(SendSheet.paidLnurl(app: app), app.lnurlPayData, "Spending pays it")
+        app.selectedWalletToPayFrom = .onchain
+        XCTAssertNil(SendSheet.paidLnurl(app: app), "Savings pays the address")
+    }
+
+    /// Savings hasn't synced yet and Spending is empty, so only the LNURL's checks could close the review now.
+    func testASavingsReviewWaitsForItsSyncWhateverTheLnurlBesideItTakes() async throws {
+        let (app, sheets, _, window, wallet) = makeHost()
+        defer {
+            ToastWindowManager.shared.hideToast()
+            sheets.hideSheet(reason: "Test cleanup")
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        wallet.nodeLifecycleState = .starting
+        wallet.hasSyncedOnchainSinceStart = false
+        app.contactPaymentContext = requestContext(sats: 1500)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.lnurlPayData = makeLnurlData()
+        app.selectedWalletToPayFrom = .onchain
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        try await Task.sleep(for: .seconds(1))
+        let presentationID = try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
+
+        wallet.nodeLifecycleState = .running
+        try await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, presentationID, "The LNURL's limits closed the review")
+        XCTAssertEqual(sheets.sendSheetItem?.state.hasValidatedAfterSync, false, "Savings is checked once it synced")
+    }
+
+    private func requestContext(sats: UInt64) -> ContactPaymentContext {
+        let request = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: PaykitBitcoin.amount(sats: sats), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
+                held: nil, manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "payee"
+        )
+        return ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: [PaykitDestination(
+            appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1qrequest", payloadHash: Data([5]),
+            amount: PaykitBitcoin.amount(sats: sats)
+        )])
+    }
+
     private func makeLnurlData() -> LnurlPayData {
         LnurlPayData(uri: "https://example.com/current", callback: "https://example.com/callback",
                      minSendable: 222_222, maxSendable: 222_222, metadataStr: "[]",
@@ -448,6 +521,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         let prompt = ScanPromptState()
         let root = SendPresentationHarness(sheets: sheets, prompt: prompt)
             .environment(HwWalletManager())
+            .environment(PaymentRequestsModel())
             .environment(TrezorManager())
             .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
             .environment(camera)

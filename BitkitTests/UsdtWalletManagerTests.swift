@@ -99,6 +99,53 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(attempts, 2)
     }
 
+    func testAPaykitPaymentWhoseRequestExpiresWhileItIsQueuedIsNotSent() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = RecoveryUsdtWallet(noPointer: .init())
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet, loadCredentials: {
+            ("test test test test test test test test test test test junk", nil)
+        })
+        let quote = UsdtQuote(bridgeProvider: nil, id: "quote", recipient: "recipient", destination: .arbitrum,
+                              amount: 1_000_000, receivedAmount: 1_000_000, maximumFee: 20, expiresAt: UInt64.max)
+
+        do {
+            try await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) {
+                try await PaykitUsdtLiveRail(manager: { manager }).send(quote)
+            }
+            XCTFail("It was sent")
+        } catch {
+            XCTAssertEqual(error as? PaykitRailError, .notSent("cancelled"))
+        }
+    }
+
+    func testAPaykitPaymentIsNotSubmittedOnceItsRequestOrQuoteEndedWhileCorePreparedIt() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let now: UInt64 = 1_800_000_000
+        // Whichever ends first counts.
+        let cases: [(requestEndMs: UInt64?, quoteEnd: UInt64, deadline: String)] = [
+            (now * 1000 + 2500, now + 60, "2027-01-15T08:00:02.500Z"), ((now + 90) * 1000, now + 60, "2027-01-15T08:01:00.000Z"),
+            (nil, now + 60, "2027-01-15T08:01:00.000Z"),
+        ]
+        for (requestEndMs, quoteEnd, deadline) in cases {
+            let wallet = PreparingUsdtWallet(noPointer: .init())
+            let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet, loadCredentials: {
+                ("test test test test test test test test test test test junk", nil)
+            })
+            let quote = UsdtQuote(bridgeProvider: nil, id: "quote", recipient: "recipient", destination: .arbitrum,
+                                  amount: 1_000_000, receivedAmount: 1_000_000, maximumFee: 20, expiresAt: quoteEnd)
+
+            do {
+                try await PaykitRailCancellation.$request.withValue(PaykitReviewedRequest(expiresAtMs: requestEndMs, now: { now * 1000 })) {
+                    try await PaykitUsdtLiveRail(manager: { manager }).send(quote)
+                }
+                XCTFail("\(deadline): it was sent")
+            } catch let PaykitRailError.notSent(reason) {
+                XCTAssertNotEqual(reason, "cancelled")
+            }
+            XCTAssertEqual(wallet.deadlines, [deadline])
+        }
+    }
+
     func testRetryRecoversTheRecordedTransferAfterBackupFailureWithoutCreatingAPayment() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         let wallet = RecoveryUsdtWallet(noPointer: .init())
@@ -843,6 +890,23 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     }
 
     override func restoreBackup(snapshot _: String) async throws {}
+}
+
+/// Prepares each transfer for longer than any deadline it is given.
+private final class PreparingUsdtWallet: UsdtWallet, @unchecked Sendable {
+    var deadlines: [String?] = []
+
+    override func history() throws -> [UsdtTransfer] {
+        []
+    }
+
+    override func sendWithDeadline(quoteId _: String, mnemonic _: String, passphrase _: String?,
+                                   submissionDeadline: String?) async throws -> UsdtTransfer
+    {
+        deadlines.append(submissionDeadline)
+        XCTAssertNotNil(submissionDeadline, "It was submitted")
+        throw UsdtError.SubmissionDeadlineExpired
+    }
 }
 
 private final class RecoveryUsdtWallet: UsdtWallet, @unchecked Sendable {

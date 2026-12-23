@@ -30,13 +30,13 @@ struct MainNavView: View {
         self.canHandleDeepLinks = canHandleDeepLinks
     }
 
-    private var isContactDeepLinkReady: Bool {
+    private func isContactDeepLinkReady(for linkPublicKey: String? = nil) -> Bool {
         canRoutePubkyContactLink(
             isPaykitUIActive: PaykitFeatureFlags.isUIEnabled,
             isPubkyInitialized: pubkyProfile.isInitialized,
             hasLoadedContacts: contactsManager.hasLoaded,
             hasSignedInIdentity: pubkyProfile.isAuthenticated,
-            isRingIdentity: pubkyProfile.isRingAdoptedIdentity
+            isOwnLink: PubkyPublicKeyFormat.matches(linkPublicKey, pubkyProfile.publicKey)
         )
     }
 
@@ -188,28 +188,6 @@ struct MainNavView: View {
             ) {
                 config in PaymentRequestsSheet(config: config)
             }
-            .sheet(
-                item: $sheets.paymentRequestSheetItem,
-                // By presentation, so a late dismissal never closes the next request shown in its place.
-                onDismiss: { sheets.hideDismissedSheet(reason: "Payment request sheet dismissed") },
-                content: paymentRequestSheet
-            )
-            .sheet(
-                item: $sheets.contactPaymentSheetItem,
-                // By presentation, so a late dismissal never closes the next contact payment shown in its place.
-                onDismiss: { sheets.hideDismissedSheet(reason: "Contact payment sheet dismissed") },
-                content: contactPaymentSheet
-            )
-    }
-
-    private func paymentRequestSheet(_ config: PaymentRequestSheetItem) -> some View {
-        PaymentRequestSheet(config: config)
-            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
-    }
-
-    private func contactPaymentSheet(_ config: ContactPaymentSheetItem) -> some View {
-        ContactPaymentSheet(config: config)
-            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
     }
 
     private var navigationWithReceiveSheets: some View {
@@ -518,7 +496,7 @@ struct MainNavView: View {
                 guard canHandleDeepLinks, canPrepare, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
                 Task { await handlePendingDeepLink() }
             }
-            .onChange(of: isContactDeepLinkReady) { _, isReady in
+            .onChange(of: isContactDeepLinkReady()) { _, isReady in
                 guard canHandleDeepLinks, isReady, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
                 Task { await handlePendingDeepLink() }
             }
@@ -952,7 +930,7 @@ struct MainNavView: View {
             await app.routePendingDeepLinkIfReady(
                 canHandleDeepLinks,
                 nodeIsRunning: wallet.nodeLifecycleState == .running,
-                pubkyContactsAreReady: isContactDeepLinkReady
+                pubkyContactsAreReady: isContactDeepLinkReady(for: app.pendingDeepLinkURL.flatMap(PubkyContactLink.publicKey))
             ) { url in
                 await handleDeepLink(url)
             }
@@ -982,7 +960,7 @@ struct MainNavView: View {
                 guard let publicKey = try pubkyContactPublicKeyForRouting(from: url, isPaykitUIActive: PaykitFeatureFlags.isUIEnabled)
                 else { return }
                 guard pubkyProfile.initializationErrorMessage == nil,
-                      isContactDeepLinkReady
+                      isContactDeepLinkReady(for: publicKey)
                 else { throw ContactsManagerError.invalidPublicKey }
 
                 routeContactLink(publicKey: publicKey)
@@ -1027,7 +1005,7 @@ struct MainNavView: View {
         guard isCurrent(), wasSignedOut || session != nil else { return }
         // The link routes from under any open sheet, as a USDT link does, only if nothing changed while it closed.
         sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
-            guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning
+            guard isCurrent(), navigation.path == path, isContactDeepLinkReady(for: publicKey), !scannerManager.isUserScanRunning
             else { return }
             if wasSignedOut {
                 _ = routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation)
@@ -1046,7 +1024,7 @@ struct MainNavView: View {
             )
             // Checked again on the turn the scan starts, after any work queued before it, and through the scan.
             Task {
-                guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning,
+                guard isCurrent(), navigation.path == path, isContactDeepLinkReady(for: publicKey), !scannerManager.isUserScanRunning,
                       !sheets.isAnySheetOpen, !sheets.isReplacingSheet
                 else { return }
                 await scannerManager.handleScan(publicKey, context: .main, isCurrent: isCurrent)

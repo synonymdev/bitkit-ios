@@ -37,6 +37,8 @@ struct NumberPadActionButton: View {
                 }
 
                 CaptionMText(text, textColor: color, kerning: titleKerning, lineHeight: titleLineHeight)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                 if let trailingImageName {
                     Image(trailingImageName)
                         .resizable().scaledToFit().foregroundColor(color)

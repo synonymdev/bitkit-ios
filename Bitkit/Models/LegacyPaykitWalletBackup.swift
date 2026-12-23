@@ -129,8 +129,9 @@ struct WalletBackupPaymentState: Codable, Equatable {
     }
 }
 
-/// The Paykit v0.1 fields of the wallet backup that this version no longer reads. Every wallet backup writes them back
-/// unchanged, so a later version can still migrate them. Kept in the keychain, which a wipe clears.
+/// The Paykit v0.1 fields of the wallet backup that this version no longer reads. Every wallet backup writes them back,
+/// but for a proof `paymentState` leaves out, so a later version can still migrate them. Kept in the keychain, which a wipe
+/// clears.
 struct LegacyPaykitWalletBackup: Codable, Equatable {
     var paykitSdkBackupState: String?
     /// `paykitPaymentState` without its on-chain attempt, which comes from the live attempt.
@@ -139,15 +140,25 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     struct Storage {
         var load: () throws -> Data?
         var save: (Data) throws -> Void
-        /// The payment proofs and USDT payments 3.2.0 recorded on this device, as it stored them.
+        /// What 3.2.0 recorded on this device, as it stored it.
         var loadProofs: () throws -> Data?
         var loadUsdtPayments: () throws -> Data?
+        var loadSubscriptions: () throws -> Data?
+        var loadAcceptedRequests: () throws -> Data?
+        var loadAllowances: () throws -> Data?
+        var loadSentReceipts: () -> [String: Any]?
+        var loadPaymentLists: () -> Data?
 
         static let keychain = Storage(
             load: { try Keychain.load(key: .legacyPaykitWalletBackup) },
             save: { try Keychain.upsert(key: .legacyPaykitWalletBackup, data: $0) },
             loadProofs: { try Keychain.load(key: .paykitPendingPaymentProofs) },
-            loadUsdtPayments: { try Keychain.load(key: .paykitUsdtPayments) }
+            loadUsdtPayments: { try Keychain.load(key: .paykitUsdtPayments) },
+            loadSubscriptions: { try Keychain.load(key: .paykitSubscriptionState) },
+            loadAcceptedRequests: { try Keychain.load(key: .paykitAcceptedPaymentRequests) },
+            loadAllowances: { try Keychain.load(key: .paykitAllowanceState) },
+            loadSentReceipts: { UserDefaults.standard.dictionary(forKey: "paykitOutboundDelivery") },
+            loadPaymentLists: { UserDefaults.standard.data(forKey: "privatePaykitCacheState") }
         )
     }
 
@@ -166,43 +177,73 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         self.init(paykitSdkBackupState: payload.paykitSdkBackupState, paykitPaymentState: payload.paykitPaymentState?.legacyPaykitState)
     }
 
+    /// The fields of a restored wallet backup. 3.2 uploaded its USDT payments with every recovery record too, so those can be
+    /// ahead of the wallet backup.
+    init(_ payload: WalletBackupV1, recoveredUsdtPayments: [JSONValue]) {
+        self.init(payload)
+        for usdt in recoveredUsdtPayments {
+            paykitPaymentState = Self.merged(paykitPaymentState ?? [:], with: ["usdt": usdt])
+        }
+    }
+
     /// The `paykitPaymentState` a wallet backup writes: these fields with the live attempt, nil when there is neither.
     ///
     /// 3.2.0 restores an attempt that pays a v0.1 request only beside its started on-chain proof. Without that proof this
-    /// throws, which defers the upload as 3.2.0 did, rather than write a backup 3.2.0 refuses.
+    /// throws, which defers the upload as 3.2.0 did, rather than write a backup 3.2.0 refuses. A started on-chain proof goes
+    /// up only with its attempt: restored without it, 3.2 never backs up the wallet again.
     func paymentState(activeOnchainAttempt: OnchainSendAttemptBackup?) throws -> WalletBackupPaymentState? {
         guard paykitPaymentState != nil || activeOnchainAttempt != nil else { return nil }
-        let state = paykitPaymentState ?? [:]
+        var state = paykitPaymentState ?? [:]
+        let pendingProofs = state["pendingProofs"]?.array ?? []
+        var attemptProof: JSONValue?
         var activeAttempt = activeOnchainAttempt
         // Only a v0.1 request payment names its payer; a v0.2 one has no v0.1 proof to keep.
         if let attempt = activeOnchainAttempt, let request = attempt.requestId, attempt.payerIdentity != nil {
-            let proofs = (state["pendingProofs"]?.array ?? []).compactMap(\.object)
-            guard let proof = proofs.first(where: { Self.proof($0, startedFor: attempt, request: request) }) else {
+            guard let proof = pendingProofs.compactMap(\.object).first(where: {
+                Self.proof($0, startedBy: attempt.payerIdentity, for: request, to: attempt.address, amountSats: attempt.amountSats)
+            }) else {
                 throw OnchainSendAttemptError.unresolved
             }
+            attemptProof = .object(proof)
             // The attempt keeps its period's start as a date, which rounds a fraction the proof still spells out.
             activeAttempt?.requestId = .init(
                 paymentRequestId: request.paymentRequestId, counterparty: request.counterparty,
                 billingPeriodStartsAt: proof["requestId"]?.object?["billingPeriodStartsAt"]?.string
             )
         }
+        if !pendingProofs.isEmpty {
+            state["pendingProofs"] = .array(pendingProofs.filter { $0 == attemptProof || !Self.needsAttempt($0) })
+        }
         return WalletBackupPaymentState(activeOnchainAttempt: activeAttempt, legacyPaykitState: state)
+    }
+
+    /// Whether 3.2 settles this proof only through its on-chain attempt: a started one of the node wallet not yet seen
+    /// accepted.
+    private static func needsAttempt(_ proof: JSONValue) -> Bool {
+        guard let fields = proof.object, fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
+              fields["onchainAcceptanceVerified"] != .bool(true)
+        else { return false }
+        return isNodeWallet(fields["onchainWalletId"])
+    }
+
+    private static func isNodeWallet(_ walletId: JSONValue?) -> Bool {
+        [nil, .null, .string(WalletScope.default)].contains(walletId)
     }
 
     /// The match 3.2.0's restore looks for: the payer's started on-chain proof of this request, to this address and amount.
     private static func proof(
-        _ fields: [String: JSONValue], startedFor attempt: OnchainSendAttemptBackup, request: OnchainSendAttemptBackup.RequestID
+        _ fields: [String: JSONValue], startedBy payer: String?, for request: OnchainSendAttemptBackup.RequestID,
+        to address: String, amountSats: String
     ) -> Bool {
-        guard let identity = fields["identity"]?.string, let payer = attempt.payerIdentity, PubkyPublicKeyFormat.matches(identity, payer),
+        guard let identity = fields["identity"]?.string, let payer, PubkyPublicKeyFormat.matches(identity, payer),
               let id = fields["requestId"]?.object,
               id["paymentRequestId"] == .string(request.paymentRequestId), id["counterparty"] == .string(request.counterparty),
               samePeriodStart(id["billingPeriodStartsAt"]?.string, request.billingPeriodStartsAt),
               fields["kind"] == .string("bitcoin-onchain-txid"), fields["paymentStarted"] == .bool(true),
-              fields["onchainAddress"] == .string(attempt.address),
-              number(fields["onchainAmountSats"]).map(String.init) == attempt.amountSats
+              fields["onchainAddress"] == .string(address),
+              number(fields["onchainAmountSats"]).map(String.init) == amountSats
         else { return false }
-        let walletId = fields["onchainWalletId"] ?? .null
-        return walletId == .null || walletId == .string(WalletScope.default)
+        return isNodeWallet(fields["onchainWalletId"])
     }
 
     private static func number(_ value: JSONValue?) -> UInt64? {
@@ -227,8 +268,8 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
     }
 
     /// The fields kept on this device. A wallet that never restored, as after an update from a version that still wrote
-    /// them, takes them once from its remote wallet backup and adds the payments that version recorded here, so its first
-    /// upload drops neither. A failed or unreadable read throws, which defers that upload.
+    /// them, takes them once from its remote wallet backup and adds what that version recorded here, so its first upload
+    /// drops neither. A failed or unreadable read throws, which defers that upload.
     static func retained(storage: Storage = .keychain, fetchRemote: () async throws -> Data?) async throws -> Self {
         if let data = try storage.load() {
             return try JSONDecoder().decode(Self.self, from: data)
@@ -237,36 +278,254 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         // A remote backup that can't be read throws rather than counting as one without these fields.
         let fields = try remote.map { try JSONDecoder().decode(RemoteFields.self, from: $0) }
         let retained = try Self(
-            paykitSdkBackupState: fields?.paykitSdkBackupState,
-            paykitPaymentState: addingLocalPayments(from: storage, to: fields?.paykitPaymentState?.filter { $0.key != "activeOnchainAttempt" })
+            paykitSdkBackupState: fields?.paykitSdkBackupState.map {
+                keepingUsedPaymentLists(of: storage.loadPaymentLists().flatMap(usedPaymentLists), in: $0)
+            },
+            paykitPaymentState: addingLocalRecords(from: storage, to: fields?.paykitPaymentState.map(withoutSend))
         )
         try retained.save(to: storage)
         return retained
     }
+
+    /// The `paykitPaymentState` of an uploaded copy without its on-chain attempt and that one's proof: the attempt isn't
+    /// applied here, and may have ended on this device.
+    static func withoutSend(_ state: [String: JSONValue]) -> [String: JSONValue] {
+        var state = state
+        state["activeOnchainAttempt"] = nil
+        if let proofs = state["pendingProofs"]?.array {
+            state["pendingProofs"] = .array(proofs.filter { !needsAttempt($0) })
+        }
+        return state
+    }
+
+    /// Adds what another device still on 3.2 recorded since these fields were taken, so later uploads keep it too.
+    static func add(_ state: [String: JSONValue], sdkState: String? = nil, to storage: Storage = .keychain) throws {
+        try update(storage) { retained in
+            if let sdkState {
+                retained.paykitSdkBackupState = keepingUsedPaymentLists(of: retained.paykitSdkBackupState, in: sdkState)
+            }
+            if !state.isEmpty {
+                retained.paykitPaymentState = merged(retained.paykitPaymentState ?? [:], with: state)
+            }
+        }
+    }
+
+    /// Drops the proof of a v0.1 request's send that was released, as nothing sends that proof any more.
+    static func retireProof(of attempt: OnchainSendAttempt, in storage: Storage = .keychain) throws {
+        guard let request = attempt.requestId.map(OnchainSendAttemptBackup.RequestID.init),
+              let payer = attempt.recoveryContext?.paymentIdentity
+        else { return }
+        try update(storage) { retained in
+            guard let proofs = retained.paykitPaymentState?["pendingProofs"]?.array else { return }
+            retained.paykitPaymentState?["pendingProofs"] = .array(proofs.filter { entry in
+                guard let fields = entry.object else { return true }
+                return !proof(fields, startedBy: payer, for: request, to: attempt.address, amountSats: String(attempt.amountSats))
+            })
+        }
+    }
+
+    private static let updateLock = NSLock()
+
+    /// Changes the fields kept on this device, if any, one change at a time.
+    private static func update(_ storage: Storage, _ change: (inout Self) -> Void) throws {
+        try updateLock.withLock {
+            guard let data = try storage.load() else { return }
+            var retained = try JSONDecoder().decode(Self.self, from: data)
+            change(&retained)
+            try retained.save(to: storage)
+        }
+    }
 }
 
-// MARK: - Payments 3.2.0 recorded on this device
+// MARK: - Used payment lists
 
 private extension LegacyPaykitWalletBackup {
-    /// `state` with the payments 3.2.0 recorded on this device, in the shape it backed them up. A local record replaces the
+    static let usedListVersions = "consumedPrivatePaymentListVersions"
+    static let usedListOwners = "consumedPrivatePaymentListOwners"
+
+    /// The private payment lists 3.2 marked as used on this device, in the fields its SDK backup state had for them.
+    static func usedPaymentLists(stored: Data) -> String? {
+        guard let contacts = (try? JSONDecoder().decode([String: JSONValue].self, from: stored))?["contacts"]?.object else { return nil }
+        func marks(_ field: String) -> JSONValue {
+            .object(contacts.compactMapValues { contact in contact.object?[field].flatMap { $0 == .null ? nil : $0 } })
+        }
+        return encoded([
+            usedListVersions: marks("consumedPrivatePaymentListVersion"), usedListOwners: marks("consumedPrivatePaymentListOwner"),
+        ])
+    }
+
+    /// The v0.1 SDK backup `state` with each contact's payment list that `other` marks as used later, or a restored 3.2 would
+    /// pay to a used address again. A state this version can't read stays as it is.
+    static func keepingUsedPaymentLists(of other: String?, in state: String) -> String {
+        func fields(_ json: String) -> [String: JSONValue]? {
+            try? JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
+        }
+        guard var backup = fields(state), let marks = other.flatMap(fields) else { return state }
+        var versions = backup[usedListVersions]?.object ?? [:]
+        var owners = backup[usedListOwners]?.object ?? [:]
+        let later = (marks[usedListVersions]?.object ?? [:]).filter { contact, version in
+            versions[contact].map { isGreater(version, than: $0) } ?? true
+        }
+        guard !later.isEmpty else { return state }
+        for (contact, version) in later {
+            versions[contact] = version
+            owners[contact] = marks[usedListOwners]?.object?[contact]
+        }
+        backup[usedListVersions] = .object(versions)
+        backup[usedListOwners] = .object(owners)
+        return encoded(backup) ?? state
+    }
+
+    static func encoded(_ fields: [String: JSONValue]) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return (try? encoder.encode(fields)).map { String(decoding: $0, as: UTF8.self) }
+    }
+}
+
+// MARK: - Merging two copies
+
+extension LegacyPaykitWalletBackup {
+    /// How a field of two copies' `paykitPaymentState` merges. This device's own entry stands where both copies have one, and
+    /// a field without a rule keeps this device's value.
+    private indirect enum MergeRule {
+        /// Every entry of both lists, told apart by these fields or, with none given, by the whole entry. An entry both have
+        /// merges by the second rule.
+        case union(by: [String] = [], inBoth: MergeRule? = nil)
+        /// The allowance journal's entry from the copy where its payment got further.
+        case furtherPayment
+        /// The proof or USDT attempt whose payment got further. A started on-chain proof of this device's own send stays: that
+        /// send, still under way, settles it.
+        case furtherProof
+        case greater
+        case perKey(MergeRule)
+        case fields([String: MergeRule])
+    }
+
+    private static let mergeRules = MergeRule.fields([
+        "subscriptions": .perKey(.fields(["acceptances": .union(by: ["id"]), "presentedProposalIds": .union()])),
+        "pendingProofs": .union(by: ["identity", "requestId"], inBoth: .furtherProof),
+        "usdt": .fields([
+            "attempts": .union(by: ["wallet", "quoteId"], inBoth: .furtherProof), "receipts": .union(by: ["wallet", "paymentId"]),
+        ]),
+        "acceptedOneTimeRequests": .perKey(.union()),
+        "allowances": .perKey(.fields([
+            "groups": .union(by: ["id"], inBoth: .fields(["allowanceIds": .union()])),
+            "journal": .union(by: ["attemptId"], inBoth: .furtherPayment),
+            "autoPaidSatsByAllowance": .perKey(.greater),
+            "autoPaidRequestIds": .union(),
+            "presentedProposalIds": .union(),
+            "notifiedRequestIds": .union(),
+            "lastTrustedTime": .greater,
+            "ledgerRevisionFloor": .greater,
+            "automaticSpends": .union(by: ["attemptId"]),
+            "endedAllowanceIds": .union(),
+        ])),
+        "sentReceipts": .perKey(.union()),
+    ])
+
+    /// `own` with every entry only `other` holds, so nothing either copy recorded is lost.
+    static func merged(_ own: [String: JSONValue], with other: [String: JSONValue]) -> [String: JSONValue] {
+        merged(.object(own), with: .object(other), by: mergeRules).object ?? own
+    }
+
+    private static func merged(_ own: JSONValue, with other: JSONValue, by rule: MergeRule?) -> JSONValue {
+        guard own != .null else { return other }
+        guard other != .null, let rule else { return own }
+        switch rule {
+        case let .union(fields, inBoth):
+            return union(own, other, inBoth: inBoth) { entry in
+                fields.isEmpty ? [entry.withoutNulls] : fields.map { entry.object?[$0]?.withoutNulls ?? .null }
+            }
+        case .furtherPayment:
+            return journalStage(other) > journalStage(own) ? other : own
+        case .furtherProof:
+            return proofStage(other) > proofStage(own) && !needsAttempt(own) ? other : own
+        case .greater:
+            return isGreater(other, than: own) ? other : own
+        case let .perKey(entryRule):
+            return mergedFields(own, other) { _ in entryRule }
+        case let .fields(rules):
+            return mergedFields(own, other) { rules[$0] }
+        }
+    }
+
+    private static func mergedFields(_ own: JSONValue, _ other: JSONValue, rule: (String) -> MergeRule?) -> JSONValue {
+        guard let own = own.object, let other = other.object else { return own }
+        let keys = Set(own.keys).union(other.keys)
+        return .object(Dictionary(uniqueKeysWithValues: keys.map { key in
+            (key, merged(own[key] ?? .null, with: other[key] ?? .null, by: rule(key)))
+        }.filter { $0.1 != .null || own[$0.0] != nil }))
+    }
+
+    /// The entries only the other copy has, then this device's own.
+    private static func union(_ own: JSONValue, _ other: JSONValue, inBoth: MergeRule?, id: (JSONValue) -> [JSONValue]) -> JSONValue {
+        guard let entries = own.array, let others = other.array else { return own }
+        let (ids, otherIds) = (entries.map(id), others.map(id))
+        let added = zip(others, otherIds).filter { !ids.contains($0.1) }.map(\.0)
+        return .array(added + zip(entries, ids).map { entry, id in
+            otherIds.firstIndex(of: id).map { merged(entry, with: others[$0], by: inBoth) } ?? entry
+        })
+    }
+
+    /// How far a payment got in the allowance journal; a stage this version doesn't know ranks as an unknown outcome.
+    private static func journalStage(_ entry: JSONValue) -> Int {
+        let stages = ["prepared", "submitted", "sending", "unknown", "sent", "failed", "succeeded"]
+        return (entry.object?["stage"]?.string).flatMap(stages.firstIndex) ?? 3
+    }
+
+    /// How far the payment of a proof or a USDT attempt got: started, proven, its proof handed over.
+    private static func proofStage(_ entry: JSONValue) -> Int {
+        guard let fields = entry.object else { return 0 }
+        if fields["proofQueued"] == .bool(true) {
+            return 3
+        }
+        let isAccepted = fields["kind"] != .string("bitcoin-onchain-txid") || fields["onchainAcceptanceVerified"] == .bool(true)
+        if fields["proofData"] ?? fields["proof"] ?? .null != .null, isAccepted {
+            return 2
+        }
+        return fields["paymentStarted"] == .bool(true) ? 1 : 0
+    }
+
+    private static func isGreater(_ lhs: JSONValue, than rhs: JSONValue) -> Bool {
+        if let lhs = lhs.string, let rhs = rhs.string {
+            return lhs > rhs
+        }
+        guard let lhs = number(lhs), let rhs = number(rhs) else { return false }
+        return lhs > rhs
+    }
+}
+
+private extension JSONValue {
+    /// Without null fields: Android writes them where iOS leaves the field out.
+    var withoutNulls: JSONValue {
+        object.map { .object($0.filter { $0.value != .null }.mapValues(\.withoutNulls)) } ?? self
+    }
+}
+
+// MARK: - Records 3.2.0 kept on this device
+
+private extension LegacyPaykitWalletBackup {
+    /// `state` with the records 3.2.0 kept on this device, in the shape it backed them up. A local record replaces the
     /// backup's copy of it, which can only be older.
-    static func addingLocalPayments(from storage: Storage, to state: [String: JSONValue]?) throws -> [String: JSONValue]? {
-        let proofs = try records("proofs", in: storage.loadProofs()).map(backupProof)
+    static func addingLocalRecords(from storage: Storage, to state: [String: JSONValue]?) throws -> [String: JSONValue]? {
         let usdtPayments = try storage.loadUsdtPayments()
         let attempts = try records("attempts", in: usdtPayments).map(backupUsdtAttempt)
         let receipts = try records("receipts", in: usdtPayments).map(backupUsdtReceipt)
-        guard !proofs.isEmpty || !attempts.isEmpty || !receipts.isEmpty else { return state }
-
-        var state = state ?? [:]
-        state["pendingProofs"] = merged(proofs, into: state["pendingProofs"]) { proof in
-            let id = proof["requestId"]?.object
-            return [proof["identity"], id?["paymentRequestId"], id?["counterparty"], id?["billingPeriodStartsAt"] ?? .null]
+        let sentReceipts = (storage.loadSentReceipts() ?? [:]).compactMapValues { ($0 as? [String: Any])?["sentReceiptIds"] as? [String] }
+        var local: [String: JSONValue] = try [
+            "subscriptions": backupStates(storage.loadSubscriptions(), key: "subscriptionsByIdentity", backupSubscription),
+            "pendingProofs": .array(records("proofs", in: storage.loadProofs()).map { .object(backupProof($0)) }),
+            "acceptedOneTimeRequests": backupStates(storage.loadAcceptedRequests(), key: "idsByIdentity", backupAcceptedRequests),
+            "allowances": backupAllowances(storage),
+            "sentReceipts": .object(sentReceipts.filter { !$0.value.isEmpty }.mapValues { .array($0.map(JSONValue.string)) }),
+        ]
+        if !attempts.isEmpty || !receipts.isEmpty {
+            local["usdt"] = .object(["attempts": .array(attempts.map(JSONValue.object)), "receipts": .array(receipts.map(JSONValue.object))])
         }
-        var usdt = state["usdt"]?.object ?? [:]
-        usdt["attempts"] = merged(attempts, into: usdt["attempts"]) { [$0["wallet"], $0["quoteId"]] }
-        usdt["receipts"] = merged(receipts, into: usdt["receipts"]) { [$0["wallet"], $0["paymentId"]] }
-        state["usdt"] = .object(usdt)
-        return state
+        local = local.filter { $0.value != .object([:]) && $0.value != .array([]) }
+        guard !local.isEmpty else { return state }
+        return merged(local, with: state ?? [:])
     }
 
     static func records(_ key: String, in data: Data?) throws -> [[String: JSONValue]] {
@@ -274,12 +533,92 @@ private extension LegacyPaykitWalletBackup {
         return try (JSONDecoder().decode([String: JSONValue].self, from: data)[key]?.array ?? []).compactMap(\.object)
     }
 
-    static func merged(
-        _ local: [[String: JSONValue]], into backedUp: JSONValue?, id: ([String: JSONValue]) -> [JSONValue?]
-    ) -> JSONValue {
-        let localIds = local.map(id)
-        let others = (backedUp?.array ?? []).filter { record in record.object.map { !localIds.contains(id($0)) } ?? true }
-        return .array(others + local.map(JSONValue.object))
+    /// What the device kept for each identity under `key`, each in its backup form.
+    static func backupStates(_ data: Data?, key: String?, _ backup: (JSONValue) -> JSONValue) throws -> JSONValue {
+        guard let data else { return .object([:]) }
+        let stored = try JSONDecoder().decode([String: JSONValue].self, from: data)
+        let states = key.map { stored[$0]?.object ?? [:] } ?? stored
+        return .object(Dictionary(states.map { (PubkyPublicKeyFormat.normalized($0.key) ?? $0.key, backup($0.value)) }) { first, _ in first })
+    }
+
+    static func backupSubscription(_ local: JSONValue) -> JSONValue {
+        // The device kept each accepted subscription's id followed by its time in one list.
+        let accepted = local.object?["acceptedAt"]?.array ?? []
+        let acceptances = stride(from: 0, to: accepted.count - 1, by: 2).map { index in
+            JSONValue.object(["id": accepted[index], "acceptedAt": timestamp(accepted[index + 1])])
+        }
+        return .object(["acceptances": .array(acceptances), "presentedProposalIds": local.object?["presentedProposalIds"] ?? .array([])])
+    }
+
+    static func backupAcceptedRequests(_ local: JSONValue) -> JSONValue {
+        .array((local.array ?? []).map { backupRequestId(["requestId": $0]) })
+    }
+
+    /// 3.2.0 left allowance records it couldn't read out of the backup, so they never held up the rest of it.
+    static func backupAllowances(_ storage: Storage) throws -> JSONValue {
+        let stored = try storage.loadAllowances()
+        do {
+            return try backupStates(stored, key: nil, backupAllowanceState)
+        } catch {
+            Logger.warn("Left allowance records out of the wallet backup: \(error)", context: "LegacyPaykitWalletBackup")
+            return .object([:])
+        }
+    }
+
+    static func backupAllowanceState(_ local: JSONValue) -> JSONValue {
+        var state = local.object ?? [:]
+        for key in ["groups", "journal", "presentedProposalIds", "unannouncedOfferIds", "notifiedRequestIds", "automaticSpends",
+                    "endedAllowanceIds"]
+        {
+            state[key] = state[key] ?? .array([])
+        }
+        state["groups"] = eachRecord(state["groups"]) { group in
+            group["createdAt"] = millisecondTimestamp(group["createdAt"])
+            var limits = group["limits"]?.object ?? [:]
+            for key in ["perPaymentUsd", "monthlyUsd"] {
+                limits[key] = decimalString(limits[key])
+            }
+            group["limits"] = .object(limits)
+        }
+        state["journal"] = eachRecord(state["journal"]) { entry in
+            entry["createdAt"] = millisecondTimestamp(entry["createdAt"])
+            entry["requestId"] = backupRequestId(entry)
+            // 3.2.0 wrote these as null where they were missing.
+            for key in ["allowanceId", "paymentHash", "onchainAddress", "transactionId", "paymentListVersion", "previousPaymentListVersion"] {
+                entry[key] = entry[key] ?? .null
+            }
+        }
+        state["automaticSpends"] = eachRecord(state["automaticSpends"]) { $0["admittedAt"] = millisecondTimestamp($0["admittedAt"]) }
+        state["lastTrustedTime"] = millisecondTimestamp(state["lastTrustedTime"])
+        state["ledgerRevisionFloor"] = state["ledgerRevisionFloor"] ?? .null
+        return .object(state)
+    }
+
+    static func eachRecord(_ list: JSONValue?, _ change: (inout [String: JSONValue]) -> Void) -> JSONValue {
+        .array((list?.array ?? []).map { record in
+            guard var fields = record.object else { return record }
+            change(&fields)
+            return .object(fields)
+        })
+    }
+
+    static func timestamp(_ value: JSONValue) -> JSONValue {
+        date(value).map { .string(BackupTimestamp.string($0)) } ?? value
+    }
+
+    /// Allowance times have milliseconds, the only fraction 3.2.0 reads there.
+    static func millisecondTimestamp(_ value: JSONValue?) -> JSONValue {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return date(value).map { .string(formatter.string(from: $0)) } ?? .null
+    }
+
+    static func decimalString(_ value: JSONValue?) -> JSONValue? {
+        switch value {
+        case let .int(number): .string("\(number)")
+        case let .double(number): .string("\(number)")
+        default: value
+        }
     }
 
     static func backupProof(_ local: [String: JSONValue]) -> [String: JSONValue] {

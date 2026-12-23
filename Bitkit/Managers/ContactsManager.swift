@@ -58,13 +58,9 @@ enum ContactsManagerError: LocalizedError {
     case invalidPublicKey
     case cannotAddYourself
     case alreadyExists
-    /// A pubky adopted from Pubky Ring: Bitkit holds no key of its own to enroll its Paykit wallet with.
-    case ringIdentity
 
     var errorDescription: String? {
         switch self {
-        case .ringIdentity:
-            return t("contacts__unavailable_ring")
         case .invalidPublicKey:
             return t("contacts__add_error_invalid_key")
         case .cannotAddYourself:
@@ -157,7 +153,7 @@ class ContactsManager: ObservableObject {
     /// Shortest time between two contact list updates of a background profile refresh.
     nonisolated static let contactRefreshBatchWindow: Duration = .milliseconds(300)
     /// How long a contact's public files may take before a payment can be requested from it without them.
-    nonisolated static let paymentRequestReachTimeout: Duration = .seconds(10)
+    nonisolated static let paymentRequestReachTimeout: Duration = .seconds(5)
     private nonisolated static let maxConcurrentReachChecks = 8
 
     private var contactsRevision = 0
@@ -203,6 +199,7 @@ class ContactsManager: ObservableObject {
     /// The sign-in in force now, nil while none is or one is changing. The loader's one check: a load applies only while
     /// the sign-in it was asked for is still this one.
     private let currentSignIn: @MainActor () -> AnyHashable?
+    private let isPaykitUIEnabled: Bool
 
     init(
         contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
@@ -214,9 +211,11 @@ class ContactsManager: ObservableObject {
         currentDate: @escaping @Sendable () -> Date = { Date() },
         shopContactImporter: ShopContactImporter? = nil,
         walletStarts: PaykitWalletStarts? = nil,
-        currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" }
+        currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" },
+        isPaykitUIEnabled: Bool = PaykitFeatureFlags.isUIEnabled
     ) {
         self.currentSignIn = currentSignIn
+        self.isPaykitUIEnabled = isPaykitUIEnabled
         self.walletStarts = walletStarts ?? .shared
         self.contactsHost = contactsHost
         self.deletedContacts = deletedContacts
@@ -234,13 +233,19 @@ class ContactsManager: ObservableObject {
         didSet {
             guard !isApplyingProfileRefresh else { return }
             contactsRevision += 1
+            forgetPaymentRequestReach(of: Set(oldValue.map(\.publicKey)).subtracting(contacts.map(\.publicKey)))
+            // A contact added or imported here is checked at once, not only after the next load.
+            if isPaykitUIEnabled, Set(contacts.map(\.publicKey)) != Set(oldValue.map(\.publicKey)) {
+                refreshPaymentRequestReach()
+            }
         }
     }
 
     /// What the contacts' public files told about each, absent until a contact was checked.
     @Published private(set) var paymentRequestReach: [String: PaykitRequestReach] = [:]
-    private var paymentRequestReachChecks: Set<String> = []
-    private var paymentRequestReachGeneration = 0
+    /// The running check of each contact, by its number: one of a contact removed since tells nothing.
+    private var paymentRequestReachChecks: [String: Int] = [:]
+    private var lastPaymentRequestReachCheck = 0
 
     @Published var isLoading = false
     @Published var hasLoaded = false
@@ -315,9 +320,6 @@ class ContactsManager: ObservableObject {
         walletReloads = 0
         endRemovalSession()
         forgetResolvedProfiles(owner: nil)
-        paymentRequestReachGeneration += 1
-        paymentRequestReachChecks = []
-        paymentRequestReach = [:]
         contacts = []
         isLoading = false
         hasLoaded = false
@@ -489,7 +491,7 @@ class ContactsManager: ObservableObject {
                     for: keys.filter { overrides[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true }
                 )
 
-                if PaykitFeatureFlags.isUIEnabled {
+                if isPaykitUIEnabled {
                     refreshPaymentRequestReach()
                 }
 
@@ -512,10 +514,13 @@ class ContactsManager: ObservableObject {
     /// Checks which contacts a payment can be requested from, all but those already known to be. A contact keeps what an
     /// earlier check told until a later one tells more.
     func refreshPaymentRequestReach(timeout: Duration = ContactsManager.paymentRequestReachTimeout) {
-        let keys = contacts.map(\.publicKey).filter { paymentRequestReach[$0] != .reachable && !paymentRequestReachChecks.contains($0) }
+        let keys = contacts.map(\.publicKey).filter { paymentRequestReach[$0] != .reachable && paymentRequestReachChecks[$0] == nil }
         guard !keys.isEmpty else { return }
-        paymentRequestReachChecks.formUnion(keys)
-        let generation = paymentRequestReachGeneration
+        lastPaymentRequestReachCheck += 1
+        let number = lastPaymentRequestReachCheck
+        for key in keys {
+            paymentRequestReachChecks[key] = number
+        }
         let hasDispatchApp = hasDispatchApp
         Task { [weak self] in
             await withTaskGroup(of: (String, PaykitRequestReach).self) { group in
@@ -535,7 +540,7 @@ class ContactsManager: ObservableObject {
                     group.addTask { await check(key) }
                 }
                 while let (key, reach) = await group.next() {
-                    self?.finishReachCheck(of: key, reach: reach, generation: generation)
+                    self?.finishReachCheck(of: key, reach: reach, number: number)
                     if let next = waiting.next() {
                         group.addTask { await check(next) }
                     }
@@ -544,21 +549,28 @@ class ContactsManager: ObservableObject {
         }
         Task { [weak self] in
             try? await Task.sleep(for: timeout)
-            self?.offerUncheckedContacts(keys, generation: generation)
+            self?.offerUncheckedContacts(keys, number: number)
         }
     }
 
-    private func finishReachCheck(of publicKey: String, reach: PaykitRequestReach, generation: Int) {
-        guard generation == paymentRequestReachGeneration else { return }
-        paymentRequestReachChecks.remove(publicKey)
+    /// A removed contact is checked anew once it is saved again, whatever an earlier check told or still tells.
+    private func forgetPaymentRequestReach(of removed: Set<String>) {
+        for publicKey in removed {
+            paymentRequestReachChecks[publicKey] = nil
+            paymentRequestReach[publicKey] = nil
+        }
+    }
+
+    private func finishReachCheck(of publicKey: String, reach: PaykitRequestReach, number: Int) {
+        guard paymentRequestReachChecks[publicKey] == number else { return }
+        paymentRequestReachChecks[publicKey] = nil
         if reach != .unknown || paymentRequestReach[publicKey] == nil {
             paymentRequestReach[publicKey] = reach
         }
     }
 
-    private func offerUncheckedContacts(_ publicKeys: [String], generation: Int) {
-        guard generation == paymentRequestReachGeneration else { return }
-        for publicKey in publicKeys where paymentRequestReach[publicKey] == nil {
+    private func offerUncheckedContacts(_ publicKeys: [String], number: Int) {
+        for publicKey in publicKeys where paymentRequestReachChecks[publicKey] == number && paymentRequestReach[publicKey] == nil {
             paymentRequestReach[publicKey] = .unknown
         }
     }

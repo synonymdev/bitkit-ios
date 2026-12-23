@@ -479,9 +479,11 @@ final class ContactsManagerTests: XCTestCase {
                 manager.contacts.append(makeContact(publicKey: carolKey))
                 expected = [aliceKey, bobKey, carolKey]
             }
-            await host.resumeRead(with: expected)
+            await host.resumeStaleRead(saving: expected)
             try await load.value
-            XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), Set(expected), "A change made during the read reads the list again")
+            let reads = await host.reads
+            XCTAssertEqual(reads, 2, "A change made during the read reads the list again")
+            XCTAssertEqual(Set(manager.contacts.map(\.publicKey)), Set(expected), "The list from before the change is never shown")
             XCTAssertTrue(manager.hasLoaded)
             XCTAssertFalse(manager.isLoading)
         }
@@ -747,6 +749,39 @@ final class ContactsManagerTests: XCTestCase {
         manager.reset()
         await host.releaseSaves()
         await assertCancelled(failedAdd)
+    }
+
+    // MARK: - Payment requests
+
+    func testAContactAddedOrImportedIsCheckedForPaymentRequests() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: true)
+
+        try await manager.addContact(publicKey: aliceKey)
+        try await waitUntilOffered(manager, [aliceKey])
+
+        try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
+        try await waitUntilOffered(manager, [aliceKey, bobKey])
+    }
+
+    func testNoContactIsCheckedForPaymentRequestsWhilePaykitIsOff() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile })
+
+        try await manager.addContact(publicKey: aliceKey)
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertTrue(manager.paymentRequestReach.isEmpty)
+    }
+
+    private func waitUntilOffered(
+        _ manager: ContactsManager,
+        _ publicKeys: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        for _ in 0 ..< 300 where manager.paymentRequestTargets.map(\.publicKey) != publicKeys {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(manager.paymentRequestTargets.map(\.publicKey), publicKeys, file: file, line: line)
     }
 
     // MARK: - Import
@@ -1805,18 +1840,21 @@ final class ContactsManagerTests: XCTestCase {
         clock: TestClock = TestClock(),
         identity: String = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
-        signIn: TestSignIn? = nil
+        signIn: TestSignIn? = nil,
+        isPaykitUIEnabled: Bool = false
     ) -> ContactsManager {
         let signIn = signIn ?? TestSignIn()
         return ContactsManager(
             contactsHost: host,
             fetchFollows: { _ in [] },
             fetchRemoteProfile: fetch,
+            hasDispatchApp: { _ in true },
             currentIdentity: { identity },
             currentDate: { clock.now() },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
             walletStarts: walletStarts ?? PaykitWalletStarts(),
-            currentSignIn: { signIn.current }
+            currentSignIn: { signIn.current },
+            isPaykitUIEnabled: isPaykitUIEnabled
         )
     }
 
@@ -1909,6 +1947,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private var failingRemovals: Set<String> = []
     private var pausesNextRead = false
     private var pausedRead: CheckedContinuation<Void, Never>?
+    private var staleRead: [String]?
     private var isHoldingSaves = false
     private var heldSaveContinuations: [CheckedContinuation<Void, Never>] = []
     private var isHoldingRemovals = false
@@ -1940,6 +1979,12 @@ private actor FakeContactsHost: PaykitContactsHost {
         savedKeys = keys
         pausedRead?.resume()
         pausedRead = nil
+    }
+
+    /// Saves `keys`, which every later read returns; the paused one returns the list it began with.
+    func resumeStaleRead(saving keys: [String]) {
+        staleRead = savedKeys
+        resumeRead(with: keys)
     }
 
     func failReads(with error: Error?) {
@@ -1988,7 +2033,8 @@ private actor FakeContactsHost: PaykitContactsHost {
         if let readError {
             throw readError
         }
-        return savedKeys.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
+        defer { staleRead = nil }
+        return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
     func saveContact(publicKey: String) async throws {
@@ -2005,8 +2051,8 @@ private actor FakeContactsHost: PaykitContactsHost {
         }
     }
 
-    func saveContactUnlessBlocked(publicKey: String) async throws -> Bool {
-        guard !blockedKeys.contains(publicKey) else { return false }
+    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard !isDeleted(), !blockedKeys.contains(publicKey) else { return false }
         try await saveContact(publicKey: publicKey)
         return true
     }

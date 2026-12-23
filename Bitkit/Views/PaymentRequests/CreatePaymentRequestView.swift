@@ -88,14 +88,27 @@ enum PaymentRequestEndpoints {
 }
 
 struct RequestOrPayView: View {
+    @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var currency: CurrencyViewModel
+    @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var sheets: SheetViewModel
+    @Environment(HwWalletManager.self) private var hwWalletManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let publicKey: String
+    let presentationID: UUID
+    let isCurrentRoute: () -> Bool
     let onRequest: (PaykitPaymentRequestTarget) -> Void
 
     private static let minIllustrationHeight: CGFloat = 72
+
+    @State private var dismissalProbe = RequestOrPayDismissalProbe()
+    @State private var payTask: Task<Void, Never>?
+
+    private var isPayLoading: Bool {
+        payTask != nil
+    }
 
     private var target: PaykitPaymentRequestTarget? {
         contactsManager.paymentRequestTarget(publicKey: publicKey)
@@ -140,19 +153,22 @@ struct RequestOrPayView: View {
                     title: t("common__pay"),
                     variant: .secondary,
                     icon: Image("arrow-up").resizable().frame(width: 16, height: 16),
-                    isDisabled: !PaykitFeatureFlags.canPayWithoutRequest
+                    isDisabled: !PaykitFeatureFlags.canPayWithoutRequest,
+                    isLoading: isPayLoading
                 ) {
-                    sheets.hideSheetBeforePerforming(reason: "Opening contact payment") {
-                        sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: publicKey))
-                    }
+                    guard payTask == nil else { return }
+                    let task = Task { await payContact() }
+                    payTask = task
+                    await task.value
+                    payTask = nil
                 }
                 .accessibilityIdentifier("RequestOrPayPay")
                 CustomButton(
                     title: t("wallet__payment_request_request"),
                     icon: Image("arrow-down").resizable().frame(width: 16, height: 16),
-                    isDisabled: target == nil
+                    isDisabled: target == nil || isPayLoading
                 ) {
-                    if let target {
+                    if !isPayLoading, let target {
                         onRequest(target)
                     }
                 }
@@ -164,7 +180,15 @@ struct RequestOrPayView: View {
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("RequestOrPaySheet")
+        .background {
+            RequestOrPayPresentationObserver(controller: dismissalProbe)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .task { contactsManager.refreshPaymentRequestReach() }
+        .onDisappear {
+            payTask?.cancel()
+        }
     }
 
     private var illustration: some View {
@@ -190,6 +214,51 @@ struct RequestOrPayView: View {
         }
         .padding(.top, 24)
         .padding(.bottom, 24)
+    }
+
+    private func payContact() async {
+        let isBeforeLock = app.lockCheck()
+        let presentationID = presentationID
+        let isCurrentRoute = isCurrentRoute
+        await PaymentNavigationHelper.openPrivateContactPayment(
+            publicKey: publicKey,
+            app: app,
+            currency: currency,
+            settings: settings,
+            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            isCurrent: { [weak sheets, weak dismissalProbe] in
+                guard let sheets, let dismissalProbe else { return false }
+                return isBeforeLock() && isCurrentRoute() && dismissalProbe.canOpenPayment(in: sheets, presentationID: presentationID)
+            },
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled) }
+        ) { route, context in
+            let discard = { app.discardContactPaymentPreparation(id: context.id) }
+            sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: discard) {
+                guard isBeforeLock(), app.ownsContactPaymentContext(context) else {
+                    discard()
+                    return
+                }
+                sheets.showSheet(.send, data: SendConfig(view: route))
+            }
+        }
+    }
+}
+
+private struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
+    let controller: RequestOrPayDismissalProbe
+
+    func makeUIViewController(context _: Context) -> RequestOrPayDismissalProbe {
+        controller
+    }
+
+    func updateUIViewController(_: RequestOrPayDismissalProbe, context _: Context) {}
+}
+
+final class RequestOrPayDismissalProbe: UIViewController {
+    /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
+    func canOpenPayment(in sheets: SheetViewModel, presentationID: UUID) -> Bool {
+        guard sheets.activeSheetConfiguration?.presentationID == presentationID, viewIfLoaded?.window != nil else { return false }
+        return !sequence(first: self as UIViewController, next: { $0.parent }).contains { $0.isBeingDismissed }
     }
 }
 
@@ -423,73 +492,76 @@ struct PaymentRequestAmountView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 0) {
-                    SheetHeader(
-                        title: t("wallet__payment_request_amount"),
-                        showBackButton: true,
-                        action: target == nil ? nil : AnyView(targetAvatar),
-                        onBack: onBack
-                    )
-
-                    ZStack(alignment: .bottomLeading) {
-                        NumberPadTextField(viewModel: amountViewModel, showEditButton: false, isFocused: true,
-                                           testIdentifier: "\(testIdentifierPrefix)AmountField")
-                            .opacity(asset == .btc ? 1 : 0)
-                            .accessibilityHidden(asset != .btc)
-                        if asset == .usd {
-                            NumberPadAmountText(value: dollarAmount.isEmpty ? "0" : dollarAmount, symbol: "$")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityIdentifier("\(testIdentifierPrefix)AmountField")
-                        }
-                    }
-
-                    Spacer(minLength: 12)
-
-                    amountControls(showUnit: allowedAssets.contains(.btc))
-                        .hidden()
-                        .overlay(alignment: .topTrailing) {
-                            amountControls(showUnit: asset == .btc)
-                        }
-                        .padding(.bottom, 12)
-
-                    if conversionError {
-                        BodySText(t("wallet__payment_request_rate_unavailable"), textColor: .white64)
-                    }
-                    CustomDivider()
-                        .accessibilityIdentifier("\(testIdentifierPrefix)AmountDivider")
-                    NumberPad(
-                        type: asset == .usd ? .decimal : amountViewModel.getNumberPadType(currency: currency),
-                        errorKey: amountViewModel.errorKey
-                    ) { key in
-                        entryConversion.reset()
-                        if asset == .usd {
-                            dollarAmount = NumberPadInputHandler.handleInput(
-                                key: key,
-                                current: dollarAmount,
-                                maxLength: 16,
-                                maxDecimals: 2
-                            )
-                        } else {
-                            amountViewModel.handleNumberPadInput(key, currency: currency)
-                        }
-                    }
-
-                    CustomButton(title: t("common__continue"), isDisabled: !allowedAssets.contains(asset) || (amount?.atomic ?? 0) == 0) {
-                        guard allowedAssets.contains(asset), let amount else { return }
-                        onContinue(
-                            PaykitPaymentRequestDraft(
-                                amount: amount, acceptedPaymentEndpointIdentifiers: initialDraft.acceptedPaymentEndpointIdentifiers,
-                                note: initialDraft.note,
-                                expiresAt: initialDraft.expiresAt
-                            )
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        SheetHeader(
+                            title: t("wallet__payment_request_amount"),
+                            showBackButton: true,
+                            action: target == nil ? nil : AnyView(targetAvatar),
+                            onBack: onBack
                         )
+
+                        ZStack(alignment: .bottomLeading) {
+                            NumberPadTextField(viewModel: amountViewModel, showEditButton: false, isFocused: true,
+                                               testIdentifier: "\(testIdentifierPrefix)AmountField")
+                                .opacity(asset == .btc ? 1 : 0)
+                                .accessibilityHidden(asset != .btc)
+                            if asset == .usd {
+                                NumberPadAmountText(value: dollarAmount.isEmpty ? "0" : dollarAmount, symbol: "$")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityIdentifier("\(testIdentifierPrefix)AmountField")
+                            }
+                        }
+
+                        Spacer(minLength: 12)
+
+                        amountControls(showUnit: allowedAssets.contains(.btc))
+                            .hidden()
+                            .overlay(alignment: .topTrailing) {
+                                amountControls(showUnit: asset == .btc)
+                            }
+                            .padding(.bottom, 12)
+
+                        if conversionError {
+                            BodySText(t("wallet__payment_request_rate_unavailable"), textColor: .white64)
+                        }
+                        CustomDivider()
+                            .accessibilityIdentifier("\(testIdentifierPrefix)AmountDivider")
+                        NumberPad(
+                            type: asset == .usd ? .decimal : amountViewModel.getNumberPadType(currency: currency),
+                            errorKey: amountViewModel.errorKey
+                        ) { key in
+                            entryConversion.reset()
+                            if asset == .usd {
+                                dollarAmount = NumberPadInputHandler.handleInput(
+                                    key: key,
+                                    current: dollarAmount,
+                                    maxLength: 16,
+                                    maxDecimals: 2
+                                )
+                            } else {
+                                amountViewModel.handleNumberPadInput(key, currency: currency)
+                            }
+                        }
                     }
-                    .accessibilityIdentifier("\(testIdentifierPrefix)AmountContinue")
+                    .frame(minHeight: geometry.size.height, alignment: .top)
                 }
-                .frame(minHeight: geometry.size.height, alignment: .top)
             }
+
+            // Outside the scrolled part, so large text never moves it below the screen.
+            CustomButton(title: t("common__continue"), isDisabled: !allowedAssets.contains(asset) || (amount?.atomic ?? 0) == 0) {
+                guard allowedAssets.contains(asset), let amount else { return }
+                onContinue(
+                    PaykitPaymentRequestDraft(
+                        amount: amount, acceptedPaymentEndpointIdentifiers: initialDraft.acceptedPaymentEndpointIdentifiers,
+                        note: initialDraft.note,
+                        expiresAt: initialDraft.expiresAt
+                    )
+                )
+            }
+            .accessibilityIdentifier("\(testIdentifierPrefix)AmountContinue")
         }
         .padding(.horizontal, 16)
         .sheetBackground()
@@ -818,17 +890,14 @@ struct PaymentRequestSentView: View {
         paymentRequests.sent.first { $0.id == sentRequest.id } ?? sentRequest
     }
 
-    private var isQueued: Bool {
-        request.status == .sending
-    }
-
     var body: some View {
+        let content = Self.content(for: request.status)
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: t(isQueued ? "subscriptions__proposal_queued_title" : "wallet__payment_request_sent_title"))
+            SheetHeader(title: t(content.title))
 
             Spacer(minLength: 8)
 
-            Image("check")
+            Image(content.image)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .frame(maxWidth: UIScreen.main.bounds.width * 0.8, maxHeight: UIScreen.main.bounds.width * 0.8)
@@ -836,10 +905,10 @@ struct PaymentRequestSentView: View {
 
             Spacer(minLength: 8)
 
-            DisplayText(t("wallet__payment_request_sent_headline"), accentColor: .purpleAccent)
+            DisplayText(t(content.headline), accentColor: .purpleAccent)
                 .padding(.bottom, 8)
 
-            BodyMText(description, textColor: .white64)
+            BodyMText(t(content.description), textColor: .white64)
                 .padding(.bottom, 32)
 
             CaptionMText(t("wallet__payment_request_recipient").localizedUppercase, textColor: .white64, lineHeight: 18)
@@ -866,11 +935,31 @@ struct PaymentRequestSentView: View {
         .accessibilityIdentifier("PaymentRequestSent")
     }
 
-    private var description: String {
-        switch request.status {
-        case .sending: t("wallet__payment_request_queued_description")
-        case .failed: t("wallet__payment_request_status_unavailable")
-        default: t("wallet__payment_request_sent_description")
+    struct Content: Equatable {
+        let title: String
+        let image: String
+        let headline: String
+        let description: String
+    }
+
+    /// What the screen says and shows of a request with `status`. One that couldn't be delivered never reads as sent.
+    static func content(for status: PaykitSentRequest.Status) -> Content {
+        switch status {
+        case .sending:
+            Content(
+                title: "subscriptions__proposal_queued_title", image: "check", headline: "wallet__payment_request_sent_headline",
+                description: "wallet__payment_request_queued_description"
+            )
+        case .failed:
+            Content(
+                title: "wallet__payment_request", image: "cross", headline: "settings__support__title_unsuccess",
+                description: "wallet__payment_request_status_unavailable"
+            )
+        default:
+            Content(
+                title: "wallet__payment_request_sent_title", image: "check", headline: "wallet__payment_request_sent_headline",
+                description: "wallet__payment_request_sent_description"
+            )
         }
     }
 }

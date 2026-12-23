@@ -16,7 +16,8 @@ protocol PaykitEnrollmentSteps {
         capabilities: String,
         authSecret: Data
     ) async throws -> SelfEnrollmentApproval
-    func restoreOwnSigner(identitySecret: Data) async throws
+    /// Carries on as the signer `signerId` names and returns the ID to keep from then on.
+    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data
     func accept(reference: Data, identity: Data, claim: Data) async throws
     func complete(reference: Data) async throws -> Wallet
     func load(appId: Data) async throws -> Wallet
@@ -59,8 +60,8 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         )
     }
 
-    func restoreOwnSigner(identitySecret: Data) async throws {
-        try await host.restoreOwnSigner(identitySecret: identitySecret)
+    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data {
+        try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
     }
 
     func accept(reference: Data, identity: Data, claim: Data) async throws {
@@ -89,6 +90,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
 struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     let steps: Steps
     let stateStore: PaykitEnrollmentStateStore
+    let signerIds: PaykitSignerIdStore
     let clientId: String
     let identity: String
     var scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
@@ -96,21 +98,24 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
 
     /// Opens the app this device enrolled before, or enrolls it. Only an enrollment can take over signing, so of two
     /// devices with the same identity the one set up last signs, and the other never takes that back when it opens.
-    func open(identitySecret: Data, dispatchOrigin: String, takeSignerRestore: () throws -> Void) async throws -> Steps.Wallet {
+    func open(
+        identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
+    ) async throws -> Steps.Wallet {
         if let appId = try savedState()?.appId {
             return try await steps.load(appId: appId)
         }
-        return try await enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, takeSignerRestore: takeSignerRestore)
+        return try await enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
     }
 
     private func savedState() throws -> PaykitEnrollmentState? {
         try stateStore.load().flatMap { $0.matches(identity: identity, scopes: scopes) ? $0 : nil }
     }
 
-    /// Restores the signer here when another installation signs for the identity, or this one no longer has its signer:
-    /// after a reinstall, on a restored wallet or on a second device. `takeSignerRestore` throws when none may run.
+    /// Restores the signer here when this installation no longer has it, after a reinstall or on a restored wallet, by the
+    /// signer ID the wallet's backup kept. Without one nothing tells that this wallet signed before, so it takes nothing over
+    /// by itself. `restoringSigner` runs the restore, or throws when none may run.
     private func enroll(
-        identitySecret: Data, dispatchOrigin: String, takeSignerRestore: () throws -> Void
+        identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
         let saved = try savedState()
         var state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
@@ -132,10 +137,15 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         do {
             approval = try await approve()
         } catch WalletError.SignerRestoreRequired {
-            try takeSignerRestore()
-            try await steps.restoreOwnSigner(identitySecret: identitySecret)
-            approval = try await approve()
+            guard let signerId = try signerIds.load() else { throw WalletError.SignerRestoreRequired }
+            try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
+            do {
+                approval = try await approve()
+            } catch WalletError.SignerRestoreRequired {
+                throw PaykitSignerRestoreUsed()
+            }
         }
+        try signerIds.save(approval.signerId)
         try await steps.accept(reference: state.reference, identity: approval.identity, claim: approval.claim)
         let wallet = try await steps.complete(reference: state.reference)
         state.appId = info.appId
@@ -156,7 +166,7 @@ extension WalletScopes {
         var parts: [String] = []
         let flags = [
             ("pay", pay), ("request", request), ("allowance", allowance), ("allowanceExecute", allowanceExecute),
-            ("contacts", contacts), ("manageContacts", manageContacts), ("recovery", recovery),
+            ("contacts", contacts), ("manageContacts", manageContacts), ("recovery", recovery), ("swap", swap),
         ]
         parts += flags.compactMap { $0.1 ? $0.0 : nil }
         parts += requestLabels.map { "request_label:\($0)" }

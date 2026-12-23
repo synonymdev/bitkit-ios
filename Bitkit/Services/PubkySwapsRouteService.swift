@@ -3,6 +3,27 @@ import Foundation
 import LDKNode
 import os
 
+/// A Paykit payment routed through a Pubky Swaps provider: the endpoint, the route once quoted, and its provider.
+struct PaykitSwapRoute: Equatable {
+    let endpoint: BitkitCore.PaykitEndpoint
+    var quote: PubkySwapRouteQuote?
+    var providerName: String?
+
+    /// The most the quoted swap can cost, its hold invoice's routing included: the fee the user reviews and the payment
+    /// keeps to.
+    var reviewedFeeSats: UInt64? {
+        quote.map { PubkySwapsRouteService.reviewedFeeSats(sats: $0.deliveredSat, debitSats: $0.debitSat) }
+    }
+
+    /// The route as `quote` pays it, its provider named when it is one of `contacts`.
+    func quoted(_ quote: PubkySwapRouteQuote, contacts: [PubkyContact]) -> PaykitSwapRoute {
+        PaykitSwapRoute(
+            endpoint: endpoint, quote: quote,
+            providerName: contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, quote.providerPubky) }?.displayName
+        )
+    }
+}
+
 /// How a swap's claim wait ended without a claim: bitkit-core failed the swap, or the wait ran out with the outcome
 /// still open, when the provider may yet settle the hold invoice.
 enum PubkySwapClaimError: Error {
@@ -26,6 +47,18 @@ enum PubkySwapsRouteService {
         Env.isPubkySwapsRouteEnabled
     }
 
+    /// A contact whose only endpoints are on-chain, paid when savings cannot cover it but spending can.
+    static func route(for context: ContactPaymentContext, address: String, onchainBalanceSats: UInt64,
+                      lightningBalanceSats: UInt64) -> PaykitSwapRoute?
+    {
+        guard isEnabled, context.incomingPaymentRequest == nil, !address.isEmpty,
+              context.destinations.allSatisfy({ $0.kind == .onchain }),
+              onchainBalanceSats <= UInt64(Env.dustLimit), lightningBalanceSats > 0,
+              let endpoint = context.destinations.first?.endpoint
+        else { return nil }
+        return PaykitSwapRoute(endpoint: BitkitCore.PaykitEndpoint(methodId: endpoint, value: address))
+    }
+
     /// The fee the user reviews for a swap that delivers `sats` for a hold invoice of `debitSats`: the swap's own fee
     /// and the most the hold invoice's routing may cost, which a send's own limit allows.
     static func reviewedFeeSats(sats: UInt64, debitSats: UInt64) -> UInt64 {
@@ -43,15 +76,17 @@ enum PubkySwapsRouteService {
         )
     }
 
+    /// Quotes a swap by any of the user's providers, or only by `provider`.
     static func quote(
         amountSats: UInt64,
         endpoint: BitkitCore.PaykitEndpoint,
         lightningSpendableSats: UInt64,
         onchainSpendableSats: UInt64,
         contacts: [String],
+        provider: String? = nil,
         serviceLegs: [ServiceRouteLeg] = []
     ) async throws -> BitkitCore.PaykitRoute {
-        let candidates = Self.candidates(contacts: contacts)
+        let candidates = provider.map { [$0] } ?? Self.candidates(contacts: contacts)
         Logger.debug("Routing Paykit payment via \(candidates.map(PubkyPublicKeyFormat.redacted))", context: "PubkySwapsRoute")
         let (mnemonic, passphrase) = try secrets()
         return try await pubkySwapsRoutePaykitPayment(
@@ -73,16 +108,15 @@ enum PubkySwapsRouteService {
     /// does not carry the payee's address, so a restored swap claims to a fresh Savings address. bitkit-core checks
     /// each listed lockup against the Lightning payment this node sent for its hash. Swaps already on record keep the
     /// destination they were committed with.
-    static func restoreSwaps(contacts: [String]) async throws -> (restored: [String], known: [String]) {
+    static func restoreSwaps(providers: [String], payoutAddress: () async throws -> String) async throws -> PubkySwapRestoreReport {
         let (mnemonic, passphrase) = try secrets()
         // Read first: a restore Spark isn't ready for fails here, before it takes an address.
         let payments = try await sentPayments()
-        let payoutAddress = try await ReceiveAddressReservationStore.shared.nextSavingsAddress()
         let report = try await pubkySwapsRestore(
-            providers: candidates(contacts: contacts),
+            providers: providers,
             sentPayments: payments,
             electrumUrl: Env.electrumServerUrl,
-            payoutAddress: payoutAddress,
+            payoutAddress: payoutAddress(),
             feeRateSatVb: claimFeeRateSatVb,
             network: Env.bitkitCoreNetwork,
             mnemonic: mnemonic,
@@ -93,7 +127,7 @@ enum PubkySwapsRouteService {
                 "Swap lists incomplete from \(report.incompleteProviders.map(PubkyPublicKeyFormat.redacted))", context: "PubkySwapsRoute"
             )
         }
-        return (report.restored, report.known)
+        return report
     }
 
     /// The saved contacts, each asked for its swap offer; none when the wallet can't list them.
@@ -192,6 +226,18 @@ enum PubkySwapsRouteService {
 
     /// The swaps advancing in the background in this process, each once.
     private static let advancing = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+    /// The swaps whose hold payment failed in this process: the provider never funds them, so nothing advances them.
+    private static let dropped = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+
+    /// Stops the claim of a swap whose hold payment failed: its polling ends at its next step and no new one starts.
+    static func dropFailedSwap(swapId: String) {
+        dropped.withLock { _ = $0.insert(swapId) }
+    }
+
+    static func isDropped(swapId: String) -> Bool {
+        dropped.withLock { $0.contains(swapId) }
+    }
+
     /// Swap work polling in the background, which a wipe or sign-out cancels and waits for, and the stops under way, during
     /// which no new work starts.
     private struct BackgroundWork {
@@ -231,7 +277,7 @@ enum PubkySwapsRouteService {
     }
 
     private static func advanceInBackground(swapId: String, wallet: Int) {
-        guard advancing.withLock({ $0.insert(swapId).inserted }) else { return }
+        guard !isDropped(swapId: swapId), advancing.withLock({ $0.insert(swapId).inserted }) else { return }
         let started = inBackground {
             defer { advancing.withLock { _ = $0.remove(swapId) } }
             do {
@@ -263,6 +309,7 @@ enum PubkySwapsRouteService {
         var lastFailure: Error = AppError(message: "Swap \(swapId) not claimed yet", debugMessage: nil)
         while true {
             try Task.checkCancellation()
+            guard !isDropped(swapId: swapId) else { throw CancellationError() }
             // A wipe, or a restore of another wallet, ends the polling: the swap is that earlier wallet's.
             let (mnemonic, passphrase) = try secrets()
             guard Self.fingerprint(mnemonic, passphrase) == wallet else { throw CancellationError() }

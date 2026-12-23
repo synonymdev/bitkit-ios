@@ -45,7 +45,7 @@ struct ContactsIntroView: View {
         let hasExistingIdentity = await pubkyProfile.hasExistingIdentityForNavigation()
         guard !Task.isCancelled, navigation.pathGeneration == visit else { return }
         app.hasSeenContactsIntro = true
-        if pubkyProfile.isAuthenticated, !pubkyProfile.isRingAdoptedIdentity {
+        if pubkyProfile.isAuthenticated {
             contactsManager.shouldOpenAddContactSheet = true
         }
         // Under the Contacts route the destination view swaps the intro out in place once it is seen.

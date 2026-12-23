@@ -424,6 +424,8 @@ actor PubkySessionService {
         var startRepublish: @Sendable (_ publicKey: String?) -> Void
         var activateCachedIdentity: @Sendable (_ publicKey: String, _ previousPublicKey: String?) async -> Void
         var startPaykitWalletIfNodeRunning: @Sendable () async -> Void
+        /// Stores the identity's secret key; a test seam.
+        var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
         var joinedClientSetup: @Sendable () -> Void = {}
         /// Called when a sign-in change waits for an earlier one to end; a test seam.
@@ -528,6 +530,17 @@ actor PubkySessionService {
     func sessionSecret(for rawPublicKey: String) -> String? {
         guard let session, session.publicKey == rawPublicKey else { return nil }
         return session.sessionSecret
+    }
+
+    /// The current session or, before a restore, the stored one, which stays inactive: for the last calls of an identity
+    /// that leaves this phone.
+    func currentOrStoredSession() async throws -> PubkyGrantSession? {
+        if let session {
+            return session
+        }
+        guard let secret = try Keychain.loadString(key: .paykitSession), !secret.isEmpty else { return nil }
+        try await configureClient()
+        return try await backend.importSession(secret, PubkyProfileManager.activeSecretKeyHex())
     }
 
     func requireSessionSecret(expectedIdentity: String) throws -> String {
@@ -644,10 +657,8 @@ actor PubkySessionService {
                     return
                 }
             } else {
-                // With no session, only the identity whose key Bitkit holds now, never a Ring identity or a removed key.
-                guard AdoptedPubkyReference.current == nil, let stored = try? Keychain.loadString(key: .pubkySecretKey),
-                      !stored.isEmpty, stored == secretKeyHex
-                else { throw PubkyServiceError.identityChanged }
+                // With no session, only the identity whose key Bitkit reads now, never one with a removed key.
+                guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
             }
             _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false)
         }
@@ -757,11 +768,18 @@ actor PubkySessionService {
     private func signInNow(secretKeyHex: String, epoch: Int, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
         // A grant issued now could never activate, and nothing would revoke it.
         try check(epoch)
+        // Before the first wait, in which a failed Ring sign-in can take its reference back.
+        let adopted = AdoptedPubkyReference.current?.pubky
         try await configureClient()
         try check(epoch)
         let replaced = session
         let session = try await backend.signIn(secretKeyHex)
         do {
+            // Without its reference, Ring's key would be kept as Bitkit's own.
+            guard AdoptedPubkyReference.current?.pubky == adopted else {
+                try? await backend.revoke(session.sessionSecret)
+                throw PubkyServiceError.identityChanged
+            }
             try await activate(session, epoch: epoch, secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet)
         } catch {
             await revoke(replaced, ifReplacedBy: session)
@@ -816,9 +834,20 @@ actor PubkySessionService {
     ) async throws {
         try check(epoch)
         let previousPublicKey = publicKey
+        let previousSession = try Keychain.load(key: .paykitSession)
         try Keychain.upsert(key: .paykitSession, data: Data(newSession.sessionSecret.utf8))
         if AdoptedPubkyReference.current == nil, let secretKeyHex {
-            try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
+            do {
+                try backend.saveSecretKey(Data(secretKeyHex.utf8))
+            } catch {
+                // A stored session counts as signed in, so one whose key isn't stored must not stay.
+                if let previousSession {
+                    try Keychain.upsert(key: .paykitSession, data: previousSession)
+                } else {
+                    try Keychain.delete(key: .paykitSession)
+                }
+                throw error
+            }
         }
         session = newSession
         lastActivatedSecret = newSession.sessionSecret

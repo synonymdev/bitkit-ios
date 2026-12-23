@@ -1780,21 +1780,14 @@
 "wallet__payment_request_date" = "Data";
 "wallet__payment_request_time" = "Czas";
 "wallet__payment_request_status_pending" = "Oczekujące";
-"wallet__payment_request_status_pending_ask_new" = "Oczekujące. Poproś o nowe żądanie.";
 "wallet__payment_request_status_paid" = "Opłacone";
 "wallet__payment_request_contact" = "Kontakt";
-"wallet__payment_request_pay_from" = "Zapłać z";
 "wallet__payment_request_held_after_restore" = "Od czasu utworzenia kopii zapasowej mogło to zostać anulowane.";
 "wallet__payment_request_refused" = "Tego żądania nie można teraz zapłacić. Nic nie zostało wysłane.";
 "wallet__payment_request_identity_unconfirmed" = "Danych tego kontaktu nie można teraz sprawdzić. Nic nie zostało wysłane. Spróbuj ponownie później.";
-"wallet__payment_request_on_its_way" = "Twoja płatność jest w drodze.";
 "wallet__payment_request_needs_check" = "Ta płatność mogła już zostać zrealizowana.";
-"wallet__payment_request_usdt_unavailable" = "USDT nie jest dostępne w tej wersji Bitkit, więc tę prośbę można tylko odrzucić.";
-"wallet__payment_request_spending_onchain_fee" = "Opłata przy płatności on-chain";
 "wallet__payment_request_paid" = "Twoja płatność doszła.";
 "wallet__payment_request_failed" = "Twoja płatność nie doszła. Nic nie zostało wysłane.";
-"wallet__contact_pay_public_title" = "Adres publiczny";
-"wallet__contact_pay_public_description" = "Nie można teraz zapłacić {name} prywatnie. Zamiast tego możesz zapłacić na jeden z publicznych adresów, które każdy może zobaczyć.";
 "wallet__contact_pay_clock_behind" = "Zegar Twojego urządzenia się spóźnia. Popraw go i spróbuj ponownie.";
 "wallet__contact_pay_refused" = "Tej płatności nie można teraz wykonać. Nic nie zostało wysłane.";
 "subscriptions__active" = "Aktywne";
@@ -2214,4 +2207,3 @@
 "onboarding__connection_settings" = "Ustawienia połączenia";
 "onboarding__connection_saved" = "Zapisano. Spróbuj ponownie, aby kontynuować przywracanie.";
 "wallet__balance_updating" = "Aktualizowanie salda…";
-"contacts__unavailable_ring" = "Kontakty nie są jeszcze dostępne dla pubky połączonego z Pubky Ring.";

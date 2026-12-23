@@ -85,9 +85,8 @@ No stored Electrum override is required: `E2E_BUILD` with the local backend reso
 ## Wallet setup
 
 Before opening the fixture setup auth URL, use the header profile button and Create path to give
-each wallet a Pubky identity. A pubky linked from Pubky Ring cannot use contacts on Paykit v0.2, so
-use identities created in Bitkit. The buyer and seller must save each other as contacts, with Paykit
-UI enabled, before the buyer can receive the request.
+each wallet a Pubky identity. The buyer and seller must save each other as contacts, with Paykit UI
+enabled, before the buyer can receive the request.
 
 ## Companion approval checks
 
@@ -127,12 +126,12 @@ artifacts at each boundary:
 | Watch-only claim | `PubkyAuthWatchOnlyConsent`, `PubkyAuthWatchOnlyApprove`, `PubkyAuthAuthorize`, and `PubkyAuthOK` snapshots | Setup completion for the seller identity, with no spending key |
 | Marketplace grant | Authorization screen with the single `/pub/app.locks` row from `locks.app`, `PubkyAuthAuthorize`, and `PubkyAuthOK` snapshots | `bitkit_seller.marketplace_grant` and a non-null `bitkit_seller.setup_completed_at` |
 | Linked buyer | `Contact_<seller-public-key>` and `Contact_<buyer-public-key>` snapshots | Seller and buyer peer-link state |
-| Incoming request | `PaymentRequestSheet`, `PaymentRequestsBell`, `PaymentRequestsScreen`, and `PaymentRequestRow-<requestHash>` snapshots showing the automatic sheet, seller, amount, and note when present | Delivery record and exact Payment Request id |
-| Payment approval | `PaymentRequestPay-<requestHash>`, `PaymentRequestAmount`, `PaymentRequestFrom`, and `PaymentRequestPayFrom-savings` snapshots | Derived regtest address and expected amount |
-| Broadcast | The payment toast (`PaymentRequestPaidToast` or "Your payment is on its way.") and buyer activity details | Transaction in the fixture mempool with an amount-matched output |
+| Incoming request | `PaymentRequestConfirm`, `PaymentRequestsBell`, `PaymentRequestsScreen`, and `PaymentRequestRow-<requestHash>` snapshots showing the automatic review, seller, amount, and note when present | Delivery record and exact Payment Request id |
+| Payment approval | `PaymentRequestPay-<requestHash>`, `ReviewAmount`, `PaymentRequestFrom`, and `SendConfirmAssetButton` snapshots | Derived regtest address and expected amount |
+| Broadcast | `SendSuccess` and buyer activity details | Transaction in the fixture mempool with an amount-matched output |
 | Confirmation | `StatusConfirmed`, `ActivityAmount`, and `ActivityTxDetails` snapshots | Transaction id at one or more confirmations and completed purchase status |
 
-The payment toast proves the wallet sent the payment, not confirmation. The integration fixture's
+The success screen proves the wallet sent the payment, not confirmation. The integration fixture's
 chain, signed Paykit state, and marketplace state are the confirmation authority. Both platforms
 open a fresh request in the Payment Request sheet automatically once the wallet returns to the
 foreground, close that sheet, and open the

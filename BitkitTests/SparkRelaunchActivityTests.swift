@@ -39,11 +39,11 @@ final class SparkRelaunchActivityTests: XCTestCase {
         let contacts = SentPaymentContacts(defaults: defaults)
 
         DispatchQueue.concurrentPerform(iterations: 500) { index in
-            contacts.remember("pk:\(index)", forPaymentHash: "hash\(index)")
-            contacts.forget(paymentHash: "gone\(index)")
+            contacts.remember("pk:\(index)", forPayment: "hash\(index)")
+            contacts.forget(payment: "gone\(index)")
         }
 
-        let lost = (0 ..< 500).filter { contacts.contact(forPaymentHash: "hash\($0)") == nil }
+        let lost = (0 ..< 500).filter { contacts.contact(forPayment: "hash\($0)") == nil }
         XCTAssertEqual(lost, [], "Concurrent updates dropped remembered contacts")
     }
 
@@ -58,7 +58,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         let hash = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() + String(repeating: "c4", count: 16)
         addTeardownBlock { _ = try? await CoreService.shared.activity.delete(id: hash) }
         let contact = "pk:contact"
-        ActivityService.sentPaymentContacts.remember(contact, forPaymentHash: hash)
+        ActivityService.sentPaymentContacts.remember(contact, forPayment: hash)
 
         // The relaunch records the send from Spark's history; the send flow that would set its contact is gone.
         try await CoreService.shared.activity.recordChannelFreeRailPayment(PaymentDetails(
@@ -70,7 +70,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         let activity = try await CoreService.shared.activity.getActivity(id: hash)
         guard case let .lightning(lightning)? = activity else { return XCTFail("The send wasn't recorded") }
         XCTAssertEqual(lightning.contact, contact, "The relaunch recorded the send without its contact")
-        XCTAssertNil(ActivityService.sentPaymentContacts.contact(forPaymentHash: hash), "The remembered contact outlived its activity")
+        XCTAssertNil(ActivityService.sentPaymentContacts.contact(forPayment: hash), "The remembered contact outlived its activity")
     }
 
     func testARequestsLongNoteStaysOnThePaymentReceivedOnceTheRequestIsGone() async throws {
@@ -192,7 +192,7 @@ final class SparkRelaunchActivityTests: XCTestCase {
         }
         // Spark recorded the send as pending before the app was killed, with no contact yet.
         try await CoreService.shared.activity.recordChannelFreeRailPayment(send(.pending, at: 100))
-        ActivityService.sentPaymentContacts.remember("pk:contact", forPaymentHash: hash)
+        ActivityService.sentPaymentContacts.remember("pk:contact", forPayment: hash)
 
         try await CoreService.shared.activity.recordChannelFreeRailPayment(send(.succeeded, at: 200))
 

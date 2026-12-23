@@ -1,5 +1,7 @@
 @testable import Bitkit
+import BitkitCore
 import Foundation
+import os
 import Paykit
 
 /// In-memory stores and pointer-free FFI fakes shared by the Paykit request and payment tests.
@@ -104,6 +106,23 @@ final class PaykitMemoryLedger: PaykitOutcomeLedgerStoring, @unchecked Sendable 
     }
 }
 
+final class PaykitMemoryDismissedRequests: PaykitDismissedRequestStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var keys: Set<String>
+
+    init(_ keys: Set<String> = []) {
+        self.keys = keys
+    }
+
+    func load() throws -> Set<String> {
+        lock.withLock { keys }
+    }
+
+    func save(_ keys: Set<String>) throws {
+        lock.withLock { self.keys = keys }
+    }
+}
+
 final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [PaykitSentRequest]
@@ -116,12 +135,24 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
         lock.withLock { requests }
     }
 
+    /// What `save` throws from now on instead of saving.
+    private var saveError: Error?
+
+    func set(saveError: Error?) {
+        lock.withLock { self.saveError = saveError }
+    }
+
     func load() throws -> [PaykitSentRequest] {
         lock.withLock { requests }
     }
 
     func save(_ requests: [PaykitSentRequest]) throws {
-        lock.withLock { self.requests = requests }
+        try lock.withLock {
+            if let saveError {
+                throw saveError
+            }
+            self.requests = requests
+        }
     }
 }
 
@@ -230,5 +261,129 @@ final class PaykitFakeDoubtfulAttempt: DoubtfulAttempt, @unchecked Sendable {
 enum PaykitTestHex {
     static func string(_ data: Data) -> String {
         data.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// The tags kept for Lightning payments, by payment hash.
+final class MemoryPaymentTags: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _saved: [String: BitkitCore.PreActivityMetadata] = [:]
+
+    var saved: [String: [String]] {
+        lock.withLock { _saved.mapValues(\.tags) }
+    }
+
+    var seam: PaykitPaymentTags {
+        PaykitPaymentTags(
+            save: { [self] tags, hash in
+                let metadata = BitkitCore.PreActivityMetadata(
+                    walletId: WalletScope.default, paymentId: hash, tags: tags, paymentHash: hash, txId: nil, address: nil, isReceive: false,
+                    feeRate: 0, isTransfer: false, channelId: nil, createdAt: 1
+                )
+                return lock.withLock { _saved.updateValue(metadata, forKey: hash) }
+            },
+            restore: { [self] earlier, hash in lock.withLock { _saved[hash] = earlier } }
+        )
+    }
+}
+
+extension OneTimeRequest {
+    /// A request with none of the terms this wallet only shows.
+    init(
+        id: RequestId, record: Data, amount: Amount, paymentReference: String, label: String?, proposalExpiresAtMs: UInt64?,
+        createdAtMs: UInt64 = 1_700_000_000_000, paymentDeadlineMs: UInt64? = nil, metadataJson: Data? = nil,
+        status: OneTimeRequestStatus, stopReason: String? = nil, held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
+    ) {
+        self.init(
+            id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
+            proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: createdAtMs, paymentDeadlineMs: paymentDeadlineMs,
+            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: metadataJson, status: status, stopReason: stopReason, held: held,
+            manualOnly: manualOnly, divergent: divergent, receipt: receipt, allowance: nil
+        )
+    }
+}
+
+extension PayeeRequest {
+    /// A sold request with only the terms this wallet reads.
+    init(
+        record: Data, payer: Data, requestHash: Data?, paymentReference: String? = nil, destination: RequestDestination? = nil,
+        amount: Amount?, label: String?, attemptId: String?, status: PayeeStatus, stopReason: String? = nil, divergent: Bool, recurring: Bool,
+        periods: [PeriodView]
+    ) {
+        self.init(
+            record: record, payer: payer, requestHash: requestHash, paymentReference: paymentReference, destination: destination,
+            amount: amount, label: label, attemptId: attemptId, status: status, stopReason: stopReason, divergent: divergent,
+            recurring: recurring, recurrence: nil, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
+            proposalExpiresAtMs: nil, paymentDeadlineMs: nil, periodDeadlineS: nil, acceptedEndpointIdentifiers: nil, conversion: nil,
+            metadataJson: nil, periods: periods
+        )
+    }
+}
+
+/// The payer and the payee of Paykit's USDT proof fixtures.
+enum PaykitTestIdentity {
+    static let payerId = "6frao8w9ss5cn544qd64hynikrbr97ae1s5941c7ma5e1epifhgy"
+    static let payeeId = "7p4fn44qoshcwgfndz5grt7fyyz1eycqyduxdqe8o58of1byzodo"
+    static let payer = (try? pubkyPublicKeyToBytes(value: payerId)) ?? Data()
+    static let payee = (try? pubkyPublicKeyToBytes(value: payeeId)) ?? Data()
+}
+
+extension MethodPayment {
+    /// A payment the user started.
+    init(endpoint: String, payload: String, amount: Amount, attemptId: String, paymentReference: String?) {
+        self.init(
+            payer: PaykitTestIdentity.payer, payee: PaykitTestIdentity.payee, endpoint: endpoint, payload: payload, amount: amount,
+            attemptId: attemptId, paymentReference: paymentReference, userStarted: true, allowanceRecordKey: nil
+        )
+    }
+}
+
+extension MethodProof {
+    /// A proof of a payment for a request.
+    init(endpoint: String, payload: String?, amount: Amount, attemptId: String, proofJson: Data) {
+        self.init(
+            payer: PaykitTestIdentity.payer, payee: PaykitTestIdentity.payee, endpoint: endpoint, payload: payload, amount: amount,
+            paidFor: .request, attemptId: attemptId, proofJson: proofJson
+        )
+    }
+}
+
+extension PaykitUsdt.Proof {
+    /// A well-formed proof of the transfer `hash` names, 64 hex digits; its signature signs nothing.
+    static func fake(hash: String) -> PaykitUsdt.Proof {
+        PaykitUsdt.Proof(UsdtPaymentProof(
+            chainId: PaykitUsdt.chainId, transactionHash: "0x" + hash, receiptLogIndex: "3", signature: "0x" + String(repeating: "1c", count: 65)
+        ))
+    }
+}
+
+extension PaykitLnurlPay {
+    /// Takes `limits` in millisats, or can't be read without any.
+    static func fake(limits: (min: UInt64, max: UInt64)?, invoice: @escaping @Sendable (UInt64, String?) throws -> String = { _, _ in
+        throw URLError(.badServerResponse)
+    }) -> PaykitLnurlPay {
+        PaykitLnurlPay(
+            decode: { lnurl in
+                guard let limits else { throw URLError(.badServerResponse) }
+                return .lnurlPay(data: LnurlPayData(
+                    uri: lnurl, callback: "", minSendable: limits.min, maxSendable: limits.max, metadataStr: "", commentAllowed: 100,
+                    allowsNostr: false, nostrPubkey: nil
+                ))
+            },
+            invoice: { _, msats, comment in try invoice(msats, comment) }
+        )
+    }
+}
+
+extension PaykitReviewedRequest {
+    /// A request that expires right after a payment first checked it, as while its send waits in a queue.
+    static func expiringAfterOneCheck() -> PaykitReviewedRequest {
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        return PaykitReviewedRequest(expiresAtMs: 2000, now: {
+            checks.withLock {
+                $0 += 1
+                return $0 == 1 ? 2000 : 2001
+            }
+        })
     }
 }

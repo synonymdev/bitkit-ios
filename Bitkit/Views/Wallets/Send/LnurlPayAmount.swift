@@ -31,7 +31,11 @@ struct LnurlPayAmount: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: t("wallet__lnurl_p_title"), showBackButton: true)
+            SheetHeader(
+                title: t("wallet__lnurl_p_title"),
+                showBackButton: true,
+                action: AnyView(SendContactHeaderAvatar())
+            )
 
             VStack(alignment: .leading, spacing: 0) {
                 NumberPadTextField(viewModel: amountViewModel, testIdentifier: "SendNumberField")
@@ -76,7 +80,7 @@ struct LnurlPayAmount: View {
                 }
 
                 CustomButton(title: t("common__continue"), isDisabled: !isValid) {
-                    onContinue()
+                    await onContinue()
                 }
                 .accessibilityIdentifier("ContinueAmount")
             }
@@ -106,7 +110,7 @@ struct LnurlPayAmount: View {
         )
     }
 
-    private func onContinue() {
+    private func onContinue() async {
         guard let data = app.lnurlPayData else { return }
         let minSendableSats = max(1, data.minSendableSat)
 
@@ -119,7 +123,19 @@ struct LnurlPayAmount: View {
             return
         }
 
-        wallet.sendAmountSats = amount
+        let entered = amount
+        let path = navigationPath
+        // Also what the contact's new review starts from, when it no longer takes an LNURL.
+        wallet.sendAmountSats = entered
+        do {
+            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: entered))
+        } catch is CancellationError {
+            return
+        } catch {
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+            return
+        }
+        guard app.lnurlPayData != nil, amount == entered, navigationPath == path else { return }
         navigationPath.append(.lnurlPayConfirm)
     }
 }

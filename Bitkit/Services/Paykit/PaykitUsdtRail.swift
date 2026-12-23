@@ -122,10 +122,17 @@ final class PaykitUsdtLiveRail: PaykitUsdtRail, @unchecked Sendable {
         let wallet = try await wallet()
         let reachedSubmission = SubmissionMark()
         do {
-            try await wallet.send(quote, recheckBeforeSubmission: {
-                try PaykitRailCancellation.check()
-                reachedSubmission.set()
-            })
+            let checkRequest = PaykitRailCancellation.submissionCheck()
+            // Core prepares the transfer after the last check here, so it gets the end of the request and the quote too.
+            let quoteEnd = Date(timeIntervalSince1970: TimeInterval(quote.expiresAt))
+            let deadline = min(quoteEnd, PaykitRailCancellation.request?.expiresAt ?? quoteEnd)
+            try await wallet.send(
+                quote, submissionDeadline: deadline, recheckBeforeSubmission: { try PaykitRailCancellation.check() },
+                beforeSubmission: {
+                    try checkRequest()
+                    reachedSubmission.set()
+                }
+            )
         } catch let sendError {
             // Refused before the last check passed, such as by a wipe or the cancellation itself: nothing went out.
             guard reachedSubmission.isSet else {

@@ -10,8 +10,7 @@ enum PaykitFeatureFlags {
         false
     }
 
-    /// Paying a contact without a request needs `NativeWallet.payWithoutRequest` and `payeePublicEndpoints`
-    /// (pubky/paykit-rs#956), which no Paykit release carries yet.
+    /// Paying a contact without a request, which stays off until its review was tried on devices.
     static var canPayWithoutRequest: Bool {
         false
     }

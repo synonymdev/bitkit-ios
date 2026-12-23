@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
 import LDKNode
 import os
 import Paykit
@@ -11,6 +12,7 @@ final class PaykitLightningRailTests: XCTestCase {
     private static let invoice = ChannelFreeRailTests.invoice
     /// The invoice's own amount.
     private static let sats: UInt64 = 20
+    private let context = ContactPaymentContext(publicKey: "contact", destinations: [])
 
     private var spark: FakeSpark!
     private var plans: PaykitPaymentPlans!
@@ -22,6 +24,7 @@ final class PaykitLightningRailTests: XCTestCase {
         super.setUp()
         let service = Bitkit.LightningService.shared
         let (rail, attempts, supported) = (service.channelFreeRail, service.railAttemptsStore, service.channelFreeRailSupported)
+        let now = service.now
         spark = FakeSpark()
         service.channelFreeRail = spark
         service.railAttemptsStore = UserDefaults(suiteName: "PaykitLightningRailTests")!
@@ -37,6 +40,7 @@ final class PaykitLightningRailTests: XCTestCase {
             service.channelFreeRail = rail
             service.railAttemptsStore = attempts
             service.channelFreeRailSupported = supported
+            service.now = now
         }
         plans = PaykitPaymentPlans()
         rails = PaykitLivePaymentRails(plans: plans)
@@ -67,41 +71,6 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(refusal("lnbcrt1broken", msats: Self.sats * 1000), .invoiceInvalid)
     }
 
-    func testAnLnurlOutsideItsLimitsIsAskedForNoInvoiceAndRemembered() async throws {
-        let asked = OSAllocatedUnfairLock(initialState: 0)
-        let data = LnurlPayData(
-            uri: "", callback: "", minSendable: 20000, maxSendable: 30000, metadataStr: "", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
-        )
-        let rails = PaykitLivePaymentRails(plans: plans, lnurlPay: PaykitLnurlPay(
-            decode: { _ in .lnurlPay(data: data) },
-            invoice: { _, _ in
-                asked.withLock { $0 += 1 }
-                return ChannelFreeRailTests.invoice
-            }
-        ))
-        XCTAssertNil(rails.lnurlLimits("lnurl1xyz"))
-
-        for (msats, refusal) in [(UInt64(19999), PaykitPaymentRefusal.belowMinimum), (30001, .aboveMaximum), (0, .belowMinimum)] {
-            do {
-                _ = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: msats)
-                XCTFail("\(msats) is outside its limits")
-            } catch {
-                XCTAssertEqual(error as? PaykitRailError, .notSent(refusal.rawValue))
-            }
-        }
-        XCTAssertEqual(asked.withLock { $0 }, 0)
-        XCTAssertEqual(rails.lnurlLimits("lnurl1xyz"), PaykitLnurlLimits(minMsats: 20000, maxMsats: 30000))
-
-        let invoice = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: 20000)
-        XCTAssertEqual(invoice, Self.invoice)
-        do {
-            _ = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: 21000)
-            XCTFail("Its invoice asks for another amount than the one paid")
-        } catch {
-            XCTAssertEqual(error as? PaykitRailError, .notSent(PaykitPaymentRefusal.invoiceAmountDiffers.rawValue))
-        }
-    }
-
     func testAnInvoiceAnEarlierPaymentPaidEndsTheAttemptAsNotMade() async throws {
         spark.payments = [Bitkit.ChannelFreeRailPayment(
             paymentHash: invoiceHash, direction: .outbound, status: .succeeded, preimage: String(repeating: "11", count: 32)
@@ -129,7 +98,7 @@ final class PaykitLightningRailTests: XCTestCase {
     }
 
     func testARefusedInvoiceARestoredWalletMayHavePaidSaysSo() async throws {
-        spark.refusal = ChannelFreeRailSendRefused.restoredInvoiceUnverified()
+        spark.refusal = Bitkit.ChannelFreeRailSendRefused.restoredInvoiceUnverified()
 
         let method = method()
         let outcome = try await plans.during(plan) { try await method.pay(payment: payment) }
@@ -172,7 +141,13 @@ final class PaykitLightningRailTests: XCTestCase {
     func testASendIsAdmittedOnceAndNamesTheRailItWentOutOn() async throws {
         let admissions = OSAllocatedUnfairLock(initialState: 0)
 
-        let rail = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1") {
+        let rail = try await rails.payLightning(
+            bolt11: Self.invoice,
+            amountMsats: Self.sats * 1000,
+            maxFeeMsats: nil,
+            attemptId: "attempt-1",
+            tags: []
+        ) {
             admissions.withLock { $0 += 1 }
         }
 
@@ -181,18 +156,91 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(admissions.withLock { $0 }, 1)
     }
 
+    func testAPaymentsTagsAreKeptUnlessItSentNothing() async throws {
+        let tags = MemoryPaymentTags()
+        let rails = PaykitLivePaymentRails(plans: plans, paymentTags: tags.seam)
+        func pay(tags: [String] = ["Rent"]) async throws {
+            _ = try await rails.payLightning(
+                bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: tags
+            ) {}
+        }
+
+        spark.whilePreparing = { XCTAssertEqual(tags.saved, [:], "It isn't admitted yet") }
+        spark.whileSubmitting = { XCTAssertEqual(tags.saved, [self.invoiceHash: ["Rent"]], "Kept before the payment goes out") }
+        spark.refusal = Bitkit.ChannelFreeRailSendRefused(reason: "")
+        spark.errorAfterSubmission = spark.refusal
+        for name in ["Refused before it was admitted", "Refused once admitted"] {
+            do {
+                try await pay()
+                XCTFail(name)
+            } catch {
+                XCTAssertEqual(tags.saved, [:], name)
+            }
+            spark.refusal = nil
+        }
+
+        spark.errorAfterSubmission = nil
+        try await pay()
+        XCTAssertEqual(tags.saved, [invoiceHash: ["Rent"]])
+
+        spark.whilePreparing = nil
+        // The earlier payment may settle at any moment, and its activity then takes the tags kept for the invoice.
+        spark.whileListing = { XCTAssertEqual(tags.saved, [self.invoiceHash: ["Rent"]], "Those of a payment that isn't made") }
+        spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: invoiceHash, direction: .outbound, status: .pending, preimage: nil)]
+        do {
+            try await pay(tags: [])
+            XCTFail("An earlier payment may still pay it")
+        } catch {
+            XCTAssertEqual(tags.saved, [invoiceHash: ["Rent"]], "They are the earlier payment's")
+        }
+        for status in [PaymentStatus.pending, .succeeded] {
+            spark.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: invoiceHash, direction: .outbound, status: status, preimage: nil)]
+            do {
+                try await pay(tags: ["Food"])
+                XCTFail("An earlier payment has the invoice")
+            } catch {
+                XCTAssertEqual(tags.saved, [invoiceHash: ["Rent"]], "\(status): the earlier payment keeps its own")
+            }
+        }
+    }
+
+    func testARequestThatExpiresWhileItsSendIsQueuedIsNotPaid() async throws {
+        let sends: [(String, () async throws -> Void)] = [
+            ("invoice", { [rails] in
+                _ = try await rails?.payLightning(
+                    bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: []
+                ) {}
+            }),
+            ("swap hold invoice", { try await PaykitSwaps.live(.shared).payHoldInvoice(Self.invoice, nil) {} }),
+        ]
+
+        for (name, send) in sends {
+            do {
+                try await PaykitRailCancellation.$request.withValue(.expiringAfterOneCheck()) { try await send() }
+                XCTFail("\(name): it was paid")
+            } catch {
+                XCTAssertTrue(
+                    error as? PaykitRailError == .notSent("cancelled") || PaykitRailCancellation.stoppedBeforeDispatch(error), "\(name): \(error)"
+                )
+            }
+            XCTAssertEqual(spark.sends, 0, name)
+        }
+    }
+
     func testASendWhoseAdmissionCannotBeSavedSendsNothingAndHoldsNothing() async throws {
         struct Unsaved: Error {}
         do {
             _ = try await rails
-                .payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1") { throw Unsaved() }
+                .payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-1", tags: []) {
+                    throw Unsaved()
+                }
             XCTFail("A send whose admission isn't saved must not go out")
         } catch {
             XCTAssertEqual(error as? PaykitRailError, .notSent("lightning send refused"))
         }
         XCTAssertEqual(spark.sends, 0)
 
-        _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-2") {}
+        _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: nil, attemptId: "attempt-2", tags: []) {}
         XCTAssertEqual(spark.sends, 1, "The refused send must not hold the invoice")
     }
 
@@ -214,8 +262,63 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.failureReason, PaykitPaymentRefusal.requestClosed.rawValue)
     }
 
+    func testThePendingScreenLearnsAnEndThatComesOnceItIsOpen() async {
+        let ends: [(Event, SendSheetPendingResolution)] = [
+            (
+                .paymentSuccessful(paymentId: invoiceHash, paymentHash: invoiceHash, paymentPreimage: nil, feePaidMsat: nil),
+                SendSheetPendingResolution(paymentHash: invoiceHash, success: true)
+            ),
+            (
+                .paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: .routeNotFound),
+                SendSheetPendingResolution(paymentHash: invoiceHash, success: false, failureReason: .routeNotFound)
+            ),
+        ]
+
+        for (event, end) in ends {
+            let app = await following()
+            XCTAssertNil(app.sendSheetPendingResolutions[invoiceHash])
+
+            app.handleLdkNodeEvent(event)
+
+            XCTAssertEqual(app.sendSheetPendingResolutions[invoiceHash], end)
+        }
+    }
+
+    func testAnEarlierPaymentsEndIsNotTheNextOnes() async {
+        let app = await following()
+        app.handleLdkNodeEvent(.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil))
+        XCTAssertNotNil(app.sendSheetPendingResolutions[invoiceHash], "Its screen was closed, so nothing took it")
+
+        _ = await following(in: app)
+
+        XCTAssertNil(app.sendSheetPendingResolutions[invoiceHash])
+    }
+
+    /// A payment dismissed while pending can end while the next one's status is still being read.
+    func testOverlappingPaymentsEachKeepTheirOwnEnd() async {
+        let failure = SendSheetPendingResolution(paymentHash: "bb", success: false, failureReason: .routeNotFound)
+        for read in [nil, failure] {
+            let app = AppViewModel()
+            await app.followPendingPayment("aa", attemptId: "attempt-1", context: context) { nil }
+
+            await app.followPendingPayment("bb", attemptId: "attempt-2", context: context) {
+                app.handleLdkNodeEvent(.paymentFailed(paymentId: "bb", paymentHash: "bb", reason: .routeNotFound))
+                app.handleLdkNodeEvent(.paymentSuccessful(paymentId: "aa", paymentHash: "aa", paymentPreimage: nil, feePaidMsat: nil))
+                return read
+            }
+
+            XCTAssertEqual(app.consumeSendSheetPendingResolution(paymentHash: "bb"), failure)
+            XCTAssertNil(app.consumeSendSheetPendingResolution(paymentHash: "bb"), "Its screen took it")
+            XCTAssertEqual(
+                app.consumeSendSheetPendingResolution(paymentHash: "aa"), SendSheetPendingResolution(paymentHash: "aa", success: true)
+            )
+        }
+    }
+
     func testAPreviewStagesNothingAPaymentCouldUse() async throws {
         let method = method()
+        let createdAt = try TimeInterval(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).secondsSinceEpoch())
+        Bitkit.LightningService.shared.now = { Date(timeIntervalSince1970: createdAt) }
         let invoice = EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningBolt11, payload: Self.invoice)
 
         let (offered, outcome) = try await plans.previewing {
@@ -233,7 +336,13 @@ final class PaykitLightningRailTests: XCTestCase {
         let limit: UInt64 = 5000
         spark.routingFeeSats = 6
         do {
-            _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: limit, attemptId: "attempt-1") {}
+            _ = try await rails.payLightning(
+                bolt11: Self.invoice,
+                amountMsats: Self.sats * 1000,
+                maxFeeMsats: limit,
+                attemptId: "attempt-1",
+                tags: []
+            ) {}
             XCTFail("A payment whose routing costs more than its limit must not go out")
         } catch {
             XCTAssertEqual(error as? PaykitRailError, .notSent("lightning send refused"))
@@ -241,7 +350,7 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(spark.sends, 0)
 
         spark.routingFeeSats = 5
-        _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: limit, attemptId: "attempt-2") {}
+        _ = try await rails.payLightning(bolt11: Self.invoice, amountMsats: Self.sats * 1000, maxFeeMsats: limit, attemptId: "attempt-2", tags: []) {}
         XCTAssertEqual(spark.sends, 1)
         XCTAssertEqual(spark.sentFeeLimitSats, 5, "Spark keeps its own quote within the limit too")
     }
@@ -249,6 +358,84 @@ final class PaykitLightningRailTests: XCTestCase {
     /// The user's choice to pay the invoice from spending.
     private var plan: PaykitPaymentPlan {
         PaykitPaymentPlan(rail: .lightning, amountSats: Self.sats)
+    }
+
+    /// Its own event and Paykit's outcome both report an end, in either order.
+    func testTheEndOfAFollowedPaymentIsToldOnce() async throws {
+        let paidEvent = Event.paymentSuccessful(paymentId: invoiceHash, paymentHash: invoiceHash, paymentPreimage: nil, feePaidMsat: nil)
+        let failedEvent = Event.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil)
+        let ends: [(Event, PaymentOutcome, toast: String)] = [
+            (paidEvent, .paid(attemptId: "attempt-1", proofMessageId: nil), "PaymentSuccessToast"),
+            (failedEvent, .failed(attemptId: "attempt-1", reason: "no route"), "PaymentFailedToast"),
+        ]
+
+        for (event, outcome, toast) in ends {
+            for isScreenOpen in [true, false] {
+                for isEventFirst in [true, false] {
+                    let notices = try await notices { app, effects in
+                        if isScreenOpen {
+                            app.contactPaymentContext = self.context
+                        }
+                        if isEventFirst {
+                            app.handleLdkNodeEvent(event)
+                        }
+                        try await effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+                        if !isEventFirst {
+                            app.handleLdkNodeEvent(event)
+                        }
+                        XCTAssertNotNil(app.sendSheetPendingResolutions[invoiceHash], "The pending screen takes it")
+                    }
+                    XCTAssertEqual(notices, isScreenOpen ? [] : [toast], "\(toast), open: \(isScreenOpen), event first: \(isEventFirst)")
+                }
+            }
+        }
+    }
+
+    func testAnEndTheAppDidNotTellIsStillTold() async throws {
+        let failed = Event.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil)
+        let cases: [(PaymentOutcome, [String])] = [
+            (.uncertain(attemptId: "attempt-1"), ["needsCheck"]),
+            (.paid(attemptId: "attempt-1", proofMessageId: nil), ["paid"]),
+            (.failed(attemptId: "another", reason: "no route"), ["failed"]),
+        ]
+
+        for (outcome, told) in cases {
+            let notices = try await notices { app, effects in
+                app.contactPaymentContext = self.context
+                app.handleLdkNodeEvent(failed)
+                try await effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+            }
+            XCTAssertEqual(notices, told)
+        }
+    }
+
+    /// The toasts and Paykit notices shown while `body` ends the payment the app follows.
+    private func notices(_ body: (AppViewModel, PaykitAppOutcomeEffects) async throws -> Void) async throws -> [String] {
+        let checks = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: checks) }
+        let told = OSAllocatedUnfairLock(initialState: [String]())
+        let effects = PaykitAppOutcomeEffects(
+            checks: PaykitPaymentChecks(url: checks), linkContact: { _, _ in }, notify: { notice in told.withLock { $0.append("\(notice)") } }
+        )
+        ToastWindowManager.shared.hideToast()
+        let toasts = ToastWindowManager.shared.$currentToast.compactMap { $0?.accessibilityIdentifier }.sink { id in told.withLock { $0.append(id) } }
+        defer {
+            toasts.cancel()
+            ToastWindowManager.shared.hideToast()
+        }
+        try await body(following(), effects)
+        return told.withLock { $0 }
+    }
+
+    /// The app once it follows the payment, still open when Paykit stopped waiting, for the pending screen.
+    private func following(in earlier: AppViewModel? = nil) async -> AppViewModel {
+        let app = earlier ?? AppViewModel()
+        let send = PaykitSend(context: context, rails: rails)
+        await send.follow(
+            PaykitPayment(result: .outcome(.pending(attemptId: "attempt-1")), attempt: nil),
+            to: .pending(paymentHash: invoiceHash, retryRoute: .confirm, paymentRequest: nil), in: app
+        )
+        return app
     }
 
     private var invoiceHash: String {
@@ -282,6 +469,10 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var sentFeeLimitSats: UInt64?
     /// Runs as a send is prepared, before its last check.
     var whilePreparing: (() -> Void)?
+    /// Runs once a send passed its last check.
+    var whileSubmitting: (() -> Void)?
+    /// Runs as the payments are listed.
+    var whileListing: (() -> Void)?
 
     func receive(amountSats _: UInt64?, description _: String, expirySecs _: UInt32) async throws -> String {
         "lnbcrt1fake"
@@ -300,6 +491,7 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
             throw refusal
         }
         try beforeSubmission()
+        whileSubmitting?()
         if let errorAfterSubmission {
             throw errorAfterSubmission
         }
@@ -313,7 +505,8 @@ private final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     }
 
     func lightningPayments() async throws -> [Bitkit.ChannelFreeRailPayment] {
-        payments
+        whileListing?()
+        return payments
     }
 
     func hasSynced(after _: UInt64?) async -> Bool {

@@ -92,11 +92,11 @@ enum PaymentRequestEntry: Identifiable {
         }
     }
 
-    /// The way the money moved, once a payment did.
+    /// The way the money moved, once a payment counts: a payer's proof alone moved none.
     var paymentDirection: Direction? {
         switch self {
         case let .incoming(request, needsCheck): request.status == .paid && !needsCheck ? .incoming : nil
-        case let .sent(request): [.proofReceived, .paid].contains(request.shownStatus()) ? .outgoing : nil
+        case let .sent(request): request.shownStatus() == .paid ? .outgoing : nil
         }
     }
 
@@ -117,7 +117,7 @@ enum PaymentRequestEntry: Identifiable {
         }
         switch request.shownStatus() {
         case .sending: return t("wallet__payment_request_sending").localizedLowercase
-        case .requested, .accepted: return t("wallet__payment_request_status_pending").localizedLowercase
+        case .requested, .accepted, .proofReceived: return t("wallet__payment_request_status_pending").localizedLowercase
         default: return nil
         }
     }
@@ -139,7 +139,10 @@ enum PaymentRequestEntry: Identifiable {
     var paymentOption: PaykitPaymentOption? {
         switch self {
         case let .incoming(request, _):
-            return request.isUsdt ? .usdt : nil
+            if request.isUsdt {
+                return .usdt
+            }
+            return request.paidViaSpending ? .spending : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
         case let .sent(request):
             guard request.usdtPayment == nil else { return .usdt }
             let options: [PaykitPaymentOption?] = [
@@ -148,7 +151,10 @@ enum PaymentRequestEntry: Identifiable {
                 (request.acceptedUsdtUnits ?? request.usdtUnits) == nil ? nil : .usdt,
             ]
             let offered = options.compactMap { $0 }
-            return offered.count == 1 ? offered.first : nil
+            guard offered.count > 1 else { return offered.first }
+            // Offered several ways, so the payment Paykit credited says which one the payer took.
+            guard let paid = request.receipt?.payments, let paymentHash = request.paymentHash else { return nil }
+            return paid.contains { $0.caseInsensitiveCompare(paymentHash) == .orderedSame } ? .spending : .savings
         }
     }
 
@@ -164,14 +170,18 @@ enum PaymentRequestEntry: Identifiable {
 enum PaymentRequestDisplay {
     /// The text for a payment Paykit refused with `code`; `otherwise` is for a refusal without a text of its own.
     static func refusalKey(_ code: String, otherwise: String) -> String {
-        code == "identity_unconfirmed" ? "wallet__payment_request_identity_unconfirmed" : otherwise
+        switch code {
+        case "identity_unconfirmed": "wallet__payment_request_identity_unconfirmed"
+        case "deadline_passed": "wallet__payment_request_expired"
+        default: otherwise
+        }
     }
 
     static func statusKey(_ status: PaykitIncomingRequest.Status) -> String {
         switch status {
         case .payable, .held: "wallet__payment_request_waiting"
         case .beingPaid, .handledElsewhere: "wallet__payment_request_status_pending"
-        case .mayBePaid: "wallet__payment_request_status_pending_ask_new"
+        case .mayBePaid: "wallet__payment_request_needs_check"
         case .paid: "wallet__payment_request_status_paid"
         case .declined: "wallet__payment_request_status_rejected"
         case .cancelled: "wallet__payment_request_status_canceled"
@@ -225,6 +235,16 @@ enum PaymentRequestObstacle {
     case expired
     case unavailable
     case waitingForDetails
+
+    /// What Paykit's refusal to say where a request can be paid means to the user.
+    init(refusal code: String?) {
+        switch code {
+        case "waiting_for_list", "waiting_for_list_clock_behind": self = .waitingForDetails
+        case "may_be_paid", "may_be_paid_reconcile": self = .beingPaid
+        case "deadline_passed": self = .expired
+        default: self = .unavailable
+        }
+    }
 
     @MainActor
     func toast(in app: AppViewModel) {

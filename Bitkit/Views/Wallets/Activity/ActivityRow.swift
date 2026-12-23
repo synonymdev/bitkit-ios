@@ -102,13 +102,21 @@ struct ActivityRowContent<Icon: View, Amount: View>: View {
             icon()
             VStack(alignment: .leading, spacing: textSpacing) {
                 BodyMSBText(title, kerning: textKerning, lineHeight: titleLineHeight).lineLimit(stacked ? nil : 1)
-                HStack(spacing: 4) {
-                    CaptionBText(subtitle, kerning: textKerning, lineHeight: subtitleLineHeight).lineLimit(stacked ? nil : 1)
-                    if let receiptPayment, PaykitReceipts.shared.state(receiptPayment) != nil {
-                        CaptionBText("·", kerning: textKerning).lineLimit(1)
-                        PaykitReceiptStatusLine(payment: receiptPayment)
-                            .layoutPriority(1)
+                if let receiptPayment, PaykitReceipts.shared.state(receiptPayment) != nil {
+                    // Side by side where both fit, else the receipt line whole below the date.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            subtitleText
+                            CaptionBText("·", kerning: textKerning)
+                            PaykitReceiptStatusLine(payment: receiptPayment)
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            subtitleText
+                            PaykitReceiptStatusLine(payment: receiptPayment)
+                        }
                     }
+                } else {
+                    subtitleText
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -118,6 +126,10 @@ struct ActivityRowContent<Icon: View, Amount: View>: View {
             amount()
         }
         .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
+    }
+
+    private var subtitleText: some View {
+        CaptionBText(subtitle, kerning: textKerning, lineHeight: subtitleLineHeight).lineLimit(stacked ? nil : 1)
     }
 }
 

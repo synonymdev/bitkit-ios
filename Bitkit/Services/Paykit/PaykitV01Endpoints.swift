@@ -94,6 +94,10 @@ enum PaykitV01Endpoints {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
         let secret = try await PubkySessionService.shared.requireSessionSecret(expectedIdentity: identity)
+        try await remove(identity: identity, sessionSecret: secret, isCurrent: isCurrent)
+    }
+
+    private static func remove(identity: String, sessionSecret secret: String, isCurrent: @escaping @Sendable () -> Bool) async throws {
         let owner = PubkyPublicKeyFormat.normalized(identity).map { String($0.dropFirst("pubky".count)) } ?? identity
         try await remove(
             session: Session(
@@ -155,14 +159,21 @@ enum PaykitV01Endpoints {
     }
 
     /// For a wallet wipe, a sign-out or a profile deletion, while the session still holds `/pub/paykit/`: the identity's
-    /// v0.1 endpoints go first, so 3.2.0 contacts stop paying addresses this wallet may no longer hold. Best effort, by
-    /// `deadline`: a failure only logs.
-    static func removeBeforeSessionEnds(by deadline: ContinuousClock.Instant) async {
-        guard let identity = await PubkyService.currentPublicKey() else { return }
+    /// v0.1 endpoints go first, so 3.2.0 contacts stop paying addresses this wallet may no longer hold. A wipe before this
+    /// launch restored the session, as from the PIN screen, uses the stored one. Best effort, by `deadline`: a failure only
+    /// logs.
+    static func removeBeforeSessionEnds(
+        by deadline: ContinuousClock.Instant,
+        service: PubkySessionService = .shared,
+        remove: @escaping @Sendable (PubkyGrantSession) async throws -> Void = { session in
+            try await PaykitV01Endpoints.remove(identity: session.publicKey, sessionSecret: session.sessionSecret, isCurrent: { true })
+        }
+    ) async {
         let removed = await withDeadline(deadline) { () -> Bool in
             do {
-                try await remove(identity: identity, isCurrent: { true })
-                settleOwedRemoval(removedFor: identity)
+                guard let session = try await service.currentOrStoredSession() else { return true }
+                try await remove(session)
+                settleOwedRemoval(removedFor: session.publicKey)
                 return true
             } catch {
                 Logger.warn("Paykit v0.1 endpoints not removed: \(error)", context: context)

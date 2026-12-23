@@ -19,37 +19,39 @@ final class PaykitReceiptsTests: XCTestCase {
 
     private func order(
         invoice: String? = nil, address: String? = nil, status: PaykitSentRequest.Status = .paid, receipt: PaykitSentReceipt.State? = nil,
-        usdtUnits: UInt64? = nil
+        payments: [String]? = nil, usdtUnits: UInt64? = nil
     ) -> PaykitSentRequest {
         var order = PaykitSentRequest(
             id: UUID(), payer: "pubkypayer", sats: usdtUnits == nil ? 1500 : 0, note: "", createdAt: Date(), expiresAt: nil, invoice: invoice,
             address: address, status: status, usdtUnits: usdtUnits
         )
-        order.receipt = receipt.map { PaykitSentReceipt(msgId: "m", state: $0) }
+        order.receipt = receipt.map { PaykitSentReceipt(msgId: "m", state: $0, payments: payments) }
         return order
     }
 
     @MainActor
-    func testAPaymentShowsItsReceiptByHashOrAddressAndOnlyOnceCredited() throws {
+    func testAReceiptShowsWithTheCreditedPaymentAloneAndOnlyOnceCredited() {
         let invoice = ChannelFreeRailTests.invoice
-        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: invoice).paymentHash()).lowercased()
 
-        XCTAssertEqual(PaykitReceipts.states(of: [order(invoice: invoice, receipt: .sending)]), [hash: .sending])
-        XCTAssertEqual(PaykitReceipts.states(of: [order(address: "bcrt1qA", receipt: .failed)]), ["bcrt1qa": .failed])
-        XCTAssertEqual(PaykitReceipts.states(of: [order(address: "bcrt1qA")]), ["bcrt1qa": .sent])
-        XCTAssertEqual(PaykitReceipts.states(of: [order(address: "bcrt1qA", status: .proofReceived)]), [:])
+        XCTAssertEqual(
+            PaykitReceipts.states(of: [order(invoice: invoice, address: "bcrt1qA", receipt: .failed, payments: ["AA", "bb"])]),
+            ["aa": .failed, "bb": .failed],
+            "A payment of its invoice, or another one to its address, wasn't credited"
+        )
+        XCTAssertEqual(PaykitReceipts.states(of: [order(invoice: invoice, address: "bcrt1qA")]), [:])
+        XCTAssertEqual(PaykitReceipts.states(of: [order(status: .proofReceived, receipt: .sending, payments: ["aa"])]), [:])
     }
 
     @MainActor
     func testSentReceiptsComeBackWithABackupAndNeverReplaceThisWalletsOwn() async throws {
         let before = PaykitRestoredReceipts(
             defaults: defaults,
-            orders: PaykitMemorySentRequests([order(address: "sent", receipt: .sent), order(address: "waiting", receipt: .sending)])
+            orders: PaykitMemorySentRequests([order(receipt: .sent, payments: ["sent"]), order(receipt: .sending, payments: ["waiting"])])
         )
         let backup = try before.all()
         XCTAssertEqual(backup, ["sent"], "Paykit withdraws a receipt still on its way at a restore")
 
-        let here = PaykitMemorySentRequests([order(address: "here", receipt: .failed)])
+        let here = PaykitMemorySentRequests([order(receipt: .failed, payments: ["here"])])
         let after = PaykitRestoredReceipts(defaults: defaults, orders: here)
         after.restore(backup + ["here"])
         after.restore(["other"])
@@ -60,22 +62,6 @@ final class PaykitReceiptsTests: XCTestCase {
         XCTAssertEqual(receipts.state("other"), .sent)
         XCTAssertEqual(receipts.state("here"), .failed)
         XCTAssertEqual(try after.all(), ["here", "other", "sent"], "The next backup carries the restored ones on")
-    }
-
-    @MainActor
-    func testAUsdtTransfersReceiptShowsByItsActivityIdAlsoAfterARestore() async throws {
-        var paid = order(receipt: .sent, usdtUnits: 5_000_000)
-        XCTAssertEqual(PaykitReceipts.states(of: [paid]), [:])
-        paid.usdtPayment = PaykitSentRequest.UsdtPayment(transfer: "0xab:7", units: 5_000_000, receivedAtMs: 1)
-        let backup = try PaykitRestoredReceipts(defaults: defaults, orders: PaykitMemorySentRequests([paid])).all()
-        XCTAssertEqual(backup, ["0xab:7"])
-
-        let after = PaykitRestoredReceipts(defaults: defaults, orders: PaykitMemorySentRequests())
-        after.restore(backup)
-        let receipts = PaykitReceipts(restored: after)
-        await receipts.load()
-
-        XCTAssertEqual(receipts.state("0xab:7"), .sent)
     }
 
     // MARK: When the money arrived

@@ -88,6 +88,25 @@ struct HwRetainedSendStore: HwRetainedSendStoring {
     }
 }
 
+/// Keeps a send only as long as its sheet: Paykit's own records guard the payment of a request, so it neither reads nor
+/// leaves a retained send of the wallet.
+final class HwSheetRetainedSends: HwRetainedSendStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sends: [String: HwRetainedSend] = [:]
+
+    func load(walletId: String) -> HwRetainedSend? {
+        lock.withLock { sends[walletId] }
+    }
+
+    func save(_ send: HwRetainedSend) {
+        lock.withLock { sends[send.walletId] = send }
+    }
+
+    func delete(walletId: String) {
+        lock.withLock { sends[walletId] = nil }
+    }
+}
+
 /// Holds at most one retained send per hardware wallet. Every read throws on unreadable storage rather than reporting no
 /// record, because a missing record lets the next attempt sign again.
 actor HwRetainedSendService {
