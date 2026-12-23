@@ -145,6 +145,23 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(app.paykitDestination(for: .lnurl)?.payload, "lnurl-c")
     }
 
+    func testAnLnurlReplacedWhileItRefusedTheAmountIsNotShownForTheOnePaid() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1), way(.onchain, address, sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 2000, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [ways = [way(.lnurl, "lnurl-c", sats: 1500), way(.onchain, address, sats: 1500)]] _, _ in ways }
+        _ = try await preview(1500)
+        XCTAssertEqual(app.lnurlPayData?.uri, "lnurl-b", "It stays to name its limits")
+
+        host.contactAnswer = { [ways = [way(.lnurl, "lnurl-c", sats: 2500), way(.onchain, address, sats: 2500)]] _, _ in ways }
+        _ = try await preview(2500)
+
+        let shown = try XCTUnwrap(app.lnurlPayData?.uri)
+        let context = try XCTUnwrap(app.contactPaymentContext)
+        let plan = try PaykitSend(context: context).plan(lnurlSats: 2500, comment: "For the one shown", tags: [])
+        XCTAssertEqual(plan.destination?.payload, shown)
+    }
+
     func testAContactThatReplacedItsLnurlByAnAddressIsPaidThereFromTheAmount() async throws {
         open([way(.lnurl, "lnurl-b", sats: 1)])
         app.lnurlPayData = lnurl(minimumSats: 1, uri: "lnurl-b")

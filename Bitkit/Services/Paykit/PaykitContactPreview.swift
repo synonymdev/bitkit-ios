@@ -79,13 +79,13 @@ extension AppViewModel {
     private func decodedDetails(
         of offered: [PaykitDestination], amountSats: UInt64, decodeInvoice: (String) async throws -> BitkitCore.Scanner
     ) async throws -> ContactDetails {
+        let shownLnurl = contactLnurlPayload ?? paykitDestination(for: .lnurl)?.payload
         func isOffered(_ kind: PaykitDestinationKind) -> Bool {
-            let shown = paykitDestination(for: kind)
-            return offered.contains { $0.kind == kind && $0.payload == shown?.payload }
+            let shown = kind == .lnurl ? shownLnurl : paykitDestination(for: kind)?.payload
+            return offered.contains { $0.kind == kind && $0.payload == shown }
         }
         var details = ContactDetails(
-            onchain: scannedOnchainInvoice, bolt11: scannedLightningInvoice, lnurl: lnurlPayData,
-            lnurlPayload: paykitDestination(for: .lnurl)?.payload
+            onchain: scannedOnchainInvoice, bolt11: scannedLightningInvoice, lnurl: lnurlPayData, lnurlPayload: shownLnurl
         )
         var replaced: Set<PaykitDestinationKind> = []
         if details.onchain != nil, !isOffered(.onchain) {
@@ -135,6 +135,7 @@ extension AppViewModel {
         scannedOnchainInvoice = details.onchain
         scannedLightningInvoice = details.bolt11
         lnurlPayData = details.lnurl
+        contactLnurlPayload = details.lnurlPayload
         let paysOnchainFromSpending = paykitSwapRoute != nil || paykitRoute?.offersSparkLeg == true
         let hasLightning = details.bolt11 != nil || details.lnurl != nil
         if selectedWalletToPayFrom == .lightning, !hasLightning, !paysOnchainFromSpending, details.onchain != nil {
