@@ -337,12 +337,8 @@ final class PaykitWalletService: Sendable {
                 guard let session = await Self.homeserverSession(of: enrollment, .shared) else { throw PaykitRequestsError.walletUnavailable }
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
                 let host = try await Self.closedWalletHost(store: store, identity: identity, session: session)
-                try await PaykitEnrollmentFlow(
-                    steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
-                    stateStore: KeychainPaykitEnrollmentStateStore(),
-                    signerIds: .backedUp(PaykitOpenAttempt(), identity: peer),
-                    clientId: PubkySessionService.clientID,
-                    identity: enrollment.identity ?? identity
+                try await Self.enrollmentFlow(
+                    host, store: store, attempt: PaykitOpenAttempt(), identity: enrollment.identity ?? identity, peer: peer
                 ).takeBack(backup)
             },
             openWallet: { [self] in await start() }
@@ -694,13 +690,7 @@ final class PaykitWalletService: Sendable {
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
                 let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), isWalletOpen: { attempt.isCurrent })
                 opensWith = (host, store)
-                return PaykitEnrollmentFlow(
-                    steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
-                    stateStore: stateStore,
-                    signerIds: signerIds,
-                    clientId: PubkySessionService.clientID,
-                    identity: identity
-                )
+                return enrollmentFlow(host, store: store, attempt: attempt, identity: identity, peer: peer)
             },
             backup: {
                 guard restoresBackup else { return nil }
@@ -714,7 +704,23 @@ final class PaykitWalletService: Sendable {
             try await opening.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
         if let opensWith {
-            let signingWallet = signingWallet(opened.wallet, host: opensWith.host, publicKey: identity, store: opensWith.store)
+            let flow = enrollmentFlow(opensWith.host, store: opensWith.store, attempt: attempt, identity: identity, peer: peer)
+            let signerCare = PaykitSigningWallet.SignerCare(
+                restore: { identitySecret in
+                    // Where another phone took over, it signs too.
+                    guard !PaykitWalletPause.shared.stands else { throw WalletError.SignerRestoreRequired }
+                    try await sharingSignerId(flow.signerIds, attempt: attempt) {
+                        try await flow.repairSigner(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
+                    }
+                },
+                keepId: { signerId in
+                    guard try flow.signerIds.load() != signerId else { return }
+                    try await sharingSignerId(flow.signerIds, attempt: attempt) { try flow.signerIds.save(signerId) }
+                }
+            )
+            let signingWallet = signingWallet(
+                opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store
+            )
             openSigningWallet.withLock { $0 = signingWallet }
             if let unfinished = opened.unfinished {
                 unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
@@ -722,6 +728,18 @@ final class PaykitWalletService: Sendable {
         }
         await noteOpened(opened.wallet, identity: identity)
         return opened.wallet
+    }
+
+    private static func enrollmentFlow(
+        _ host: WalletHost, store: PaykitWalletStore, attempt: PaykitOpenAttempt, identity: String, peer: Data
+    ) -> PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps> {
+        PaykitEnrollmentFlow(
+            steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
+            stateStore: PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt),
+            signerIds: .backedUp(attempt, identity: peer),
+            clientId: PubkySessionService.clientID,
+            identity: identity
+        )
     }
 
     private static func noteOpened(_ wallet: NativeWallet, identity: String) async {
@@ -758,10 +776,11 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func signingWallet(
-        _ wallet: NativeWallet, host: WalletHost, publicKey: String, store: PaykitWalletStore
+        _ wallet: NativeWallet, host: WalletHost, publicKey: String, signerCare: PaykitSigningWallet.SignerCare? = nil, store: PaykitWalletStore
     ) -> PaykitSigningWallet {
         PaykitSigningWallet(
-            host: host, publicKey: publicKey, sign: { try await wallet.signStatement(label: $0, fields: $1) }, revokeStore: { store.revoke() }
+            host: host, publicKey: publicKey, signerCare: signerCare, sign: { try await wallet.signStatement(label: $0, fields: $1) },
+            revokeStore: { store.revoke() }
         )
     }
 

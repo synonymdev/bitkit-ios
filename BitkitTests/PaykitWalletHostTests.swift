@@ -259,12 +259,12 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             return SelfEnrollmentApproval(identity: Data([3]), claim: Data([4]), caps: "", signerId: account.signerId)
         }
 
-        func restoreOwnSigner(identitySecret _: Data, signerId: Data) async throws -> Data {
+        func restoreOwnSigner(identitySecret _: Data, signerId: Data) async throws -> LocalSigner {
             try run(.restoreSigner)
             guard signerId == account.signerId else { throw WalletError.NotSigner }
             account.signer = installation
             account.signerId = Data([signerId[0] + 1])
-            return account.signerId
+            return LocalSigner(signerId: account.signerId, cutOff: [], recordsReplaced: false)
         }
 
         func accept(reference: Data, identity _: Data, claim _: Data) async throws {
@@ -300,10 +300,14 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             return feed.isEmpty ? .current : feed.removeFirst()
         }
 
-        func runSigner(identitySecret: Data) async throws {
+        /// The ID a restore whose answer was lost left the signer with.
+        var ranWithSignerId: Data?
+
+        func runSigner(identitySecret: Data) async throws -> ResumedAppApprovals {
             XCTAssertEqual(identitySecret, Data([9]))
             XCTAssertTrue(isSigner)
             try run(.runSigner)
+            return ResumedAppApprovals(signerId: ranWithSignerId ?? account.signerId, approvals: [], periodicWorkError: nil)
         }
 
         func close(_ wallet: String) async {
@@ -712,12 +716,63 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         steps.calls = []
         steps.feed = [.stopped, .stopped]
+        steps.ranWithSignerId = Data([8])
         let stopped = try await open(opening(steps, stateStore, backup) { self.stored })
         XCTAssertEqual(steps.calls, [.load, .read, .restoreSigner, .runSigner, .read])
+        XCTAssertEqual(backup.signerId, Data([8]), "The ID its last call names")
         XCTAssertNil(stopped.unfinished)
         XCTAssertEqual(stateStore.state?.appId, Data([0xC1]))
         XCTAssertNil(stateStore.state?.isRestoring)
         XCTAssertEqual(steps.closed, [])
+    }
+
+    // MARK: Damaged signer records
+
+    func testDamagedSignerRecordsAreRepairedOnceAStart() async throws {
+        let steps = FakeSteps()
+        let backup = Backup()
+        backup.signerId = steps.account.signerId
+        let flow = flow(steps, inUse(), backup)
+        let attempt = PaykitOpenAttempt()
+
+        try await flow.repairSigner(identitySecret: Data([9]), restoringSigner: attempt.restoringSigner)
+
+        XCTAssertEqual(steps.calls, [.restoreSigner])
+        XCTAssertEqual(backup.signerId, steps.account.signerId)
+        do {
+            try await flow.repairSigner(identitySecret: Data([9]), restoringSigner: attempt.restoringSigner)
+            XCTFail("expected no second repair")
+        } catch is PaykitSignerRestoreUsed {}
+        XCTAssertEqual(steps.calls, [.restoreSigner])
+    }
+
+    func testARepairBringsBackNoSignerOfAPhoneSetUpSince() async throws {
+        let steps = FakeSteps()
+        let backup = Backup()
+        let stateStore = inUse()
+        stateStore.state?.isRestoring = true
+        stateStore.state?.restoredSignerId = Data([1])
+        // Another phone took over after this one was restored, and the wallet backup names it.
+        steps.account.signerId = Data([7])
+        backup.signerId = Data([7])
+
+        do {
+            try await flow(steps, stateStore, backup)
+                .repairSigner(identitySecret: Data([9]), restoringSigner: PaykitOpenAttempt().restoringSigner)
+            XCTFail("expected the other phone to keep signing")
+        } catch WalletError.NotSigner {}
+
+        XCTAssertFalse(steps.isSigner)
+        XCTAssertEqual(backup.signerId, Data([7]))
+    }
+
+    func testNoSignerIsRepairedWithoutTheIdItSignedBy() async throws {
+        let steps = FakeSteps()
+        do {
+            try await flow(steps, inUse()).repairSigner(identitySecret: Data([9]), restoringSigner: PaykitOpenAttempt().restoringSigner)
+            XCTFail("expected no repair")
+        } catch WalletError.SignerRestoreRequired {}
+        XCTAssertEqual(steps.calls, [])
     }
 
     func testARestoredAppWhoseFeedStoppedLeavesSigningToPubkyRing() async throws {

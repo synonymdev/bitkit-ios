@@ -784,6 +784,70 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(resumed.map(\.outcome), [.completed])
     }
 
+    // MARK: - Damaged signer records
+
+    func testAReviewGoesOnAfterItsSignerWasRepaired() async throws {
+        let host = FakeAppHost()
+        host.reviewErrors = [WalletError.SignerRestoreRequired]
+        host.isRestoreBusyOnce = true
+
+        let outcome = try await approval(host).approve(shop, link: link())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.calls, ["review", "restoreSigner", "restoreSigner", "review", "prepare", "approve"])
+    }
+
+    func testASignerThatStaysDamagedIsRepairedOnceForACall() async {
+        let host = FakeAppHost()
+        host.reviewErrors = [WalletError.SignerRestoreRequired, WalletError.SignerRestoreRequired]
+
+        do {
+            _ = try await approval(host).approve(shop, link: link())
+            XCTFail("Expected the failure")
+        } catch {
+            guard case WalletError.SignerRestoreRequired = error else { return XCTFail("Unexpected error \(error)") }
+        }
+        XCTAssertEqual(host.calls, ["review", "restoreSigner", "review"])
+    }
+
+    func testSignerWorkThatFoundDamagedRecordsIsDoneAgainOnceTheyAreRepaired() async {
+        let host = FakeAppHost()
+        host.periodicWorkErrors = [.SignerRestoreRequired]
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .pending)]
+
+        let resumed = await approval(host).resume()
+
+        XCTAssertEqual(host.calls, ["prepare", "resume", "restoreSigner", "resume"])
+        XCTAssertEqual(resumed.map(\.outcome), [.pending], "Named by both answers, counted once")
+        XCTAssertEqual(host.keptSignerIds, [Data([9]), Data([9])], "The ID of each answer")
+    }
+
+    func testAnApprovalResumedBeforeTheRepairFailedStillCounts() async {
+        let host = FakeAppHost()
+        host.periodicWorkErrors = [.SignerRestoreRequired]
+        host.signerRestore = .failure(PaykitSignerRestoreUsed())
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+
+        let resumed = await approval(host).resume()
+
+        XCTAssertEqual(resumed.map(\.outcome), [.completed])
+        XCTAssertEqual(host.calls, ["prepare", "resume", "restoreSigner", "finish"])
+    }
+
+    func testAWalletANewerBitkitSignedForSaysSo() async {
+        let host = FakeAppHost()
+        host.openFailure = WalletError.UpdateRequired
+
+        do {
+            _ = try await approval(host, opensWith: false, isOpen: false).approve(shop, link: link())
+            XCTFail("Expected the failure")
+        } catch {
+            XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("profile__update_required"))
+            XCTAssertEqual(AuthorizedAppsView.Content(error), .updateRequired)
+            XCTAssertEqual(AppViewModel.toastDescription(for: error), t("profile__update_required"))
+        }
+    }
+
     // MARK: - A pubky linked from Pubky Ring
 
     /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
@@ -969,6 +1033,12 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var reviewErrors: [Error] = []
     var grantPaths: [GrantPathView] = []
     var resumeErrors: [Error] = []
+    /// Why the signer's own work stopped, one after the other.
+    var periodicWorkErrors: [WalletError] = []
+    /// What restoring the signer answers.
+    var signerRestore: Result<Void, Error> = .success(())
+    var isRestoreBusyOnce = false
+    private(set) var keptSignerIds: [Data] = []
     var resumed: [ResumedAppApproval] = []
     var apps: [AppSummaryView] = []
     var appsErrors: [Error] = []
@@ -1006,7 +1076,22 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         let wallet = if let open = self.wallet, open.publicKey == publicKey {
             open
         } else {
-            PaykitSigningWallet(host: self, publicKey: publicKey, sign: { try await self.sign($0, $1) }, revokeStore: {})
+            PaykitSigningWallet(
+                host: self, publicKey: publicKey,
+                signerCare: .init(
+                    restore: { identitySecret in
+                        XCTAssertEqual(identitySecret, secretKeyHex?.hexaData)
+                        self.record("restoreSigner")
+                        if self.isRestoreBusyOnce {
+                            self.isRestoreBusyOnce = false
+                            throw WalletError.Storage(failure: .InUse)
+                        }
+                        try self.signerRestore.get()
+                    },
+                    keepId: { self.keptSignerIds.append($0) }
+                ),
+                sign: { try await self.sign($0, $1) }, revokeStore: {}
+            )
         }
         self.wallet = wallet
         approval.wallet = { self.isOpen ? wallet : nil }
@@ -1060,7 +1145,9 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         if !resumeErrors.isEmpty {
             throw resumeErrors.removeFirst()
         }
-        return ResumedAppApprovals(signerId: Data([9]), approvals: resumed, periodicWorkError: nil)
+        return ResumedAppApprovals(
+            signerId: Data([9]), approvals: resumed, periodicWorkError: periodicWorkErrors.isEmpty ? nil : periodicWorkErrors.removeFirst()
+        )
     }
 
     func apps(identitySecret: Data) async throws -> [AppSummaryView] {

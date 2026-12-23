@@ -69,6 +69,8 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
         t("pubky_auth__service_label_taken")
     case WalletError.NotSigner:
         t("pubky_auth__service_other_signer")
+    case WalletError.UpdateRequired:
+        t("profile__update_required")
     case let WalletError.NeedsUser(failure) where failure.code() == "device_clock_off":
         t("usdt__error_clock")
     case is WalletError, is PaykitAppApprovalError:

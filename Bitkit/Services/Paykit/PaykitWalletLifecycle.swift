@@ -235,8 +235,9 @@ final class PaykitOpenAttempt: @unchecked Sendable {
     /// Runs `restore` as the one signer restore of a launch or a sign-in, and none once the attempt ended. Every start until
     /// then shares it, a tap on Retry too, so none takes signing back from a device that took it over since.
     ///
-    /// After `NotSent`, `RetryLater` and `NotSigner` the next start may run it again. `NotSigner` changed nothing, and comes
-    /// again while another installation signs. The other two can come after the restore took effect, but that left its records
+    /// After `NotSent`, `RetryLater` and `NotSigner` the next start may run it again, as after a signer that was busy and didn't
+    /// start on it. `NotSigner` changed nothing, and comes again while another installation signs. The other two can come after the restore took
+    /// effect, but that left its records
     /// on this phone: the next start finishes it without a second one, or gets `NotSigner` if another installation took over.
     func restoringSigner(_ restore: () async throws -> Data) async throws -> Data {
         try lock.withLock {
@@ -248,7 +249,7 @@ final class PaykitOpenAttempt: @unchecked Sendable {
             return try await restore()
         } catch {
             switch error as? WalletError {
-            case .NotSent, .RetryLater, .NotSigner: lock.withLock { mayRestoreSigner = true }
+            case .NotSent, .RetryLater, .NotSigner, .Storage(failure: .InUse): lock.withLock { mayRestoreSigner = true }
             default: break
             }
             throw error

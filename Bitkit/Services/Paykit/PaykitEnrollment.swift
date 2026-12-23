@@ -16,8 +16,8 @@ protocol PaykitEnrollmentSteps {
         capabilities: String,
         authSecret: Data
     ) async throws -> SelfEnrollmentApproval
-    /// Carries on as the signer `signerId` names and returns the ID to keep from then on.
-    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data
+    /// Carries on as the signer `signerId` names, and answers with the ID to keep from then on.
+    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner
     func accept(reference: Data, identity: Data, claim: Data) async throws
     func complete(reference: Data) async throws -> Wallet
     func load(appId: Data) async throws -> Wallet
@@ -26,7 +26,7 @@ protocol PaykitEnrollmentSteps {
     /// Reads the feed to its end, and tells whether the identity still has the wallet's app.
     func readFeed(_ wallet: Wallet) async throws -> PaykitRestoredFeed
     /// The signer's own work, which takes an app that left off the identity's list.
-    func runSigner(identitySecret: Data) async throws
+    func runSigner(identitySecret: Data) async throws -> ResumedAppApprovals
     func close(_ wallet: Wallet) async
 }
 
@@ -77,8 +77,8 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         )
     }
 
-    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data {
-        try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId).signerId
+    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner {
+        try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
     }
 
     func accept(reference: Data, identity: Data, claim: Data) async throws {
@@ -114,11 +114,9 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         }
     }
 
-    func runSigner(identitySecret: Data) async throws {
+    func runSigner(identitySecret: Data) async throws -> ResumedAppApprovals {
         let grants = PaykitGrantApprover(secretKeyHex: identitySecret.hex, approve: PaykitGrantApprover.approveWithCore)
-        if let error = try await host.resumeAppApprovals(identitySecret: identitySecret, grants: grants).periodicWorkError {
-            throw error
-        }
+        return try await host.resumeAppApprovals(identitySecret: identitySecret, grants: grants)
     }
 
     /// Whether `error` tells that the app is no longer one of its identity: its signer removed it, or it left by itself.
@@ -194,7 +192,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             approval = try await approve()
         } catch WalletError.SignerRestoreRequired {
             guard let signerId = try signerIds.load() else { throw WalletError.SignerRestoreRequired }
-            try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
+            _ = try await restoreSigner(signerId, identitySecret: identitySecret, restoringSigner: restoringSigner)
             do {
                 approval = try await approve()
             } catch WalletError.SignerRestoreRequired {
@@ -208,6 +206,38 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         state.awaitsFirstRead = true
         try await save(state, opened: wallet)
         return wallet
+    }
+
+    /// Keeps the ID it signs by from now on, and answers with it.
+    private func restoreSigner(
+        _ signerId: Data, identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
+    ) async throws -> Data {
+        let restoredId = try await restoringSigner {
+            let signer = try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
+            if !signer.cutOff.isEmpty || signer.recordsReplaced {
+                // Each has to connect again. Bitkit's own app does so by itself, once its feed tells that it was removed.
+                Logger.warn(
+                    "Paykit signer restored, apps cut off: \(signer.cutOff.count), records replaced: \(signer.recordsReplaced)",
+                    context: "PaykitWalletService"
+                )
+            }
+            return signer.signerId
+        }
+        try signerIds.save(restoredId)
+        return restoredId
+    }
+
+    /// Restores the signer whose records on this phone are damaged. One a restored wallet still brings back is the one its
+    /// backup named then, not one of a phone set up since.
+    func repairSigner(identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data) async throws {
+        if try isRestoring() {
+            guard try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner) else {
+                throw WalletError.SignerRestoreRequired
+            }
+            return
+        }
+        guard let signerId = try signerIds.load() else { throw WalletError.SignerRestoreRequired }
+        _ = try await restoreSigner(signerId, identitySecret: identitySecret, restoringSigner: restoringSigner)
     }
 
     private func save(_ state: PaykitEnrollmentState, opened wallet: Steps.Wallet) async throws {
@@ -279,9 +309,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Bool {
         guard var state = try savedState(), let signerId = state.restoredSignerId else { return false }
-        let restoredId = try await restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) }
-        try signerIds.save(restoredId)
-        state.restoredSignerId = restoredId
+        state.restoredSignerId = try await restoreSigner(signerId, identitySecret: identitySecret, restoringSigner: restoringSigner)
         try stateStore.save(state)
         return true
     }
@@ -292,7 +320,11 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         _ wallet: Steps.Wallet, identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Bool {
         guard try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner) else { return false }
-        try await steps.runSigner(identitySecret: identitySecret)
+        let resumed = try await steps.runSigner(identitySecret: identitySecret)
+        try signerIds.save(resumed.signerId)
+        if let error = resumed.periodicWorkError {
+            throw error
+        }
         return try await steps.readFeed(wallet) == .ended
     }
 

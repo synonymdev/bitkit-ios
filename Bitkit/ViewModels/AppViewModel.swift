@@ -786,6 +786,9 @@ extension AppViewModel {
         }
         if isPaykitError(underlyingError) {
             Logger.error("Paykit error shown as toast: \(PaykitWalletService.describe(underlyingError))", context: "AppViewModel")
+            if case WalletError.UpdateRequired = underlyingError {
+                return t("profile__update_required")
+            }
             return t("other__try_again")
         }
         return error.localizedDescription
