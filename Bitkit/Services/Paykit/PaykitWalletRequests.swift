@@ -248,6 +248,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private var lastRequests = PaykitLastListed<RequestId, OneTimeRequest>(id: \.id)
     private var lastSubscriptions = PaykitLastListed<RequestId, RecurringRequest>(id: \.id)
+    private var lastPayments: [PaymentEntry] = []
 
     /// The check for payments without a proof: under way, asked for again meanwhile, and still owed an answer.
     private var isCheckingReceived = false
@@ -322,7 +323,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     // MARK: Payer
 
     /// Tells the peers whose old rows stay hidden: the ones the user blocked, or everyone while a new app doesn't know them yet.
-    private func hiddenPeers(_ wallet: PaykitRequestsWallet) async throws -> (Data) -> Bool {
+    private func hiddenPeers(_ wallet: PaykitRequestsWallet) async throws -> @Sendable (Data) -> Bool {
         if try awaitsFirstRead() {
             return { _ in true }
         }
@@ -331,12 +332,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
+        try await incomingRequests { _ in }
+    }
+
+    func incomingRequests(oneTimeRead: @MainActor ([PaykitIncomingRequest]) async -> Void) async throws -> [PaykitIncomingRequest] {
         let wallet = try await openWallet()
+        // Asked for together: the wallet takes one call after the other, and a read of the feed between two takes seconds.
+        async let hiddenPeers = hiddenPeers(wallet)
+        async let coverage = automaticPayments().coverage()
         let list = try await wallet.requests()
         let requests = lock.withLock { lastRequests.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
-        let isHidden = try await hiddenPeers(wallet)
+        let isHidden = try await hiddenPeers
+        let covered = await coverage(requests)
         let beingPaid = requestsBeingPaid
-        let covered = await automaticPayments().covered(among: requests)
         let oneTime: [PaykitIncomingRequest] = requests.compactMap { request in
             // Paykit marks a blocked payee's open request from its own last read of the deny list.
             guard request.status != .blocked, let payee = try? PaykitWalletContacts.publicKey(request.id.payee)
@@ -345,11 +353,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
             return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
         }
-        let periods = try await periods(wallet).map { $0.shown(beingPaid: beingPaid) }
         // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here. Paykit doesn't mark what a restore
         // holds as blocked.
-        let listed = (periods + oneTime).filter { !isHidden($0.requestId.payee) || !$0.isOver && $0.status != .held }
-        return await addingPaidEndpoints(listed, wallet: wallet)
+        func isListed(_ request: PaykitIncomingRequest) -> Bool {
+            !isHidden(request.requestId.payee) || !request.isOver && request.status != .held
+        }
+        await oneTimeRead(addingPaidEndpoints(oneTime.filter(isListed)))
+        let periods = try await periods(wallet).map { $0.shown(beingPaid: beingPaid) }
+        let listed = (periods + oneTime).filter(isListed)
+        if listed.contains(where: { $0.status == .paid }) {
+            await readPayments(wallet)
+        }
+        return addingPaidEndpoints(listed)
     }
 
     func listedRequests() async throws -> Set<RequestId>? {
@@ -488,19 +503,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         await reminders { try? await self.subscriptions() }
     }
 
-    /// Gives each paid request the endpoint it was paid to, and whether spending paid it. Only its icon needs that, so
-    /// payments that can't be read leave the list as it is.
-    private func addingPaidEndpoints(
-        _ requests: [PaykitIncomingRequest], wallet: PaykitRequestsWallet
-    ) async -> [PaykitIncomingRequest] {
-        guard requests.contains(where: { $0.status == .paid }) else { return requests }
-        let payments: [PaymentEntry]
+    /// Only the icons of the paid requests need them, so they stay as last read when they can't be read.
+    private func readPayments(_ wallet: PaykitRequestsWallet) async {
         do {
-            payments = try await wallet.payments()
+            let payments = try await wallet.payments()
+            lock.withLock { lastPayments = payments }
         } catch {
             Logger.warn("Paykit can't tell how requests were paid: \(PaykitWalletService.describe(error))", context: Self.context)
-            return requests
         }
+    }
+
+    /// Gives each paid request the endpoint it was paid to, and whether spending paid it, by the payments last read.
+    private func addingPaidEndpoints(_ requests: [PaykitIncomingRequest]) -> [PaykitIncomingRequest] {
+        let payments = lock.withLock { lastPayments }
+        guard !payments.isEmpty, requests.contains(where: { $0.status == .paid }) else { return requests }
         var viaSpending: Set<String> = []
         do {
             viaSpending = try Set(journal.attempts().filter(\.viaSpending).map(\.attemptId))
@@ -1467,6 +1483,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             receiptsAskedAt = [:]
             verifiedPayments = [:]
             usdtTransfers = [:]
+            lastPayments = []
             serviceRecords = []
             serviceRequests = []
             arePayersOwed = false

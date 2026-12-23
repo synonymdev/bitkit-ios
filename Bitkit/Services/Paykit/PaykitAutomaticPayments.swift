@@ -442,11 +442,20 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     // MARK: What is paid
 
     /// Which of these requests an Allowance pays or may still pay.
-    func covered(among requests: [OneTimeRequest]) async -> Covered {
-        guard requests.contains(where: { $0.status == .open }), let wallet = await wallet() else { return Covered() }
+    func coverage() async -> @Sendable ([OneTimeRequest]) -> Covered {
+        guard let wallet = await wallet() else { return { _ in Covered() } }
         do {
             let paying = try await payingAllowances(wallet)
-            let candidates = try Set(candidates(requests, allowances: paying.allowances + paying.leftOut).map(\.request.id))
+            return { self.covered(among: $0, allowances: paying.allowances + paying.leftOut) }
+        } catch {
+            Logger.warn("Allowances not read for the requests: \(PaykitWalletService.describe(error))", context: Self.context)
+            return { _ in Covered() }
+        }
+    }
+
+    private func covered(among requests: [OneTimeRequest], allowances: [AllowanceView]) -> Covered {
+        do {
+            let candidates = try Set(candidates(requests, allowances: allowances).map(\.request.id))
             let (dueKeys, deferredSince) = lock.withLock { (due, deferred) }
             let date = now()
             let hidden = candidates.filter { deferredSince[$0.key] != nil }.union(requests.map(\.id).filter { dueKeys.contains($0.key) })

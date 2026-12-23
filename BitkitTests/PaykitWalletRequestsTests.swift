@@ -211,8 +211,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.recurring = recurring
         }
 
+        private var heldRecurring: [CheckedContinuation<Void, Never>]?
+
+        /// The recurring requests read from now on wait until `releaseRecurring`.
+        func holdRecurring() {
+            heldRecurring = []
+        }
+
+        func releaseRecurring() {
+            heldRecurring?.forEach { $0.resume() }
+            heldRecurring = nil
+        }
+
         func recurringRequests() async throws -> RecurringRequestList {
-            RecurringRequestList(entries: recurring, leftOut: requestsLeftOut)
+            if heldRecurring != nil {
+                await withCheckedContinuation { heldRecurring?.append($0) }
+            }
+            return RecurringRequestList(entries: recurring, leftOut: requestsLeftOut)
         }
 
         private(set) var accepted: [(id: RequestId, options: AcceptOptions?)] = []
@@ -1021,6 +1036,31 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let reads = await wallet.paymentsReads
         XCTAssertEqual(reads, 0)
+    }
+
+    func testTheOneTimeRequestsAreHandedOverWhileTheSubscriptionsAreStillRead() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let paid = try oneTime(payee: key(1).bytes, status: .paid)
+        await wallet.set(requests: [paid])
+        await wallet.set(payments: [paymentEntry("paid", of: paid.id)], outcomes: [])
+        let host = host()
+        let before = try await host.incomingRequests()
+        let endpoint = try XCTUnwrap(before.first?.paidEndpoint)
+        await wallet.holdRecurring()
+        let handedOver = expectation(description: "handed over")
+
+        let load = Task {
+            try await host.incomingRequests { oneTime in
+                XCTAssertEqual(oneTime.map(\.status), [.paid])
+                XCTAssertEqual(oneTime.map(\.paidEndpoint), [endpoint], "By the payments last read, so its icon stays")
+                handedOver.fulfill()
+            }
+        }
+
+        await fulfillment(of: [handedOver], timeout: 5)
+        await wallet.releaseRecurring()
+        let whole = try await load.value
+        XCTAssertEqual(whole.map(\.paidEndpoint), [endpoint])
     }
 
     /// What a paid request shows after a payment of it to `endpoint`, listed after one of another payee's request.
