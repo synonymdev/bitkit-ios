@@ -932,18 +932,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { usdtTransfers[attemptId] = payment }
     }
 
-    /// Keeps each verified USDT transfer with the order it was made for. One transfer never counts for two orders.
-    private func keepUsdtPayments(_ records: [PayeeRequest]) throws {
-        guard lock.withLock({ !usdtTransfers.isEmpty }) else { return }
-        try mutateOrders { orders in
-            for record in records {
-                guard let hash = record.requestHash, let attemptId = record.attemptId, let payment = usdtTransfers[attemptId],
-                      let index = orders.firstIndex(where: { $0.requestHash == hash })
-                else { continue }
-                usdtTransfers[attemptId] = nil
-                guard !orders.contains(where: { $0.requestHash != hash && $0.usdtReceived?.transfer == payment.transfer }) else { continue }
-                orders[index].usdtReceived = payment
+    /// Keeps the USDT transfer found for `record` with its order. One transfer never counts for two orders.
+    private func keepUsdtTransfer(of record: PayeeRequest) {
+        guard let attemptId = record.attemptId, let received = lock.withLock({ usdtTransfers.removeValue(forKey: attemptId) }) else { return }
+        do {
+            try mutateOrders { orders in
+                guard !orders.contains(where: { $0.requestHash != record.requestHash && $0.usdtReceived?.transfer == received.transfer }),
+                      let index = orders.firstIndex(where: { $0.requestHash == record.requestHash })
+                else { return }
+                orders[index].usdtReceived = received
             }
+        } catch {
+            Logger.warn("A USDT transfer not kept with its request: \(error)", context: Self.context)
         }
     }
 
@@ -1091,17 +1091,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var changed = false
         for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil {
             do {
-                let msgId = try await wallet.confirmPayment(record: record.record, details: nil)
+                try await confirmPayment(of: record, wallet)
                 changed = true
-                if let msgId {
-                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
-                }
             } catch {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
         }
-        // Paykit asks for a credited payment only once, so its transfer is kept before anything else can fail.
-        try keepUsdtPayments(records)
         let current = changed ? try await ownActivity(wallet) : records
         var deliveries: [String: MessageDelivery] = [:]
         for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
@@ -1121,10 +1116,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
             }
         }
-        // Those of orders only now matched to their record.
-        try keepUsdtPayments(current)
         try await keepMissedReceipts(of: records, wallet)
         try await followReceipts(wallet)
+    }
+
+    /// Has Paykit check the payment the proof of `record` names, and keeps with its order what that found: a USDT transfer,
+    /// also one that doesn't pay it, and the receipt Paykit sent for a payment it credited.
+    private func confirmPayment(of record: PayeeRequest, _ wallet: PaykitRequestsWallet) async throws {
+        // After the receipt, which may first match the order to its record.
+        defer { keepUsdtTransfer(of: record) }
+        if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
+            keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
+        }
     }
 
     /// Saved as soon as Paykit credited the payment, as the activity may not be readable after it.
@@ -1158,9 +1161,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         notifyChanged()
         for record in missed {
             do {
-                if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
-                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
-                }
+                try await confirmPayment(of: record, wallet)
             } catch {
                 Logger.warn("A Paykit receipt not read again: \(PaykitWalletService.describe(error))", context: Self.context)
             }

@@ -2990,6 +2990,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaykitReceipts.states(of: orders.saved), [:], "Paykit sends no receipt for it")
     }
 
+    func testAUsdtTransferTheOrdersCouldNotBeWrittenWithIsKeptWithItsReceipt() async {
+        let order = usdtOrder()
+        await start(order, .proofReceived)
+        await wallet.set(activity: [
+            [payee(1, hash: order.requestHash, status: .proofReceived, attemptId: "a")],
+            [payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")],
+        ])
+        let host = host()
+        let received = transfer(units: 5_000_000)
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: {
+            host.usdtReceived(attemptId: "a", received)
+            host.paymentVerified(attemptId: "a", payments: [received.transfer])
+        })
+
+        orders.set(saveError: CocoaError(.fileWriteOutOfSpace))
+        await host.afterReceive(wallet)
+        XCTAssertNil(orders.saved.first?.usdtReceived)
+
+        orders.set(saveError: nil)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.receipt?.payments, [received.transfer])
+        XCTAssertEqual(orders.saved.first?.usdtReceived, received)
+    }
+
     func testOneUsdtTransferCountsForOneOrderOnly() async {
         let (first, second) = (usdtOrder(hash: 5), usdtOrder(hash: 6))
         orders = PaykitMemorySentRequests([first, second])
