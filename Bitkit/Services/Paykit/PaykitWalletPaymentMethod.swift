@@ -318,6 +318,8 @@ struct PaykitPaymentPlan: Equatable {
     /// amount on the plan's rail under it is the reviewed payment with changed terms. Nil when paying without a request,
     /// or for a request that carries none.
     var reviewedReference: String?
+    /// That request's note, which the payment keeps.
+    var note: String?
     /// The request, or the Billing Period of one, the plan pays; nil when paying a contact without one. With a request
     /// that carries no payment reference, any other amount on the plan's rail with none may be its changed terms, so it
     /// is not paid either.
@@ -389,9 +391,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     private let usdt: PaykitUsdtRail
     private let journal: PaykitMethodJournal
     private let now: @Sendable () -> UInt64
-    /// Told of each USDT transfer to this wallet that `verify` finds signed for an attempt, also one below the amount
-    /// asked for or at a time Paykit doesn't accept. It is told again each time Paykit asks again.
-    private let onUsdtReceived: @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void
+    /// Told of each USDT transfer to this wallet that `verify` finds signed by the payer, also one of another amount than
+    /// the payment's or at a time Paykit doesn't accept. It is told again each time Paykit asks again.
+    private let onUsdtReceived: @Sendable (_ attemptId: String, _ payer: Data, _ payment: PaykitUsdtReceived) -> Void
     /// Told what the payment `verify` confirms for an attempt is known by: its Lightning payment hash, on-chain
     /// transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
     private let onVerified: @Sendable (_ attemptId: String, _ payments: [String]) -> Void
@@ -418,7 +420,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         usdt: PaykitUsdtRail = PaykitUsdtLiveRail.shared,
         journal: PaykitMethodJournal = .live,
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
-        onUsdtReceived: @escaping @Sendable (_ attemptId: String, _ payment: PaykitUsdtReceived) -> Void = { _, _ in },
+        onUsdtReceived: @escaping @Sendable (_ attemptId: String, _ payer: Data, _ payment: PaykitUsdtReceived) -> Void = { _, _, _ in },
         onVerified: @escaping @Sendable (_ attemptId: String, _ payments: [String]) -> Void = { _, _ in },
         isWalletOpen: @escaping @Sendable () -> Bool = { true },
         afterLookupRead: (@Sendable () async -> Void)? = nil
@@ -518,6 +520,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     /// Whether this wallet pays `amount` to the endpoint, whatever its balances. One priced in another currency is
     /// payable by the rate its request agreed, which Paykit applies; without a rate `transfer` refuses it.
     private func isPayable(_ candidate: EndpointCandidate, amount: Amount?, judgesAmount: Bool) -> Bool {
+        // The payee could never confirm a payment of 0, whatever asset it is in.
+        let isZero = amount.map { $0.value.allSatisfy { "0.".contains($0) } } ?? false
+        guard !isZero else { return false }
         let isBitcoin = amount?.asset == PaykitBitcoin.asset
         let isUsdt = amount?.asset == PaykitUsdt.asset
         if candidate.identifier == PaykitUsdt.identifier {
@@ -582,7 +587,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             rail: rail, createdAtMs: now(), satsPerVbyte: plan?.satsPerVbyte, viaSpending: rail == .onchain && plan?.viaSpending == true,
             spendingFeeCapSats: plan?.spendingFeeCapSats, swapProvider: plan?.swapProvider, savingsFeeCapSats: plan?.savingsFeeCapSats
         )
-        fresh.note = payment.paymentReference.map(PaykitPaymentReference.note).flatMap { $0.isEmpty ? nil : $0 }
+        fresh.note = plan?.note.flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
         fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
@@ -759,6 +764,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     private func payUsdt(_ payment: MethodPayment) async throws -> MethodOutcome {
         guard let units = PaykitUsdt.units(payment.amount) else { throw MethodError.NotSubmitted(reason: "unsupported amount") }
+        // Without the two identities no proof could be signed for a payment already sent.
+        guard let payer = PaykitUsdt.pubkyId(payment.payer), let payee = PaykitUsdt.pubkyId(payment.payee) else {
+            throw MethodError.NotSubmitted(reason: "unsupported identity")
+        }
         // The user may have turned USDT off since the request was reviewed; a fresh attempt is then neither saved nor sent.
         // A retry of one already journaled may have sent while USDT was on, so its record answers it.
         guard usdt.isTurnedOn() else {
@@ -775,7 +784,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let fresh = PaykitMethodAttempt(
             attemptId: payment.attemptId, endpoint: payment.endpoint, payload: payment.payload, amountValue: payment.amount.value,
             rail: .usdt, createdAtMs: now(), usdtFeeCap: plan?.rail == .usdt ? plan?.usdtFeeCap : nil,
-            reviewedUsdtQuoteId: plan?.usdtQuoteId
+            reviewedUsdtQuoteId: plan?.usdtQuoteId, usdtPayer: payer, usdtPayee: payee
         )
         if plan?.usdtUnits == units {
             rails.began(attemptId: payment.attemptId)
@@ -887,10 +896,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         case .pending, .bridging, .bridgeNeedsAttention, .bridgeFailed:
             return .pending
         case .confirmed:
-            guard let address = PaykitUsdt.address(payload: attempt.payload),
-                  let proof = try? await usdt.proof(
-                      transferId: quoteId, binding: PaykitUsdt.binding(payeeAddress: address, attemptId: attempt.attemptId)
-                  )
+            guard let payer = attempt.usdtPayer, let payee = attempt.usdtPayee,
+                  let proof = try? await usdt.proof(transferId: quoteId, binding: PaykitUsdt.binding(payer: payer, payee: payee))
             else { return .pending }
             let paid = try save(attempt.attemptId) {
                 $0.usdtProof = PaykitUsdt.Proof(proof)
@@ -1051,16 +1058,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         if proof.endpoint == PaykitUsdt.identifier {
             return try await verifyUsdt(proof)
         }
-        guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), let rail = Self.rail(of: proof.endpoint) else { return nil }
+        // Any payment would cover an amount of 0, so none shows that it was paid.
+        guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), parsed.isForEndpoint(proof.endpoint),
+              let rail = Self.rail(of: proof.endpoint), let msats = PaykitBitcoin.msats(proof.amount), msats > 0
+        else { return nil }
         switch (rail, parsed) {
         case (.lightning, .lightning):
-            // The preimage proves a payment of the hash, not its amount, which the received payment must cover.
-            guard let hash = parsed.settlementId?.hex, let msats = PaykitBitcoin.msats(proof.amount) else { return nil }
-            if let invoice = proof.payload, proof.endpoint == PaykitBitcoin.lightningBolt11,
-               rails.paymentHash(bolt11: invoice)?.lowercased() != hash
-            {
-                return nil
-            }
+            // Every node that forwards a payment learns its preimage, so it shows who paid only for an invoice this payer was
+            // given. Bitkit offers no LNURL. The preimage doesn't prove the amount, which the received payment must cover.
+            guard proof.endpoint == PaykitBitcoin.lightningBolt11, let invoice = proof.payload, let hash = parsed.settlementId?.hex,
+                  rails.paymentHash(bolt11: invoice)?.lowercased() == hash
+            else { return nil }
             let receivedAtMs = try await Self.answered { try await self.rails.receivedLightning(paymentHash: hash, msats: msats) }
             if receivedAtMs != nil {
                 onVerified(proof.attemptId, [hash])
@@ -1069,9 +1077,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         case let (.onchain, .onchain(script, _)):
             // Without the address the request named, nothing ties the payment to the payer: a peer could present a
             // stranger's payment to an address of ours. It stays unproven, and Paykit asks again after each receive.
-            guard let address = proof.payload, PaykitBitcoin.script(ofAddress: address) == script,
-                  let msats = PaykitBitcoin.msats(proof.amount)
-            else { return nil }
+            guard let address = proof.payload, PaykitBitcoin.script(ofAddress: address) == script else { return nil }
             let received = try await Self.answered {
                 try await self.rails.receivedOnchain(address: address, sats: PaykitBitcoin.satsRoundedUp(msats: msats))
             }
@@ -1095,12 +1101,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     private func verifyUsdt(_ proof: MethodProof) async throws -> UInt64? {
-        guard let parsed = PaykitUsdt.Proof(json: proof.proofJson), let units = PaykitUsdt.units(proof.amount) else { return nil }
+        guard let parsed = PaykitUsdt.Proof(json: proof.proofJson), let units = PaykitUsdt.units(proof.amount),
+              let payer = PaykitUsdt.pubkyId(proof.payer), let payee = PaykitUsdt.pubkyId(proof.payee)
+        else { return nil }
         let own = try await Self.answered { try await self.usdt.ownAddress().lowercased() }
         if let payload = proof.payload, PaykitUsdt.address(payload: payload) != own {
             return nil
         }
-        let binding = PaykitUsdt.binding(payeeAddress: own, attemptId: proof.attemptId)
+        let binding = PaykitUsdt.binding(payer: payer, payee: payee)
         let verified: UsdtVerifiedPayment? = try await Self.answered {
             do {
                 return try await self.usdt.verify(binding: binding, proof: parsed.core)
@@ -1111,14 +1119,23 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let verified, verified.recipient.lowercased() == own else { return nil }
         let receivedAtMs = verified.timestamp * 1000
         let transfer = verified.transferId.lowercased()
-        onUsdtReceived(proof.attemptId, PaykitUsdtReceived(transfer: transfer, units: verified.amount, receivedAtMs: receivedAtMs))
-        guard verified.amount >= units else { return nil }
+        onUsdtReceived(proof.attemptId, proof.payer, PaykitUsdtReceived(transfer: transfer, units: verified.amount, receivedAtMs: receivedAtMs))
+        // A request may be paid more than it asks for. Without one the payer states the amount, which Paykit records as the
+        // amount paid, so the transfer must be exactly that. No transfer shows that 0 was paid.
+        guard units > 0, proof.paidFor == .unrequested ? verified.amount == units : verified.amount >= units else { return nil }
         onVerified(proof.attemptId, [transfer])
         return receivedAtMs
     }
 
-    func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {
-        PaykitBitcoin.Proof(json: proofJson)?.settlementId ?? PaykitUsdt.Proof(json: proofJson)?.settlementId
+    /// Whether `sender` made a payment without a request that `verify` confirmed. For USDT it did so only with the sending
+    /// account's signature over the payer's identity, so nobody else paid it. No other endpoint shows who paid.
+    func paidBy(proof: MethodProof, sender: Data) async throws -> Bool {
+        guard proof.endpoint == PaykitUsdt.identifier else { throw MethodError.Unknown(reason: "payer not shown") }
+        return proof.payer == sender
+    }
+
+    func settlementId(endpoint: String, proofJson: Data) throws -> Data? {
+        PaykitWakePaymentMethod.settlementId(endpoint: endpoint, proofJson: proofJson)
     }
 
     // MARK: Helpers

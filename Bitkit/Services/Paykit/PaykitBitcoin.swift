@@ -86,12 +86,15 @@ enum PaykitBitcoin {
         }
     }
 
-    /// Every endpoint the wallet pays, each with the fraction digits its rail carries.
+    /// Every endpoint the wallet pays, each with the fraction digits its rail carries. A bitcoin payment doesn't show who
+    /// made it.
     static func endpointSupport(network: LDKNode.Network = Env.network) -> [EndpointSupport] {
         [
-            EndpointSupport(identifier: lightningBolt11, fractionDigits: lightningFractionDigits),
-            EndpointSupport(identifier: lightningLnurl, fractionDigits: lightningFractionDigits),
-        ] + onchainIdentifiers(network: network).map { EndpointSupport(identifier: $0, fractionDigits: onchainFractionDigits) }
+            EndpointSupport(identifier: lightningBolt11, fractionDigits: lightningFractionDigits, statesPayer: false),
+            EndpointSupport(identifier: lightningLnurl, fractionDigits: lightningFractionDigits, statesPayer: false),
+        ] + onchainIdentifiers(network: network).map {
+            EndpointSupport(identifier: $0, fractionDigits: onchainFractionDigits, statesPayer: false)
+        }
     }
 
     private static func networkSegment(_ network: LDKNode.Network) -> String {
@@ -171,7 +174,7 @@ enum PaykitBitcoin {
         static let onchainType = "bitcoin-onchain-script"
 
         case lightning(preimage: String)
-        /// `txid` only hints at a transaction that paid the script: it may be out of date, so no check reads it.
+        /// `txid` only hints at a transaction that paid the script: it may be out of date, so it isn't read from a proof.
         case onchain(script: String, txid: String?)
 
         private enum CodingKeys: String, CodingKey {
@@ -192,11 +195,7 @@ enum PaykitBitcoin {
                 guard !script.isEmpty, script == script.lowercased(), Data(hex: script) != nil else {
                     throw Swift.DecodingError.dataCorruptedError(forKey: .script, in: fields, debugDescription: "not a script")
                 }
-                let txid = try fields.decodeIfPresent(String.self, forKey: .txid)
-                if let txid, txid.count != 64 || txid != txid.lowercased() || Data(hex: txid) == nil {
-                    throw Swift.DecodingError.dataCorruptedError(forKey: .txid, in: fields, debugDescription: "not a transaction ID")
-                }
-                self = .onchain(script: script, txid: txid)
+                self = .onchain(script: script, txid: nil)
             default:
                 throw Swift.DecodingError.dataCorruptedError(forKey: .type, in: fields, debugDescription: "unknown proof")
             }
@@ -224,6 +223,20 @@ enum PaykitBitcoin {
         init?(json: Data) {
             guard let proof = try? JSONDecoder().decode(Proof.self, from: json) else { return nil }
             self = proof
+        }
+
+        /// Whether the proof is of the form `identifier` names: a preimage, or the script of an address of that kind on any
+        /// network. One for another endpoint names no settlement and proves nothing.
+        func isForEndpoint(_ identifier: String) -> Bool {
+            guard case let .onchain(script, _) = self else { return PaykitBitcoin.isLightning(identifier) }
+            let networks: [LDKNode.Network] = [.bitcoin, .testnet, .signet, .regtest]
+            guard networks.contains(where: { PaykitBitcoin.isOnchain(identifier, network: $0) }) else { return false }
+            switch identifier.split(separator: "-").last {
+            case "p2wpkh": return script.count == 44 && script.hasPrefix("0014")
+            case "p2tr": return script.count == 68 && script.hasPrefix("5120")
+            case "p2sh": return script.count == 46 && script.hasPrefix("a914") && script.hasSuffix("87")
+            default: return script.count == 50 && script.hasPrefix("76a914") && script.hasSuffix("88ac")
+            }
         }
 
         /// The settlement the proof names: the payment hash of a preimage, the script an on-chain payment paid. Every

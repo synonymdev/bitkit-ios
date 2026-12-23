@@ -293,8 +293,9 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let entry = try PaymentEntry(
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
             payee: BitkitCore.pubkyPublicKeyToBytes(value: BitkitCore.normalizePubkyPublicKey(value: payee)), requestHash: nil, period: nil,
-            amount: PaykitBitcoin.amount(sats: 1000),
-            endpoint: "bitcoin-p2wpkh", stage: .finished, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            allowance: nil, amount: PaykitBitcoin.amount(sats: 1000),
+            endpoint: "bitcoin-p2wpkh", stage: .finished, commitPending: false, restored: false, paidByMethod: true, recordHeld: false,
+            paid: nil, rate: nil, receipt: nil
         )
 
         try await effects.apply(failed, payment: entry, attempt: signed, isShown: false)

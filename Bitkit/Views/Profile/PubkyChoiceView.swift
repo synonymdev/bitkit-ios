@@ -79,8 +79,7 @@ struct PubkyChoiceView: View {
         contactsManager: ContactsManager,
         isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
     ) async -> Route? {
-        // A Ring identity has no contacts in Bitkit yet, so its follows aren't offered for import.
-        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending, !pubkyProfile.isRingAdoptedIdentity else {
+        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending else {
             return destinationAfterAdoption(pubkyProfile: pubkyProfile)
         }
         // The adoption's own session: a sign-out or re-adoption of the same key during discovery replaces it.

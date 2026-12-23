@@ -1207,10 +1207,10 @@ struct AppScene: View {
     }
 
     /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list
-    /// is local, so this needs no network. A Ring identity has no contacts here, and nothing reads while a wipe runs.
+    /// is local, so this needs no network, and nothing reads while a wipe runs.
     private var localContactSession: PubkyProfileManager.SignedInSession? {
         guard isContactRefreshForeground, PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true, !wipeCoordinator.isGateUp,
-              pubkyProfile.authState == .authenticated, !pubkyProfile.isRingAdoptedIdentity
+              pubkyProfile.authState == .authenticated
         else { return nil }
         return pubkyProfile.currentSession
     }
