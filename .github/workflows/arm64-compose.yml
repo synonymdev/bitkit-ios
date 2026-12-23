@@ -57,7 +57,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: nightly-2026-03-16
         run: |
-          brew install uv sdl3 sdl3_image jpeg-turbo pkgconf protobuf
+          brew install go uv sdl3 sdl3_image jpeg-turbo pkgconf protobuf
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src,rustfmt
           export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
           export PKG_CONFIG_PATH="$(brew --prefix jpeg-turbo)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig"
