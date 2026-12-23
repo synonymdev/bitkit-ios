@@ -1326,4 +1326,43 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.steps, [.begin, .prepare])
         XCTAssertFalse(world.hasPendingStore, "Nothing is written after the sign-out")
     }
+
+    func testALeftSignInThatEndsLateKeepsTheRequestOfANewerOne() async {
+        let (held, release) = AsyncStream<Void>.makeStream()
+        let isLooking = expectation(description: "looking")
+        var calls = world.calls()
+        let awaitGrant = calls.awaitGrant
+        var older: Task<PaykitRingSignIn.Ending, Never>?
+        var olderLooks = 0
+        var isNewerCancelled: Bool?
+        calls.awaitGrant = { [world] id, seconds in
+            if id == "request-s1" {
+                olderLooks += 1
+                if olderLooks == 2 {
+                    isLooking.fulfill()
+                    for await _ in held {}
+                }
+            } else if isNewerCancelled == nil {
+                release.finish()
+                _ = await older?.value
+                isNewerCancelled = world.cancelledRequests.contains(id)
+            }
+            return try await awaitGrant(id, seconds)
+        }
+        let signIn = PaykitRingSignIn(calls: calls)
+        world.ring = { [world] url in
+            guard world.openedLinks.count == 1 else { return world.approve(url, as: Self.otherPubky) }
+            guard let cancel = try? world.returnLink(url, "x-cancel") else { return XCTFail("No link to return with") }
+            await signIn.receive(cancel)
+        }
+        older = Task { await signIn.signIn(pubky: Self.pubky) }
+        await fulfillment(of: [isLooking], timeout: 10)
+
+        let newer = await signIn.signIn(pubky: Self.otherPubky)
+
+        let ending = await older?.value
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertEqual(isNewerCancelled, false)
+        XCTAssertEqual(newer, .signedIn)
+    }
 }

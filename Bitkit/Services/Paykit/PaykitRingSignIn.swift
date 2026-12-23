@@ -360,6 +360,8 @@ actor PaykitRingSignIn {
                 if !canStillSucceed {
                     discard(attempt)
                 }
+                // Before too: by now the open request may be a later sign-in's.
+                try attempt.check()
                 await endRequest()
                 try attempt.check()
                 return ending
