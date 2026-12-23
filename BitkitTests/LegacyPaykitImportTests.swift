@@ -622,10 +622,30 @@ final class LegacyPaykitImportTests: XCTestCase {
         )
     }
 
+    private func profile(_ key: String, name: String) -> Bitkit.PubkyProfile {
+        Bitkit.PubkyProfile(publicKey: "pubky\(key)", name: name, bio: "Bio", imageUrl: nil, links: [], status: nil)
+    }
+
+    func testAnOldNameThatComesWhileProfilesAreLookedUpStays() async throws {
+        try await contacts.saveContact(publicKey: Self.alex)
+        try await contacts.saveContact(publicKey: Self.robin)
+        let held = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
+        defer { held.cancel() }
+        let manager = manager(["pubky\(Self.alex)": profile(Self.alex, name: " ")], waitingFor: ("pubky\(Self.robin)", held))
+        try await manager.refreshContacts(for: Self.owner)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try store.update { $0.addLegacyContacts(["pubky\(Self.alex)": "Alex"], except: [], of: identity) }
+        try await manager.refreshContacts(for: Self.owner)
+        try await Task.sleep(for: .milliseconds(500))
+
+        let alex = manager.contacts.first { $0.publicKey == "pubky\(Self.alex)" }
+        XCTAssertEqual(alex?.displayName, "Alex")
+        XCTAssertEqual(alex?.profile.bio, "Bio")
+    }
+
     func testAContactWithoutAPublicNameShowsItsOldOne() async throws {
-        func profile(_ key: String, name: String) -> Bitkit.PubkyProfile {
-            Bitkit.PubkyProfile(publicKey: "pubky\(key)", name: name, bio: "Bio", imageUrl: nil, links: [], status: nil)
-        }
         state = .success(old([contact(Self.alex, "Alex"), contact(Self.robin, "Robin"), contact(Self.seller, "Sal"), contact(Self.blocked, nil)]))
         let manager = manager(["pubky\(Self.robin)": profile(Self.robin, name: " "), "pubky\(Self.seller)": profile(Self.seller, name: "Public")])
 

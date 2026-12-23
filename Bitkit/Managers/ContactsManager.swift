@@ -640,7 +640,7 @@ class ContactsManager: ObservableObject {
     /// running. Any other profile found joins the next batch.
     private func finishRefreshLookup(of publicKey: String, profile: PubkyProfile?, refreshID: Int) {
         guard profileRefresh?.id == refreshID, profileRefresh?.pendingKeys.remove(publicKey) != nil,
-              let profile = profile?.withNameFallback(legacyNames[publicKey])
+              let profile
         else { return }
         rememberResolvedProfile(profile, for: publicKey)
         profileRefresh?.batchedProfiles[publicKey] = profile
@@ -726,7 +726,7 @@ class ContactsManager: ObservableObject {
     private func finishPendingProfileLookup(_ lookupID: UUID, of publicKey: String, profile: PubkyProfile?) {
         guard pendingProfileLookups[publicKey]?.id == lookupID else { return }
         pendingProfileLookups[publicKey] = nil
-        if let profile = profile?.withNameFallback(legacyNames[publicKey]) {
+        if let profile {
             rememberResolvedProfile(profile, for: publicKey)
             applyResolvedProfiles([publicKey: profile])
         }
@@ -741,7 +741,8 @@ class ContactsManager: ObservableObject {
         var hasChanges = false
         for index in refreshed.indices {
             let publicKey = refreshed[index].publicKey
-            guard let profile = profiles[publicKey],
+            // The old name can have come after the lookup.
+            guard let profile = profiles[publicKey]?.withNameFallback(legacyNames[publicKey]),
                   overrides[publicKey] == nil,
                   !refreshed[index].profile.hasSameContent(as: profile)
             else { continue }
