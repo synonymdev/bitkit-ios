@@ -3243,6 +3243,19 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(wrongKind)
     }
 
+    func testVerifyConfirmsAnOnchainPaymentOnlyForTheKindOfAddressItsEndpointNames() async throws {
+        let taproot = "bcrt1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqc8gma6"
+        rails.setReceivedOnchain(address: taproot, paidSats: 1500, at: 1234)
+        let answers: [(endpoint: String, confirmedAt: UInt64?)] = [("btc-regtest-p2tr", 1234), (p2wpkh, nil)]
+        for (endpoint, confirmedAt) in answers {
+            let answer = try await method().verify(proof: MethodProof(
+                endpoint: endpoint, payload: taproot, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
+                proofJson: onchainProof(address: taproot)
+            ))
+            XCTAssertEqual(answer, confirmedAt, endpoint)
+        }
+    }
+
     func testAPaymentToOneOfOurAddressesCreditsNoRequestThatNamesNoAddress() async throws {
         // A contact names a payment someone else made to our public address.
         rails.setReceivedOnchain(address: address, paidSats: 1500, at: 1234)
@@ -3451,6 +3464,37 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let usdt = PaykitUsdt.Proof.fake(hash: txid)
         XCTAssertEqual(try subject.settlementId(endpoint: PaykitUsdt.identifier, proofJson: usdt.json), usdt.settlementId)
         XCTAssertNil(try subject.settlementId(endpoint: p2wpkh, proofJson: usdt.json), "A proof counts only for its own endpoint")
+    }
+
+    /// The identifiers and proofs of Paykit's bitcoin proof fixtures, and a proof of each kind for the other's endpoint.
+    func testABitcoinProofNamesASettlementOnlyForAnEndpointOfItsForm() throws {
+        let p2wpkhScript = "0014751e76e8199196d454941c45d1b3a323f1433bd6"
+        let preimage = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        let hash = "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd"
+        let scripts: [(endpoint: String, script: String, isNamed: Bool)] = [
+            ("btc-bitcoin-p2wpkh", p2wpkhScript, true),
+            ("btc-bitcoin-p2tr", "512079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", true),
+            ("btc-bitcoin-p2sh", "a914bcfeb728b584253d5f3f70bcb780e9ef218a68f487", true),
+            ("btc-bitcoin-p2pkh", "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac", true),
+            ("btc-testnet-p2wpkh", p2wpkhScript, true),
+            ("btc-bitcoin-p2pkh", p2wpkhScript, false),
+            ("btc-bitcoin-p2wpkh", "0020" + String(repeating: "ab", count: 32), false),
+            ("btc-lightning-bolt11", p2wpkhScript, false),
+            ("btc-liquid-p2wpkh", p2wpkhScript, false),
+        ]
+        let preimages: [(endpoint: String, isNamed: Bool)] = [
+            ("btc-lightning-bolt11", true), ("btc-lightning-lnurl", true), ("btc-lightning-bolt12", false), ("btc-bitcoin-p2wpkh", false),
+        ]
+        let subject = method()
+
+        for (endpoint, script, isNamed) in scripts {
+            let id = try subject.settlementId(endpoint: endpoint, proofJson: PaykitBitcoin.Proof.onchain(script: script, txid: nil).json)
+            XCTAssertEqual(id.map(PaykitTestHex.string), isNamed ? "01" + script : nil, "\(endpoint) \(script)")
+        }
+        for (endpoint, isNamed) in preimages {
+            let id = try subject.settlementId(endpoint: endpoint, proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json)
+            XCTAssertEqual(id.map(PaykitTestHex.string), isNamed ? hash : nil, endpoint)
+        }
     }
 }
 
