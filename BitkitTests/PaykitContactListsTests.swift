@@ -120,6 +120,8 @@ final class PaykitContactListsTests: XCTestCase {
             var isRail = false
             var usdtAddress: String?
             var paid: Set<String> = []
+            var failsUsedAddresses = false
+            var unreadHashes: Set<Bool> = []
             /// Those the server says hold money, and each it was asked about.
             var funded: Set<String> = []
             var asked: [String] = []
@@ -172,7 +174,10 @@ final class PaykitContactListsTests: XCTestCase {
                     }
                 },
                 usdtAddress: { self.update { $0.usdtAddress } },
-                usedAddresses: { addresses in self.update { addresses.intersection($0.paid) } },
+                usedAddresses: { addresses in
+                    guard !self.update({ $0.failsUsedAddresses }) else { throw Offline() }
+                    return self.update { addresses.intersection($0.paid) }
+                },
                 isFunded: { address in
                     await self.update { state in
                         defer { state.duringAsk = nil }
@@ -182,7 +187,7 @@ final class PaykitContactListsTests: XCTestCase {
                     guard !self.update({ $0.failsAsk }) else { throw Offline() }
                     return self.update { $0.funded.contains(address) }
                 },
-                receivedPaymentHashes: { self.update { $0.paid } },
+                receivedPaymentHashes: { onRail in self.update { $0.unreadHashes.contains(onRail) ? nil : $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
                 isTheirsAlone: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
                 startSending: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
@@ -467,6 +472,25 @@ final class PaykitContactListsTests: XCTestCase {
         published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2", "bcrt1qlist3", "bcrt1qlist4"])
         XCTAssertEqual(published.suffix(2).map(\.invoice), ["lnbcrt2", "lnbcrt3"])
+    }
+
+    func testAnAnswerFromBeforeTheRailsChangedLeavesNoListWithoutLightning() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        source.update { [source] in
+            $0.hasRouteHints = false
+            $0.duringInvoice = {
+                // This invoice still names no way to the wallet, the next one does.
+                source.update { $0.duringInvoice = { source.update { $0.hasRouteHints = true } } }
+                await lists.railsChanged()
+            }
+        }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt2"])
     }
 
     func testAListIsNotMadeWithoutLightningWhileSparkConnects() async throws {
@@ -791,7 +815,65 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
-    func testAPaymentTheActivitiesMissIsFoundAtTheNextOpen() async throws {
+    func testAListWhosePaymentsCantBeReadIsNotSentUntilTheyCan() async throws {
+        let unread: [(name: String, isRail: Bool, fail: (inout FakeSources.State) -> Void)] = [
+            ("the addresses", false, { $0.failsUsedAddresses = true }),
+            ("the node's payments", false, { $0.unreadHashes = [false] }),
+            ("Spark's payments", true, { $0.unreadHashes = [true] }),
+        ]
+        for (name, isRail, fail) in unread {
+            for isPaid in [true, false] {
+                try? FileManager.default.removeItem(at: file)
+                source.update {
+                    $0 = FakeSources.State()
+                    $0.isRail = isRail
+                }
+                let wallet = try makeWallet([key(1)])
+                await wallet.failNextPublishes([Offline()])
+                let lists = makeLists()
+                await receive(lists, wallet)
+
+                source.update {
+                    $0.now += 60
+                    fail(&$0)
+                }
+                await receive(lists, wallet)
+                var tries = await wallet.tries
+                XCTAssertEqual(tries.count, 1, name)
+
+                source.update {
+                    $0.failsUsedAddresses = false
+                    $0.unreadHashes = []
+                    $0.paid = isPaid ? ["bcrt1qlist1", "hash1"] : []
+                }
+                await receive(lists, wallet)
+                tries = await wallet.tries
+                XCTAssertEqual(tries.map(\.address), ["bcrt1qlist1", isPaid ? "bcrt1qlist2" : "bcrt1qlist1"], name)
+            }
+        }
+    }
+
+    func testAnUnreadPaymentKeepsNoNewListBack() async throws {
+        let wallet = try makeWallet([key(1), key(2)])
+        await wallet.failNextPublishes([Offline(), Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        // The second contact's list is replaced for another reason; Spark's payments don't matter to the node's invoices.
+        source.update {
+            $0.now += 60
+            $0.failsUsedAddresses = true
+            $0.unreadHashes = [true]
+            $0.unwatched = ["bcrt1qlist2"]
+        }
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist3"])
+        XCTAssertFalse(source.update { $0.asked }.contains("bcrt1qlist2"), "The server isn't asked about a list that is replaced anyway")
+    }
+
+    func testAPaymentTheActivitiesMissIsFoundOnceTheAppStartsAgain() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()
         await receive(lists, wallet)
@@ -799,7 +881,7 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.walletClosed()
         source.update { $0.funded = ["bcrt1qlist1"] }
 
-        await receive(lists, wallet)
+        await receive(makeLists(), wallet)
 
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
@@ -812,7 +894,10 @@ final class PaykitContactListsTests: XCTestCase {
         for _ in 0 ..< 5 {
             await lists.paymentsChanged()
             await receive(lists, wallet)
+            // As whenever the app goes to the background.
+            await lists.walletClosed()
         }
+        await receive(lists, wallet)
         XCTAssertEqual(source.update { $0.asked }.sorted(), ["bcrt1qlist1", "bcrt1qlist2"])
 
         source.update {

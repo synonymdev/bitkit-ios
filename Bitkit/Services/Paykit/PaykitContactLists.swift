@@ -166,7 +166,8 @@ actor PaykitContactLists {
         /// Whether the server shows money on the address now, for one request. Throws when it can't be asked. The node also says
         /// no when the server doesn't answer.
         var isFunded: @Sendable (_ address: String) async throws -> Bool
-        var receivedPaymentHashes: @Sendable () async -> Set<String>
+        /// What the node, or the channel-free rail, received over Lightning. Nil while it can't tell.
+        var receivedPaymentHashes: @Sendable (_ onRail: Bool) async -> Set<String>?
         var isWatched: @Sendable (_ address: String) -> Bool
         /// Whether no other phone on this wallet may have given out the address `contact` got here.
         var isTheirsAlone: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
@@ -231,12 +232,13 @@ actor PaykitContactLists {
     private var endedRemovals: Set<String> = []
     private var sending: [String: Task<Void, Error>] = [:]
     private var retries: [String: Retry] = [:]
-    /// The addresses the server showed money on since the wallet opened.
-    private var funded: Set<String> = []
-    /// When the server last showed no money on an address, since the wallet opened.
-    private var unfundedAt: [String: UInt64] = [:]
+    /// What the server last said about the addresses of the current lists. Kept while the wallet is closed, as it is whenever
+    /// the app is in the background.
+    private var balanceChecks: [String: (isFunded: Bool, at: UInt64)] = [:]
     /// The last invoice named no way to reach this wallet, so none is made until its rails change.
     private var isUnreachable = false
+    /// Moves on when they do, so an answer from before counts for nothing.
+    private var railsChanges = 0
 
     init(sources: Sources = .live, file: PaykitContactListFile = .live) {
         self.sources = sources
@@ -256,8 +258,9 @@ actor PaykitContactLists {
     /// This wallet's payments changed.
     func paymentsChanged() async {
         guard wallet != nil, let lists = try? file.load().lists, !lists.isEmpty else { return }
-        let paid = await paidPayloads(of: lists.values)
-        if lists.values.contains(where: { paid.contains($0.address) || paid.contains($0.invoice?.paymentHash ?? "") }) {
+        let known = await paidLists(lists)
+        guard known.paid.isEmpty else { return startPass() }
+        if await !fundedAddresses(among: Set(lists.values.map(\.address))).isEmpty {
             startPass()
         }
     }
@@ -265,6 +268,7 @@ actor PaykitContactLists {
     /// A channel or Spark became ready or went away.
     func railsChanged() {
         isUnreachable = false
+        railsChanges += 1
         startPass()
     }
 
@@ -324,8 +328,6 @@ actor PaykitContactLists {
         removed = []
         endedRemovals = []
         retries = [:]
-        funded = []
-        unfundedAt = [:]
         isUnreachable = false
         contactsChanged()
     }
@@ -405,25 +407,34 @@ actor PaykitContactLists {
     }
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
-    /// unchanged at the next pass. Returns the contacts whose list can't be used any more and wasn't replaced, so it isn't
-    /// sent.
+    /// unchanged at the next pass. Returns the contacts whose list can't be used any more, or may be paid already, and wasn't
+    /// replaced, so it isn't sent.
     private func renewLists(
         _ contacts: [String], waiting: [ListWaitingForEndpoints], _ attempt: PaykitOpenAttempt
     ) async throws -> Set<String> {
         let rails = await sources.rails()
         let lists = try file.load().lists.filter { contacts.contains($0.key) }
-        let paid = await paidPayloads(of: lists.values)
+        let known = await paidLists(lists)
         let usdt = await usdtAddress()
         let waiting = Dictionary(
             waiting.compactMap { list in (try? PaykitWalletContacts.publicKey(list.recipient)).map { (Self.key($0), list.reason) } }
         ) { first, _ in first }
         try attempt.check()
 
-        let due = contacts.compactMap { contact in
-            reason(lists[contact], rails: rails, paid: paid, usdt: usdt, waiting: waiting[contact]).map { (contact, $0) }
+        var reasons: [String: Reason] = [:]
+        for contact in contacts {
+            reasons[contact] = known.paid[contact] ?? reason(lists[contact], rails: rails, usdt: usdt, waiting: waiting[contact])
         }
+        // The server isn't asked about a list that is replaced anyway.
+        let kept = lists.filter { reasons[$0.key] == nil || reasons[$0.key] == .lightningReady }
+        let funded = await fundedAddresses(among: Set(kept.values.map(\.address)))
+        try attempt.check()
+        for (contact, list) in kept where funded.contains(list.address) {
+            reasons[contact] = .addressPaid
+        }
+        let due = contacts.compactMap { contact in reasons[contact].map { (contact, $0) } }
         // One that only lacks an invoice can be paid as it is.
-        var outdated = Set(due.filter { $0.1 != .lightningReady }.map(\.0))
+        var outdated = Set(due.filter { $0.1 != .lightningReady }.map(\.0)).union(known.unread)
         // Spark is about to take invoices: a list made without one would need another address right after.
         guard !due.isEmpty, rails.lightning != .connecting else { return outdated }
         for (contact, reason) in due where !removed.contains(contact) {
@@ -431,8 +442,12 @@ actor PaykitContactLists {
                 var invoice: PaykitContactListRecords.Invoice?
                 if rails.lightning == .ready, !isUnreachable {
                     // First, so one that fails uses up no address.
-                    invoice = try await sources.newInvoice()
-                    try attempt.check()
+                    var changes: Int
+                    repeat {
+                        changes = railsChanges
+                        invoice = try await sources.newInvoice()
+                        try attempt.check()
+                    } while invoice == nil && changes != railsChanges
                     isUnreachable = invoice == nil
                 }
                 if invoice == nil, reason == .lightningReady {
@@ -456,17 +471,10 @@ actor PaykitContactLists {
     }
 
     private func reason(
-        _ list: PaykitContactListRecords.List?, rails: Rails, paid: Set<String>, usdt: (address: String?, isKnown: Bool),
-        waiting: ListWaitReason?
+        _ list: PaykitContactListRecords.List?, rails: Rails, usdt: (address: String?, isKnown: Bool), waiting: ListWaitReason?
     ) -> Reason? {
         guard let list else { return .noList }
-        if paid.contains(list.address) {
-            return .addressPaid
-        }
         if let invoice = list.invoice {
-            if paid.contains(invoice.paymentHash) {
-                return .invoicePaid
-            }
             if invoice.expiresAt <= sources.now() {
                 return .invoiceExpired
             }
@@ -574,38 +582,55 @@ actor PaykitContactLists {
         return entries.map { Self.key($0.publicKey) }
     }
 
-    /// The addresses and payment hashes of `lists` this wallet received money to.
-    private func paidPayloads(of lists: some Collection<PaykitContactListRecords.List>) async -> Set<String> {
-        guard !lists.isEmpty else { return [] }
-        var paid = await sources.receivedPaymentHashes()
-        let addresses = Set(lists.map(\.address))
+    /// The contacts whose list this wallet received money to, and those whose list may have some that can't be read now.
+    private func paidLists(_ lists: [String: PaykitContactListRecords.List]) async -> (paid: [String: Reason], unread: Set<String>) {
+        guard !lists.isEmpty else { return ([:], []) }
+        var used: Set<String>?
         do {
-            try await paid.formUnion(sources.usedAddresses(addresses))
+            used = try await sources.usedAddresses(Set(lists.values.map(\.address)))
         } catch {
             Logger.warn("Addresses of private payment lists not checked: \(type(of: error))", context: Self.context)
         }
-        return await paid.union(fundedAddresses(among: addresses.subtracting(paid)))
+        var hashes: [Bool: Set<String>] = [:]
+        for onRail in Set(lists.values.compactMap { $0.invoice?.isRail }) {
+            hashes[onRail] = await sources.receivedPaymentHashes(onRail)
+        }
+        var paid: [String: Reason] = [:]
+        var unread: Set<String> = []
+        for (contact, list) in lists {
+            if used?.contains(list.address) == true {
+                paid[contact] = .addressPaid
+            } else if let invoice = list.invoice, hashes[invoice.isRail]?.contains(invoice.paymentHash) == true {
+                paid[contact] = .invoicePaid
+            } else if used == nil || list.invoice.map({ hashes[$0.isRail] == nil }) == true {
+                unread.insert(contact)
+            }
+        }
+        return (paid, unread)
     }
 
     /// The activities never show where a payment went whose event the app lost, as when it ended in that moment. The server
-    /// does, with a request per address, so each is asked about once the wallet opens and then once a day.
+    /// does, with a request per address, so each is asked about once the app starts and then once a day.
     private func fundedAddresses(among addresses: Set<String>) async -> Set<String> {
         guard let wallet else { return [] }
+        if let current = try? Set(file.load().lists.values.map(\.address)) {
+            balanceChecks = balanceChecks.filter { current.contains($0.key) }
+        }
         let now = sources.now()
-        for address in addresses.subtracting(funded) {
-            if let askedAt = unfundedAt[address], (askedAt ..< askedAt + Self.balanceMaxAgeSecs).contains(now) {
+        for address in addresses {
+            if let check = balanceChecks[address],
+               check.isFunded || (check.at ..< check.at + Self.balanceMaxAgeSecs).contains(now)
+            {
                 continue
             }
             let isFunded = try? await sources.isFunded(address)
             // The wallet closed meanwhile, and another may be open. Closing waits for the pass, so nothing more is asked.
             guard let open = self.wallet, (open as AnyObject) === (wallet as AnyObject) else { return [] }
-            switch isFunded {
-            case true?: funded.insert(address)
-            case false?: unfundedAt[address] = now
-            case nil: break
+            if let isFunded {
+                balanceChecks[address] = (isFunded, now)
             }
         }
-        return addresses.intersection(funded)
+        return addresses.filter { balanceChecks[$0]?.isFunded == true }
     }
 
     private func usdtAddress() async -> (address: String?, isKnown: Bool) {
@@ -640,7 +665,7 @@ extension PaykitContactLists.Sources {
         },
         usedAddresses: { try await CoreService.shared.utility.usedAddresses(among: $0) },
         isFunded: { try await CoreService.shared.utility.getAddressBalance(address: $0) > 0 },
-        receivedPaymentHashes: { await PaykitLivePaymentRails.shared.receivedPaymentHashes() },
+        receivedPaymentHashes: { await PaykitLivePaymentRails.shared.receivedPaymentHashes(onRail: $0) },
         isWatched: { address in
             let types = LightningService.addressTypeStateFromUserDefaults()
             return ([types.selectedType] + types.monitoredTypes).contains { $0.matchesAddressFormat(address, network: Env.network) }
