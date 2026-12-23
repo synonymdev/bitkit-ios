@@ -855,9 +855,6 @@ final class PaykitWalletService: Sendable {
                 return true
             case .later:
                 return false
-            case .needsUser:
-                Logger.warn("A restored Paykit wallet's reconciliation needs the user", context: context)
-                return false
             }
         } catch {
             Logger.warn("Paykit reconciliation not finished: \(describe(error))", context: context)
@@ -977,6 +974,8 @@ final class PaykitWalletService: Sendable {
     static func account(_ event: AccountEvent) -> (name: String, handled: Bool) {
         switch event {
         case .alarm: ("alarm", false)
+        case .alarmEnded: ("alarm_ended", false)
+        case .registeredElsewhere: ("registered_elsewhere", false)
         case .identityUpdated: ("identity_updated", true)
         case .renewalSeen: ("renewal_seen", true)
         case .certificateTaken: ("certificate_taken", true)
@@ -1048,7 +1047,7 @@ final class PaykitWalletService: Sendable {
         case .recoveryRequired: "recovery_required"
         case .approval: "approval"
         case .notJoined: "not_joined"
-        case .restoreQuestionOpen: "restore_question_open"
+        case .paused: "paused"
         case .backupNamingKey: "backup_naming_key"
         case .notNow: "not_now"
         case .usage: "usage"
@@ -1081,10 +1080,10 @@ final class PaykitWalletService: Sendable {
         switch error {
         case let .InvalidInput(field): return "invalid_input field=\(field)"
         case .NotJoined: return "not_joined"
-        case .RestoreQuestionOpen: return "restore_question_open"
         case .EnrollmentUnavailable: return "enrollment_unavailable"
         case .EnrollmentConflict: return "enrollment_conflict"
         case .SignerRestoreRequired: return "signer_restore_required"
+        case .UpdateRequired: return "update_required"
         case .NotSigner: return "not_signer"
         case .ApprovalRefused: return "approval_refused"
         case .RandomUnavailable: return "random_unavailable"

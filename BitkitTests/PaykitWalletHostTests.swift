@@ -792,10 +792,10 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
         XCTAssertTrue(PaykitSdkEnrollmentSteps.hasEnded(WalletError.NeedsUser(failure: failure("app_removed"))))
         XCTAssertTrue(PaykitSdkEnrollmentSteps.hasEnded(WalletError.Recovery(failure: failure("left"))))
-        for code in ["gone", "stopped", "dispatch_not_current"] {
+        for code in ["gone", "stopped", "dispatch_not_current", "paused"] {
             XCTAssertFalse(PaykitSdkEnrollmentSteps.hasEnded(WalletError.Recovery(failure: failure(code))), code)
         }
-        XCTAssertFalse(PaykitSdkEnrollmentSteps.hasEnded(WalletError.NeedsUser(failure: failure("own_record_held"))))
+        XCTAssertFalse(PaykitSdkEnrollmentSteps.hasEnded(WalletError.NeedsUser(failure: failure("backup_unusable"))))
     }
 
     func testAFailedSaveAfterCompletionShutsTheWalletDown() async throws {

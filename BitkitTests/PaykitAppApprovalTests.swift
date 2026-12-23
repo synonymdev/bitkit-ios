@@ -1060,7 +1060,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         if !resumeErrors.isEmpty {
             throw resumeErrors.removeFirst()
         }
-        return ResumedAppApprovals(approvals: resumed, periodicWorkError: nil)
+        return ResumedAppApprovals(signerId: Data([9]), approvals: resumed, periodicWorkError: nil)
     }
 
     func apps(identitySecret: Data) async throws -> [AppSummaryView] {

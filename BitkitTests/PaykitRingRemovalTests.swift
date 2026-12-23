@@ -46,11 +46,13 @@ final class PaykitRingRemovalTests: XCTestCase {
             // Dispatch lost data, or stopped the wallet for a recovery.
             WalletError.Recovery(failure: failure("recovery_required")), WalletError.Recovery(failure: failure("own_recovery_required")),
             WalletError.Recovery(failure: failure("dispatch_recovery_required")), WalletError.Recovery(failure: failure("stopped")),
+            // Another copy of the app took over.
+            WalletError.Recovery(failure: failure("paused")),
             // No connection, or no answer.
             WalletError.RetryLater(failure: failure("transport_no_connection")), WalletError.OutcomeUnknown(failure: failure("outcome_unknown")),
             HomeserverError.Unavailable, URLError(.notConnectedToInternet), CancellationError(),
             // Another answer that needs the user.
-            WalletError.NeedsUser(failure: failure("own_record_held")), WalletError.NeedsUser(failure: failure("backup_unusable")),
+            WalletError.NeedsUser(failure: failure("identity_unconfirmed")), WalletError.NeedsUser(failure: failure("backup_unusable")),
             // Another installation signs, or this phone's own store fails.
             WalletError.NotSigner, WalletError.SignerRestoreRequired, WalletError.Closed, WalletError.Storage(failure: .Unknown),
         ]

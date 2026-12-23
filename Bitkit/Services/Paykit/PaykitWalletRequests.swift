@@ -903,7 +903,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// wallet stopped meanwhile, so an error that names what failed paid nothing.
     private static func leavesPaymentOpen(_ error: WalletError) -> Bool {
         switch error {
-        case .OutcomeUnknown, .Storage, .RestoreQuestionOpen: true
+        case .OutcomeUnknown, .Storage: true
         default: false
         }
     }

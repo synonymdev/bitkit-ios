@@ -78,7 +78,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     }
 
     func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data {
-        try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
+        try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId).signerId
     }
 
     func accept(reference: Data, identity: Data, claim: Data) async throws {

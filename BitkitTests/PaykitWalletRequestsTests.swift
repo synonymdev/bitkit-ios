@@ -1929,7 +1929,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let destinations = FakeDestinations([shown], plans: plans)
         let host = host(destinations: destinations, canPayWithoutRequest: true)
         let errors: [WalletError] = [
-            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Storage(failure: .Unknown), .RestoreQuestionOpen,
+            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Storage(failure: .Unknown),
         ]
         for error in errors {
             let answers: [Result<PaymentResult, Error>] = [
@@ -2109,7 +2109,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
         let errors: [WalletError] = [
-            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Storage(failure: .Unknown), .RestoreQuestionOpen,
+            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Storage(failure: .Unknown),
         ]
         for error in errors {
             for throwsIt in [false, true] {
@@ -2733,8 +2733,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             .RetryLater(failure: PaykitFakeFailure(code: "transport_no_connection")), .NeedsUser(failure: PaykitFakeFailure(code: "blocked")),
             .NeedsUser(failure: PaykitFakeFailure(code: "app_removed")), .Permanent(failure: PaykitFakeFailure(code: "unknown")),
             .Recovery(failure: PaykitFakeFailure(code: "stopped")), .Recovery(failure: PaykitFakeFailure(code: "dispatch_not_current")),
-            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Storage(failure: .Unknown), .RestoreQuestionOpen,
-            .NotSigner, .InvalidInput(field: "payment_reference"),
+            .Recovery(failure: PaykitFakeFailure(code: "paused")),
+            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Storage(failure: .Unknown), .NotSigner,
+            .InvalidInput(field: "payment_reference"),
         ]
         for refusal in refusals {
             await wallet.set(sendResult: .failure(refusal))
@@ -4276,7 +4277,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let errors: [WalletError] = [
             .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")),
             .Storage(failure: .Unknown),
-            .RestoreQuestionOpen,
         ]
         for error in errors {
             for throwsIt in [false, true] {

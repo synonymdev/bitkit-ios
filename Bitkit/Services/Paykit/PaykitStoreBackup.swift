@@ -192,8 +192,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
     }
 
-    /// Any read of the feed. A backup from before a new receive key opens the restore question, which stops payments, and the
-    /// key changes without moving the cursor.
+    /// Any read of the feed. The backup is to hold each new receive key, which comes without moving the cursor.
     func read(_ report: WalletReceiveReport) {
         if report.isKeyRotated {
             changed()
