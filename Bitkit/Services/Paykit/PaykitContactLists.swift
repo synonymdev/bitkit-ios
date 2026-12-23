@@ -368,16 +368,20 @@ actor PaykitContactLists {
                 records = PaykitContactListRecords(identity: identity)
             }
         }
-        if try await renewLists(contacts, waiting: waiting, attempt) {
+        let renewed = try await renewLists(contacts, waiting: waiting, attempt)
+        if renewed.hasNewList {
             await sources.backUp()
             try attempt.check()
         }
-        try await sendLists(contacts, wallet, attempt)
+        try await sendLists(contacts.filter { !renewed.outdated.contains($0) }, wallet, attempt)
     }
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
-    /// unchanged at the next pass. True when any was made.
-    private func renewLists(_ contacts: [String], waiting: [ListWaitingForEndpoints], _ attempt: PaykitOpenAttempt) async throws -> Bool {
+    /// unchanged at the next pass. `outdated` are the contacts whose list can't be used any more and wasn't replaced, so
+    /// it isn't sent.
+    private func renewLists(
+        _ contacts: [String], waiting: [ListWaitingForEndpoints], _ attempt: PaykitOpenAttempt
+    ) async throws -> (hasNewList: Bool, outdated: Set<String>) {
         let rails = await sources.rails()
         let lists = try file.load().lists.filter { contacts.contains($0.key) }
         let paid = await paidPayloads(of: lists.values)
@@ -390,8 +394,10 @@ actor PaykitContactLists {
         let due = contacts.compactMap { contact in
             reason(lists[contact], rails: rails, paid: paid, usdt: usdt, waiting: waiting[contact]).map { (contact, $0) }
         }
+        // One that only lacks an invoice can be paid as it is.
+        var outdated = Set(due.filter { $0.1 != .lightningReady }.map(\.0))
         // Spark is about to take invoices: a list made without one would need another address right after.
-        guard !due.isEmpty, rails.lightning != .connecting else { return false }
+        guard !due.isEmpty, rails.lightning != .connecting else { return (false, outdated) }
         var hasNewList = false
         for (contact, reason) in due where !removed.contains(contact) {
             do {
@@ -411,6 +417,7 @@ actor PaykitContactLists {
                 let list = PaykitContactListRecords.List(address: address, invoice: invoice, usdtAddress: usdt.address, madeAt: sources.now())
                 try file.update { $0.give(list, to: contact) }
                 hasNewList = true
+                outdated.remove(contact)
                 Logger.info("New private payment list, reason=\(reason)", context: Self.context)
             } catch {
                 try attempt.check()
@@ -419,7 +426,7 @@ actor PaykitContactLists {
                 break
             }
         }
-        return hasNewList
+        return (hasNewList, outdated)
     }
 
     private func reason(

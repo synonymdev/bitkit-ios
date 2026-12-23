@@ -274,6 +274,68 @@ final class PaykitContactListsTests: XCTestCase {
         }
     }
 
+    func testAnUnsentListThatCantBeUsedAnyMoreWaitsForTheNewOne() async throws {
+        let reasons: [(name: String, change: (inout FakeSources.State) -> Void)] = [
+            ("address paid", { $0.paid = ["bcrt1qlist1"] }),
+            ("invoice paid", { $0.paid = ["hash1"] }),
+            ("the invoice's channel closed", { $0.rails.openChannels = [8] }),
+            ("the invoice ran out", { $0.now += UInt64(PaykitContactLists.invoiceExpirySecs) }),
+            ("address type no longer watched", { $0.unwatched = ["bcrt1qlist1"] }),
+            ("USDT switched on", { $0.usdtAddress = "0xabc" }),
+        ]
+        let obstacles: [(name: String, change: (inout FakeSources.State) -> Void)] = [
+            ("Spark still connects", { $0.rails.lightning = .connecting }),
+            ("no invoice can be made", { $0.failsInvoices = true }),
+        ]
+        for reason in reasons {
+            for obstacle in obstacles {
+                let name = "\(reason.name), \(obstacle.name)"
+                try? FileManager.default.removeItem(at: file)
+                source.update { $0 = FakeSources.State() }
+                let wallet = try makeWallet([key(1)])
+                await wallet.failNextPublishes([Offline()])
+                let lists = makeLists()
+                await receive(lists, wallet)
+
+                source.update {
+                    reason.change(&$0)
+                    obstacle.change(&$0)
+                    $0.now += 60
+                }
+                await receive(lists, wallet)
+                let tries = await wallet.tries
+                XCTAssertEqual(tries.count, 1, name)
+
+                source.update {
+                    $0.rails.lightning = .ready
+                    $0.failsInvoices = false
+                }
+                await receive(lists, wallet)
+                let published = await wallet.published
+                XCTAssertEqual(published.map(\.address), ["bcrt1qlist2"], name)
+                XCTAssertEqual(published.map(\.invoice), ["lnbcrt2"], name)
+            }
+        }
+    }
+
+    func testAnUnsentListWithoutLightningGoesOutWhileNoInvoiceCanBeMade() async throws {
+        source.update { $0.rails.lightning = .unavailable }
+        let wallet = try makeWallet([key(1)])
+        await wallet.failNextPublishes([Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        source.update {
+            $0.rails.lightning = .ready
+            $0.failsInvoices = true
+            $0.now += 60
+        }
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+    }
+
     func testASparkInvoiceIsReplacedOnlyWhenAnExitTakesSparkOffLightning() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()
