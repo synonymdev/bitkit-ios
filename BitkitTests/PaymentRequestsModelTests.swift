@@ -189,6 +189,53 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.pending.map { $0.actionable?.period?.startsAt }, [startsAt + 86_400_000], "Nothing else happened meanwhile")
     }
 
+    // MARK: The first payment of a subscription
+
+    private func subscriptionSheet() throws -> (SheetViewModel, UUID) {
+        let sheets = SheetViewModel(allowsWalletWork: { true })
+        sheets.showSheet(.subscription)
+        return try (sheets, XCTUnwrap(sheets.activeSheetConfiguration?.presentationID))
+    }
+
+    func testTheFirstPaymentOpensInPlaceOfTheSheetThatAccepted() async throws {
+        let (sheets, accepted) = try subscriptionSheet()
+        host.incoming = [received(1)]
+
+        let opens = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+
+        XCTAssertTrue(opens)
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        for _ in 0 ..< 300 where model.opening == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.opening?.request.id, received(1).id)
+    }
+
+    func testTheFirstPaymentLeavesASheetThatCameUpMeanwhile() async throws {
+        let (sheets, accepted) = try subscriptionSheet()
+        host.incoming = [received(1)]
+        host.whileReading = {
+            sheets.hideSheet()
+            sheets.showSheet(.receive)
+        }
+
+        _ = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .receive)
+        try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.2))
+        XCTAssertNil(model.opening)
+    }
+
+    func testAFirstPaymentThatIsPaidAlreadyDoesntOpen() async throws {
+        let (sheets, accepted) = try subscriptionSheet()
+        host.incoming = [received(1, status: .paid)]
+
+        let opens = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+
+        XCTAssertFalse(opens, "The sheet then says that the subscription runs")
+        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, accepted)
+    }
+
     func testARequestAlreadyExpiredWhenItLoadsIsNotTold() async {
         host.incoming = [received(1, expiresIn: -1)]
 

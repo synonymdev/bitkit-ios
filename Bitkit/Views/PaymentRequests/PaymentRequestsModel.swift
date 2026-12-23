@@ -112,6 +112,17 @@ final class PaymentRequestsModel {
         opening = Opening(request: request)
     }
 
+    /// Opens the first payment of a subscription accepted in the sheet `presentationID`, in that sheet's place. False when it
+    /// can't be paid any more, which leaves the sheet up.
+    func openFirstPayment(_ due: PaykitIncomingRequest, from presentationID: UUID, in sheets: SheetViewModel) async -> Bool {
+        await load()
+        // The sheet can have closed, or another taken its place, during the load.
+        guard sheets.activeSheetConfiguration?.presentationID == presentationID else { return true }
+        guard let request = incoming.first(where: { $0.id == due.id && $0.isPayable }) else { return false }
+        sheets.hideSheetBeforePerforming(reason: "Subscription accepted") { self.open(request) }
+        return true
+    }
+
     /// Whether the request can't be paid any more, so its review closes. A payment under way ends the review itself.
     func isOver(_ id: PaykitIncomingRequest.ID) -> Bool {
         switch incoming.first(where: { $0.id == id })?.status {
