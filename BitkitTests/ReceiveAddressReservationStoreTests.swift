@@ -275,6 +275,20 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertEqual(highest, ["nativeSegwit": 4])
     }
 
+    func testAnAddressIsTheContactsAloneUntilTheOtherPhonesReservationsReachIt() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        let first = try await store.newAddress(for: bob, addressType: .nativeSegwit)
+        let second = try await store.newAddress(for: bob, addressType: .nativeSegwit)
+        let third = try await store.newAddress(for: bob, addressType: .nativeSegwit)
+        var held = await [store.isHeld(first, onlyBy: bob), store.isHeld(second, onlyBy: bob), store.isHeld(first, onlyBy: carol)]
+        XCTAssertEqual(held, [true, true, false])
+
+        await store.mergeBackup(["nativeSegwit": 0], legacyPublicAddresses: [third])
+
+        held = await [store.isHeld(first, onlyBy: bob), store.isHeld(second, onlyBy: bob), store.isHeld(third, onlyBy: bob)]
+        XCTAssertEqual(held, [false, true, false])
+    }
+
     func testAnAddressForAnUnreadableContactIsRefusedBeforeOneIsTaken() async throws {
         let wallet = AddressWallet()
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)

@@ -346,6 +346,16 @@ actor ReceiveAddressReservationStore {
         return info.address
     }
 
+    /// Whether no other phone on this wallet may have given out `address`, which `contact` was given here: false once another
+    /// phone's reservations that reach it joined, as every address given here lay past those known until then.
+    func isHeld(_ address: String, onlyBy contact: String) -> Bool {
+        guard let contact = PubkyPublicKeyFormat.normalized(contact),
+              let given = ledger.contactAssignmentHistory[contact]?.last(where: { $0.address == address }),
+              legacyPublicAddressesSnapshot()?.contains(address) != true
+        else { return false }
+        return ledger.restoredReservedReceiveIndexCeilingsByAddressType[given.addressType].map { given.receiveIndex > $0 } ?? true
+    }
+
     /// The contact who got these addresses, all paid by one transaction, in a list or a request. Nil when none did, and when
     /// more than one did, as two phones on one wallet can give one address to two contacts before their records join.
     func contact(forAddresses addresses: [String]) async -> String? {

@@ -163,6 +163,8 @@ actor PaykitContactLists {
         var usedAddresses: @Sendable (_ among: Set<String>) async throws -> Set<String>
         var receivedPaymentHashes: @Sendable () async -> Set<String>
         var isWatched: @Sendable (_ address: String) -> Bool
+        /// Whether no other phone on this wallet may have given out the address `contact` got here.
+        var isTheirsAlone: @Sendable (_ address: String, _ contact: String) async -> Bool
         /// True when a backup was completed, false while the server can't be reached.
         var backUp: @Sendable () async -> Bool
         var now: @Sendable () -> UInt64
@@ -464,16 +466,27 @@ actor PaykitContactLists {
     }
 
     /// Backs the wallet up before the lists that no completed backup holds go out, so a restore still knows whose each address
-    /// is. While that fails they go out all the same, and one whose send fails too is backed up before the next try.
+    /// is. While that fails they go out all the same, and one whose send fails too is backed up before the next try. The
+    /// backup joins what another phone on this wallet reserved: a list with an address that phone may have given out is
+    /// dropped, and the pass that follows makes a new one.
     private func backUpLists(of contacts: [String], _ attempt: PaykitOpenAttempt) async throws {
         let lists = try file.load().lists.filter { contacts.contains($0.key) && !$0.value.isSent && !$0.value.isBackedUp }
         guard !lists.isEmpty else { return }
         let isBackedUp = await sources.backUp()
         try attempt.check()
-        guard isBackedUp else { return }
-        try file.update { records in
-            for (contact, list) in lists where records.lists[contact] == list {
-                records.lists[contact]?.isBackedUp = true
+        for (contact, list) in lists {
+            let isTheirs = await sources.isTheirsAlone(list.address, contact)
+            try attempt.check()
+            if !isTheirs {
+                Logger.info("Private payment list dropped: another phone reserved its address", context: Self.context)
+                isPassOwed = true
+            }
+            try file.update { records in
+                guard records.lists[contact] == list else { return }
+                records.lists[contact]?.isBackedUp = isBackedUp
+                if !isTheirs {
+                    records.lists[contact] = nil
+                }
             }
         }
     }
@@ -565,6 +578,7 @@ extension PaykitContactLists.Sources {
             let types = LightningService.addressTypeStateFromUserDefaults()
             return ([types.selectedType] + types.monitoredTypes).contains { $0.matchesAddressFormat(address, network: Env.network) }
         },
+        isTheirsAlone: { await ReceiveAddressReservationStore.shared.isHeld($0, onlyBy: $1) },
         backUp: { await BackupService.shared.backUpWalletBeforeSending() },
         now: { UInt64(Date().timeIntervalSince1970) }
     )

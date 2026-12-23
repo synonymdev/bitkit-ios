@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import XCTest
 
@@ -126,6 +127,7 @@ final class PaykitContactListsTests: XCTestCase {
             var backups = 0
             var failsBackup = false
             var duringBackup: (@Sendable () async -> Void)?
+            var taken: Set<String> = []
         }
 
         private let lock = NSLock()
@@ -165,6 +167,7 @@ final class PaykitContactListsTests: XCTestCase {
                 usedAddresses: { addresses in self.update { addresses.intersection($0.paid) } },
                 receivedPaymentHashes: { self.update { $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
+                isTheirsAlone: { address, _ in self.update { !$0.taken.contains(address) } },
                 backUp: {
                     await self.update { $0.duringBackup }?()
                     return self.update { state in
@@ -480,6 +483,63 @@ final class PaykitContactListsTests: XCTestCase {
         tries = await wallet.tries
         XCTAssertEqual(tries.count, 3)
         XCTAssertEqual(source.update { $0.backups }, 2, "One completed backup is enough")
+    }
+
+    func testAnAddressTheBackupShowsToBeTheOtherPhonesNeverGoesOut() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        source.update { $0.duringBackup = { [source] in source.update { $0.taken = ["bcrt1qlist1"] } } }
+        let wallet = try makeWallet([alice, bob])
+
+        await receive(makeLists(), wallet)
+
+        let tries = await wallet.tries
+        XCTAssertEqual(tries.map(\.recipient), [bob.bytes, alice.bytes])
+        XCTAssertEqual(tries.map(\.address), ["bcrt1qlist2", "bcrt1qlist3"])
+        XCTAssertEqual(tries.map(\.invoice), ["lnbcrt2", "lnbcrt3"])
+        XCTAssertEqual(source.update { $0.backups }, 2, "The new list is backed up before it goes out too")
+    }
+
+    func testNeitherAContactsAddressNorOneOfTheWalletsOwnMoneyFromTheOtherPhoneGoesOut() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let given = PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 0, address: "bcrt1qindex0")
+        let copies: [(name: String, ceilings: [String: UInt32], given: [String: [PaykitGivenAddress]])] = [
+            ("Bob's", ["nativeSegwit": 0], [bob.publicKey: [given]]),
+            ("the wallet's own money", ["nativeSegwit": 0], [:]),
+        ]
+        for copy in copies {
+            try? FileManager.default.removeItem(at: file)
+            let nextIndex = OSAllocatedUnfairLock<UInt32>(initialState: 0)
+            let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: .init(
+                resolve: { _, index in "bcrt1qindex\(index)" },
+                reveal: { _, index, _ in nextIndex.withLock { $0 = max($0, index + 1) } },
+                derive: { _, _ in
+                    let index = nextIndex.withLock { next in
+                        defer { next += 1 }
+                        return next
+                    }
+                    return .init(address: "bcrt1qindex\(index)", index: index)
+                }
+            ))
+            var sources = source.sources
+            sources.newAddress = { try await store.newAddress(for: $0, isCurrent: $1) }
+            sources.isTheirsAlone = { await store.isHeld($0, onlyBy: $1) }
+            sources.backUp = {
+                await store.mergeBackup(copy.ceilings, givenAddresses: copy.given, legacyPublicAddresses: [])
+                return true
+            }
+            let wallet = try makeWallet([alice])
+
+            await receive(PaykitContactLists(sources: sources, file: PaykitContactListFile(url: file)), wallet)
+
+            let tries = await wallet.tries
+            XCTAssertEqual(tries.map(\.address), ["bcrt1qindex1"], copy.name)
+        }
+    }
+
+    private func makeIsolatedDefaults() throws -> UserDefaults {
+        let suite = "PaykitContactListsTests.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return try XCTUnwrap(UserDefaults(suiteName: suite))
     }
 
     func testAFailedSendIsTriedAgainWithTheSameListAfterAGrowingPause() async throws {
