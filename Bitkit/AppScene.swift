@@ -487,6 +487,8 @@ struct AppScene: View {
             app.retainDeepLink(url, whileLocked: isLockedForDeepLinks)
             return
         }
+        // A wipe ends the sign-in, and nothing may show over its gate.
+        guard !wipeCoordinator.isGateUp else { return }
         Task {
             if await PaykitWalletService.shared.ringSignIn.receive(url) {
                 await resumeRingSignIn()
