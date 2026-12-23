@@ -227,14 +227,24 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         return views.compactMap { PaykitAllowance($0, limits: limits[$0.record.hex]) }
     }
 
-    /// The user confirmed the counterparty, the limits and that this wallet pays under them.
+    /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
+    /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
     func propose(to publicKey: String, limits: PaykitAllowanceLimits) async throws {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
-        let sent = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-            try await wallet.proposeExecutableAllowance(
-                to: peer, terms: Self.terms(perPaymentSats: limits.perPaymentSats, monthlySats: limits.monthlySats), userConfirmed: true
-            )
+        let sent: SentAllowance
+        do {
+            sent = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                try await wallet.proposeExecutableAllowance(
+                    to: peer, terms: Self.terms(perPaymentSats: limits.perPaymentSats, monthlySats: limits.monthlySats), userConfirmed: true
+                )
+            }
+        } catch let error as WalletError {
+            guard case .OutcomeUnknown = error else { throw error }
+            Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
+            _ = try? await wallet.catchUp()
+            notifyChanged()
+            return
         }
         do {
             try mutateState { $0.limits[sent.record.hex] = limits }

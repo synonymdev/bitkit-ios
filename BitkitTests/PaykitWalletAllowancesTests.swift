@@ -84,8 +84,17 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             return answer
         }
 
+        private var proposeError: Error?
+
+        func failProposals(with error: Error) {
+            proposeError = error
+        }
+
         func proposeExecutableAllowance(to: Data, terms: AllowanceTerms, userConfirmed: Bool) async throws -> SentAllowance {
             proposals.append((to, terms, userConfirmed))
+            if let proposeError {
+                throw proposeError
+            }
             return SentAllowance(record: Data([1]), allowanceId: "a", msgId: "m", delivery: .kept(batchId: Data([1])))
         }
 
@@ -178,8 +187,15 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             alarm
         }
 
+        private var viewsAfterCatchUp: [AllowanceView]?
+
+        func set(viewsAfterCatchUp: [AllowanceView]) {
+            self.viewsAfterCatchUp = viewsAfterCatchUp
+        }
+
         func catchUp() async throws -> PaykitFeedReadEnd {
             calls.append("catchUp")
+            views = viewsAfterCatchUp ?? views
             return .complete
         }
     }
@@ -293,6 +309,31 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let allowances = try await host().allowances()
         XCTAssertEqual(allowances.map(\.limits), [Self.limits, nil], "Also after a relaunch, and only for the one the user set")
+    }
+
+    @MainActor
+    func testAnAllowanceThatMayHaveBeenSentIsNotSentAgainAndShowsOnceItWas() async throws {
+        await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        try await wallet.set(viewsAfterCatchUp: [view(1, status: .proposed)])
+        let model = PaykitAllowancesModel(host: host())
+
+        // It ends without an error, which would leave the sheet open to be saved again.
+        try await model.propose(to: counterparty().publicKey, limits: Self.limits)
+
+        let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
+        XCTAssertEqual(proposals, 1)
+        XCTAssertEqual(calls, ["catchUp"])
+        XCTAssertEqual(model.entries.map(\.record), [Data([1])])
+    }
+
+    func testAnAllowanceThatWasNotSentReportsWhy() async throws {
+        await wallet.failProposals(with: WalletError.NotSent(failure: PaykitFakeFailure(code: "offline")))
+        do {
+            try await host().propose(to: counterparty().publicKey, limits: Self.limits)
+            XCTFail("The user can save it again")
+        } catch {
+            XCTAssertEqual((error as? WalletError).flatMap(PaykitWalletRequests.failure)?.code(), "offline")
+        }
     }
 
     func testAnAskFromTheAlloweeOpensItsReviewOnceAndAnOfferNever() async throws {
