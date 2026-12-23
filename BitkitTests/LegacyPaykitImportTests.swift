@@ -107,6 +107,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     private var state: Result<LegacyPaykitBackup?, Error> = .success(nil)
     private var savedGeneration: UInt64?
     private var fetches: [UInt64] = []
+    private var duringFetch: (() -> Void)?
     private var deletionsError: Error?
     private var openIdentity: String? = "pubky\(owner)"
     private var now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -201,6 +202,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         source.fetchState = { publicKey, generation in
             XCTAssertEqual(publicKey, "pubky\(Self.owner)")
             self.fetches.append(generation)
+            self.duringFetch?()
             return try self.state.get()
         }
         source.keyGeneration = { _ in self.savedGeneration }
@@ -648,7 +650,7 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         let writes = await wallet.writes
         XCTAssertEqual(writes, [])
-        XCTAssertTrue(try store.current().isEmpty)
+        XCTAssertEqual(try names, [:])
         XCTAssertEqual(fetches.count, 5, "A failed run waits before the next one")
     }
 
@@ -700,6 +702,85 @@ final class LegacyPaykitImportTests: XCTestCase {
             XCTAssertTrue(isIn)
             await assertLists(saved: saved, blocked: blocked)
         }
+    }
+
+    func testAHomeserverStateUnreadableForADayIsWaitedForNoLongerAndTheBackupsCopyCounts() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        var isIn = try await run(start())
+        XCTAssertFalse(isIn)
+
+        now += 23 * 3600
+        isIn = try await run(start())
+        XCTAssertFalse(isIn, "The first try is what counts, also after a new start")
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [])
+
+        now += 3600
+        let legacyImport = start()
+        for _ in 0 ..< 2 {
+            isIn = try await run(legacyImport)
+            XCTAssertTrue(isIn, "The Shop's sellers may come")
+        }
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
+        XCTAssertEqual(fetches.count, 3, "Not asked again in this start")
+        XCTAssertFalse(try isDone, "The next start tries again")
+
+        state = .success(current)
+        try await run(start())
+        await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAWalletBackupUnreadableForADayIsWaitedForNoLongerWhateverTheHomeserverSays() async throws {
+        for error in [LegacyPaykitBackupError.StateUnavailable, .InvalidBackup] {
+            saved.withLock { $0 = nil }
+            wallet = FakeWallet()
+            walletBackup = .failure(Dropped())
+            state = .failure(error)
+            await assertRunFails(start())
+
+            now += 24 * 3600
+            var isIn = try await run(start())
+            XCTAssertTrue(isIn)
+            await assertLists(saved: [], blocked: [])
+            XCTAssertFalse(try isDone)
+
+            state = .success(current)
+            isIn = try await run(start())
+            XCTAssertTrue(isIn)
+            await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
+            XCTAssertFalse(try isDone, "The backup's part is still missing")
+
+            walletBackup = .success(LegacyPaykitWalletBackup())
+            try await run(start())
+            XCTAssertTrue(try isDone)
+        }
+    }
+
+    func testACopyThatIsDamagedForADayIsWaitedForNoLonger() async throws {
+        walletBackup = .success(LegacyPaykitWalletBackup(paykitSdkBackupState: "damaged"))
+        await assertRunFails(start())
+
+        now += 24 * 3600
+        let isIn = try await run(start())
+
+        XCTAssertTrue(isIn)
+        XCTAssertFalse(try isDone)
+    }
+
+    func testOnlyATryThatCouldHaveReadSomethingCountsForTheDayOfWaiting() async throws {
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        duringFetch = { self.isSignedIn = false }
+        await assertRunFails(start())
+        XCTAssertTrue(try store.current().isEmpty, "Offline before the answer came")
+
+        now += 48 * 3600
+        isSignedIn = true
+        duringFetch = nil
+        await assertRunFails(start())
+        XCTAssertFalse(try store.current().isEmpty)
+        await assertRunFails(start())
     }
 
     // MARK: - A run cut short

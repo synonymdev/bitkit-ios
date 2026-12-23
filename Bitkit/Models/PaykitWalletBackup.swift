@@ -136,6 +136,17 @@ struct PaykitWalletBackup: Codable, Equatable {
         setLegacyImport("added", to: added.isEmpty ? nil : .object(added), of: identity)
     }
 
+    /// When a first try found something Bitkit 3.2 kept for `identity` unreadable, saved in Unix milliseconds.
+    func legacyImportWaitingSince(of identity: Data) -> Date? {
+        guard case let .int(time) = legacyImport(of: identity)["waitingSince"] else { return nil }
+        return Date(timeIntervalSince1970: Double(time) / 1000)
+    }
+
+    mutating func setLegacyImportWaiting(since now: Date, of identity: Data) {
+        guard legacyImport(of: identity)["waitingSince"] == nil else { return }
+        setLegacyImport("waitingSince", to: .int(Int64(now.timeIntervalSince1970 * 1000)), of: identity)
+    }
+
     /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
     func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
         (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }

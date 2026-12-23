@@ -239,6 +239,18 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(added, named)
     }
 
+    func testTheFirstTryOfAnImportThatHasToWaitIsWhatCounts() throws {
+        var waiting = PaykitWalletBackup()
+        waiting.setLegacyImportWaiting(since: Date(timeIntervalSince1970: 5), of: identity)
+        waiting.setLegacyImportWaiting(since: Date(timeIntervalSince1970: 7), of: identity)
+
+        XCTAssertEqual(waiting, try JSONDecoder().decode(
+            PaykitWalletBackup.self, from: Data(#"{"legacyImport":{"\#(identity.hex)":{"waitingSince":5000}}}"#.utf8)
+        ))
+        XCTAssertEqual(waiting.legacyImportWaitingSince(of: identity), Date(timeIntervalSince1970: 5))
+        XCTAssertNil(waiting.legacyImportWaitingSince(of: other))
+    }
+
     func testAPaymentOf32AnotherVersionWroteIsCarriedOnAndNotShown() throws {
         func payment(_ id: String, _ kind: LegacyPaykitPayment.Kind) -> LegacyPaykitPayment {
             LegacyPaykitPayment(id: id, contact: "pubkya", amount: Amount(asset: "usd", value: "1"), at: 5, kind: kind)
