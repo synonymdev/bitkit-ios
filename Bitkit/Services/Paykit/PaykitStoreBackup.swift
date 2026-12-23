@@ -94,7 +94,14 @@ protocol PaykitBackupWallet: AnyObject, Sendable {
     func acknowledgeEvents(through: Data) async throws
 }
 
-extension NativeWallet: PaykitBackupWallet {}
+extension NativeWallet: PaykitBackupWallet {
+    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs.
+    func readFeed() async throws -> WalletReceiveReport {
+        let report = try await receive()
+        PaykitStoreBackups.shared.read(report)
+        return report
+    }
+}
 
 /// Tells when Paykit's store needs a backup, and takes it from the open wallet.
 final class PaykitStoreBackups: @unchecked Sendable {
@@ -127,17 +134,17 @@ final class PaykitStoreBackups: @unchecked Sendable {
     }
 
     private static let context = "PaykitStoreBackups"
-    private static let savedKey = "paykitStoreBackedUp"
 
-    private let defaults: UserDefaults
+    private let savedUrl: URL
     private let lock = NSLock()
     private var open: Open?
     private var changes: UInt64 = 0
     private var isPaying = false
     private let changedSubject = PassthroughSubject<Void, Never>()
 
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
+    /// `directory` is the one of Paykit's store.
+    init(directory: URL = Env.paykitStorage) {
+        savedUrl = PaykitWalletStore.backedUpUrl(in: directory)
     }
 
     /// Asks for a backup of the store.
@@ -161,7 +168,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
     }
 
     /// The open wallet's feed was read to its end, up to `cursor`.
-    func received(_ wallet: any PaykitBackupWallet, cursor: PaykitStoreBackup.Cursor, isKeyRotated: Bool) async throws {
+    func received(_ wallet: any PaykitBackupWallet, cursor: PaykitStoreBackup.Cursor) async throws {
         let known = lock.withLock { open }.flatMap { $0.wallet === wallet ? $0 : nil }
         var current: Open
         if let known {
@@ -172,7 +179,15 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
         lock.withLock { open = current }
         // Told once: a state still waiting for its backup keeps the time it waits since.
-        if isKeyRotated || known?.cursor != cursor && needsBackup {
+        if known?.cursor != cursor, needsBackup {
+            changed()
+        }
+    }
+
+    /// Any read of the feed. A backup from before a new receive key opens the restore question, which stops payments, and the
+    /// key changes without moving the cursor.
+    func read(_ report: WalletReceiveReport) {
+        if report.isKeyRotated {
             changed()
         }
     }
@@ -190,8 +205,6 @@ final class PaykitStoreBackups: @unchecked Sendable {
     func closed() {
         lock.withLock {
             open = nil
-            // A reset takes the screens down with the wallet, without telling that the pay screen closed.
-            isPaying = false
         }
     }
 
@@ -236,7 +249,14 @@ final class PaykitStoreBackups: @unchecked Sendable {
 
     /// Read and written under the lock.
     private var saved: Saved? {
-        get { defaults.data(forKey: Self.savedKey).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } }
-        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.savedKey) }
+        get { (try? Data(contentsOf: savedUrl)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } }
+        set {
+            // Without the file the store is backed up again, so a failure to write it does no harm.
+            if let data = newValue.flatMap({ try? JSONEncoder().encode($0) }) {
+                try? data.write(to: savedUrl, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: savedUrl)
+            }
+        }
     }
 }

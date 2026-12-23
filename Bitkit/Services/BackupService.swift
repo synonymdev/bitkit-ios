@@ -209,9 +209,6 @@ class BackupService {
     private let restoreExitBackup: (SparkExitBackupV1) async throws -> Void
     private let isSparkExitActive: () async -> Bool
     private let paykitStores: PaykitStoreBackups
-    /// The stored copy of Paykit's stores as this process last read or wrote it, for the wallet of a wipe generation; on
-    /// `stateQueue`. The server's client hands a copy over only once.
-    private var storedPaykitStores: (backup: PaykitStoreBackup, wipeGeneration: UInt64)?
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
     private let mergeStoredCopy: MergeStored
@@ -810,9 +807,9 @@ class BackupService {
     /// leaves the stored copy as it is and isn't tried again before its next change.
     private func backUpPaykitStore(wipeGeneration: UInt64) async throws {
         guard let putMerged, let taken = try await paykitStores.take() else { return }
-        let known = stateQueue.sync { storedPaykitStores?.wipeGeneration == wipeGeneration ? storedPaykitStores?.backup : nil }
-        let backup = OSAllocatedUnfairLock(initialState: known ?? PaykitStoreBackup())
         do {
+            // The server's client hands each stored copy to `merge` only once, also when nothing was written after it.
+            let backup = try await OSAllocatedUnfairLock(initialState: storedPaykitStores())
             _ = try await putMerged(BackupCategory.paykitStore.rawValue, MergedCopy(version: 0, digest: nil), { stored in
                 let stored = try PaykitStoreBackup(stored: stored)
                 backup.withLock { $0 = stored }
@@ -824,7 +821,6 @@ class BackupService {
                     return try $0.encoded()
                 }
             })
-            stateQueue.sync { storedPaykitStores = (backup.withLock { $0 }, wipeGeneration) }
         } catch let refusal as PaykitStoreBackup.Refusal {
             Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
         }
@@ -832,10 +828,21 @@ class BackupService {
         paykitStores.settled(taken)
     }
 
+    /// Read from the server. A copy that doesn't decrypt counts as an empty one, as `putMerged` takes it.
+    private func storedPaykitStores() async throws -> PaykitStoreBackup {
+        do {
+            return try await fetchBackup(BackupCategory.paykitStore.rawValue).map(PaykitStoreBackup.init(stored:)) ?? PaykitStoreBackup()
+        } catch VssError.GetError {
+            return PaykitStoreBackup()
+        }
+    }
+
     /// For a wallet about to be deleted, while its Paykit app is still open.
     func backUpChangedPaykitStore() async {
-        guard paykitStores.needsBackup else { return }
-        await triggerBackup(category: .paykitStore)
+        // An upload that ran already may be of the store before its last change.
+        for _ in 0 ..< 2 where paykitStores.needsBackup {
+            guard await triggerBackup(category: .paykitStore, isScheduled: false, waitForExisting: true) == .completed else { return }
+        }
     }
 
     private func prepareMetadataBackup(generation: UInt64) async throws {

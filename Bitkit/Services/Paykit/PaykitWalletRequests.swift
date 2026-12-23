@@ -41,7 +41,7 @@ enum PaykitFeedReadEnd {
 
 extension NativeWallet: PaykitRequestsWallet {
     func catchUp() async throws -> PaykitFeedReadEnd {
-        try await PaykitFeedReadEnd(receive())
+        try await PaykitFeedReadEnd(readFeed())
     }
 }
 
@@ -1239,6 +1239,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             do {
                 try await orderWork {
                     _ = try await wallet.cancelSentRequest(record: record, reason: Self.paidOutsideReason)
+                    storeChanged()
                     try setCancelled(order.id)
                 }
             } catch {

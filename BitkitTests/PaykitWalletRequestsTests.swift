@@ -2975,9 +2975,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.paidWith, .lightning)
         var cancelled = await wallet.cancelledRecords
         XCTAssertEqual(cancelled, [], "A proof may still follow")
+        XCTAssertEqual(storeChanges.withLock { $0 }, 0)
 
         clock.date = paidAt.addingTimeInterval(60 * 60)
         await host.afterReceive(wallet)
+        XCTAssertEqual(storeChanges.withLock { $0 }, 1, "The store is backed up with the cancel")
         cancelled = await wallet.cancelledRecords
         let reasons = await wallet.cancelReasons
         XCTAssertEqual(cancelled, [Data([1])])

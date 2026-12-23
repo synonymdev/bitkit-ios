@@ -551,11 +551,10 @@ final class PaykitWalletService: Sendable {
         await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
         var hasReconciled = false
         var hasResumedPayments = false
-        var isKeyRotated = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled {
             do {
-                let report = try await wallet.receive()
+                let report = try await wallet.readFeed()
                 guard !Task.isCancelled else { return }
                 let returnedAt = Date()
                 if report.recordsUnlisted == nil {
@@ -563,9 +562,6 @@ final class PaykitWalletService: Sendable {
                 }
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
-                    if case .key(event: .rotated) = event.data {
-                        isKeyRotated = true
-                    }
                 }
                 // Paykit calls don't stop for cancellation, so a feed that teardown cancelled meanwhile handles nothing more.
                 let pending = try await wallet.unacknowledgedEvents()
@@ -625,9 +621,8 @@ final class PaykitWalletService: Sendable {
                 }
                 guard !Task.isCancelled else { return }
                 try await PaykitStoreBackups.shared.received(
-                    wallet, cursor: .init(generation: report.generation, sequence: report.sequence), isKeyRotated: isKeyRotated
+                    wallet, cursor: .init(generation: report.generation, sequence: report.sequence)
                 )
-                isKeyRotated = false
                 switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
                 case nil, .ready, .quiet, .readNow:
                     continue

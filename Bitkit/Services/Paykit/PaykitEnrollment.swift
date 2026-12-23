@@ -87,7 +87,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     func readsRemoval(_ wallet: NativeWallet) async throws -> Bool? {
         do {
             for _ in 0 ..< PaykitWalletWake.maxReceives {
-                let report = try await wallet.receive()
+                let report = try await wallet.readFeed()
                 if report.events.contains(where: { Self.isRemoval($0.data) }) {
                     return true
                 }

@@ -124,32 +124,47 @@ private actor FakeBackupWallet: PaykitBackupWallet {
     }
 }
 
+/// A folder like the one of Paykit's store.
+private func storeDirectory() throws -> URL {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
+}
+
 final class PaykitStoreBackupsTests: XCTestCase {
-    private var suite = ""
-    private var defaults = UserDefaults.standard
+    private var directory = FileManager.default.temporaryDirectory
     private var asked = 0
     private var listener: AnyCancellable?
 
     override func setUp() async throws {
-        suite = "PaykitStoreBackupsTests.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        directory = try storeDirectory()
         asked = 0
     }
 
     override func tearDown() async throws {
         listener = nil
-        defaults.removePersistentDomain(forName: suite)
+        try FileManager.default.removeItem(at: directory)
     }
 
     /// As one launch of the app sees it.
     private func launch() -> PaykitStoreBackups {
-        let backups = PaykitStoreBackups(defaults: defaults)
+        let backups = PaykitStoreBackups(directory: directory)
         listener = backups.changedPublisher.sink { [unowned self] in asked += 1 }
         return backups
     }
 
     private func cursor(_ sequence: UInt64) -> PaykitStoreBackup.Cursor {
         .init(generation: 1, sequence: sequence)
+    }
+
+    private func report(_ events: WalletEventData...) -> WalletReceiveReport {
+        WalletReceiveReport(
+            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil,
+            events: events.map { WalletEvent(id: nil, owners: [], data: $0) }, applied: [],
+            heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
+            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
+            divergent: [], appRecordOwed: nil
+        )
     }
 
     private func upload(_ backups: PaykitStoreBackups) async throws {
@@ -162,28 +177,31 @@ final class PaykitStoreBackupsTests: XCTestCase {
         let wallet = FakeBackupWallet()
         XCTAssertFalse(backups.isReady)
 
-        try await backups.received(wallet, cursor: cursor(1), isKeyRotated: false)
+        try await backups.received(wallet, cursor: cursor(1))
         XCTAssertTrue(backups.isReady)
         XCTAssertEqual(asked, 1)
-        try await backups.received(wallet, cursor: cursor(1), isKeyRotated: false)
+        try await backups.received(wallet, cursor: cursor(1))
         XCTAssertEqual(asked, 1, "Still waiting for the backup it asked for")
 
         try await upload(backups)
         XCTAssertFalse(backups.needsBackup)
-        try await backups.received(wallet, cursor: cursor(1), isKeyRotated: false)
+        try await backups.received(wallet, cursor: cursor(1))
         XCTAssertEqual(asked, 1)
-        try await backups.received(wallet, cursor: cursor(2), isKeyRotated: false)
+        try await backups.received(wallet, cursor: cursor(2))
         XCTAssertEqual(asked, 2)
     }
 
     func testAsksForABackupAfterANewReceiveKeyAndAfterAnOwnChange() async throws {
         let backups = launch()
         let wallet = FakeBackupWallet()
-        try await backups.received(wallet, cursor: cursor(1), isKeyRotated: false)
+        try await backups.received(wallet, cursor: cursor(1))
         try await upload(backups)
 
-        try await backups.received(wallet, cursor: cursor(1), isKeyRotated: true)
-        XCTAssertEqual(asked, 2)
+        backups.read(report(.account(event: .identityUpdated(version: 2))))
+        XCTAssertEqual(asked, 1)
+        backups.read(report(.key(event: .rotated(n: 2))))
+        try await backups.received(wallet, cursor: cursor(1))
+        XCTAssertEqual(asked, 2, "The key changes without moving the cursor")
         XCTAssertTrue(backups.needsBackup)
         try await upload(backups)
 
@@ -194,23 +212,57 @@ final class PaykitStoreBackupsTests: XCTestCase {
 
     func testAChangeWhoseBackupNeverWentOutIsBackedUpAfterTheNextLaunch() async throws {
         let first = launch()
-        try await first.received(FakeBackupWallet(), cursor: cursor(1), isKeyRotated: false)
+        try await first.received(FakeBackupWallet(), cursor: cursor(1))
         try await upload(first)
 
         let second = launch()
-        try await second.received(FakeBackupWallet(), cursor: cursor(1), isKeyRotated: false)
+        try await second.received(FakeBackupWallet(), cursor: cursor(1))
         XCTAssertEqual(asked, 1, "The backup already holds this state")
         second.changed()
 
         let third = launch()
-        try await third.received(FakeBackupWallet(), cursor: cursor(1), isKeyRotated: false)
+        try await third.received(FakeBackupWallet(), cursor: cursor(1))
         XCTAssertEqual(asked, 3)
         XCTAssertTrue(third.needsBackup)
     }
 
+    func testANewReceiveKeyFromBeforeTheWalletWasOpenIsBackedUp() async throws {
+        let first = launch()
+        try await first.received(FakeBackupWallet(), cursor: cursor(1))
+        try await upload(first)
+
+        // As the first read of an opening does.
+        let second = launch()
+        second.read(report(.key(event: .rotated(n: 2))))
+        try await second.received(FakeBackupWallet(), cursor: cursor(1))
+        XCTAssertTrue(second.needsBackup)
+        try await upload(second)
+        XCTAssertFalse(second.needsBackup)
+
+        // As a push wake does, which may run in the notification extension.
+        try FileManager.default.removeItem(at: PaykitWalletStore.backedUpUrl(in: directory))
+        let third = launch()
+        try await third.received(FakeBackupWallet(), cursor: cursor(1))
+        XCTAssertTrue(third.needsBackup)
+    }
+
+    @MainActor
+    func testThePayScreenIsOpenOnlyWhileItsSheetIs() {
+        let backups = launch()
+        let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: backups)
+        for id in [SheetID.send, .quickpay] {
+            sheets.showSheet(id)
+            XCTAssertTrue(backups.isPayScreenOpen)
+            sheets.hideSheet()
+            XCTAssertFalse(backups.isPayScreenOpen, "No view is needed to tell, as none is there while the app is locked")
+        }
+        sheets.showSheet(.receive)
+        XCTAssertFalse(backups.isPayScreenOpen)
+    }
+
     func testAChangeDuringTheUploadStillNeedsABackup() async throws {
         let backups = launch()
-        try await backups.received(FakeBackupWallet(), cursor: cursor(1), isKeyRotated: false)
+        try await backups.received(FakeBackupWallet(), cursor: cursor(1))
         let taken = try await backups.take()
         backups.changed()
 
@@ -221,7 +273,7 @@ final class PaykitStoreBackupsTests: XCTestCase {
 
     func testTheBackupIsOfTheOpenWalletAtItsLastRead() async throws {
         let backups = launch()
-        try await backups.received(FakeBackupWallet(app: Data([0xC1]), owner: Data([0xA1])), cursor: cursor(8), isKeyRotated: false)
+        try await backups.received(FakeBackupWallet(app: Data([0xC1]), owner: Data([0xA1])), cursor: cursor(8))
         backups.closed()
         XCTAssertFalse(backups.isReady)
         XCTAssertFalse(backups.needsBackup)
@@ -230,7 +282,7 @@ final class PaykitStoreBackupsTests: XCTestCase {
             XCTFail("expected no backup of a closed wallet")
         } catch is CancellationError {}
 
-        try await backups.received(FakeBackupWallet(app: Data([0xC2]), owner: Data([0xA2])), cursor: cursor(3), isKeyRotated: false)
+        try await backups.received(FakeBackupWallet(app: Data([0xC2]), owner: Data([0xA2])), cursor: cursor(3))
         let taken = try await backups.take()
 
         XCTAssertEqual(taken?.identity, Data([0xA2]))
@@ -240,7 +292,7 @@ final class PaykitStoreBackupsTests: XCTestCase {
     func testAnOpenPayScreenIsNeverHeldUp() async throws {
         let backups = launch()
         let wallet = FakeBackupWallet()
-        try await backups.received(wallet, cursor: cursor(1), isKeyRotated: false)
+        try await backups.received(wallet, cursor: cursor(1))
         backups.isPayScreenOpen = true
 
         do {
@@ -261,7 +313,7 @@ final class PaykitStoreBackupsTests: XCTestCase {
             WalletError.NeedsUser(failure: PaykitFakeFailure(code: "client_not_now")),
             WalletError.Recovery(failure: PaykitFakeFailure(code: "left")),
         ])
-        try await backups.received(wallet, cursor: cursor(1), isKeyRotated: false)
+        try await backups.received(wallet, cursor: cursor(1))
 
         do {
             _ = try await backups.take()
@@ -277,7 +329,7 @@ final class PaykitStoreBackupsTests: XCTestCase {
         let backups = launch()
 
         let wallet = FakeBackupWallet(failures: [tooLarge], events: [handled])
-        try await backups.received(wallet, cursor: cursor(1), isKeyRotated: false)
+        try await backups.received(wallet, cursor: cursor(1))
         let taken = try await backups.take()
         XCTAssertEqual(taken?.store.data, Data([2]))
         let acknowledged = await wallet.acknowledged
@@ -288,7 +340,7 @@ final class PaykitStoreBackupsTests: XCTestCase {
             FakeBackupWallet(failures: [tooLarge, tooLarge], events: [handled]),
             FakeBackupWallet(failures: [tooLarge], events: [unhandled]),
         ] {
-            try await backups.received(failing, cursor: cursor(1), isKeyRotated: false)
+            try await backups.received(failing, cursor: cursor(1))
             do {
                 _ = try await backups.take()
                 XCTFail("expected the failure")
@@ -303,20 +355,28 @@ final class PaykitStoreUploadTests: XCTestCase {
     private final class Server: @unchecked Sendable {
         var stored: Data?
         var error: Error?
+        var readError: Error?
+        var writeError: Error?
+        var beforeWrite: () async -> Void = {}
         private(set) var writes = 0
-        /// As the server's client does: a copy this process wrote or merged isn't handed over again.
-        private var seen: Data?
+        /// As the server's client does: it hands a copy over once, also when the write after it failed.
+        private var seen: Set<Data> = []
 
         func putMerged(merge: (Data) async throws -> Void, build: () async throws -> Data) async throws -> Bitkit.MergedCopy {
             if let error {
                 throw error
             }
-            if let stored, stored != seen {
+            if let stored, readError == nil, !seen.contains(stored) {
                 try await merge(stored)
+                seen.insert(stored)
             }
             let next = try await build()
+            seen.insert(next)
+            await beforeWrite()
+            if let writeError {
+                throw writeError
+            }
             stored = next
-            seen = next
             writes += 1
             return Bitkit.MergedCopy(version: Int64(writes), digest: nil)
         }
@@ -326,16 +386,19 @@ final class PaykitStoreUploadTests: XCTestCase {
     private let other = Data([0xCD])
     private var suite = ""
     private var defaults = UserDefaults.standard
+    private var directory = FileManager.default.temporaryDirectory
     private var server = Server()
 
     override func setUp() async throws {
         suite = "PaykitStoreUploadTests.\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        directory = try storeDirectory()
         server = Server()
     }
 
     override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
+        try FileManager.default.removeItem(at: directory)
     }
 
     private func service(_ stores: PaykitStoreBackups) -> BackupService {
@@ -344,7 +407,7 @@ final class PaykitStoreUploadTests: XCTestCase {
             return try await server.putMerged(merge: merge, build: build)
         }, fetchBackup: { [server] key in
             XCTAssertEqual(key, "paykit_store")
-            if let error = server.error {
+            if let error = server.error ?? server.readError {
                 throw error
             }
             return server.stored
@@ -352,8 +415,8 @@ final class PaykitStoreUploadTests: XCTestCase {
     }
 
     private func open(app: Data = Data([0xC1]), sequence: UInt64 = 5) async throws -> PaykitStoreBackups {
-        let stores = PaykitStoreBackups(defaults: defaults)
-        try await stores.received(FakeBackupWallet(app: app, owner: identity), cursor: .init(generation: 1, sequence: sequence), isKeyRotated: false)
+        let stores = PaykitStoreBackups(directory: directory)
+        try await stores.received(FakeBackupWallet(app: app, owner: identity), cursor: .init(generation: 1, sequence: sequence))
         return stores
     }
 
@@ -383,8 +446,49 @@ final class PaykitStoreUploadTests: XCTestCase {
         XCTAssertEqual(server.writes, 2)
     }
 
+    func testAFailedWriteLosesNoOtherIdentitysStoreAtTheNextUpload() async throws {
+        server.stored = try entry(sequence: 900, of: other)
+        server.writeError = VssMergeError.OutcomeUnknown
+        let stores = try await open()
+        let service = service(stores)
+        let failed = await service.triggerBackup(category: .paykitStore)
+        XCTAssertEqual(failed, .temporarilyUnavailable)
+        XCTAssertTrue(stores.needsBackup)
+
+        server.writeError = nil
+        let second = await service.triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual(second, .completed)
+        let stored = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+        XCTAssertNotNil(stored.store(of: identity))
+        XCTAssertEqual(stored.store(of: other)?.data, Data([9]))
+    }
+
+    func testAnOlderStateIsRefusedAtEveryUpload() async throws {
+        let newer = try entry(sequence: 6, of: identity)
+        server.stored = newer
+        let stores = try await open(sequence: 5)
+        let service = service(stores)
+        for _ in 0 ..< 2 {
+            stores.changed()
+            let outcome = await service.triggerBackup(category: .paykitStore)
+            XCTAssertEqual(outcome, .completed)
+            XCTAssertEqual(server.stored, newer)
+        }
+        XCTAssertEqual(server.writes, 0)
+    }
+
     func testAnUnreadableStoredCopyIsReplaced() async throws {
         server.stored = Data("no json".utf8)
+        let outcome = try await service(open()).triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertNotNil(try PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity))
+    }
+
+    func testAStoredCopyThatDoesNotDecryptIsReplaced() async throws {
+        server.stored = Data([1])
+        server.readError = VssError.GetError(errorDetails: "decrypt")
         let outcome = try await service(open()).triggerBackup(category: .paykitStore)
 
         XCTAssertEqual(outcome, .completed)
@@ -436,7 +540,7 @@ final class PaykitStoreUploadTests: XCTestCase {
     }
 
     func testTheRestoreTellsNoBackupFromOneItCannotReach() async throws {
-        let service = service(PaykitStoreBackups(defaults: defaults))
+        let service = service(PaykitStoreBackups(directory: directory))
         let none = try await service.storedPaykitStore(of: identity)
         XCTAssertNil(none)
         for unusable in try [Data("no json".utf8), Data(#"{"version":2}"#.utf8), entry(sequence: 1, of: other)] {
@@ -466,5 +570,31 @@ final class PaykitStoreUploadTests: XCTestCase {
         stores.closed()
         await service.backUpChangedPaykitStore()
         XCTAssertEqual(server.writes, 1)
+    }
+
+    func testBeforeAResetARunningUploadEndsAndTheLastChangeFollows() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        let (writing, isWriting) = AsyncStream<Void>.makeStream()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        server.beforeWrite = {
+            isWriting.yield()
+            for await _ in held {}
+        }
+        let running = Task { await service.triggerBackup(category: .paykitStore) }
+        for await _ in writing {
+            break
+        }
+        stores.changed()
+
+        let last = Task { await service.backUpChangedPaykitStore() }
+        try await Task.sleep(for: .milliseconds(100))
+        release.finish()
+        let outcome = await running.value
+        await last.value
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(server.writes, 2)
+        XCTAssertFalse(stores.needsBackup)
     }
 }
