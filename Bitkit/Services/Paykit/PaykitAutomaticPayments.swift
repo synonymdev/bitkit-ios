@@ -20,6 +20,8 @@ struct PaykitAutomaticPaymentState: PaykitStoredState {
     var startedAtMs: [String: UInt64] = [:]
     /// Those that were accepted but paid nothing at the last read, as while they are paused: each starts anew once it pays again.
     var stoppedAllowances: Set<String> = []
+    /// When Allowances were last switched on, in Unix milliseconds: none pays for what was asked for before.
+    var enabledAtMs: UInt64 = 0
     /// Requests that are the user's to pay for good, by `RequestId.key`: there before the Allowance started, above its limits,
     /// or with an automatic payment that failed or found the contact's payment details changed.
     var manualRequests: Set<String> = []
@@ -352,6 +354,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         await noteStarts(resumed: records)
     }
 
+    /// Before a switch that may turn Allowances on: they pay only what is asked for from then on, also where nothing was read
+    /// while they were off.
+    func noteSwitch() {
+        guard !isEnabled() else { return }
+        do {
+            try mutateState { $0.enabledAtMs = now().paykitMs }
+        } catch {
+            Logger.warn("The start of Allowances not noted: \(error)", context: Self.context)
+        }
+    }
+
     private func noteStarts(resumed records: [Data]) async {
         do {
             // Kept first: should the lists not be read now, the next read notes the start.
@@ -394,8 +407,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// app closed, a request made after it can arrive in the same read.
     private static func start(of allowance: AllowanceView, in state: PaykitAutomaticPaymentState) -> UInt64? {
         let record = allowance.record.hex
-        guard !state.stoppedAllowances.contains(record) else { return nil }
-        return state.startedAtMs[record] ?? allowance.acceptanceCreatedAtMs
+        guard !state.stoppedAllowances.contains(record), let start = state.startedAtMs[record] ?? allowance.acceptanceCreatedAtMs
+        else { return nil }
+        return max(start, state.enabledAtMs)
     }
 
     /// Whether `request` was made since `allowance` pays, by the clock of the contact who made it.

@@ -591,6 +591,33 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [after.id])
     }
 
+    func testWhatWasAskedForWhileAllowancesWereOffStaysTheUsersAlsoWhenNothingWasReadMeanwhile() async throws {
+        for isAcceptedBefore in [true, false] {
+            var accepted = try allowance()
+            accepted.acceptanceCreatedAtMs = nowMs
+            let service = await service(paying: isAcceptedBefore ? [accepted] : [])
+            service.noteSwitch()
+            isEnabled.withLock { $0 = false }
+            pass(minutes: 1)
+            let during = try request(1)
+            pass(minutes: 1)
+
+            service.noteSwitch()
+            isEnabled.withLock { $0 = true }
+            let after = try request(2)
+            pass(minutes: 1)
+            // Turning on what is on already changes nothing.
+            service.noteSwitch()
+            await wallet.set(allowances: [accepted])
+            await read([during, after], by: self.service())
+
+            XCTAssertEqual(payer.payments.map(\.request), [after.id], "The acceptance was read before: \(isAcceptedBefore)")
+            let covered = await service.covered(among: [during])
+            XCTAssertEqual(covered, .init(), "It opens like any other")
+            startOver()
+        }
+    }
+
     func testOnlyOpenBitcoinRequestsAnActiveAllowanceCoversArePaid() async throws {
         let refusal = PaymentRefusal(noPointer: .init())
         let left = try [

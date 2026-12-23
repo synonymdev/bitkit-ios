@@ -97,7 +97,10 @@ struct DevSettingsView: View {
                             rightIcon: nil,
                             toggle: Binding(
                                 get: { allowancesOverride ?? PaykitFeatureFlags.allowancesEnabledByDefault },
-                                set: { allowancesOverride = $0 }
+                                set: { isOn in
+                                    PaykitAutomaticPayments.shared.noteSwitch()
+                                    allowancesOverride = isOn
+                                }
                             ),
                             testIdentifier: "AllowancesToggle"
                         )
