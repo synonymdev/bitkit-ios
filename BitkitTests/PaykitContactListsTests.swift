@@ -124,6 +124,7 @@ final class PaykitContactListsTests: XCTestCase {
             var now: UInt64 = 1_800_000_000
             var addresses: [String] = []
             var invoices = 0
+            var duringInvoice: (@Sendable () async -> Void)?
             var backups = 0
             var failsBackup = false
             var duringBackup: (@Sendable () async -> Void)?
@@ -142,7 +143,8 @@ final class PaykitContactListsTests: XCTestCase {
                 isReady: { self.update { $0.isReady } },
                 rails: { self.update { $0.rails } },
                 newInvoice: {
-                    try self.update { state in
+                    await self.update { $0.duringInvoice }?()
+                    return try self.update { state in
                         Result<Invoice?, Error> {
                             if state.failsInvoices {
                                 throw Offline()
@@ -840,6 +842,40 @@ final class PaykitContactListsTests: XCTestCase {
 
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAContactRemovedHereAndAddedInAnotherAppBeforeTheNextReadGetsANewList() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        try await PaykitWalletContacts(wallet: { wallet }, unblocked: {}, lists: lists).removeContact(publicKey: alice.publicKey)
+        // In another app, before this one read the contacts again.
+        try await wallet.keepPeer(peer: alice.bytes)
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAPassThatReadTheContactsBeforeARemovalEndedGivesTheRemovedOneNoList() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([bob, alice])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, unblocked: {}, lists: lists)
+        source.update {
+            $0.duringInvoice = { [source] in
+                source.update { $0.duringInvoice = nil }
+                try? await contacts.removeContact(publicKey: alice.publicKey)
+            }
+        }
+
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+
+        let (tries, withdrawn) = await (wallet.tries, wallet.withdrawn)
+        XCTAssertEqual(withdrawn, [alice.bytes])
+        XCTAssertEqual(tries.map(\.recipient), [bob.bytes])
     }
 
     func testAContactRemovedInOneWalletGetsAListFromTheNext() async throws {

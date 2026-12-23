@@ -220,8 +220,10 @@ actor PaykitContactLists {
     private var contacts: (keys: [String], readAt: UInt64)?
     /// Moves on when a contact is saved or removed here, so a read that began before counts for nothing.
     private(set) var contactChanges = 0
-    /// Contacts being removed from this wallet, until a read of the contacts no longer lists them.
+    /// Contacts being removed from this wallet, until the first pass after that reads the contacts anew.
     private var removed: Set<String> = []
+    /// Those of them whose removal ended. A pass under way may still go by contacts read before it.
+    private var endedRemovals: Set<String> = []
     private var sending: [String: Task<Void, Error>] = [:]
     private var retries: [String: Retry] = [:]
     /// The last invoice named no way to reach this wallet, so none is made until its rails change.
@@ -290,12 +292,19 @@ actor PaykitContactLists {
     func contactRemoved(_ publicKey: String, wallet: PaykitContactsWallet) async {
         let contact = Self.key(publicKey)
         removed.insert(contact)
+        endedRemovals.remove(contact)
         contactsChanged()
         _ = await sending[contact]?.result
         retries[contact] = nil
         // Before the withdrawal, so a removal cut short leaves a contact without a list, who gets a new one.
         try? file.update { $0.lists[contact] = nil }
         await withdrawList(of: contact, wallet)
+    }
+
+    /// From here on another app of the identity may have added them again, which only a new read of the contacts tells.
+    func removalEnded(_ publicKey: String) {
+        endedRemovals.insert(Self.key(publicKey))
+        contactsChanged()
     }
 
     /// Nothing is given out until a wallet read its feed again. The contacts keep their lists.
@@ -372,10 +381,11 @@ actor PaykitContactLists {
             try file.update { $0 = PaykitContactListRecords(identity: identity) }
             removed = []
         }
+        removed.subtract(endedRemovals)
+        endedRemovals = []
         let contacts = try await readContacts(wallet)
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
-        removed.formIntersection(contacts)
         let outdated = try await renewLists(contacts, waiting: waiting, attempt)
         let now = sources.now()
         let ready = contacts.filter { contact in !outdated.contains(contact) && retries[contact].map { $0.at <= now } ?? true }

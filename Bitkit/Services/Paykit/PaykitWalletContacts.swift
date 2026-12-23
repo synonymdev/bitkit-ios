@@ -88,6 +88,7 @@ struct PaykitWalletContacts: PaykitContactsHost {
                 if allowed?.kept == true {
                     try await wallet.removeKeptPeer(peer: peer)
                 }
+                await lists.removalEnded(publicKey)
             } catch {
                 // Still a contact, so they get a new list.
                 await lists.contactSaved(publicKey)
