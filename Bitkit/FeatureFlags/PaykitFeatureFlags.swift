@@ -1,8 +1,7 @@
 import Foundation
 import Observation
 
-/// Paykit is on in regtest builds only while it moves to v0.2: no other build reaches a Paykit screen, row, deep link or
-/// background job.
+/// Paykit is off in every build while it moves to v0.2: no Paykit screen, row, deep link or background job is reachable.
 enum PaykitFeatureFlags {
     /// Only the Dev Settings switch stores this key, and it counts only while dev mode is on.
     static let allowancesEnabledKey = "allowancesEnabled"
@@ -27,7 +26,7 @@ enum PaykitFeatureFlags {
     }
 
     static var isUIAvailable: Bool {
-        Env.network == .regtest
+        false
     }
 
     /// Off keeps payments, requests and contacts away; the profile stays. A view that reads it follows the switch.
@@ -38,9 +37,9 @@ enum PaykitFeatureFlags {
     /// The Dev Settings switch, on until the user turns it off.
     static let uiSwitch = PaykitUISwitch()
 
-    /// Paying a contact without a request: on in regtest builds only, until its review was tried on devices.
+    /// Paying a contact without a request, which stays off until its review was tried on devices.
     static var canPayWithoutRequest: Bool {
-        Env.network == .regtest
+        false
     }
 }
 
