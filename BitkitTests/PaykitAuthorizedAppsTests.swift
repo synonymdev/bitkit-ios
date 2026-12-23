@@ -38,9 +38,11 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         "/pub/pubky-dispatch/v1/apps/\(appId.hex).json"
     }
 
-    private func authorizedApps(_ host: FakeAppHost, _ grants: Grants = Grants()) -> PaykitAuthorizedApps {
+    private func authorizedApps(
+        _ host: FakeAppHost, _ grants: Grants = Grants(), secretKeyHex: String = String(repeating: "11", count: 32)
+    ) -> PaykitAuthorizedApps {
         PaykitAuthorizedApps(
-            approval: host.approval(secretKeyHex: String(repeating: "11", count: 32)),
+            approval: host.approval(secretKeyHex: secretKeyHex),
             records: PaykitAppRecords(defaults: defaults),
             ownAppId: { self.ownAppId },
             endGrants: { _, path in
@@ -213,7 +215,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
     /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
     private func ringApps(_ host: FakeAppHost, _ grants: Grants = Grants(), sharedKey: String?) -> PaykitAuthorizedApps {
-        var apps = authorizedApps(host, grants)
+        var apps = authorizedApps(host, grants, secretKeyHex: sharedKey ?? String(repeating: "22", count: 32))
         apps.approval.secretKeyHex = {
             PaykitWalletService.heldSecretKeyHex(
                 adopted: (SharedPubkyKeychain.ringSourceApp, "pubky"), storedKey: { String(repeating: "11", count: 32) },
