@@ -326,7 +326,9 @@ final class PaykitWalletService: Sendable {
         if let identity = AdoptedPubkyReference.current.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
            let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
         {
-            openSigningWallet.withLock { $0 = PaykitSigningWallet(host: opened.host, publicKey: identity) }
+            openSigningWallet.withLock {
+                $0 = PaykitSigningWallet(host: opened.host, publicKey: identity) { opened.store.revoke() }
+            }
             feedReads.opened(identity: identity)
             return opened.wallet
         }
@@ -369,7 +371,7 @@ final class PaykitWalletService: Sendable {
         let wallet = try await sharingSignerId(signerIds, attempt: attempt) {
             try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
-        openSigningWallet.withLock { $0 = PaykitSigningWallet(host: host, publicKey: identity) }
+        openSigningWallet.withLock { $0 = PaykitSigningWallet(host: host, publicKey: identity) { store.revoke() } }
         feedReads.opened(identity: identity)
         return wallet
     }

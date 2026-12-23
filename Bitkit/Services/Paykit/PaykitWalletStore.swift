@@ -14,6 +14,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     private var db: OpaquePointer?
     private let lockDirectory: URL
     private var owners: [String: (owner: Data, fd: Int32)] = [:]
+    private var isRevoked = false
 
     init(directory: URL) throws {
         let fm = FileManager.default
@@ -51,11 +52,25 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     }
 
     deinit {
-        for (_, held) in owners {
+        releaseAll()
+        sqlite3_close_v2(db)
+    }
+
+    /// Takes the store from every writer that still has it. Their writes are refused from here on, and so is each new writer,
+    /// while another handle can acquire the store.
+    func revoke() {
+        lock.withLock {
+            isRevoked = true
+            releaseAll()
+        }
+    }
+
+    private func releaseAll() {
+        for held in owners.values {
             flock(held.fd, LOCK_UN)
             close(held.fd)
         }
-        sqlite3_close_v2(db)
+        owners = [:]
     }
 
     func get(namespace: String, key: Data) throws -> Data? {
@@ -101,6 +116,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
 
     func acquire(namespace: String, owner: Data) throws -> Bool {
         try lock.withLock {
+            guard !isRevoked else { throw StorageError.Unavailable }
             if let held = owners[namespace] {
                 return held.owner == owner
             }
