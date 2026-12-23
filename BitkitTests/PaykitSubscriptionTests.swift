@@ -209,6 +209,20 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertEqual(requests.map(\.status), [.mayBePaid, .payable], "As after a restore: it may have been paid")
     }
 
+    func testAPeriodWhoseOpenPaymentIsInDoubtSaysThatItMayBePaid() throws {
+        let first = try period(january, february)
+        let request = try recurringRequest(.subscribed, unpaid: [record(first, paid: false, mayBePaid: true)])
+
+        let restored = try payments(request, acceptedAt: january, attempts: [attempt(first, stage: .attempted)], now: "2027-01-15T08:00:00Z")
+        XCTAssertEqual(restored.map(\.status), [.mayBePaid], "The attempt stays open after a restore, and nothing is under way")
+        XCTAssertEqual(restored.map { PaymentRequestDisplay.statusKey($0.status) }, ["wallet__payment_request_needs_check"])
+
+        let paid = try payments(
+            request, acceptedAt: january, attempts: [attempt(first, stage: .finished, paidByMethod: true)], now: "2027-01-15T08:00:00Z"
+        )
+        XCTAssertEqual(paid.map(\.status), [.paid])
+    }
+
     func testAPeriodCannotBePaidAfterItsDeadline() throws {
         let request = try recurringRequest(.subscribed, periodDeadlineS: 86400)
 
