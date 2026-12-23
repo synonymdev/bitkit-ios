@@ -169,9 +169,15 @@ final class PaykitWalletService: Sendable {
         }
         // The wake unregistration of a wipe still has to reach its own server.
         let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
-        await Self.shutDown(ringSignIn, lifecycle) { wallet in
+        await Self.shutDown(ringSignIn, lifecycle, teardown: { wallet in
             await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
-        }
+        }, installed: {
+            await Self.openForWithdrawal { enrollment in
+                await cleanup.run(leaving: reserve) { _ in
+                    await Self.homeserverSession(of: enrollment, PubkySessionService.shared)
+                } ?? nil
+            }
+        })
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
@@ -181,10 +187,11 @@ final class PaykitWalletService: Sendable {
     static func shutDown<Wallet: Sendable>(
         _ ringSignIn: PaykitRingSignIn,
         _ lifecycle: PaykitWalletLifecycle<Wallet>,
-        teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil
+        teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil,
+        installed: @escaping PaykitWalletLifecycle<Wallet>.Installed = { nil }
     ) async {
         async let ended: Void = ringSignIn.stop()
-        await lifecycle.shutdown(teardown: teardown)
+        await lifecycle.shutdown(teardown: teardown, installed: installed)
         await ended
     }
 
@@ -215,7 +222,6 @@ final class PaykitWalletService: Sendable {
         },
         feed: { await PaykitWalletService.runFeed($0, attempt: $1) },
         removeStore: { try PaykitWalletService.removeStore() },
-        openForTeardown: { await PaykitWalletService.openForWithdrawal() },
         opened: {
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
@@ -234,15 +240,14 @@ final class PaykitWalletService: Sendable {
     /// The installed wallet, opened only to withdraw the public endpoints while none is open, as before the node
     /// started. It pays nothing. Nil when they are down already, no wallet is installed or no session is left to write
     /// with.
-    private static func openForWithdrawal() async -> NativeWallet? {
+    private static func openForWithdrawal(session: (PaykitEnrollmentState) async -> String?) async -> NativeWallet? {
         guard await !PaykitPublicEndpoints.shared.isTakenDown,
               let state = try? KeychainPaykitEnrollmentStateStore().load(),
               let appId = state.appId, let identity = state.identity,
               state.matches(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey),
-              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
+              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
+              let session = await session(state)
         else { return nil }
-        let ownSession = await PubkySessionService.shared.sessionSecret(for: identity)
-        guard let session = state.ringSession ?? ownSession else { return nil }
         do {
             try await PubkySessionService.shared.configureClient()
             let homeserver = PaykitHomeserver(sessionSecret: {
@@ -256,6 +261,18 @@ final class PaykitWalletService: Sendable {
             Logger.warn("Paykit wallet not opened to withdraw its endpoints: \(describe(error))", context: context)
             return nil
         }
+    }
+
+    /// The session an installed wallet writes with: the one Ring granted it, else the identity's own. A wipe before
+    /// this launch restored the session, as from the PIN screen, uses the stored one.
+    static func homeserverSession(of state: PaykitEnrollmentState, _ sessions: PubkySessionService) async -> String? {
+        if let ringSession = state.ringSession {
+            return ringSession
+        }
+        let session = try? await sessions.currentOrStoredSession()
+        // The session names the raw key, the enrollment the prefixed one.
+        guard let session, PubkyPublicKeyFormat.matches(session.publicKey, state.identity) else { return nil }
+        return session.sessionSecret
     }
 
     private static func removeStore() throws {

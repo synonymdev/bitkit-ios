@@ -922,6 +922,39 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(events.take(), ["stop held=true session=true", "body session=false"])
     }
 
+    func testAnInstalledWalletWritesWithTheSessionRingGrantedItElseWithTheIdentitysOwn() async throws {
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "own") }))
+        // An enrollment keeps the prefixed key, a session the raw one.
+        var state = try PaykitEnrollmentState.fresh(identity: "pubky\(Self.rawPublicKey)", scopes: "scopes")
+        let signedOut = await PaykitWalletService.homeserverSession(of: state, service)
+        XCTAssertNil(signedOut)
+
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+        let own = await PaykitWalletService.homeserverSession(of: state, service)
+        XCTAssertEqual(own, "own")
+
+        state.identity = "pubky\(String(repeating: "b", count: 52))"
+        let another = await PaykitWalletService.homeserverSession(of: state, service)
+        XCTAssertNil(another)
+
+        state.ringSession = "ring"
+        let ring = await PaykitWalletService.homeserverSession(of: state, service)
+        XCTAssertEqual(ring, "ring")
+    }
+
+    func testAnInstalledWalletWritesWithTheStoredSessionBeforeItIsRestored() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("stored-secret".utf8))
+        let service = PubkySessionService(backend: .stub(
+            importSession: { secret, _ in Self.grantSession(secret: secret) }
+        ))
+        let state = try PaykitEnrollmentState.fresh(identity: "pubky\(Self.rawPublicKey)", scopes: "scopes")
+
+        let stored = await PaykitWalletService.homeserverSession(of: state, service)
+        XCTAssertEqual(stored, "stored-secret")
+        let session = await service.session
+        XCTAssertNil(session, "It stays inactive")
+    }
+
     func testASignOutEndsOnThisPhoneWhenTheServerCannotEndTheSession() async throws {
         let service = PubkySessionService(backend: .stub(
             signIn: { _ in Self.grantSession(secret: "secret") },
