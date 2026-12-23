@@ -4465,6 +4465,45 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Canceled once by this wallet and once by its payer.
+    func testACanceledSubscriptionThisWalletAskedForIsListedAgainAfterARestoreWithItsPaidPeriod() async throws {
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data([5]))
+        )))
+        for isCanceledHere in [true, false] {
+            let order = try await host().sendSubscription(proposal(), to: key(2).publicKey)
+            let drafts = await wallet.drafts
+            var record = try Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))
+            let start = try XCTUnwrap(record.recurrence?.startsAt)
+            record.status = .accepted
+            record.acceptanceCreatedAtMs = start
+            record.periods = [PeriodView(
+                record: Data([20]), billingPeriod: BillingPeriod(startsAt: start, endsAt: start + 30 * dayMs), details: [], paid: true,
+                credited: true, receipt: nil
+            )]
+            await wallet.set(activity: [[record]])
+            await host().afterReceive(wallet)
+            if isCanceledHere {
+                try await host().cancelSentRequest(order.id)
+            }
+            record.status = .cancelled
+            await wallet.set(activity: [[record]])
+            await host().afterReceive(wallet)
+            let before = try await host().subscriptions()
+            XCTAssertEqual(before.map(\.lifecycleState), [.canceled])
+
+            try orders.save([])
+            await host().afterReceive(wallet)
+
+            let restored = try await host().subscriptions()
+            XCTAssertEqual(restored.map(\.lifecycleState), [.canceled], "Canceled here: \(isCanceledHere)")
+            XCTAssertEqual(restored.map(\.paidPeriods), [record.periods.map(\.billingPeriod)])
+            XCTAssertEqual(restored.map { $0.isCreatedVisible(at: Date()) }, [true])
+            XCTAssertEqual(restored.first?.canceledPaidThrough, before.first?.canceledPaidThrough)
+            try orders.save([])
+        }
+    }
+
     func testASubscriptionWhoseSendIsUnclearIsNotListedTwice() async throws {
         await wallet.set(sendResult: .success(queued))
         _ = try await host().sendSubscription(proposal(), to: key(2).publicKey)
