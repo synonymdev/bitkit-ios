@@ -1330,7 +1330,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         do {
             try mutateOrders { orders in
                 for index in orders.indices {
-                    guard let payment = payments[orders[index].id] else { continue }
+                    // Paykit can have credited another payment of it since it was read.
+                    guard let payment = payments[orders[index].id], orders[index].status != .paid else { continue }
                     orders[index].paidAtMs = payment.paidAtMs
                     orders[index].paidWith = payment.rail
                 }
@@ -1593,7 +1594,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
             }
         }
-        try await keepMissedReceipts(of: records, wallet)
+        try await keepMissedReceipts(of: current, wallet)
         try await followReceipts(wallet)
     }
 

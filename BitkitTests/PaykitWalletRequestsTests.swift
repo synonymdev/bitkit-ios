@@ -3081,6 +3081,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ],
             [payee(1, hash: hash, status: .receipted)],
         ])
+        await wallet.set(receiptMsgId: "receipt")
 
         await host().afterReceive(wallet)
 
@@ -3302,6 +3303,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed.count, 2, "A receipt once kept isn't asked for again")
     }
 
+    func testAReceiptThatCouldntBeKeptAtOnceIsKeptInTheSamePass() async throws {
+        let hash = sentOrder().requestHash
+        await start(sentOrder(), .proofReceived)
+        await wallet.set(activity: [
+            [payee(1, hash: hash, status: .proofReceived, attemptId: "a1")], [payee(1, hash: hash, status: .receipted, attemptId: "a1")],
+        ])
+        let orders = try XCTUnwrap(orders)
+        let host = host()
+        let confirms = Counter()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: {
+            orders.set(saveError: confirms.next() == 1 ? CocoaError(.fileWriteOutOfSpace) : nil)
+            host.paymentVerified(attemptId: "a1", payments: ["txid"])
+        })
+        await wallet.set(beforeActivity: { orders.set(saveError: nil) })
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
+
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(confirms.count, 2)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+    }
+
     func testAReceiptThatCameWhileItsSendWasLookedUpIsKeptOnALaterPass() async throws {
         let payer = try key(2)
         let hash = Data(repeating: 5, count: 32)
@@ -3438,6 +3461,31 @@ final class PaykitWalletRequestsTests: XCTestCase {
             PaymentRequestEntry.sent(saved).statusText,
             t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT"
         )
+    }
+
+    func testAUsdtPaymentPaykitCreditedShowsThoughBitcoinArrivedForTheRequestToo() async throws {
+        let received = transfer(units: 5_000_000)
+        let order = usdtOrder(address: "bcrt1q")
+        var credited = order
+        credited.status = .paid
+        credited.usdtReceived = received
+        credited.receipt = PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [received.transfer])
+        var both = credited
+        both.paidAtMs = 1
+        both.paidWith = .onchain
+        XCTAssertEqual(PaymentRequestEntry.sent(both).statusText, Self.paidInUsdt, "The receipt says what paid it")
+        XCTAssertEqual(PaymentRequestEntry.sent(both).paymentOption, .usdt)
+
+        // Paykit credits it while the bitcoin payment is looked up.
+        await start(order, .receipted)
+        let orders = try XCTUnwrap(orders)
+        let paid = PaykitReceivedPayment(rail: .onchain, paidAtMs: 1)
+        await host(received: PaykitReceivedPayments { [credited] _ in
+            try orders.save([credited])
+            return paid
+        }).checkReceivedPayments()
+
+        XCTAssertEqual(orders.saved, [credited])
     }
 
     private static let paidInUsdt = t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT"
