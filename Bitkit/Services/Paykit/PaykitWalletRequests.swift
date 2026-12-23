@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Paykit
 
@@ -170,6 +171,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Posted when a request or a payment changed, so screens that show them reload.
     static let changedNotification = Notification.Name("PaykitRequestsChanged")
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
+        .map { _ in }.receive(on: DispatchQueue.main).eraseToAnyPublisher()
 
     /// Why this wallet cancels a request paid without a proof, as the payer reads it. A text of the protocol, so not translated.
     static let paidOutsideReason = "Paid outside Paykit"
