@@ -54,13 +54,14 @@ extension PaykitFeedReadEnd {
                 false
             }
         }
-        // Entries a refused certificate holds back aren't in the records either.
-        self = if report.stopped || report.certificateRefused != nil {
+        // Entries a refused certificate or a missing key holds back aren't in the records either. A key can come with the next
+        // read, but an account that is gone shows nothing more.
+        self = if report.stopped || report.certificateRefused != nil || report.accountGone {
             .incomplete
         } else if report.more {
             .more
         } else {
-            report.recordsUnlisted == nil && !keepsBatches ? .complete : .incomplete
+            report.recordsUnlisted == nil && !keepsBatches && !report.scopeKeysAwaited ? .complete : .incomplete
         }
     }
 }
@@ -755,14 +756,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         Logger.warn("A Paykit request's send ended unclear: \(PaykitWalletService.describe(error))", context: Self.context)
         let activity: Activity
+        let saved: [PaykitSentRequest]
         do {
             guard let read = try await activityOfWholeFeed(wallet) else { return order }
             activity = read
+            saved = try lock.withLock { try orders.load() }
         } catch {
             Logger.warn("A Paykit request's send not looked up: \(PaykitWalletService.describe(error))", context: Self.context)
             return order
         }
-        guard let record = try Self.record(of: order, in: activity.records, orders: lock.withLock { try orders.load() }) else {
+        guard let record = Self.record(of: order, in: activity.records, orders: saved) else {
             guard activity.isWhole else { return order }
             try? dropOrder(order.id)
             throw error

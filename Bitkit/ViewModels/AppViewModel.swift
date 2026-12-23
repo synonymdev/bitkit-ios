@@ -1024,7 +1024,12 @@ extension AppViewModel {
         {
             resetSendState(preservingContactPaymentContext: true, ownerID: sendPresentationID)
             expectedGeneration = sendStateGeneration
+            var shownKinds: Set<PaykitDestinationKind> = []
             for destination in context.destinations where destination.kind != .usdt {
+                // Of several of a kind the first is paid, so that one is shown, and the others needn't be readable.
+                if let kind = destination.kind, !shownKinds.insert(kind).inserted {
+                    continue
+                }
                 let data = try await scanPaymentOperations.decodeInvoice(destination.value)
                 try ensureScannedDataHandlingOwnership(handlingId, claimedContactPaymentContext: context, isCurrentScan: isCurrentScanGeneration)
                 switch data {
