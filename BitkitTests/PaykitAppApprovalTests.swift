@@ -646,6 +646,8 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     /// What the approvals answer, one after the other.
     var answers: [Result<AppApprovalOutcome, Error>] = [.success(.completed)]
     var onReview: () -> Void = {}
+    var onApps: () -> Void = {}
+    var onRevoke: () -> Void = {}
     /// The reviews that were approved, by number.
     private(set) var approvedReviews: [Int] = []
     private var reviews = 0
@@ -709,6 +711,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
 
     func apps(identitySecret: Data) async throws -> [AppSummaryView] {
         identitySecrets.append(identitySecret)
+        onApps()
         if !appsErrors.isEmpty {
             throw appsErrors.removeFirst()
         }
@@ -718,6 +721,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     func revokeApp(identitySecret: Data, appId: Data) async throws -> RevokedApp {
         record("revoke")
         identitySecrets.append(identitySecret)
+        onRevoke()
         let index = try XCTUnwrap(apps.firstIndex { $0.appId == appId })
         if let standingAfterRevoke {
             apps[index].standing = standingAfterRevoke

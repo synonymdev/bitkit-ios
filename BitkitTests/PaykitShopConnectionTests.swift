@@ -155,6 +155,17 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertTrue(manager.accounts.isEmpty)
     }
 
+    @MainActor
+    func testNoNameIsKeptOnceThePaykitWalletCloses() async {
+        let shop = FakeShopApproval(manager: makeManager())
+        shop.records.defaults.removePersistentDomain(forName: FakeShopApproval.recordsSuite)
+        shop.host.onApps = { [host = shop.host] in host.wallet?.close() }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl(claim: nil)) }
+
+        XCTAssertNil(shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey))
+    }
+
     /// As after a sign-out or wipe: another pubky's wallet can be open by then.
     @MainActor
     func testNothingIsSignedOrSentOnceThePaykitWalletCloses() async {
@@ -264,7 +275,7 @@ final class PaykitShopConnectionTests: XCTestCase {
     func testApprovedShopKeepsTheNameItGaveItself() async throws {
         let shop = FakeShopApproval(manager: makeManager())
         try await shop.connect(shopTestAuthUrl())
-        XCTAssertEqual(shop.records.name(of: Data(repeating: 7, count: 16)), "shop.test")
+        XCTAssertEqual(shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey), "shop.test")
     }
 
     private func connectedShop(_ shop: UInt8, label: String, _ standing: AppStandingView = .listed) -> AppSummaryView {
@@ -624,7 +635,8 @@ struct FakeShopApproval {
     var isUsdtEnabled: () -> Bool = { true }
     var sign: @MainActor (_ label: String, _ fields: [Data]) -> Data = { Data(SHA512.hash(data: signedBytes($0, $1))) }
     let host = FakeAppHost()
-    let records = PaykitAppRecords(defaults: UserDefaults(suiteName: "FakeShopApproval") ?? .standard)
+    static let recordsSuite = "FakeShopApproval"
+    let records = PaykitAppRecords(defaults: UserDefaults(suiteName: recordsSuite) ?? .standard)
     private let answers = PaykitShopAnswers()
     private let deliver: @MainActor (Message) async throws -> Void
 

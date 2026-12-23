@@ -73,7 +73,7 @@ struct PaykitShopConnection {
         // Before anything is shared, so a link Paykit refuses gets nothing.
         let app = try await approval.review(link: request.rawUrl, signer: signer)
         try await approval.requireFreeLabel(for: shop, signer: signer)
-        records.setName(request.clientID, of: shop.appId)
+        try await signer.wallet.run { _ in records.setName(request.clientID, of: shop.appId, identity: signer.wallet.publicKey) }
         guard let claim = request.bitkitClaim else { return try await approval.approve(app, of: shop, signer: signer) }
         let seller = try Seller(secretKeyHex: signer.secretKeyHex)
         let owner = seller.shop(appId: shop.appId)

@@ -69,7 +69,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
             summary(ownAppId, expiresAtMs: 1),
         ]
         let apps = authorizedApps(host)
-        apps.records.setName("shop.test", of: shopAppId)
+        apps.records.setName("shop.test", of: shopAppId, identity: FakeAppHost.publicKey)
 
         let list = try await apps.load(now: now)
 
@@ -195,6 +195,64 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
         XCTAssertEqual(host.calls, [])
         XCTAssertEqual(grants.ended, [])
+    }
+
+    /// As after a sign-out or wipe. The next open wallet of the pubky goes on.
+    func testDisconnectEndsNothingMoreOnceThePaykitWalletCloses() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        host.onRevoke = { host.wallet?.close() }
+        let grants = Grants()
+        let apps = authorizedApps(host, grants)
+
+        try await apps.disconnect(shopAppId)
+
+        XCTAssertEqual(host.calls, ["revoke"])
+        XCTAssertFalse(apps.records.isDisconnected(shopAppId, identity: FakeAppHost.publicKey))
+
+        host.onRevoke = {}
+        await authorizedApps(host, grants).finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+    }
+
+    // MARK: - One app with two pubkys
+
+    func testWhatIsKeptOfAnAppCountsOnlyForItsPubky() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        let apps = authorizedApps(host)
+        apps.records.setName("shop.test", of: shopAppId, identity: FakeAppHost.publicKey)
+        try await apps.disconnect(shopAppId)
+
+        let otherHost = FakeAppHost()
+        otherHost.apps = [summary(shopAppId)]
+        let grants = Grants()
+        let otherApps = authorizedApps(otherHost, grants, secretKeyHex: String(repeating: "22", count: 32))
+        var list = try await otherApps.load()
+        XCTAssertEqual(list.map(\.status), [.connected])
+        XCTAssertEqual(list.map(\.name), [nil])
+
+        otherHost.apps = [summary(shopAppId, .removed)]
+        await otherApps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+        list = try await otherApps.load()
+        XCTAssertEqual(list, [])
+    }
+
+    func testAnAppThatIsStillConnectedIsAlwaysListed() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId), summary(otherAppId, .revoking(atDispatch: false))]
+        let grants = Grants()
+        let apps = authorizedApps(host, grants)
+        for appId in [shopAppId, otherAppId] {
+            apps.records.setDisconnected(appId, identity: FakeAppHost.publicKey)
+        }
+
+        let list = try await apps.load()
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(list.map(\.status), [.connected, .disconnected])
+        XCTAssertEqual(grants.ended, [path(of: otherAppId)])
     }
 
     /// The real call, which checks the path before it signs in: `/` would name what every app may use.
