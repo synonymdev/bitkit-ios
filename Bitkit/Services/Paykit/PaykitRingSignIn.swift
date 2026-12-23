@@ -107,6 +107,10 @@ actor PaykitRingSignIn {
     private var run: Task<Ending, Never>?
     private var acknowledging: Task<Void, Never>?
     private var requestId: String?
+    /// Counts the sign-ins started, so an end that waited leaves the store of a later one alone.
+    private var starts = 0
+    /// Counts the calls of `stop`, so a sign-in still waiting for an earlier one to end isn't started after a sign-out.
+    private var stops = 0
     /// The last return from Ring no look has followed yet.
     private var returned: PaykitRingReturn?
 
@@ -123,19 +127,20 @@ actor PaykitRingSignIn {
     /// Ring opens with the same link again unless it answered already. `pause` can only end a wait that runs, so a `visit`
     /// that ended before starts none.
     func signIn(pubky: String, visit: PaykitOpenAttempt = PaykitOpenAttempt()) async -> Ending {
+        let stopsBefore = stops
         repeat {
             await pause()
         } while run != nil
-        guard visit.isCurrent else {
+        guard visit.isCurrent, stops == stopsBefore else {
             return .cancelled
         }
         if let state = openState(for: pubky) {
             return await start { attempt in try await self.reopen(state, attempt: attempt) }
         }
         repeat {
-            await stop()
+            await end()
         } while run != nil
-        guard visit.isCurrent else {
+        guard visit.isCurrent, stops == stopsBefore else {
             return .cancelled
         }
         return await start { attempt in try await self.request(pubky: pubky, attempt: attempt) }
@@ -150,7 +155,7 @@ actor PaykitRingSignIn {
             return nil
         }
         if let mayTakeWallet = try? calls.mayTakeWallet(state.pubky), !mayTakeWallet {
-            await stop()
+            await end()
             return nil
         }
         let ending = await start { _ in state }
@@ -183,10 +188,19 @@ actor PaykitRingSignIn {
         }
     }
 
-    /// Ends the sign-in for good, as for a sign-out, a wipe or a new sign-in: nothing it does from now on is saved, and a
-    /// session it holds but doesn't use is signed out, for at most `signOutDeadline`.
+    /// Ends the sign-in for good, as for a sign-out or a wipe: nothing it does from now on is saved, and a session it holds but
+    /// doesn't use is signed out, for at most `signOutDeadline`.
     func stop() async {
+        stops += 1
+        await end()
+    }
+
+    // MARK: - Run
+
+    /// What `stop` does, also for a new sign-in.
+    private func end() async {
         endAttempt()
+        let starts = starts
         let (run, acknowledging, requestId, state) = (run, acknowledging, requestId, loadState())
         self.run = nil
         self.acknowledging = nil
@@ -209,12 +223,10 @@ actor PaykitRingSignIn {
                 _ = await (cancelled, revoked, run?.value, acknowledging?.value)
             }
         }
-        if self.run == nil {
+        if self.starts == starts {
             calls.discardStore()
         }
     }
-
-    // MARK: - Run
 
     private func endAttempt() {
         attempt?.end()
@@ -229,6 +241,7 @@ actor PaykitRingSignIn {
     }
 
     private func start(_ state: @escaping (PaykitOpenAttempt) async throws -> PaykitRingSignInState?) async -> Ending {
+        starts += 1
         let attempt = currentAttempt()
         let task = Task {
             do {
@@ -250,11 +263,14 @@ actor PaykitRingSignIn {
     /// Bitkit while Ring is in front. The app's own record is all an enrollment may ask the homeserver for. Nil when Ring
     /// didn't open.
     private func request(pubky: String, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
+        try attempt.check()
         calls.discardStore()
         let reference = try calls.random(16)
         let app = try await calls.begin(reference)
+        try attempt.check()
         let grant = try await calls.startGrant(app.appRecordPath + ":rw", nil, nil)
         await calls.cancelGrant(grant.requestId)
+        try attempt.check()
         let signedRequest = try await calls.prepare(reference, grant)
         let state = try PaykitRingSignInState(
             pubky: pubky, reference: reference, appId: app.appId, returnNonce: calls.random(16).hex, openedAt: calls.now(),

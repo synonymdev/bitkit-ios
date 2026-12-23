@@ -159,6 +159,7 @@ final class PaykitRingSignInTests: XCTestCase {
                 },
                 prepare: { _, grant in
                     try self.step(.prepare, launch) {
+                        self.hasPendingStore = true
                         XCTAssertEqual(grant.capabilities, "/pub/pubky-dispatch/v1/apps/a1.json:rw")
                         return Data([2])
                     }
@@ -995,5 +996,71 @@ final class PaykitRingSignInTests: XCTestCase {
 
         XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
         XCTAssertEqual(world.revoked, [])
+    }
+
+    func testAnEarlierSignOutLeavesTheStoreOfANewerSignIn() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let (held, release) = AsyncStream<Void>.makeStream()
+        var calls = world.calls()
+        calls.revoke = { _ in for await _ in held {} }
+        let signIn = PaykitRingSignIn(calls: calls)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        let earlier = Task { await signIn.stop() }
+        await world.settle { world.saved == nil }
+        world.ring = { _ in }
+        world.cancelledRequests = []
+        let left = expectation(description: "left")
+        world.after(30) { [world] in
+            Task {
+                await signIn.pause()
+                left.fulfill()
+            }
+            await world.settle { !world.cancelledRequests.isEmpty }
+        }
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+
+        release.finish()
+        await earlier.value
+
+        XCTAssertNotNil(world.saved)
+        XCTAssertTrue(world.hasPendingStore)
+    }
+
+    func testASignOutWhileAnEarlierSignInEndsOpensNothing() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky)
+        world.whileRevoking = { await signIn.stop() }
+
+        let ending = await signIn.signIn(pubky: Self.otherPubky)
+
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertEqual(world.openedLinks.count, 1)
+        XCTAssertNil(world.saved)
+        XCTAssertFalse(world.hasPendingStore)
+    }
+
+    func testASignOutWhileTheRequestIsMadeStopsIt() async {
+        var calls = world.calls()
+        let startGrant = calls.startGrant
+        var signIn: PaykitRingSignIn?
+        calls.startGrant = { [world] capabilities, key, secret in
+            let grant = try await startGrant(capabilities, key, secret)
+            Task { [signIn] in await signIn?.stop() }
+            // Until the sign-out waits for this call.
+            await world.settle { false }
+            return grant
+        }
+        let stopped = PaykitRingSignIn(calls: calls)
+        signIn = stopped
+
+        let ending = await stopped.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertEqual(world.steps, [.begin], "Nothing more goes into the store")
+        XCTAssertEqual(world.openedLinks, [])
     }
 }
