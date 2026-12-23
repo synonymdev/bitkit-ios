@@ -265,12 +265,15 @@ final class PaykitWalletService: Sendable {
             _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
         },
         feed: { wallet, attempt in
-            async let restored: Void? = unfinishedRestore.withLock { finish in
+            let finishRestore = unfinishedRestore.withLock { finish in
                 defer { finish = nil }
                 return finish
-            }?()
+            }
+            if let finishRestore {
+                // The close waits for its call as for every other the identity's key signs.
+                Task { await finishRestore() }
+            }
             await PaykitWalletService.runFeed(wallet, attempt: attempt)
-            _ = await restored
         },
         removeStore: { try PaykitWalletService.removeStore() },
         opened: {
@@ -493,7 +496,9 @@ final class PaykitWalletService: Sendable {
             try await opening.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
         openSigningWallet.withLock { [signingWallet] in $0 = signingWallet }
-        unfinishedRestore.withLock { $0 = opened.unfinished.map { finishing($0, attempt: attempt) } }
+        if let signingWallet, let unfinished = opened.unfinished {
+            unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
+        }
         feedReads.opened(identity: identity)
         return opened.wallet
     }
@@ -501,7 +506,7 @@ final class PaykitWalletService: Sendable {
     /// Beside the feed, so the wallet opens without waiting for its signer. A failure leaves the restore unfinished, and a
     /// later opening tries again.
     private static func finishing(
-        _ flow: PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps>, attempt: PaykitOpenAttempt
+        _ flow: PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps>, attempt: PaykitOpenAttempt, signingWallet: PaykitSigningWallet
     ) -> @Sendable () async -> Void {
         {
             // Ring signs for a pubky it shares.
@@ -512,7 +517,9 @@ final class PaykitWalletService: Sendable {
                 }
             }
             do {
-                try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
+                try await signingWallet.run { _ in
+                    try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
+                }
             } catch {
                 Logger.warn("The signer of a restored Paykit wallet isn't back: \(describe(error))", context: context)
             }
