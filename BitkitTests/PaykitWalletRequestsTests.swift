@@ -3216,6 +3216,40 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(reads.count, 3)
     }
 
+    /// The wallet is closed while the app is in the background, and the payment's activity is the last change for a while.
+    func testAPaymentThatArrivesWhileTheWalletIsClosedIsFoundOnceItIsOpenAgain() async {
+        let paid = PaykitReceivedPayment(rail: .onchain, paidAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
+        for (toldToHost, changesPayments) in [(true, true), (true, false), (false, true)] {
+            await start(sentOrder(), .requested)
+            let isOpen = OSAllocatedUnfairLock(initialState: true)
+            let payment = OSAllocatedUnfairLock<PaykitReceivedPayment?>(initialState: nil)
+            let reads = Counter()
+            let host = host(received: PaykitReceivedPayments { _ in
+                _ = reads.next()
+                return payment.withLock { $0 }
+            }, openWallet: { [wallet] in isOpen.withLock { $0 } ? wallet : nil })
+            await host.afterReceive(wallet)
+            await host.afterReceive(wallet)
+            XCTAssertEqual(reads.count, 1)
+
+            isOpen.withLock { $0 = false }
+            if toldToHost {
+                await host.walletClosed()
+            }
+            payment.withLock { $0 = paid }
+            if changesPayments {
+                await host.checkReceivedPayments()
+            }
+            XCTAssertNil(orders.saved.first?.paidAtMs)
+            isOpen.withLock { $0 = true }
+            await host.afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.first?.paidAtMs, paid.paidAtMs, "told \(toldToHost), changes \(changesPayments)")
+            await host.afterReceive(wallet)
+            XCTAssertEqual(reads.count, 2, "Each opening looks once")
+        }
+    }
+
     func testARequestLongExpiredIsLookedForOncePerLaunch() async {
         await start(sentOrder(expiresAt: paidAt), .requested)
         let reads = Counter()
@@ -5232,6 +5266,43 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(listed.map(\.status), [.payable], "The user can pay it again")
             XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [false])
         }
+    }
+
+    func testAnAutomaticPaymentTheCloseStoppedAfterItBeganLeavesTheRequestUnpaid() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        var request = oneTime(payee: payee)
+        request.manualOnly = false
+        await wallet.set(allowances: [allowance(from: payee)])
+        let app = app()
+        await app.automatic.afterReceive(wallet).value
+        await wallet.set(requests: [request])
+        var stopped = lightningAttempt("a1", paymentHash: "abcd")
+        stopped.paysFor = PaykitIncomingRequest.ID(request: request.id).journalKey
+        stopped.allowance = "01"
+        stopped.state = .failed
+        stopped.failureReason = "cancelled"
+        await wallet.set(begins: "a1")
+        await wallet.set(payError: WalletError.Closed)
+        await wallet.set(beforePaying: { [journalStore, stopped] in
+            try? journalStore?.save([stopped])
+            app.automatic.stop()
+        })
+        await app.automatic.afterReceive(wallet).value
+        await wallet.set(payError: nil)
+
+        for (host, automatic) in [app, self.app()] {
+            await automatic.afterReceive(wallet).value
+            let listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.payable], "The user can pay it")
+            XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [false])
+        }
+        let calls = await wallet.allowancePayCalls.count
+        XCTAssertEqual(calls, 1)
+        let unanswered = await effects.unanswered
+        XCTAssertEqual(unanswered, [], "Nothing was sent, so nothing says that it may be paid")
+        let applied = await effects.applied
+        XCTAssertEqual(applied, [])
     }
 
     /// What can change while an automatic payment waits for another payment to end.

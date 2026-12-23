@@ -272,6 +272,8 @@ struct PaykitPreview: Equatable {
 
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
+    /// Whether the wallet is closed only while the app is in the background, so the lists stay as last read.
+    var isWalletAway: Bool { get }
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
     /// Every request the wallet has, subscriptions and those of a blocked payee included.
@@ -320,6 +322,10 @@ protocol PaykitRequestsHost: Sendable {
 }
 
 extension PaykitRequestsHost {
+    var isWalletAway: Bool {
+        false
+    }
+
     func listedRequests() async throws -> Set<RequestId> {
         try await Set(incomingRequests().map(\.requestId))
     }

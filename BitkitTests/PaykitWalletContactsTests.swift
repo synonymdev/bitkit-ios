@@ -33,7 +33,16 @@ final class PaykitWalletContactsTests: XCTestCase {
             return list
         }
 
+        private var saveDelay: Duration?
+
+        func set(saveDelay: Duration) {
+            self.saveDelay = saveDelay
+        }
+
         func keepPeer(peer: Data) async throws {
+            if let saveDelay {
+                try await Task.sleep(for: saveDelay)
+            }
             calls.append(.keep(peer))
         }
 
@@ -75,6 +84,20 @@ final class PaykitWalletContactsTests: XCTestCase {
     }
 
     private let reply = ReplyGrant(origin: .app(appId: Data(repeating: 1, count: 16)), atMs: 1, lastUsedMs: nil)
+
+    func testTheBackgroundWaitsForAContactBeingSaved() async throws {
+        let wallet = FakeWallet()
+        await wallet.set(saveDelay: .milliseconds(100))
+        let (contacts, contact) = try (contacts(wallet), key(3))
+        let saving = Task { try await contacts.saveContact(publicKey: contact.publicKey) }
+        try await Task.sleep(for: .milliseconds(30))
+
+        await contacts.changesEnded()
+
+        let calls = await wallet.calls
+        XCTAssertTrue(calls.contains(.keep(contact.bytes)))
+        try await saving.value
+    }
 
     func testSaveKeepsThePeerThenUnblocksOnlyADeniedOne() async throws {
         let denied = try key(1)

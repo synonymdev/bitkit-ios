@@ -3,6 +3,7 @@ import BitkitCore
 import CryptoKit
 import os
 import Paykit
+import SQLite3
 import SwiftUI
 import XCTest
 
@@ -40,6 +41,148 @@ final class PaykitWalletStoreTests: XCTestCase {
         XCTAssertTrue(try store.commitIf(namespace: "ns", owner: owner, writes: [.put(key: Data([1]), value: Data([9]))]))
         XCTAssertEqual(try store.get(namespace: "ns", key: Data([1])), Data([9]))
         XCTAssertNil(try store.get(namespace: "other", key: Data([1])))
+    }
+
+    /// The app's background time, whose end the test decides.
+    private final class FakeBackground: @unchecked Sendable {
+        private let lock = NSLock()
+        private var expirations: [Int: () -> Void] = [:]
+        private var count = 0
+        /// Runs while the store asks for its time, with what iOS calls when that ends.
+        var onBegin: (@escaping () -> Void) -> Void = { _ in }
+        /// Whether iOS gives no time, as in the background once it ran out.
+        var isRefusing = false
+
+        var running: Int {
+            lock.withLock { expirations.count }
+        }
+
+        func install() -> () -> Void {
+            let (begin, end) = (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask)
+            Bitkit.BackgroundTime.beginTask = { name, expiration in
+                // Other work of the app takes its own.
+                guard name == "paykit store", !self.isRefusing else { return .invalid }
+                let id = self.lock.withLock {
+                    self.count += 1
+                    self.expirations[self.count] = expiration
+                    return self.count
+                }
+                self.onBegin(expiration)
+                return UIBackgroundTaskIdentifier(rawValue: id)
+            }
+            Bitkit.BackgroundTime.endTask = { id in self.lock.withLock { self.expirations[id.rawValue] = nil } }
+            return { (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask) = (begin, end) }
+        }
+
+        func expire() {
+            lock.withLock { Array(expirations.values) }.forEach { $0() }
+        }
+    }
+
+    /// iOS ends an app that it suspends with a lock on a file it shares with its extensions.
+    func testAStoreIsFreeBeforeIOSSuspendsTheApp() throws {
+        let background = FakeBackground()
+        let restore = background.install()
+        defer { restore() }
+        let store = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try store.acquire(namespace: "ns", owner: Data([1])))
+        XCTAssertEqual(background.running, 1, "Whatever holds the store has time to end")
+        XCTAssertFalse(store.isRevoked)
+
+        background.expire()
+
+        XCTAssertTrue(store.isRevoked)
+        XCTAssertEqual(background.running, 0)
+        XCTAssertThrowsError(try store.get(namespace: "ns", key: Data([1])))
+        XCTAssertTrue(try PaykitWalletStore(directory: directory).acquire(namespace: "ns", owner: Data([2])), "Its lock is free")
+    }
+
+    func testAStoreWhoseTimeEndsBeforeItOpensStaysClosed() throws {
+        let endings: [(@escaping () -> Void) -> Void] = [
+            { expiration in expiration() },
+            { expiration in
+                let ended = DispatchSemaphore(value: 0)
+                DispatchQueue.global().async {
+                    expiration()
+                    ended.signal()
+                }
+                ended.wait()
+            },
+        ]
+        for ending in endings {
+            let background = FakeBackground()
+            let restore = background.install()
+            defer { restore() }
+            background.onBegin = ending
+
+            XCTAssertThrowsError(try PaykitWalletStore(directory: directory), "Nobody would take it back anymore")
+
+            XCTAssertEqual(background.running, 0)
+        }
+        XCTAssertTrue(try PaykitWalletStore(directory: directory).acquire(namespace: "ns", owner: Data([1])))
+    }
+
+    func testAStoreWhoseTimeEndsWhileItOpensIsFreeRightAfter() throws {
+        let background = FakeBackground()
+        let restore = background.install()
+        defer { restore() }
+        // Another process holds the database, so the opening waits.
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var other: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(PaykitWalletStore.databaseUrl(in: directory).path, &other), SQLITE_OK)
+        defer { sqlite3_close(other) }
+        XCTAssertEqual(sqlite3_exec(other, "CREATE TABLE other (k); BEGIN EXCLUSIVE", nil, nil, nil), SQLITE_OK)
+        let (asked, opened, expired) = (expectation(description: "asked"), expectation(description: "opened"), expectation(description: "expired"))
+        background.onBegin = { _ in asked.fulfill() }
+        let opening = OSAllocatedUnfairLock<Result<PaykitWalletStore, Error>?>(initialState: nil)
+        DispatchQueue.global().async { [directory] in
+            let result = Result { try PaykitWalletStore(directory: directory!) }
+            opening.withLock { $0 = result }
+            opened.fulfill()
+        }
+        wait(for: [asked], timeout: 5)
+        Thread.sleep(forTimeInterval: 0.2)
+
+        DispatchQueue.global().async {
+            background.expire()
+            expired.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(sqlite3_exec(other, "COMMIT", nil, nil, nil), SQLITE_OK)
+        wait(for: [opened, expired], timeout: 10)
+
+        let store = try XCTUnwrap(opening.withLock { $0 }).get()
+        XCTAssertTrue(store.isRevoked)
+        XCTAssertThrowsError(try store.acquire(namespace: "ns", owner: Data([1])))
+        XCTAssertEqual(background.running, 0)
+    }
+
+    func testAStoreStaysClosedWhenIOSGivesItNoTime() throws {
+        let background = FakeBackground()
+        let restore = background.install()
+        defer { restore() }
+        background.isRefusing = true
+
+        XCTAssertThrowsError(try PaykitWalletStore(directory: directory))
+
+        // The notification extension has no time to ask for: iOS lets it run until it has ended.
+        Bitkit.BackgroundTime.beginTask = nil
+        XCTAssertTrue(try PaykitWalletStore(directory: directory).acquire(namespace: "ns", owner: Data([1])))
+    }
+
+    func testAStoreNobodyUsesTakesNoBackgroundTime() throws {
+        let background = FakeBackground()
+        let restore = background.install()
+        defer { restore() }
+
+        let revoked = try PaykitWalletStore(directory: directory)
+        var released: PaykitWalletStore? = try PaykitWalletStore(directory: directory)
+        XCTAssertNotNil(released)
+        XCTAssertEqual(background.running, 2)
+        revoked.revoke()
+        released = nil
+
+        XCTAssertEqual(background.running, 0)
     }
 
     func testStaleReleaseLeavesTheNewerOwner() throws {
@@ -1670,6 +1813,236 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(restores.events.count, 2)
     }
 
+    // MARK: In the background
+
+    private func makePausable(
+        _ recorder: Recorder, open: @escaping @Sendable (PaykitOpenAttempt) async throws -> String? = { _ in "wallet" }
+    ) -> PaykitWalletLifecycle<String> {
+        PaykitWalletLifecycle(operations: .init(
+            open: open,
+            close: { recorder.record("close \($0)") },
+            identityLeaves: { recorder.record("identity leaves \($0)") },
+            feed: { _, _ in },
+            removeStore: { recorder.record("remove store") },
+            opened: { recorder.record("opened") },
+            nothingToOpen: { recorder.record("nothing to open") },
+            feedEnded: { recorder.record("forgotten") },
+            away: { recorder.record("away") },
+            gone: { recorder.record("gone") }
+        ))
+    }
+
+    func testAWalletClosesForTheBackgroundAndOpensAgainOnReturn() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder)
+        await lifecycle.start()
+        XCTAssertFalse(lifecycle.isAway)
+
+        await lifecycle.pause()
+
+        let closed = await lifecycle.wallet
+        XCTAssertNil(closed)
+        XCTAssertTrue(lifecycle.isAway, "It isn't gone, so the screens keep what they show")
+        XCTAssertEqual(recorder.events, ["opened", "close wallet", "away"], "Neither its identity nor what was read is forgotten")
+
+        await lifecycle.resume()
+        await waitUntil { await lifecycle.wallet != nil }
+
+        XCTAssertFalse(lifecycle.isAway)
+        XCTAssertEqual(recorder.events, ["opened", "close wallet", "away", "opened"])
+    }
+
+    func testAReturnOpensNoWalletThatWasClosedBefore() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder)
+        await lifecycle.start()
+        await lifecycle.shutdown()
+
+        await lifecycle.pause()
+        XCTAssertFalse(lifecycle.isAway)
+        await lifecycle.resume()
+        await lifecycle.stepsEnded()
+
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+        XCTAssertEqual(recorder.events.filter { $0 == "opened" }.count, 1)
+    }
+
+    func testASignOutInTheBackgroundOpensNothingOnReturn() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder)
+        await lifecycle.start()
+        await lifecycle.pause()
+
+        await lifecycle.shutdown(identityLeaves: true)
+        XCTAssertFalse(lifecycle.isAway)
+        await lifecycle.resume()
+        await lifecycle.stepsEnded()
+
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+        XCTAssertEqual(recorder.events, ["opened", "close wallet", "away", "forgotten"])
+    }
+
+    func testAStartInTheBackgroundOpensOnReturn() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder)
+        await lifecycle.pause()
+
+        let start = await lifecycle.queueStart()
+        try? await Task.sleep(for: .milliseconds(30))
+        let closed = await lifecycle.wallet
+        XCTAssertNil(closed, "iOS could suspend the app with the store open")
+
+        await lifecycle.resume()
+        await start.value
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet")
+    }
+
+    func testAStartTheBackgroundInterruptsGoesOnOnReturn() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            while !recorder.released {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            return name
+        })
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+        let interrupted = recorder.attempt
+
+        let pause = Task { await lifecycle.pause() }
+        await waitUntil { interrupted?.isCurrent == false }
+        recorder.release()
+        await pause.value
+        let closed = await lifecycle.wallet
+        XCTAssertNil(closed)
+        await lifecycle.resume()
+        let failure = await start.value
+
+        XCTAssertNil(failure)
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet2", "Whoever asked for the wallet has it once the start answers")
+    }
+
+    func testTheBackgroundAllowsNoOtherSignerRestore() async {
+        let restores = Recorder()
+        let lifecycle = makePausable(Recorder(), open: { attempt in
+            _ = try? await attempt.restoringSigner {
+                restores.record("restore")
+                return Data()
+            }
+            return "wallet"
+        })
+        await lifecycle.start()
+
+        await lifecycle.pause()
+        await lifecycle.resume()
+        await waitUntil { await lifecycle.wallet != nil }
+
+        XCTAssertEqual(restores.events.count, 1, "The device that signs by now keeps it")
+        let wallet = await lifecycle.wallet
+        XCTAssertNotNil(wallet)
+    }
+
+    func testAReturnThatCantOpenTheWalletTriesAgain() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            if name == "wallet2" {
+                throw WalletError.Storage(failure: .InUse)
+            }
+            return name
+        })
+        await lifecycle.start()
+        await lifecycle.pause()
+
+        await lifecycle.resume()
+        await waitUntil { await lifecycle.wallet != nil }
+
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet3")
+        XCTAssertFalse(recorder.events.contains("gone"))
+    }
+
+    func testAWalletThatDoesntComeBackIsGone() async {
+        for failure in [WalletError.NotSigner, nil] {
+            let recorder = Recorder()
+            let lifecycle = makePausable(recorder, open: { attempt in
+                guard recorder.opening(attempt) != "wallet1" else { return "wallet1" }
+                if let failure {
+                    throw failure
+                }
+                return nil
+            })
+            await lifecycle.start()
+            await lifecycle.pause()
+
+            await lifecycle.resume()
+            await waitUntil { recorder.events.contains("gone") && recorder.events.contains("nothing to open") }
+
+            XCTAssertFalse(lifecycle.isAway)
+            XCTAssertTrue(recorder.events.contains("nothing to open"), "No reminder is left whose tap opens nothing")
+            XCTAssertEqual(
+                recorder.events.filter { $0 == "forgotten" || $0 == "gone" }, ["forgotten", "gone"],
+                "The screens empty as for any closed wallet"
+            )
+        }
+    }
+
+    func testWhoeverAsksForAWalletThatOpensAgainWaitsForIt() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            while name == "wallet2", !recorder.released {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            return name
+        })
+        await lifecycle.start()
+        await lifecycle.pause()
+        let whileAway = await lifecycle.openedWallet()
+        XCTAssertNil(whileAway, "Nothing opens it in the background")
+        let first = recorder.attempt
+        await lifecycle.resume()
+        await waitUntil { recorder.attempt !== first }
+
+        let asked = Task { await lifecycle.openedWallet() }
+        try? await Task.sleep(for: .milliseconds(30))
+        recorder.release()
+
+        let wallet = await asked.value
+        XCTAssertEqual(wallet, "wallet2", "A tap right after the return works")
+    }
+
+    func testTheBackgroundWaitsForAnOpeningUnderWay() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            while !recorder.released {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            recorder.record("open ended")
+            return name
+        })
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+
+        let ended = Task {
+            await lifecycle.stepsEnded()
+            recorder.record("steps ended")
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(recorder.events.contains("steps ended"))
+        recorder.release()
+        await ended.value
+        _ = await start.value
+
+        XCTAssertEqual(recorder.events.filter { $0.hasSuffix("ended") }, ["open ended", "steps ended"])
+    }
+
     func testOnlyASignOutOrAWipeTellsThatTheIdentityLeaves() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
@@ -2046,6 +2419,32 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(try PaykitWalletService.signerKeyHex(adopted: ring, storedKey: { throw Locked() }), "Ring signs for it")
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { throw Locked() }))
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { nil }), "A sign-out removed it")
+    }
+
+    func testAWalletAwayInTheBackgroundKeepsItsIdentityButNoRead() {
+        let reads = PaykitFeedReads()
+        reads.opened(identity: "identity")
+        reads.read()
+
+        reads.away()
+
+        XCTAssertEqual(reads.openIdentity, "identity", "What the user is about to confirm is still theirs")
+        XCTAssertNil(reads.lastReadIdentity, "No request opens before the next read")
+        reads.closed()
+        XCTAssertNil(reads.openIdentity)
+    }
+
+    /// Its store has to be free, so nothing of the wallet may hold it.
+    func testAWalletAwayInTheBackgroundKeepsNothingOfItsRestore() {
+        final class Store: Sendable {}
+        var store: Store? = Store()
+        weak let held = store
+        PaykitWalletService.unfinishedRestore.withLock { [store] finish in finish = { _ = store } }
+        store = nil
+
+        PaykitWalletService.operations.away()
+
+        XCTAssertNil(held)
     }
 
     /// What is left of a restore holds the store, which a wipe deletes once the wallet closed.

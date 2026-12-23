@@ -1,8 +1,12 @@
 import Foundation
+import os
 import Paykit
 
 /// Runs start, shutdown and wipe one at a time, in call order. Shutdown and wipe end the current start's attempt when
 /// called, so a start they overtake writes nothing more and shuts down whatever it opened.
+///
+/// While the app is in the background the wallet is closed, from `pause` to `resume`. That is no shutdown: the wallet opens
+/// again as it was, and so does one whose start the background interrupted.
 actor PaykitWalletLifecycle<Wallet: Sendable> {
     struct Operations: Sendable {
         /// Opens the wallet, or returns nil when there is nothing to open; its keychain and file writes go through the attempt.
@@ -15,7 +19,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
-        /// Awaited when a start finds nothing to open: Paykit is off, or nobody is signed in.
+        /// Awaited when a start finds nothing to open: Paykit is off, nobody is signed in, or another installation signs for
+        /// the identity.
         var nothingToOpen: @Sendable () async -> Void = {}
         /// Ends a wait the feed is in at a close, so the close never waits it out.
         var endFeedWait: @Sendable () -> Void = {}
@@ -24,10 +29,16 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         /// Awaited at a close after the feed: work the wallet started outside its feed, such as a payment's outcome, ends
         /// before the close does, so none of it writes after a wipe.
         var drain: @Sendable () async -> Void = {}
+        /// Called in place of `feedEnded` when the wallet closed only while the app is in the background, so it comes back with
+        /// the same identity.
+        var away: @Sendable () -> Void = {}
+        /// Called when a wallet that closed for the background doesn't come back, as when Paykit is off by then.
+        var gone: @Sendable () -> Void = {}
     }
 
     private enum Step {
         case open(PaykitOpenAttempt), close(identityLeaves: Bool, Teardown?, Installed, then: @Sendable () throws -> Void)
+        case pause
     }
 
     typealias Teardown = @Sendable (Wallet) async -> Void
@@ -42,19 +53,43 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private var attempt: PaykitOpenAttempt?
     private var tail: Task<Void, Never>?
 
+    /// How long whoever asks for a wallet that opens again waits for it.
+    private static var openingLimit: Duration {
+        .seconds(10)
+    }
+
+    private static var longestRetryPause: Duration {
+        .seconds(30)
+    }
+
+    private var isPaused = false
+    private var waitingForReturn: [CheckedContinuation<Void, Never>] = []
+    private let away = OSAllocatedUnfairLock(initialState: false)
+    /// Opens the wallet again after a return, and tries again while that fails.
+    private var reopening: Task<Void, Never>?
+    private var isOpening = false
+    private var waitingForOpening: [CheckedContinuation<Void, Never>] = []
+
     init(operations: Operations) {
         self.operations = operations
     }
 
     /// Answers with what kept the wallet closed, which is logged already: nil when it is open, when there is nothing to open,
-    /// or when a shutdown or wipe overtook the start.
+    /// or when a shutdown or wipe overtook the start. In the background it opens nothing and answers only after the return.
     @discardableResult
     func start() async -> Error? {
-        do {
-            try await run(.open(currentAttempt()))
-            return nil
-        } catch {
-            return error
+        var attempt = currentAttempt()
+        while true {
+            if isPaused {
+                await withCheckedContinuation { waitingForReturn.append($0) }
+            }
+            do {
+                try await run(.open(attempt))
+            } catch {
+                return error
+            }
+            guard let next = attempt.next else { return nil }
+            attempt = next
         }
     }
 
@@ -86,6 +121,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         installed: @escaping Installed = { nil },
         then body: @escaping @Sendable () throws -> Void
     ) async throws {
+        comesBack(false)
         endAttempt(identityLeaves: identityLeaves)
         try await run(.close(identityLeaves: identityLeaves, teardown, installed, then: body))
     }
@@ -93,6 +129,97 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     /// Shuts down, then deletes the store; throws when it could not be deleted.
     func wipe() async throws {
         try await shutdown(identityLeaves: true, then: operations.removeStore)
+    }
+
+    // MARK: In the background
+
+    /// Whether the wallet is closed only for the background: from the pause until it is open again or won't be.
+    nonisolated var isAway: Bool {
+        away.withLock { $0 }
+    }
+
+    /// The app is in the background: closes the wallet and opens none until `resume`.
+    func pause() async {
+        guard !isPaused else { return }
+        isPaused = true
+        reopening?.cancel()
+        reopening = nil
+        if walletAttempt?.isCurrent == true {
+            away.withLock { $0 = true }
+        }
+        attempt = attempt?.interrupted()
+        try? await run(.pause)
+    }
+
+    /// The app is back: opens the wallet that `pause` closed, and lets the starts that waited go on.
+    func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        let waiting = waitingForReturn
+        waitingForReturn = []
+        waiting.forEach { $0.resume() }
+        if isAway {
+            reopening = Task { await reopen() }
+        }
+    }
+
+    private func reopen() async {
+        let start = ContinuousClock.now
+        var pause = Duration.seconds(1)
+        while !Task.isCancelled, isAway {
+            do {
+                try await run(.open(currentAttempt()))
+                if wallet != nil {
+                    Logger.info("Paykit wallet open again after \(start.duration(to: .now))", context: "PaykitWalletService")
+                }
+                return
+            } catch {
+                guard !PaykitWalletService.isManagedElsewhere(error) else {
+                    staysClosed()
+                    return
+                }
+                try? await Task.sleep(for: pause)
+                pause = min(pause * 2, Self.longestRetryPause)
+            }
+        }
+    }
+
+    private func comesBack(_ isAway: Bool) {
+        away.withLock { $0 = isAway }
+        if !isAway {
+            reopening?.cancel()
+            reopening = nil
+        }
+    }
+
+    /// A wallet that was away counts as any other closed one from now on.
+    private func staysClosed() {
+        guard isAway else { return }
+        comesBack(false)
+        operations.feedEnded()
+        operations.gone()
+    }
+
+    /// Returns once no start, shutdown or wipe runs or waits for one that does.
+    func stepsEnded() async {
+        while let last = tail {
+            await last.value
+            guard last != tail else { return }
+        }
+    }
+
+    /// The open wallet. While one opens again after the app's return, this waits for it: the user may have tapped already. Not
+    /// before its opening began, as the close may wait for whoever asks.
+    func openedWallet() async -> Wallet? {
+        if isAway, isOpening {
+            _ = await withDeadline(Self.openingLimit) { await self.openingEnded() }
+        }
+        return wallet
+    }
+
+    private func openingEnded() async {
+        guard isOpening else { return }
+        await withCheckedContinuation { waitingForOpening.append($0) }
     }
 
     /// Runs `body` in turn with start, shutdown and wipe while no wallet is open, so each waits for it rather than finding
@@ -141,13 +268,25 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             }
             await close(identityLeaves: identityLeaves, teardown: teardown)
             try body()
+        case .pause:
+            await close(identityLeaves: false, teardown: nil)
         }
     }
 
     private func open(_ attempt: PaykitOpenAttempt) async throws {
         guard attempt.isCurrent, wallet == nil else { return }
+        isOpening = true
+        defer {
+            isOpening = false
+            let waiting = waitingForOpening
+            waitingForOpening = []
+            waiting.forEach { $0.resume() }
+        }
         do {
             guard let opened = try await operations.open(attempt) else {
+                if attempt.isCurrent {
+                    staysClosed()
+                }
                 await operations.nothingToOpen()
                 return
             }
@@ -160,12 +299,16 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             }
             wallet = opened
             walletAttempt = attempt
+            comesBack(false)
             let feed = operations.feed
             feedTask = Task.detached { await feed(opened, attempt) }
             operations.opened()
         } catch {
             guard attempt.isCurrent else { return }
             Logger.error("Paykit wallet did not open: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
+            if PaykitWalletService.isManagedElsewhere(error) {
+                await operations.nothingToOpen()
+            }
             throw error
         }
     }
@@ -189,7 +332,11 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         operations.endFeedWait()
         await feed?.value
         await operations.drain()
-        operations.feedEnded()
+        if isAway {
+            operations.away()
+        } else {
+            operations.feedEnded()
+        }
     }
 }
 
@@ -197,12 +344,37 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 struct PaykitSignerRestoreUsed: Error {}
 
 /// One generation of starts. Shutdown and wipe end it; from then on its writes are refused, and `end` waits for a write
-/// in progress, so none lands after.
+/// in progress, so none lands after. The background ends it too, and then the next one goes on in its place.
 final class PaykitOpenAttempt: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
     private var endedByLeaving = false
-    private var mayRestoreSigner = true
+    private var following: PaykitOpenAttempt?
+    /// Shared with the attempts that go on in the place of this one: a return from the background is no new sign-in.
+    private let mayRestoreSigner: OSAllocatedUnfairLock<Bool>
+
+    init() {
+        mayRestoreSigner = OSAllocatedUnfairLock(initialState: true)
+    }
+
+    private init(after interrupted: PaykitOpenAttempt) {
+        mayRestoreSigner = interrupted.mayRestoreSigner
+    }
+
+    /// The attempt that goes on after the background interrupted this one; nil when nothing did.
+    var next: PaykitOpenAttempt? {
+        lock.withLock { following }
+    }
+
+    /// Ends it for the background and answers the one that goes on in its place.
+    func interrupted() -> PaykitOpenAttempt {
+        let next = PaykitOpenAttempt(after: self)
+        lock.withLock {
+            ended = true
+            following = next
+        }
+        return next
+    }
 
     var isCurrent: Bool {
         lock.withLock { !ended }
@@ -233,14 +405,16 @@ final class PaykitOpenAttempt: @unchecked Sendable {
     func restoringSigner(_ restore: () async throws -> Data) async throws -> Data {
         try lock.withLock {
             guard !ended else { throw CancellationError() }
-            guard mayRestoreSigner else { throw PaykitSignerRestoreUsed() }
-            mayRestoreSigner = false
+            try mayRestoreSigner.withLock {
+                guard $0 else { throw PaykitSignerRestoreUsed() }
+                $0 = false
+            }
         }
         do {
             return try await restore()
         } catch {
             switch error as? WalletError {
-            case .NotSent, .RetryLater, .NotSigner: lock.withLock { mayRestoreSigner = true }
+            case .NotSent, .RetryLater, .NotSigner: mayRestoreSigner.withLock { $0 = true }
             default: break
             }
             throw error
