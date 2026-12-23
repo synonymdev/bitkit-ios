@@ -234,9 +234,12 @@ struct PaykitAppApproval: Sendable {
         return PaykitAppSigner(secretKeyHex: secretKeyHex, wallet: wallet)
     }
 
-    /// Paykit's own check of the request in `link`. Nothing is signed or sent for it.
+    /// Paykit's own check of the request in `link`. Nothing is signed or sent for it. One that asks for the user's files too is
+    /// refused: the screen names a shop's rights alone.
     func review(link: String, signer: PaykitAppSigner) async throws -> ReviewedApp {
-        try await callSigner(signer) { try await $0.reviewApp(identitySecret: $1, link: link) }
+        let app = try await callSigner(signer) { try await $0.reviewApp(identitySecret: $1, link: link) }
+        guard app.summary().grantPaths.isEmpty else { throw PubkyAuthRequestError.unsupportedAppRequest }
+        return app
     }
 
     /// Refuses a shop that would share its label with another connected app: nothing would tell their payment requests apart.

@@ -1009,16 +1009,18 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
 
     /// Paykit refuses a relay that isn't public HTTPS on port 443, which bitkit-core takes.
     @MainActor
-    func testLinkWithARelayPaykitNeverContactsIsAnInvalidRequest() {
+    func testLinkWithARelayPaykitNeverContactsOrMoreThanAShopsRightsIsAnInvalidRequest() {
         defer { ToastWindowManager.shared.hideToast() }
-        let error = WalletError.InvalidInput(field: "sign-in link relay")
+        for error: Error in [WalletError.InvalidInput(field: "sign-in link relay"), PubkyAuthRequestError.unsupportedAppRequest] {
+            ToastWindowManager.shared.hideToast()
 
-        AppViewModel().toastShopApprovalFailure(error)
+            AppViewModel().toastShopApprovalFailure(error)
 
-        XCTAssertTrue(pubkyAuthEndsShopLink(error))
-        let toast = ToastWindowManager.shared.currentToast
-        XCTAssertEqual(toast?.title, t("pubky_auth__invalid_request"))
-        XCTAssertNil(toast?.description)
+            XCTAssertTrue(pubkyAuthEndsShopLink(error))
+            let toast = ToastWindowManager.shared.currentToast
+            XCTAssertEqual(toast?.title, t("pubky_auth__invalid_request"))
+            XCTAssertNil(toast?.description)
+        }
     }
 
     @MainActor

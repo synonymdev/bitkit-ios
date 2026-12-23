@@ -85,8 +85,11 @@ func pubkyAuthEndsShopLink(_ error: Error) -> Bool {
     }
 }
 
-/// Whether Paykit takes no approval for a shop's link, such as one whose relay isn't a public HTTPS address.
+/// Whether a shop's link can't be approved, such as one whose relay isn't a public HTTPS address.
 func pubkyAuthIsUnusableShopLink(_ error: Error) -> Bool {
+    if case PubkyAuthRequestError.unsupportedAppRequest = error {
+        return true
+    }
     guard case let .InvalidInput(field) = error as? WalletError else { return false }
     return field.hasPrefix("sign-in link")
 }

@@ -218,6 +218,19 @@ final class PaykitAppApprovalTests: XCTestCase {
         }
     }
 
+    func testALinkThatAsksForTheUsersFilesTooIsNotApproved() async {
+        let host = FakeAppHost()
+        host.grantPaths = [GrantPathView(path: "/pub/pubky.app/profile.json", access: .readWrite, purpose: nil)]
+
+        do {
+            _ = try await approval(host).approve(shop, link: link())
+            XCTFail("Expected the link to be refused")
+        } catch {
+            XCTAssertEqual(error as? PubkyAuthRequestError, .unsupportedAppRequest)
+            XCTAssertEqual(host.calls, ["review"])
+        }
+    }
+
     func testAWalletThatClosesEndsTheWaitForTheSigner() async {
         let host = FakeAppHost()
         host.reviewErrors = [WalletError.Storage(failure: .InUse)]
@@ -662,6 +675,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var opensWith = true
     var openFailure: Error?
     var reviewErrors: [Error] = []
+    var grantPaths: [GrantPathView] = []
     var resumeErrors: [Error] = []
     var resumed: [ResumedAppApproval] = []
     var apps: [AppSummaryView] = []
@@ -725,7 +739,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         }
         identitySecrets.append(identitySecret)
         reviews += 1
-        return FakeReviewedApp(number: reviews)
+        return FakeReviewedApp(number: reviews, grantPaths: grantPaths)
     }
 
     /// Paykit approves a review once and refuses it after that.
@@ -777,10 +791,18 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
 /// A reviewed app with no Rust object behind it; the host above answers for it.
 private final class FakeReviewedApp: ReviewedApp, @unchecked Sendable {
     let number: Int
+    private let grantPaths: [GrantPathView]
 
-    init(number: Int) {
+    init(number: Int, grantPaths: [GrantPathView]) {
         self.number = number
+        self.grantPaths = grantPaths
         super.init(noPointer: NoPointer())
+    }
+
+    override func summary() -> AppReviewView {
+        AppReviewView(
+            appId: Data(), clientId: "", scopes: [], permissions: [], capabilities: "", grantPaths: grantPaths, dispatchOrigin: "", renews: false
+        )
     }
 
     required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
