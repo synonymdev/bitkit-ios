@@ -263,10 +263,49 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     // MARK: - What can't be read
 
-    func testWithoutTheHomeserverTheBackupsCopyComesInAndTheHomeserverIsAskedAgainNextStart() async throws {
+    func testWithoutTheHomeserverTheBackupsContactsComeInAndItIsAskedAgainBeforeAnyoneIsBlocked() async throws {
         walletBackup = backupWithCopy()
         copy = .success(uploaded)
-        for error in [LegacyPaykitBackupError.StateUnavailable, .InvalidBackup, .IdentityMismatch, .UnsupportedVersion] {
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        let legacyImport = start()
+        for _ in 0 ..< 2 {
+            let isIn = try await run(legacyImport)
+            XCTAssertFalse(isIn, "Whom the user deleted since that copy isn't known, so the Shop's sellers wait")
+        }
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [], "The user can have added the blocked one back since")
+        XCTAssertFalse(try isDone)
+        XCTAssertEqual(fetches.count, 1)
+
+        // 3.2 deleted Robin after that copy was uploaded, which only the homeserver tells.
+        state = .success(current)
+        now += 61
+        let isIn = try await run(legacyImport)
+
+        XCTAssertTrue(isIn)
+        await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
+        XCTAssertEqual(try names, [Self.alex: "Alex"])
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAContactAddedBackOn32AfterTheBackupsCopyComesOver() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        let legacyImport = start()
+        try await run(legacyImport)
+
+        state = .success(old([contact(Self.alex, "Alex"), contact(Self.robin, "Robin"), contact(Self.blocked, "Back")]))
+        now += 61
+        try await run(legacyImport)
+
+        await assertLists(saved: [Self.alex, Self.robin, Self.blocked], blocked: [])
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAHomeserverStateNoLaterTryReadsLeavesTheBackupsCopyAsTheLastWord() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        for error in [LegacyPaykitBackupError.InvalidBackup, .IdentityMismatch, .UnsupportedVersion] {
             state = .failure(error)
             let legacyImport = start()
             for _ in 0 ..< 2 {
@@ -276,14 +315,21 @@ final class LegacyPaykitImportTests: XCTestCase {
             await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
             XCTAssertFalse(try isDone)
         }
-        XCTAssertEqual(fetches.count, 4, "Once in each start")
+        XCTAssertEqual(fetches.count, 3, "Once in each start")
+    }
 
-        // 3.2 deleted Robin after that copy was uploaded, which only the homeserver tells.
+    func testUnreadBackupFieldsAreAskedForAgainInTheSameStart() async throws {
         state = .success(current)
-        try await run(start())
+        walletBackup = .failure(Dropped())
+        let legacyImport = start()
+        let isIn = try await run(legacyImport)
+        XCTAssertTrue(isIn, "The blocks are in")
+        XCTAssertFalse(try isDone)
 
-        await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
-        XCTAssertEqual(try names, [Self.alex: "Alex"])
+        walletBackup = .success(LegacyPaykitWalletBackup())
+        now += 61
+        try await run(legacyImport)
+
         XCTAssertTrue(try isDone)
     }
 
