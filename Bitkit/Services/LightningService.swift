@@ -1804,7 +1804,12 @@ class LightningService: NodeLifecycleService {
     }
 
     /// The node's payment list; tests replace it, as they run without a node.
-    lazy var nodePayments: () async -> [PaymentDetails]? = { [unowned self] in await listPayments() }
+    var nodePayments: () async -> [PaymentDetails]? {
+        get { replacedNodePayments.withLockUnchecked { $0 } ?? { [unowned self] in await listPayments() } }
+        set { replacedNodePayments.withLockUnchecked { $0 = newValue } }
+    }
+
+    private let replacedNodePayments = OSAllocatedUnfairLock<(() async -> [PaymentDetails]?)?>(uncheckedState: nil)
 
     /// Whether this build runs the channel-free rail, so a rail that isn't connected may still hold payments; the app
     /// sets it, as extensions build this service without the rail.
