@@ -9,6 +9,7 @@ final class AppReset: WipeStepExecutor {
     private weak static var liveWallet: WalletViewModel?
     private weak static var liveSession: SessionManager?
     private weak static var hardwareWallets: HwWalletManager?
+    private weak static var liveContacts: ContactsManager?
 
     private let app: AppViewModel
     private let wallet: WalletViewModel
@@ -22,11 +23,14 @@ final class AppReset: WipeStepExecutor {
         self.session = session
     }
 
-    static func register(app: AppViewModel, wallet: WalletViewModel, session: SessionManager, hardwareWallets: HwWalletManager) {
+    static func register(
+        app: AppViewModel, wallet: WalletViewModel, session: SessionManager, hardwareWallets: HwWalletManager, contacts: ContactsManager
+    ) {
         liveApp = app
         liveWallet = wallet
         liveSession = session
         self.hardwareWallets = hardwareWallets
+        liveContacts = contacts
     }
 
     static func attached() -> WipeStepExecutor? {
@@ -57,7 +61,7 @@ final class AppReset: WipeStepExecutor {
         }
         try await Self.withConnectionRecoveryPaused(recovery: .shared) {
             try await Self.withPubkySessionsHeld(
-                PubkySessionService.shared,
+                PubkySessionService.shared, contacts: Self.liveContacts,
                 removeV01Endpoints: { [remoteCleanup] in
                     // The wake unregistration still has to reach its own server.
                     await remoteCleanup.run(leaving: .seconds(2)) { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
@@ -92,11 +96,14 @@ final class AppReset: WipeStepExecutor {
     /// no test reaches a homeserver.
     static func withPubkySessionsHeld(
         _ service: PubkySessionService,
+        contacts: ContactsManager?,
         removeV01Endpoints: () async -> Void = {},
         stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
         timeout: Duration = waitTimeout,
         _ body: () async throws -> Void
     ) async throws {
+        // At once, before the Paykit wallet shuts: contact work it interrupts ends as cancelled, not as an error over the gate.
+        contacts?.reset()
         await service.holdForWalletWipe()
         do {
             // The v0.1 endpoints go while the session is still held, even when the wallet stop times out: the reset the

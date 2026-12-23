@@ -8,6 +8,7 @@ struct ActivityItemView: View {
     @EnvironmentObject var activityList: ActivityListViewModel
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var currency: CurrencyViewModel
+    @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var feeEstimatesManager: FeeEstimatesManager
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var sheets: SheetViewModel
@@ -16,6 +17,7 @@ struct ActivityItemView: View {
     @StateObject private var viewModel: ActivityItemViewModel
     @State private var boostTxDoesExist: [String: Bool] = [:] // Maps boostTxId -> doesExist
     @State private var isCpfpChild: Bool = false
+    @State private var isDetachingContact = false
     /// Spark sent this transaction, so LDK holds no input of it to boost.
     @State private var isSparkWithdrawal = false
     /// The USDT delivery of a Spending payment to a USDT address.
@@ -101,6 +103,11 @@ struct ActivityItemView: View {
     private var transferChannelId: String? {
         guard case let .onchain(activity) = viewModel.activity else { return nil }
         return activity.channelId
+    }
+
+    private var assignedContact: PubkyContact? {
+        guard PaykitFeatureFlags.isUIEnabled else { return nil }
+        return viewModel.activity.contact(in: contactsManager.contacts)
     }
 
     private var navigationTitle: String {
@@ -253,7 +260,7 @@ struct ActivityItemView: View {
                     if let crossChain {
                         ActivityCrossChainSection(record: crossChain, accentColor: accentColor)
                     }
-                    tagsCell
+                    contactTagsSection
                     note
                     buttons
 
@@ -461,6 +468,51 @@ struct ActivityItemView: View {
     }
 
     @ViewBuilder
+    private var contactTagsSection: some View {
+        if assignedContact != nil, !viewModel.tags.isEmpty {
+            HStack(alignment: .top, spacing: 16) {
+                contactCell
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                tagsCell
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else if assignedContact != nil {
+            contactCell
+        } else if !viewModel.tags.isEmpty {
+            tagsCell
+        }
+    }
+
+    @ViewBuilder
+    private var contactCell: some View {
+        if let assignedContact {
+            VStack(alignment: .leading, spacing: 0) {
+                CaptionMText(t("wallet__activity_contact"))
+                    .padding(.bottom, 8)
+
+                Button {
+                    navigation.navigate(.contactDetail(publicKey: assignedContact.publicKey))
+                } label: {
+                    HStack(spacing: 8) {
+                        PubkyContactAvatar(contact: assignedContact, size: 24)
+                        BodySSBText(assignedContact.displayName)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.gray6)
+                    .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 16)
+
+                Divider()
+            }
+        }
+    }
+
+    @ViewBuilder
     private var tagsCell: some View {
         if !viewModel.tags.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
@@ -507,8 +559,28 @@ struct ActivityItemView: View {
     }
 
     private var buttons: some View {
-        VStack(spacing: 16) {
+        let hasAssignedContact = viewModel.activity.hasAssignedContact
+        return VStack(spacing: 16) {
             HStack(spacing: 16) {
+                if PaykitFeatureFlags.isUIEnabled {
+                    CustomButton(
+                        title: hasAssignedContact ? t("wallet__activity_detach") : t("wallet__activity_assign"), size: .small,
+                        icon: Image(hasAssignedContact ? "user-minus" : "user-plus")
+                            .foregroundColor(accentColor),
+                        isLoading: isDetachingContact,
+                        shouldExpand: true
+                    ) {
+                        if hasAssignedContact {
+                            await detachContact()
+                        } else {
+                            navigation.navigate(
+                                .assignActivityContact(activityId: viewModel.activityId, walletId: viewModel.activity.walletId)
+                            )
+                        }
+                    }
+                    .accessibilityIdentifier(hasAssignedContact ? "ActivityDetachContact" : "ActivityAssignContact")
+                }
+
                 CustomButton(
                     title: t("wallet__activity_tag"), size: .small,
                     icon: Image("tag")
@@ -568,6 +640,22 @@ struct ActivityItemView: View {
             navigation.navigate(.activityExplorer(viewModel.activity))
         }
         .accessibilityIdentifier("ActivityTxDetails")
+    }
+
+    private func detachContact() async {
+        guard !isDetachingContact else { return }
+        isDetachingContact = true
+        defer { isDetachingContact = false }
+        let visit = navigation.pathGeneration
+        do {
+            try await activityList.setContact(nil, forPaymentId: viewModel.activityId, walletId: viewModel.activity.walletId)
+            await viewModel.refreshActivity()
+        } catch {
+            Logger.error("Failed to detach contact from activity \(viewModel.activityId): \(error)", context: "ActivityItemView")
+            // A user who left meanwhile, or a wipe that cancelled it, sees nothing over the next screen.
+            guard !(error is CancellationError), navigation.pathGeneration == visit else { return }
+            app.toast(type: .error, title: t("contacts__error_saving"), description: error.localizedDescription)
+        }
     }
 }
 
@@ -660,6 +748,7 @@ struct ActivityItemView_Previews: PreviewProvider {
             .previewDisplayName("Onchain Payment")
         }
         .environmentObject(AppViewModel())
+        .environmentObject(ContactsManager())
         .environmentObject(FeeEstimatesManager())
         .preferredColorScheme(.dark)
     }

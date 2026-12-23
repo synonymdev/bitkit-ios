@@ -10,6 +10,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var close: @Sendable (Wallet) async -> Void
         var feed: @Sendable (Wallet) async -> Void
         var removeStore: @Sendable () throws -> Void
+        /// Called once a start's wallet is open and current.
+        var opened: @Sendable () -> Void = {}
     }
 
     private enum Step {
@@ -27,9 +29,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     func start() async {
+        try? await run(.open(currentAttempt()))
+    }
+
+    /// The attempt the next start runs in, until shutdown or wipe ends it.
+    private func currentAttempt() -> PaykitOpenAttempt {
         let current = attempt ?? PaykitOpenAttempt()
         attempt = current
-        try? await run(.open(current))
+        return current
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it.
@@ -82,6 +89,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             wallet = opened
             let feed = operations.feed
             feedTask = Task.detached { await feed(opened) }
+            operations.opened()
         } catch {
             guard attempt.isCurrent else { return }
             Logger.error("Paykit wallet did not open: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
@@ -121,8 +129,8 @@ final class PaykitOpenAttempt: @unchecked Sendable {
         guard isCurrent else { throw CancellationError() }
     }
 
-    /// Uses up the one signer restore of a launch or a sign-in, and none once the attempt ended. Starts that retry by
-    /// themselves share it, so two devices that can't finish enrolling never take signing from each other in turns.
+    /// Uses up the one signer restore of a launch or a sign-in, and none once the attempt ended. Every start until then
+    /// shares it, a tap on Retry too, so none takes signing back from a device that took it over since.
     func takeSignerRestore() throws {
         try lock.withLock {
             guard !ended else { throw CancellationError() }

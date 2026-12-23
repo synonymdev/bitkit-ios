@@ -3,6 +3,18 @@ import XCTest
 
 @MainActor
 final class AppResetTests: XCTestCase {
+    func testAWipeResetsContactsBeforeThePaykitWalletStops() async throws {
+        let contacts = ContactsManager()
+        contacts.shouldOpenAddContactSheet = true
+        var resetBeforeStop: Bool?
+
+        try await AppReset.withPubkySessionsHeld(PubkySessionService(), contacts: contacts, stopPaykitWallet: {
+            resetBeforeStop = !contacts.shouldOpenAddContactSheet
+        }) {}
+
+        XCTAssertEqual(resetBeforeStop, true)
+    }
+
     func testRemoteCleanupThatIgnoresCancellationDoesNotHoldTheWipe() async {
         let started = ContinuousClock.now
 

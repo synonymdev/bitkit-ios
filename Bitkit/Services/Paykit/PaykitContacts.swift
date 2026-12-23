@@ -1,0 +1,41 @@
+import Foundation
+
+/// A saved contact as the Dispatch allow list holds it: a peer the user keeps.
+struct PaykitContactEntry: Equatable, Sendable {
+    /// Prefixed Pubky public key (`pubky…`).
+    let publicKey: String
+    /// The peer also holds a reply grant, which sending it a message adds.
+    let hasReplyGrant: Bool
+}
+
+/// The contact calls every contacts screen goes through. Membership lives on the Dispatch allow list (kept peers);
+/// names and profile overrides stay in the app.
+///
+/// Saving a contact unblocks it if the deny list holds it, then keeps it, which alone admits its messages (`unblock`,
+/// `keepPeer`). Removing one drops both admission reasons (`removeReply`, then `removeKeptPeer`), so it can send nothing new.
+protocol PaykitContactsHost: Sendable {
+    /// Kept peers, blocked ones left out, in the allow list's order.
+    func contacts() async throws -> [PaykitContactEntry]
+    func saveContact(publicKey: String) async throws
+    /// Saves a contact the user didn't pick, such as a Shop seller. A blocked one stays blocked and one the user deleted stays
+    /// away, and it returns false.
+    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool
+    /// Waits for a running save the user didn't pick, or it could find nothing to remove yet.
+    func removeContact(publicKey: String) async throws
+}
+
+enum PaykitContactsError: LocalizedError, Equatable {
+    /// The Paykit wallet isn't open (flag off, not enrolled yet, or signed out).
+    case walletUnavailable
+    /// The key isn't a valid Pubky public key.
+    case invalidPublicKey
+
+    var errorDescription: String? {
+        switch self {
+        case .walletUnavailable:
+            t("contacts__error_unavailable")
+        case .invalidPublicKey:
+            t("contacts__add_error_invalid_key")
+        }
+    }
+}

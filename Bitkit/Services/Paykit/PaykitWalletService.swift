@@ -1,6 +1,43 @@
 import BitkitCore
+import Combine
 import Foundation
 import Paykit
+
+/// How many starts are opening the Paykit wallet; while any is, its contacts are not read yet.
+@MainActor
+@Observable
+final class PaykitWalletStarts {
+    static let shared = PaykitWalletStarts()
+
+    private var count = 0
+
+    var isOpening: Bool {
+        count >= 1
+    }
+
+    func begin() {
+        count += 1
+    }
+
+    /// Ends a start after the main run loop has delivered what it already queued, such as the wallet-opened notification,
+    /// so a screen waiting on it starts its reload before the start counts as over.
+    nonisolated func end() {
+        Self.endAfterQueuedWork { self }
+    }
+
+    /// `end()` of the app's one counter, for callers off the main actor, through the same one run-loop hop.
+    nonisolated static func end() {
+        endAfterQueuedWork { shared }
+    }
+
+    private nonisolated static func endAfterQueuedWork(of starts: @escaping @MainActor () -> PaykitWalletStarts) {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated {
+                starts().count -= 1
+            }
+        }
+    }
+}
 
 /// Paykit v0.2's wallet on this device: it enrolls the user's own identity (or reopens the installed app), resumes the
 /// payments a restart cut short and reads the feed. Off while `PaykitFeatureFlags` is off.
@@ -10,7 +47,6 @@ final class PaykitWalletService: Sendable {
     private static let context = "PaykitWalletService"
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
-    private static let listingDelay: Duration = .seconds(1)
 
     private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
 
@@ -21,8 +57,17 @@ final class PaykitWalletService: Sendable {
         get async { await lifecycle.wallet }
     }
 
+    /// Posted when a start opens the wallet, so screens that needed it load again.
+    static let walletOpenedNotification = Notification.Name("PaykitWalletOpened")
+
+    static var walletOpenedPublisher: AnyPublisher<Void, Never> {
+        NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+    }
+
     func start() async {
+        await PaykitWalletStarts.shared.begin()
         await lifecycle.start()
+        PaykitWalletStarts.end()
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
@@ -50,7 +95,8 @@ final class PaykitWalletService: Sendable {
             if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
                 try FileManager.default.removeItem(at: Env.paykitStorage)
             }
-        }
+        },
+        opened: { NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil) }
     )
 
     /// What opening must clear before it enrolls anew.
@@ -59,13 +105,19 @@ final class PaykitWalletService: Sendable {
         var dropMarker = false
     }
 
-    static func storeReset(state: PaykitEnrollmentState?, identity: String, storeExists: Bool, databaseExists: Bool) -> StoreReset {
+    static func storeReset(
+        state: PaykitEnrollmentState?,
+        identity: String,
+        scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey,
+        storeExists: Bool,
+        databaseExists: Bool
+    ) -> StoreReset {
         guard let state else {
             // No marker on this device: the store was copied or restored, so it never goes live.
             return StoreReset(removeStore: storeExists)
         }
-        if state.identity != identity {
-            // Another identity's wallet, or a marker saved before identities were recorded.
+        if !state.matches(identity: identity, scopes: scopes) {
+            // Another identity's wallet, one enrolled with other scopes, or a marker saved before either was recorded.
             return StoreReset(removeStore: storeExists, dropMarker: true)
         }
         if state.appId != nil, !databaseExists {
@@ -146,9 +198,13 @@ final class PaykitWalletService: Sendable {
 
     private static func runFeed(_ wallet: NativeWallet) async {
         var hasResumedPayments = false
+        var listingPauses = ListingPauses()
         while !Task.isCancelled {
             do {
                 let report = try await wallet.receive()
+                if report.recordsUnlisted == nil {
+                    listingPauses.recordsListed()
+                }
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
@@ -161,7 +217,7 @@ final class PaykitWalletService: Sendable {
                 if step == .readAgain {
                     // A listing that failed reports the same as one with more to read, so it isn't retried at once.
                     if !report.more {
-                        try await Task.sleep(for: listingDelay)
+                        try await Task.sleep(for: listingPauses.next())
                     }
                     continue
                 }
@@ -195,6 +251,22 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
             return false
+        }
+    }
+
+    /// How long the feed waits before it reads again while the records stay unlisted: twice as long each time, up to
+    /// `retryDelay`, so a listing that keeps failing isn't asked for every second.
+    struct ListingPauses {
+        private static let first: Duration = .seconds(1)
+        private var pause = first
+
+        mutating func next() -> Duration {
+            defer { pause = min(pause * 2, PaykitWalletService.retryDelay) }
+            return pause
+        }
+
+        mutating func recordsListed() {
+            pause = Self.first
         }
     }
 

@@ -1326,6 +1326,7 @@
 "contacts__intro_title" = "Dynamique \n<accent>contacts</accent>";
 "contacts__my_profile" = "MON PROFIL";
 "contacts__error_loading" = "Échec du chargement des contacts";
+"contacts__error_unavailable" = "Les contacts ne sont pas disponibles pour le moment. Réessayez plus tard.";
 "contacts__nav_title" = "Contacts";
 "contacts__add_title" = "Ajouter un contact";
 "contacts__add_description" = "Ajoutez un nouveau contact en scannant son QR ou en collant son pubky ci-dessous.";
@@ -2199,3 +2200,4 @@
 "onboarding__connection_settings" = "Paramètres de connexion";
 "onboarding__connection_saved" = "Enregistré. Réessayez pour poursuivre la restauration.";
 "wallet__balance_updating" = "Mise à jour du solde…";
+"contacts__unavailable_ring" = "Les contacts ne sont pas encore disponibles pour un pubky lié depuis Pubky Ring.";

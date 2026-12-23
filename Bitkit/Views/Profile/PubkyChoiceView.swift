@@ -4,6 +4,7 @@ struct PubkyChoiceView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
+    @EnvironmentObject var contactsManager: ContactsManager
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var ringPubkys: [String] = []
@@ -64,6 +65,40 @@ struct PubkyChoiceView: View {
     @MainActor
     static func destinationAfterAdoption(pubkyProfile: PubkyProfileManager) -> Route? {
         pubkyProfile.isProfileSetupPending ? nil : .profile
+    }
+
+    /// With contacts on, the adopted identity's follows are offered for import first. Discovery can outlast the refresh of a
+    /// reused row profile; when that refresh finds the profile removed, Create Profile is open and the import is dropped.
+    @MainActor
+    static func destinationAfterAdoption(
+        of adopted: PubkyProfile,
+        pubkyProfile: PubkyProfileManager,
+        contactsManager: ContactsManager,
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+    ) async -> Route? {
+        // A Ring identity has no contacts in Bitkit yet, so its follows aren't offered for import.
+        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending, !pubkyProfile.isRingAdoptedIdentity else {
+            return destinationAfterAdoption(pubkyProfile: pubkyProfile)
+        }
+        // The adoption's own session: a sign-out or re-adoption of the same key during discovery replaces it.
+        guard let session = pubkyProfile.currentSession, !pubkyProfile.isDeletingProfile else { return nil }
+        let preparation = await contactsManager.prepareImport(profile: pubkyProfile.profile, publicKey: adopted.publicKey)
+        // A new session, a profile deletion, Ring removing the adopted key, a removed profile or a later import during
+        // discovery leaves nothing to import or open.
+        guard preparation != .overtaken, pubkyProfile.isCurrent(session), !pubkyProfile.isDeletingProfile,
+              PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey), !Task.isCancelled,
+              !pubkyProfile.isProfileSetupPending
+        else {
+            // Only this call's own import goes: a later import, of this identity or another, keeps its own.
+            if case let .ready(token) = preparation {
+                contactsManager.clearPendingImport(token: token)
+            }
+            return nil
+        }
+        if case .ready = preparation {
+            return .contactImportOverview
+        }
+        return .profile
     }
 
     var body: some View {
@@ -181,12 +216,16 @@ struct PubkyChoiceView: View {
         defer { adoptingPubky = nil }
 
         do {
-            guard try await Self.adoptRingIdentity(pubky, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities) != nil else {
+            guard let adopted = try await Self.adoptRingIdentity(pubky, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities) else {
                 navigation.navigate(.createProfile)
                 return
             }
 
-            if let destination = Self.destinationAfterAdoption(pubkyProfile: pubkyProfile) {
+            if let destination = await Self.destinationAfterAdoption(
+                of: adopted,
+                pubkyProfile: pubkyProfile,
+                contactsManager: contactsManager
+            ) {
                 navigation.path = [destination]
             }
         } catch is CancellationError {
@@ -239,6 +278,7 @@ struct PubkyChoiceView: View {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
+            .environmentObject(ContactsManager())
             .environmentObject(WalletViewModel())
     }
     .preferredColorScheme(.dark)

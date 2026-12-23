@@ -356,21 +356,34 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertTrue(second.isSigner)
     }
 
-    func testPhonesThatCannotFinishEnrollingRestoreOnceEachWhileTheyRetryByThemselves() async {
+    func testPhonesThatCannotFinishEnrollingRestoreOnceEachUntilTheNextSignIn() async throws {
         let account = Account()
         let phones = [FakeSteps(account: account), FakeSteps(account: account)]
         let stores = [MemoryStateStore(), MemoryStateStore()]
-        let attempts = [PaykitOpenAttempt(), PaykitOpenAttempt()]
-
-        // As on every reconnect.
-        for _ in 0 ..< 4 {
+        var attempts = [PaykitOpenAttempt(), PaykitOpenAttempt()]
+        func openBoth() async {
             for index in 0 ..< 2 {
                 phones[index].killAt = .accept
                 _ = try? await open(flow(phones[index], stores[index]), attempt: attempts[index])
             }
         }
+        func restores() -> [Int] {
+            phones.map { phone in phone.calls.count { $0 == .restoreSigner } }
+        }
 
-        XCTAssertEqual(phones.map { phone in phone.calls.count { $0 == .restoreSigner } }, [1, 1])
+        // Starts that try again, as on a reconnect or a tap on Retry.
+        for _ in 0 ..< 4 {
+            await openBoth()
+        }
+        XCTAssertEqual(restores(), [1, 1])
+
+        attempts[0] = PaykitOpenAttempt()
+        phones[0].killAt = nil
+        let wallet = try await open(flow(phones[0], stores[0]), attempt: attempts[0])
+
+        XCTAssertEqual(wallet, "wallet")
+        XCTAssertLessThanOrEqual(restores()[0], 2)
+        XCTAssertTrue(phones[0].isSigner)
     }
 
     func testAnEnrollmentCutShortAfterItsRestoreFinishesWithoutAnotherOne() async throws {
@@ -389,7 +402,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(steps.calls.count { $0 == .restoreSigner }, 1)
     }
 
-    func testAFailedRestoreFailsTheOpenAndTheNextLaunchRestoresAgain() async throws {
+    func testAFailedRestoreFailsTheOpenAndTheNextSignInRestoresAgain() async throws {
         let account = Account()
         _ = try await open(flow(FakeSteps(account: account), MemoryStateStore()))
         let steps = FakeSteps(account: account)
@@ -397,10 +410,10 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         steps.killAt = .restoreSigner
 
         do {
-            _ = try await open(flow(steps, stateStore))
+            _ = try await open(flow(steps, stateStore), attempt: PaykitOpenAttempt())
             XCTFail("expected the restore to fail")
         } catch is Killed {}
-        let wallet = try await open(flow(steps, stateStore))
+        let wallet = try await open(flow(steps, stateStore), attempt: PaykitOpenAttempt())
 
         XCTAssertEqual(wallet, "wallet")
         XCTAssertEqual(steps.references.count, 1)
@@ -475,6 +488,45 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNotEqual(stateStore.state?.reference, decoded.reference)
         XCTAssertEqual(stateStore.state?.identity, "pubkyA")
     }
+
+    func testAPendingMarkerForOtherScopesStartsAFreshEnrollmentWithTheCurrentScopes() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        var payOnly = flow(steps, stateStore)
+        payOnly.scopes = WalletScopes(pay: true).recordKey
+        _ = try await open(payOnly)
+        let firstReference = try XCTUnwrap(stateStore.state?.reference)
+        XCTAssertEqual(stateStore.state?.scopes, "pay")
+        stateStore.state?.appId = nil
+
+        var counter: UInt8 = 100
+        let current = PaykitEnrollmentFlow(steps: steps, stateStore: stateStore, clientId: "bitkit.to", identity: "pubkyA", random: { count in
+            counter += 1
+            return Data(repeating: counter, count: count)
+        })
+        _ = try await open(current)
+
+        XCTAssertNotEqual(stateStore.state?.reference, firstReference)
+        XCTAssertEqual(stateStore.state?.scopes, PaykitSdkEnrollmentSteps.scopes.recordKey)
+        XCTAssertEqual(
+            PaykitSdkEnrollmentSteps.scopes.recordKey,
+            "pay,request,allowance,allowanceExecute,contacts,manageContacts,recovery"
+        )
+    }
+
+    func testAMarkerSavedWithoutScopesStillDecodesAndEnrollsAfresh() async throws {
+        let legacy = Data(#"{"reference":"AQ==","clientKey":"Ag==","authSecret":"Aw==","identity":"pubkyA"}"#.utf8)
+        let decoded = try JSONDecoder().decode(PaykitEnrollmentState.self, from: legacy)
+        XCTAssertNil(decoded.scopes)
+
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        stateStore.state = decoded
+        _ = try await open(flow(steps, stateStore))
+
+        XCTAssertNotEqual(stateStore.state?.reference, decoded.reference)
+        XCTAssertEqual(stateStore.state?.scopes, PaykitSdkEnrollmentSteps.scopes.recordKey)
+    }
 }
 
 private extension PaykitWalletLifecycle {
@@ -546,7 +598,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 if failRemoval {
                     throw CocoaError(.fileWriteNoPermission)
                 }
-            }
+            },
+            opened: { recorder.record("opened") }
         ))
     }
 
@@ -572,6 +625,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         try await wipe.value
 
         XCTAssertEqual(recorder.events, ["marker refused", "close wallet1", "remove store"])
+        XCTAssertFalse(recorder.events.contains("opened"))
         let wallet = await lifecycle.wallet
         XCTAssertNil(wallet)
     }
@@ -586,7 +640,9 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
         // The feed may end before or after the wallet's close returns, but always before the store goes.
         XCTAssertEqual(recorder.events.last, "remove store")
-        XCTAssertEqual(Set(recorder.events.dropLast()), ["marker wallet1", "feed wallet1", "close wallet1", "feed ended wallet1"])
+        XCTAssertEqual(
+            Set(recorder.events.dropLast()), ["marker wallet1", "feed wallet1", "opened", "close wallet1", "feed ended wallet1"]
+        )
     }
 
     func testAWipeThatCannotDeleteTheStoreFails() async throws {
@@ -614,6 +670,26 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         await lifecycle.shutdown()
     }
 
+    func testOpeningSignalsOnceAndAStartWithNothingToOpenDoesNot() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await lifecycle.start()
+        XCTAssertEqual(recorder.events.filter { $0 == "opened" }.count, 1)
+        await lifecycle.shutdown()
+
+        let empty = Recorder()
+        let nothing = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in nil },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {},
+            opened: { empty.record("opened") }
+        ))
+        await nothing.start()
+        XCTAssertEqual(empty.events, [])
+    }
+
     func testAStartQueuedBeforeAShutdownOpensNothingAfterIt() async {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder, holdOpen: true)
@@ -631,6 +707,27 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder.events, ["marker refused", "close wallet1"])
         let wallet = await lifecycle.wallet
         XCTAssertNil(wallet)
+    }
+
+    func testOnlyANewSignInAllowsAnotherSignerRestore() async {
+        let restores = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                try attempt.takeSignerRestore()
+                restores.record("restore")
+                return nil
+            },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {}
+        ))
+
+        await lifecycle.start()
+        await lifecycle.start()
+        XCTAssertEqual(restores.events.count, 1, "A start that tries again takes nothing back from the device that signs now")
+        await lifecycle.shutdown()
+        await lifecycle.start()
+        XCTAssertEqual(restores.events.count, 2)
     }
 
     func testAShutdownKeepsTheStoreAndOnlyAWipeRemovesIt() async throws {
@@ -669,9 +766,23 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false, recordsUnlisted: true), .backOff)
     }
 
+    func testAListingThatKeepsFailingIsReadLessOften() {
+        var pauses = PaykitWalletService.ListingPauses()
+
+        XCTAssertEqual(
+            (0 ..< 7).map { _ in pauses.next() },
+            [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30), .seconds(30)]
+        )
+
+        pauses.recordsListed()
+
+        XCTAssertEqual(pauses.next(), .seconds(1))
+    }
+
     func testOpeningClearsAStoreThatIsNotThisIdentitysLiveWallet() {
         let marker = PaykitEnrollmentState(
-            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA"
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubkyA",
+            scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
         )
         typealias Reset = PaykitWalletService.StoreReset
         func reset(_ state: PaykitEnrollmentState?, _ identity: String = "pubkyA", store: Bool = true, database: Bool = true) -> Reset {
@@ -685,6 +796,12 @@ final class PaykitWalletServiceTests: XCTestCase {
         var legacy = marker
         legacy.identity = nil
         XCTAssertEqual(reset(legacy), Reset(removeStore: true, dropMarker: true))
+        var payOnly = marker
+        payOnly.scopes = WalletScopes(pay: true).recordKey
+        XCTAssertEqual(reset(payOnly), Reset(removeStore: true, dropMarker: true))
+        var withoutScopes = marker
+        withoutScopes.scopes = nil
+        XCTAssertEqual(reset(withoutScopes), Reset(removeStore: true, dropMarker: true))
         XCTAssertEqual(reset(marker, database: false), Reset(removeStore: true, dropMarker: true))
         XCTAssertEqual(reset(marker, store: false, database: false), Reset(dropMarker: true))
     }

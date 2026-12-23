@@ -1158,27 +1158,34 @@ class PubkyProfileManager: ObservableObject {
         try await operation()
     }
 
-    func deleteProfile(expectedSession: SignedInSession? = nil) async throws {
+    /// `afterProfileDeleted` runs once the profile is gone, while the session and the Paykit wallet still are, before the
+    /// sign-out; a failed profile delete never reaches it.
+    func deleteProfile(
+        expectedSession: SignedInSession? = nil,
+        afterProfileDeleted: @MainActor () async -> Void = {}
+    ) async throws {
         guard let session = expectedSession ?? currentSession else { throw PubkyServiceError.sessionNotActive }
         try requireCurrentSession(session)
         if expectedSession != nil {
             // The UI supplies its captured session from inside performProfileDeletion.
             guard isDeletingProfile else { throw PubkyServiceError.identityChanged }
-            try await deleteProfile(for: session)
+            try await deleteProfile(for: session, afterProfileDeleted: afterProfileDeleted)
         } else {
             try await performProfileDeletion {
-                try await deleteProfile(for: session)
+                try await deleteProfile(for: session, afterProfileDeleted: afterProfileDeleted)
             }
         }
     }
 
-    private func deleteProfile(for session: SignedInSession) async throws {
+    private func deleteProfile(for session: SignedInSession, afterProfileDeleted: @MainActor () async -> Void) async throws {
         try requireCurrentSession(session)
         let delete = profileDeleter
         try await Task.detached {
             try await delete(session.publicKey)
         }.value
 
+        try requireCurrentSession(session)
+        await afterProfileDeleted()
         try requireCurrentSession(session)
         invalidateProfileLoads()
         try await signOut(allowDuringProfileDeletion: true)
@@ -1607,18 +1614,30 @@ class PubkyProfileManager: ObservableObject {
     /// A profile deletion signs out here too, so both remove the v0.1 endpoints while the session still allows it.
     private func signOut(allowDuringProfileDeletion: Bool) async throws {
         let deadline = PubkySessionService.signOutDeadline()
+        let (forget, end) = (Self.forgetUnrestoredSession, Self.endSignedInSession)
         try await signOutOrForget(
             allowDuringProfileDeletion: allowDuringProfileDeletion,
             deadline: deadline,
-            forgetSessionAccess: { try await PubkyService.forgetSessionAccess(by: deadline) },
-            signOutRestored: {
-                try await Self.endRestoredSession(
-                    removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds(by: deadline) },
-                    revoke: { try await PubkyService.signOut(by: deadline) }
-                )
-            }
+            forgetSessionAccess: { try await forget(deadline) },
+            signOutRestored: { try await end(deadline) }
         )
     }
+
+    /// Forgets on this device a session that never restored, which can't be ended at its homeserver; a test seam.
+    static var forgetUnrestoredSession: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await PubkyService.forgetSessionAccess(by: $0)
+    }
+
+    /// Ends a restored session at its homeserver for a sign-out or profile deletion; a test seam.
+    static var endSignedInSession: @Sendable (ContinuousClock.Instant) async throws -> Void = { deadline in
+        try await endRestoredSession(
+            removeV01Endpoints: { await PaykitV01Endpoints.removeBeforeSessionEnds(by: deadline) },
+            revoke: { try await PubkyService.signOut(by: deadline) }
+        )
+    }
+
+    /// Clears this app's Pubky state once a sign-out ended the session; a test seam.
+    static var clearAppStateAfterSignOut: @Sendable () async -> Void = { await PubkyProfileManager.clearLocalAppState() }
 
     /// The v0.1 endpoints go before the revoke, which ends the session their removal signs with.
     nonisolated static func endRestoredSession(
@@ -1695,10 +1714,11 @@ class PubkyProfileManager: ObservableObject {
         await Self.beginProfileTeardown()
         // Its records are saved as they are written, so one that stops later loses nothing.
         _ = await withDeadline(deadline) { await Self.stopPaykitWallet() }
+        let clearAppState = Self.clearAppStateAfterSignOut
         do {
             try await Task.detached {
                 try await performSessionCleanup()
-                await Self.clearLocalAppState()
+                await clearAppState()
             }.value
         } catch {
             await Self.endProfileTeardown()
@@ -1889,7 +1909,7 @@ class PubkyProfileManager: ObservableObject {
 
     /// The signed-in session as work that started for it saw it. Work that waits compares it with `currentSession`
     /// afterwards to tell whether that session ended or changed meanwhile.
-    struct SignedInSession: Equatable {
+    struct SignedInSession: Hashable {
         let publicKey: String
         fileprivate let revision: UUID
     }
@@ -1903,7 +1923,26 @@ class PubkyProfileManager: ObservableObject {
 
     func requireCurrentSession(_ session: SignedInSession) throws {
         try Task.checkCancellation()
-        guard currentSession == session else { throw PubkyServiceError.identityChanged }
+        guard isCurrent(session) else { throw PubkyServiceError.identityChanged }
+    }
+
+    /// The one identity-change check for work that outlives the moment it started: false once `session` is no longer the
+    /// signed-in one, after a sign-out, an identity switch or a session replaced in place. A nil session is never current.
+    func isCurrent(_ session: SignedInSession?) -> Bool {
+        guard let session else { return false }
+        return currentSession == session
+    }
+
+    /// Whether the session state work started in still holds: the same session, or still none for work started signed
+    /// out, such as a contact link that routes to a public profile.
+    func isUnchanged(since session: SignedInSession?) -> Bool {
+        session.map(isCurrent) ?? (currentSession == nil)
+    }
+
+    /// The signed-in session, with the check that it is still current, for work a screen hands off; nil when signed out.
+    func sessionCheck() -> (session: SignedInSession, isCurrent: @MainActor () -> Bool)? {
+        guard let session = currentSession else { return nil }
+        return (session, { [weak self] in self?.isCurrent(session) == true })
     }
 
     var automaticPaykitSession: SignedInSession? {

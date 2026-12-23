@@ -162,7 +162,9 @@ struct BitkitApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("-profile-recovery-ui-test") {
+                if ProcessInfo.processInfo.arguments.contains("-contact-import-ui-test") {
+                    ContactImportUITestFixture()
+                } else if ProcessInfo.processInfo.arguments.contains("-profile-recovery-ui-test") {
                     ProfileRecoveryUITestFixture()
                 } else {
                     appContent

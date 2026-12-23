@@ -274,6 +274,12 @@ The profile journeys that reach the removed contact import and contacts screens 
 imported-contacts runs of `profile/delete-profile.xml`. They come back with the Ring contact import that the
 contacts PR restores. The rest of `pubky-auth`, `profile` and `pubky-profile` keeps running.
 
+**`pubky-marketplace/paykit-only-approval.xml` and `paykit-reconnect.xml`.** They cover consent and
+cancellation for the Paykit-only `paykit-access-v1` claim. On Paykit v0.2 iOS accepts only the
+watch-only account claim and refuses `paykit-access-v1`, alone or combined, with the "Invalid auth
+request" toast (`PubkyAuthInvalidRequestToast`), so neither flow exists here. Android v0.2 still shows
+Paykit access for that claim.
+
 ## Porting from Android
 
 When you port an Android feature, port its journeys too — see the Journeys section in `AGENTS.md`.

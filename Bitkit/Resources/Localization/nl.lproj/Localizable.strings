@@ -1321,6 +1321,7 @@
 "contacts__intro_title" = "Dynamische\n<accent>contacten</accent>";
 "contacts__my_profile" = "MIJN PROFIEL";
 "contacts__error_loading" = "Contacten laden mislukt";
+"contacts__error_unavailable" = "Contacten zijn op dit moment niet beschikbaar. Probeer het later opnieuw.";
 "contacts__nav_title" = "Contacten";
 "contacts__add_title" = "Contact toevoegen";
 "contacts__add_description" = "Voeg een nieuw contact toe door hun QR te scannen of hun pubky hieronder te plakken.";
@@ -2193,3 +2194,4 @@
 "onboarding__connection_settings" = "Verbindingsinstellingen";
 "onboarding__connection_saved" = "Opgeslagen. Probeer opnieuw om het herstel voort te zetten.";
 "wallet__balance_updating" = "Saldo bijwerken…";
+"contacts__unavailable_ring" = "Contacten zijn nog niet beschikbaar voor een pubky die via Pubky Ring is gekoppeld.";

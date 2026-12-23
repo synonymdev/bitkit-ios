@@ -1,0 +1,1504 @@
+import Combine
+import Foundation
+
+private let pubkyPrefix = "pubky"
+
+private func ensurePubkyPrefix(_ key: String) -> String {
+    key.hasPrefix(pubkyPrefix) ? key : "\(pubkyPrefix)\(key)"
+}
+
+enum AddContactValidationResult: Equatable {
+    case empty
+    case existingContact
+    case invalidKey
+    case ownKey
+    case valid(normalizedKey: String)
+
+    var localizedMessage: String? {
+        switch self {
+        case .empty, .valid:
+            nil
+        case .existingContact:
+            t("contacts__add_error_existing")
+        case .invalidKey:
+            t("contacts__add_error_invalid_key")
+        case .ownKey:
+            t("contacts__add_error_self")
+        }
+    }
+}
+
+func resolveAddContactValidation(
+    input: String,
+    ownPublicKey: String?,
+    existingContacts: [PubkyContact] = []
+) -> AddContactValidationResult {
+    let trimmedInput = input.trimmingCharacters(in: .whitespacesAndNewlines)
+
+    guard !trimmedInput.isEmpty else {
+        return .empty
+    }
+
+    if PubkyPublicKeyFormat.matches(trimmedInput, ownPublicKey) {
+        return .ownKey
+    }
+
+    guard let normalizedKey = PubkyPublicKeyFormat.normalized(trimmedInput) else {
+        return .invalidKey
+    }
+
+    if existingContacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, normalizedKey) }) {
+        return .existingContact
+    }
+
+    return .valid(normalizedKey: normalizedKey)
+}
+
+enum ContactsManagerError: LocalizedError {
+    case invalidPublicKey
+    case cannotAddYourself
+    case alreadyExists
+    /// A pubky adopted from Pubky Ring: Bitkit holds no key of its own to enroll its Paykit wallet with.
+    case ringIdentity
+
+    var errorDescription: String? {
+        switch self {
+        case .ringIdentity:
+            return t("contacts__unavailable_ring")
+        case .invalidPublicKey:
+            return t("contacts__add_error_invalid_key")
+        case .cannotAddYourself:
+            return t("contacts__add_error_self")
+        case .alreadyExists:
+            return t("contacts__add_error_existing")
+        }
+    }
+}
+
+// MARK: - PubkyContact
+
+// swiftformat:disable:next redundantSendable
+struct PubkyContact: Identifiable, Hashable, Sendable {
+    let id: String
+    let publicKey: String
+    let profile: PubkyProfile
+
+    static func == (lhs: PubkyContact, rhs: PubkyContact) -> Bool {
+        lhs.publicKey == rhs.publicKey
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(publicKey)
+    }
+
+    /// What a row shows of the contact. `==` compares only the key, so a view that keeps a contact keeps this beside it:
+    /// SwiftUI then redraws the view when the name or avatar changes.
+    struct Look: Equatable {
+        let name: String
+        let imageUrl: String?
+    }
+
+    var look: Look {
+        Look(name: displayName, imageUrl: profile.imageUrl)
+    }
+
+    var displayName: String {
+        profile.name
+    }
+
+    var sortLetter: String {
+        let firstChar = displayName.first.map { String($0).uppercased() } ?? "#"
+        return firstChar.first?.isLetter == true ? firstChar : "#"
+    }
+
+    init(publicKey: String, profile: PubkyProfile) {
+        id = publicKey
+        self.publicKey = publicKey
+        self.profile = profile
+    }
+}
+
+struct ContactSection: Identifiable {
+    let id: String
+    let letter: String
+    let contacts: [PubkyContact]
+}
+
+/// The fields an edit on a contact's edit screen saves.
+struct ContactEdit {
+    let name: String
+    let bio: String
+    let imageUrl: String?
+    let links: [PubkyProfileLink]
+    let tags: [String]
+}
+
+// MARK: - ContactsManager
+
+/// What a load reads for: the owner's key and the sign-in it was asked for.
+private struct ContactsLoadRequest {
+    let publicKey: String
+    let signIn: AnyHashable
+}
+
+/// How one load ended. A load whose sign-in ended applies nothing and leaves the last load's error in place.
+private enum ContactsLoadResult {
+    case loaded
+    case failed(Error)
+    case dropped
+}
+
+/// Membership lives on the Paykit wallet's Dispatch allow list, through `PaykitContactsHost`. Profiles come from
+/// pubky.app; an edit writes a local profile override, which backups carry.
+@MainActor
+class ContactsManager: ObservableObject {
+    /// How long a contact profile resolved in this session is shown without being looked up again.
+    nonisolated static let contactProfileFreshness: TimeInterval = 10 * 60
+    /// Shortest time between two contact list updates of a background profile refresh.
+    nonisolated static let contactRefreshBatchWindow: Duration = .milliseconds(300)
+
+    private var contactsRevision = 0
+    /// The manager's one contacts loader: callers ask for a load and wait for it, but never own one. A reset ends the
+    /// loader's epoch, which drops whatever its running load reads and ends every wait.
+    private var loader: Task<Void, Never>?
+    private var loaderEpoch = 0
+    private var requestedLoad = 0
+    private var completedLoad = 0
+    private var completedLoadError: Error?
+    private var latestLoadRequest: ContactsLoadRequest?
+    /// Sent whenever a load completes, the loader stops or a reset comes, so each waiting caller checks its turn again.
+    private let loadSignal = CurrentValueSubject<Void, Never>(())
+    private let shopContactImporter: ShopContactImporter
+    private var isApplyingProfileRefresh = false
+    private var profileRefresh: ContactProfileRefresh?
+    private var profileRefreshCount = 0
+    /// Each contact's lookup started by a screen, under an id its result is checked against, so the result of a lookup that
+    /// was ended never lands.
+    private var pendingProfileLookups: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    /// The last tag change queued for each contact, which the next one for that contact waits for. Forgotten on a reset
+    /// or owner change, so a change for the next session never waits behind one from the session before.
+    private var tagChanges: [String: Task<Void, Error>] = [:]
+    /// Profiles resolved this session for the owner's contacts, shown in place of the key placeholder while a load
+    /// refreshes, each with the time it was resolved.
+    private var resolvedProfiles: [String: ResolvedContactProfile] = [:]
+    private var resolvedProfilesOwner: String?
+    private var resolvedProfilesGeneration = 0
+    /// Contacts removed in this session and not added back, so an edit or tag change still queued for one writes no
+    /// override back.
+    private var removedContactKeys: Set<String> = []
+    /// How many times each contact was removed in this session. An edit or tag change writes its override only while the
+    /// count is the one it started with, so one queued before a removal writes nothing even once the contact is added back.
+    private var contactRemovals: [String: Int] = [:]
+    private let contactsHost: any PaykitContactsHost
+    private let deletedContacts: DeletedContacts
+    private let fetchFollows: @Sendable (String) async throws -> [String]
+    private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
+    private let currentIdentity: @Sendable () async -> String?
+    private let currentDate: @Sendable () -> Date
+    private let walletStarts: PaykitWalletStarts
+    /// The sign-in in force now, nil while none is or one is changing. The loader's one check: a load applies only while
+    /// the sign-in it was asked for is still this one.
+    private let currentSignIn: @MainActor () -> AnyHashable?
+
+    init(
+        contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
+        deletedContacts: DeletedContacts = DeletedContacts(),
+        fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
+        fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
+        currentIdentity: @escaping @Sendable () async -> String? = { await PubkyService.currentPublicKey() },
+        currentDate: @escaping @Sendable () -> Date = { Date() },
+        shopContactImporter: ShopContactImporter? = nil,
+        walletStarts: PaykitWalletStarts? = nil,
+        currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" }
+    ) {
+        self.currentSignIn = currentSignIn
+        self.walletStarts = walletStarts ?? .shared
+        self.contactsHost = contactsHost
+        self.deletedContacts = deletedContacts
+        self.fetchFollows = fetchFollows
+        self.fetchRemoteProfile = fetchRemoteProfile
+        self.currentIdentity = currentIdentity
+        self.currentDate = currentDate
+        self.shopContactImporter = shopContactImporter
+            ?? ShopContactImporter(saveContacts: ShopContactImporter.saveContacts(to: contactsHost, deleted: deletedContacts))
+    }
+
+    /// Profile refreshes replace rows without counting as a change to the saved contacts.
+    @Published var contacts: [PubkyContact] = [] {
+        didSet {
+            guard !isApplyingProfileRefresh else { return }
+            contactsRevision += 1
+        }
+    }
+
+    @Published var isLoading = false
+    @Published var hasLoaded = false
+    /// Reloads an opened wallet started that have not ended. Each ends only its own count, so one ending never ends
+    /// another, and no screen shows the earlier load's error while any runs.
+    @Published private(set) var walletReloads = 0
+    /// Bumped by a reset, so a reload started before it never ends a count started after.
+    private var walletReloadGeneration = 0
+    @Published var loadErrorMessage: String?
+    @Published var shouldOpenAddContactSheet = false
+
+    /// Pending contacts discovered during import, such as pubky.app follows after Ring auth.
+    @Published var pendingImportProfile: PubkyProfile?
+    /// Moves on with each import prepared or cleared, so an earlier discovery, also of the same identity, writes nothing.
+    private var importGeneration = 0
+    @Published var pendingImportContacts: [PubkyContact] = []
+
+    var hasPendingImport: Bool {
+        pendingImportProfile != nil && !pendingImportContacts.isEmpty
+    }
+
+    /// The contacts' first load is still to come: one is running, or the Paykit wallet they are read from is opening or
+    /// has just opened. The one place screens read this from.
+    var isAwaitingFirstLoad: Bool {
+        contacts.isEmpty && (isLoading || ((walletStarts.isOpening || walletReloads > 0) && !hasLoaded))
+    }
+
+    /// Starts the reload an opened wallet asks for `session`'s contacts, while `isCurrent` holds and no reset came
+    /// between, checked before it starts and after each wait. It is counted before
+    /// this returns, in the same main-actor turn as the wallet-opened delivery, so no frame shows the earlier load's
+    /// error between; a reset ends the count. It runs whether or not a screen shows the contacts, so every screen reads
+    /// one result.
+    @discardableResult
+    func reloadAfterWalletOpened(for publicKey: String, isCurrent: @escaping @MainActor () -> Bool) -> Task<Void, Never> {
+        walletReloads += 1
+        let generation = walletReloadGeneration
+        return Task {
+            defer {
+                if walletReloadGeneration == generation {
+                    walletReloads -= 1
+                }
+            }
+            let isStillCurrent: @MainActor () -> Bool = { self.walletReloadGeneration == generation && isCurrent() }
+            guard isStillCurrent() else { return }
+            do {
+                try await loadFreshContacts(for: publicKey, while: isStillCurrent)
+            } catch is CancellationError {
+                return
+            } catch {
+                Logger.warn("Failed to reload contacts after the Paykit wallet opened: \(error)", context: "ContactsManager")
+            }
+        }
+    }
+
+    var groupedContacts: [ContactSection] {
+        let grouped = Dictionary(grouping: contacts) { $0.sortLetter }
+        return grouped.keys.sorted().map { letter in
+            ContactSection(id: letter, letter: letter, contacts: grouped[letter] ?? [])
+        }
+    }
+
+    func reset() {
+        shopContactImporter.reset()
+        loaderEpoch += 1
+        loader?.cancel()
+        loader = nil
+        requestedLoad = 0
+        completedLoad = 0
+        completedLoadError = nil
+        latestLoadRequest = nil
+        walletReloadGeneration += 1
+        walletReloads = 0
+        endRemovalSession()
+        forgetResolvedProfiles(owner: nil)
+        contacts = []
+        isLoading = false
+        hasLoaded = false
+        loadErrorMessage = nil
+        shouldOpenAddContactSheet = false
+        clearPendingImport()
+        loadSignal.send(())
+    }
+
+    func clearPendingImport() {
+        importGeneration += 1
+        pendingImportProfile = nil
+        pendingImportContacts = []
+    }
+
+    /// What `prepareImport` found.
+    enum ImportPreparation: Equatable {
+        /// Follows to offer, pending under `token` until another import or a clear replaces them.
+        case ready(token: Int)
+        /// No follows, or none could be read.
+        case none
+        /// A sign-out, another identity's load, a later import or a cancellation overtook it: what is pending is not its own.
+        case overtaken
+    }
+
+    /// Clears the pending import only while it is still the one `prepareImport` left under `token`.
+    func clearPendingImport(token: Int) {
+        guard importGeneration == token else { return }
+        clearPendingImport()
+    }
+
+    /// Clears the pending import once an import of it finishes and returns whether it was still pending. An import
+    /// outlives its screens and leaving the import flow discards the pending import, so false means the user left and
+    /// must not be taken to Pay Contacts.
+    func completePendingImport() -> Bool {
+        guard hasPendingImport else { return false }
+        clearPendingImport()
+        return true
+    }
+
+    // MARK: - Load Contacts
+
+    func importShopContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        _ = try await shopContactImporter.importPage(publicKey: publicKey, refreshContacts: {
+            try await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
+        }, isStillCurrent: isSessionCurrent)
+    }
+
+    /// Reads the contacts again through the manager's one loader, which checks the sign-in itself. `isCurrent` is only the
+    /// caller's own condition, such as being online, and ends only this caller's wait.
+    func refreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
+        try await requestLoad(for: publicKey, while: isCurrent)
+    }
+
+    private func loadFreshContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
+        try await requestLoad(for: publicKey, while: isCurrent)
+    }
+
+    /// Waits until the saved contacts have loaded, or until `timeout` passes, without starting a load itself.
+    func waitUntilLoaded(timeout: Duration) async {
+        guard !hasLoaded else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor in
+                for await loaded in self.$hasLoaded.values where loaded {
+                    return
+                }
+            }
+            group.addTask { try? await Task.sleep(for: timeout) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// The Contacts list's pull to refresh. The wallet's allow list is the only source, so this is a plain load.
+    func loadObservedContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
+        try await requestLoad(for: publicKey, while: isCurrent)
+    }
+
+    /// Publishes the saved contacts straight away, each with the best profile already known, then looks the remaining
+    /// profiles up in the background and updates rows as they resolve. A profile resolved in this session less than
+    /// `contactProfileFreshness` ago is not looked up again, so coming back to Contacts does not look every contact up
+    /// again. A failed lookup leaves its row as it is and remembers nothing, so the next load looks that contact up again.
+    func loadContacts(for publicKey: String, while isCurrent: @MainActor () -> Bool = { true }) async throws {
+        try await requestLoad(for: publicKey, while: isCurrent)
+    }
+
+    /// Asks the manager's one loader for a load that starts after this call and waits for it. The load belongs to the
+    /// manager, not the caller: cancelling the caller ends only its own wait, and a load another caller waits for runs
+    /// on. The caller then gets the result of the first load that started after it asked, or of a newer one, the
+    /// load's error included; it returns with nothing once the sign-in ends, a reset comes, or it is cancelled.
+    /// `isCurrent` is the caller's own condition, such as being online: checked before it asks and around its wait,
+    /// never by the loader, so one caller's condition never drops a load another caller waits for.
+    private func requestLoad(for publicKey: String, while isCurrent: @MainActor () -> Bool) async throws {
+        guard !Task.isCancelled, isCurrent(), let signIn = currentSignIn() else { return }
+        requestedLoad += 1
+        let version = requestedLoad
+        let epoch = loaderEpoch
+        latestLoadRequest = ContactsLoadRequest(publicKey: publicKey, signIn: signIn)
+        if loader == nil {
+            startLoader()
+        }
+        let isSignInCurrent = { epoch == self.loaderEpoch && self.currentSignIn() == signIn }
+        for await _ in loadSignal.values {
+            guard !Task.isCancelled, isSignInCurrent(), isCurrent() else { return }
+            if completedLoad >= version {
+                break
+            }
+        }
+        guard !Task.isCancelled, isSignInCurrent(), isCurrent() else { return }
+        if let completedLoadError {
+            throw completedLoadError
+        }
+    }
+
+    /// Runs loads until one has started after the newest request. Each load reads for the newest request, applies only
+    /// while the sign-in it was asked for is still the current one, and then answers every caller that asked before it
+    /// started.
+    private func startLoader() {
+        let epoch = loaderEpoch
+        isLoading = true
+        loader = Task {
+            while epoch == loaderEpoch, completedLoad < requestedLoad, let request = latestLoadRequest {
+                let version = requestedLoad
+                let result = await load(request, epoch: epoch)
+                guard epoch == loaderEpoch else { return }
+                completedLoad = version
+                switch result {
+                case .loaded: completedLoadError = nil
+                case let .failed(error): completedLoadError = error
+                case .dropped: break
+                }
+                loadSignal.send(())
+            }
+            guard epoch == loaderEpoch else { return }
+            loader = nil
+            isLoading = false
+            loadSignal.send(())
+        }
+    }
+
+    /// One read of the saved contacts for `request`, read again when the saved contacts change meanwhile. A load whose
+    /// sign-in ended, before it starts or while it reads, or that a reset overtook, touches no state and is dropped.
+    private func load(_ request: ContactsLoadRequest, epoch: Int) async -> ContactsLoadResult {
+        let isCurrent = { epoch == self.loaderEpoch && self.currentSignIn() == request.signIn }
+        guard isCurrent() else { return .dropped }
+        let publicKey = request.publicKey
+        useResolvedProfiles(of: publicKey)
+        loadErrorMessage = nil
+        Logger.info("Loading contacts for \(PubkyPublicKeyFormat.redacted(publicKey))", context: "ContactsManager")
+
+        let contactsHost = contactsHost
+        while isCurrent() {
+            let revision = contactsRevision
+            do {
+                let entries = try await contactsHost.contacts()
+                guard isCurrent() else { return .dropped }
+                guard contactsRevision == revision else { continue }
+
+                var seen = Set<String>()
+                let keys = entries.compactMap { PubkyPublicKeyFormat.normalized($0.publicKey) }.filter { seen.insert($0).inserted }
+                let overrides = Self.loadContactProfileOverrides()
+                contacts = keys.map { savedContact(publicKey: $0, overrides: overrides) }.sorted(by: Self.isOrderedByName)
+                // A contact removed here and saved again, as from another device, is listed again and takes edits; an edit
+                // started before its removal is still refused by its removal count.
+                removedContactKeys.subtract(keys)
+                hasLoaded = true
+                let now = currentDate()
+                refreshContactProfiles(
+                    for: keys.filter { overrides[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true }
+                )
+
+                Logger.info("Loaded \(contacts.count) contacts", context: "ContactsManager")
+                return .loaded
+            } catch {
+                guard isCurrent() else { return .dropped }
+                guard contactsRevision == revision else { continue }
+
+                Logger.error("Failed to load contacts: \(error)", context: "ContactsManager")
+                if contacts.isEmpty {
+                    loadErrorMessage = error.localizedDescription
+                }
+                return .failed(error)
+            }
+        }
+        return .dropped
+    }
+
+    private func savedContact(publicKey: String, overrides: [String: PubkyProfileData]) -> PubkyContact {
+        if let override = overrides[publicKey] {
+            return PubkyContact(publicKey: publicKey, profile: override.toProfile(publicKey: publicKey))
+        }
+        return PubkyContact(publicKey: publicKey, profile: resolvedProfiles[publicKey]?.profile ?? .placeholder(publicKey: publicKey))
+    }
+
+    /// Keeps a running refresh that already looks up every one of `keys`, so reopening Contacts does not start the same
+    /// lookups again; otherwise replaces it. The refresh applies the profiles it finds in batches, at most once every
+    /// `contactRefreshBatchWindow`, sorting and publishing the list once per batch rather than once per contact, and
+    /// applies the last batch as soon as its lookups finish.
+    private func refreshContactProfiles(for keys: [String]) {
+        let keys = Set(keys)
+        // Only lookups still running or results still to apply cover a key: one that failed, or was stopped or taken
+        // over, is looked up again. With no key to look up, a running refresh is obsolete and stops.
+        if let running = profileRefresh, !keys.isEmpty, running.pendingKeys.union(running.batchedProfiles.keys).isSuperset(of: keys) {
+            return
+        }
+        stopProfileRefresh()
+        guard !keys.isEmpty else { return }
+
+        profileRefreshCount += 1
+        let refreshID = profileRefreshCount
+        let fetchRemoteProfile = fetchRemoteProfile
+        let lookups = Dictionary(uniqueKeysWithValues: keys.map { publicKey in
+            let lookup = Task { [weak self] in
+                let profile = try? await Self.resolveContactProfile(publicKey: publicKey, fetchRemoteProfile: fetchRemoteProfile)
+                self?.finishRefreshLookup(of: publicKey, profile: profile, refreshID: refreshID)
+            }
+            return (publicKey, lookup)
+        })
+        let task = Task { [weak self] in
+            for lookup in lookups.values {
+                await lookup.value
+            }
+            self?.applyBatchedProfiles(of: refreshID)
+            self?.finishProfileRefresh(refreshID)
+        }
+        profileRefresh = ContactProfileRefresh(id: refreshID, keys: keys, pendingKeys: keys, lookups: lookups, task: task)
+    }
+
+    /// Drops the result for a contact whose lookup a screen took over; the refresh leaves its own read of that contact
+    /// running. Any other profile found joins the next batch.
+    private func finishRefreshLookup(of publicKey: String, profile: PubkyProfile?, refreshID: Int) {
+        guard profileRefresh?.id == refreshID, profileRefresh?.pendingKeys.remove(publicKey) != nil, let profile else { return }
+        rememberResolvedProfile(profile, for: publicKey)
+        profileRefresh?.batchedProfiles[publicKey] = profile
+        guard profileRefresh?.batchFlush == nil else { return }
+        profileRefresh?.batchFlush = Task { [weak self] in
+            try? await Task.sleep(for: Self.contactRefreshBatchWindow)
+            guard !Task.isCancelled else { return }
+            self?.applyBatchedProfiles(of: refreshID)
+        }
+    }
+
+    /// Applies the profiles the refresh found since its last update. A batch of a refresh that was replaced or stopped,
+    /// as by a reset, a sign-out or another owner's load, is dropped with it and never reaches the rows.
+    private func applyBatchedProfiles(of refreshID: Int) {
+        guard let refresh = profileRefresh, refresh.id == refreshID else { return }
+        refresh.batchFlush?.cancel()
+        profileRefresh?.batchFlush = nil
+        profileRefresh?.batchedProfiles = [:]
+        applyResolvedProfiles(refresh.batchedProfiles)
+    }
+
+    private func stopProfileRefresh() {
+        profileRefresh?.cancel()
+        profileRefresh = nil
+    }
+
+    /// Cancels the lookups of removed contacts, the running refresh's and any a screen started, and drops whatever they
+    /// found. A removed contact can be added back with a newer profile before such a lookup returns.
+    private func stopProfileLookups(for publicKeys: [String]) {
+        for publicKey in publicKeys {
+            let key = Self.contactKey(for: publicKey)
+            profileRefresh?.lookups[key]?.cancel()
+            profileRefresh?.pendingKeys.remove(key)
+            profileRefresh?.batchedProfiles[key] = nil
+            pendingProfileLookups.removeValue(forKey: key)?.task.cancel()
+        }
+    }
+
+    private func stopPendingProfileLookups() {
+        pendingProfileLookups.values.forEach { $0.task.cancel() }
+        pendingProfileLookups = [:]
+    }
+
+    private func finishProfileRefresh(_ refreshID: Int) {
+        if profileRefresh?.id == refreshID {
+            profileRefresh = nil
+        }
+    }
+
+    /// Looks a saved contact's profile up on its own while its row still shows only its key placeholder because the background
+    /// refresh has not reached it, so an edit made on its screen keeps the contact's avatar, bio and links. The lookup
+    /// takes the contact over from the running background refresh, which then drops its own result for it, so that refresh
+    /// cannot change the row under an edit. Returns at once for any other row, and joins a lookup already running for the
+    /// contact. When the lookup fails, the row keeps its placeholder. A profile the refresh already found for the contact but
+    /// holds for its next batch is applied at once instead.
+    func resolvePendingContactProfile(publicKey: String) async {
+        guard let key = PubkyPublicKeyFormat.normalized(publicKey) else { return }
+        if let refresh = profileRefresh, refresh.batchedProfiles[key] != nil {
+            applyBatchedProfiles(of: refresh.id)
+        }
+        if let lookup = pendingProfileLookups[key] {
+            return await lookup.task.value
+        }
+        guard let refresh = profileRefresh,
+              refresh.pendingKeys.contains(key),
+              resolvedProfiles[key] == nil,
+              Self.loadContactProfileOverrides()[key] == nil
+        else { return }
+
+        profileRefresh?.pendingKeys.remove(key)
+        let lookupID = UUID()
+        let fetchRemoteProfile = fetchRemoteProfile
+        let lookup = Task { [weak self] in
+            let profile = try? await Self.resolveContactProfile(publicKey: key, fetchRemoteProfile: fetchRemoteProfile)
+            self?.finishPendingProfileLookup(lookupID, of: key, profile: profile)
+        }
+        pendingProfileLookups[key] = (lookupID, lookup)
+        await lookup.value
+    }
+
+    /// Drops the result of a lookup that was ended, by removing the contact, a reset or another owner's load, before it
+    /// reaches the cache or the rows.
+    private func finishPendingProfileLookup(_ lookupID: UUID, of publicKey: String, profile: PubkyProfile?) {
+        guard pendingProfileLookups[publicKey]?.id == lookupID else { return }
+        pendingProfileLookups[publicKey] = nil
+        if let profile {
+            rememberResolvedProfile(profile, for: publicKey)
+            applyResolvedProfiles([publicKey: profile])
+        }
+    }
+
+    /// Replaces the rows of `profiles` in one sorted publish. A row the user edited keeps the edit, and when every row
+    /// already shows its profile nothing is published.
+    private func applyResolvedProfiles(_ profiles: [String: PubkyProfile]) {
+        guard !profiles.isEmpty else { return }
+        let overrides = Self.loadContactProfileOverrides()
+        var refreshed = contacts
+        var hasChanges = false
+        for index in refreshed.indices {
+            let publicKey = refreshed[index].publicKey
+            guard let profile = profiles[publicKey],
+                  overrides[publicKey] == nil,
+                  !refreshed[index].profile.hasSameContent(as: profile)
+            else { continue }
+            refreshed[index] = PubkyContact(publicKey: publicKey, profile: profile)
+            hasChanges = true
+        }
+        guard hasChanges else { return }
+
+        refreshed.sort(by: Self.isOrderedByName)
+        isApplyingProfileRefresh = true
+        contacts = refreshed
+        isApplyingProfileRefresh = false
+    }
+
+    private func useResolvedProfiles(of ownerPublicKey: String) {
+        let owner = PubkyPublicKeyFormat.normalized(ownerPublicKey) ?? ownerPublicKey
+        guard owner != resolvedProfilesOwner else { return }
+        guard resolvedProfilesOwner != nil else {
+            // The session's first load: a reset already cleared the last owner's state, and work this session started stays.
+            resolvedProfilesOwner = owner
+            return
+        }
+        endRemovalSession()
+        forgetResolvedProfiles(owner: owner)
+    }
+
+    /// Stops every profile lookup still running for the previous owner, so none of them can fill the next owner's rows
+    /// or cache, and drops that owner's queued tag changes, which then stop without saving.
+    private func forgetResolvedProfiles(owner: String?) {
+        resolvedProfilesGeneration += 1
+        stopProfileRefresh()
+        stopPendingProfileLookups()
+        tagChanges = [:]
+        removedContactKeys = []
+        contactRemovals = [:]
+        resolvedProfiles = [:]
+        resolvedProfilesOwner = owner
+    }
+
+    /// A placeholder is not remembered, so a contact whose lookup found nothing is still looked up on the next load.
+    private func rememberResolvedProfile(_ profile: PubkyProfile, for publicKey: String) {
+        guard !profile.isPlaceholder, let normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) else { return }
+        resolvedProfiles[normalizedKey] = ResolvedContactProfile(profile: profile, resolvedAt: currentDate())
+    }
+
+    #if DEBUG
+        func waitForProfileRefreshForTesting() async {
+            await profileRefresh?.task.value
+        }
+
+        var batchedProfileCountForTesting: Int {
+            profileRefresh?.batchedProfiles.count ?? 0
+        }
+    #endif
+
+    // MARK: - Add Contact
+
+    /// Saving a blocked contact unblocks it: adding is the user's explicit choice. A reset, another
+    /// identity's load or a sign-in change while it runs, such as a sign-out, stops it with `CancellationError`: it saves
+    /// nothing once the session changed and adds nothing to the next session's list.
+    func addContact(publicKey: String, existingProfile: PubkyProfile? = nil, ownPublicKey: String? = nil) async throws {
+        // Signed out, the save fails as it is; with an identity and no sign-in, a sign-out is under way.
+        let isCurrent = signInCheck(signedOutIsCurrent: ownPublicKey == nil)
+        guard isCurrent() else { throw CancellationError() }
+        let owner = await currentIdentity()
+        guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
+            throw ContactsManagerError.invalidPublicKey
+        }
+
+        if PubkyPublicKeyFormat.matches(prefixedKey, ownPublicKey) {
+            throw ContactsManagerError.cannotAddYourself
+        }
+
+        guard !contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, prefixedKey) }) else {
+            throw ContactsManagerError.alreadyExists
+        }
+
+        let profile: PubkyProfile = if let existingProfile {
+            PubkyProfile(
+                publicKey: prefixedKey,
+                name: existingProfile.name,
+                bio: existingProfile.bio,
+                imageUrl: existingProfile.imageUrl,
+                links: existingProfile.links,
+                tags: existingProfile.tags,
+                status: existingProfile.status
+            )
+        } else {
+            try await overtaken(unless: isCurrent) {
+                try await resolveContactProfile(publicKey: prefixedKey, includePlaceholder: true, retryTransient: true)
+            }
+        }
+        guard isCurrent() else {
+            Logger.info("Dropped a contact add that a reset overtook", context: "ContactsManager")
+            throw CancellationError()
+        }
+        try await overtaken(unless: isCurrent) {
+            try await contactsHost.saveContact(publicKey: prefixedKey)
+        }
+        guard isCurrent() else {
+            Logger.info("Kept a contact add that a reset overtook out of the list", context: "ContactsManager")
+            throw CancellationError()
+        }
+
+        Logger.info("Added contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
+        removedContactKeys.remove(prefixedKey)
+        if let owner {
+            deletedContacts.remove(prefixedKey, of: owner)
+        }
+
+        rememberResolvedProfile(profile, for: prefixedKey)
+        guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
+        contacts.append(PubkyContact(publicKey: prefixedKey, profile: profile))
+        contacts.sort(by: Self.isOrderedByName)
+    }
+
+    /// Runs `body`, reading its failure as a cancellation once the session it began in has ended.
+    private func overtaken<T>(unless isCurrent: @MainActor () -> Bool, _ body: () async throws -> T) async throws -> T {
+        do {
+            return try await body()
+        } catch {
+            // A sign-out or reset that closed the wallet fails the call with a wallet error; that is its cancellation.
+            guard isCurrent() else { throw CancellationError() }
+            throw error
+        }
+    }
+
+    /// True while no reset or other owner's load has run and the sign-in is still the one in force now. A sign-out closes
+    /// the wallet before the contacts reset, so the sign-in is checked as well; none in force counts as one ending.
+    private func signInCheck(signedOutIsCurrent: Bool = false) -> @MainActor () -> Bool {
+        let signIn = currentSignIn()
+        return sessionCheck { [weak self] in
+            (signIn != nil || signedOutIsCurrent) && self?.currentSignIn() == signIn
+        }
+    }
+
+    // MARK: - Import Contacts
+
+    /// Saves the selected contacts one by one, skipping those already listed, and remembers the profiles it saves for this
+    /// session, so the Contacts list shows them at once rather than only their placeholders. A placeholder for a follow whose
+    /// lookup failed is not remembered, so that profile is still looked up. When a save fails or the import is cancelled,
+    /// the contacts saved before it are still listed and the error is thrown. A reset, another identity's load or a sign-in
+    /// change before or while it runs, such as a sign-out, stops it with `CancellationError`: it adds nothing to the next
+    /// session's list.
+    func importContacts(contacts selected: [PubkyContact]) async throws {
+        let isCurrent = signInCheck()
+        guard isCurrent() else { throw CancellationError() }
+        var existingKeys = Set(contacts.map(\.publicKey))
+        let candidates = selected.compactMap { contact -> PubkyContact? in
+            guard let key = PubkyPublicKeyFormat.normalized(contact.publicKey), existingKeys.insert(key).inserted else { return nil }
+            return key == contact.publicKey ? contact : PubkyContact(publicKey: key, profile: contact.profile)
+        }
+        try Task.checkCancellation()
+        guard !candidates.isEmpty else { return }
+        let owner = await currentIdentity()
+
+        var imported: [PubkyContact] = []
+        var failure: Error?
+        for contact in candidates {
+            guard isCurrent() else { break }
+            do {
+                try Task.checkCancellation()
+                try await contactsHost.saveContact(publicKey: contact.publicKey)
+                imported.append(contact)
+            } catch {
+                failure = error
+                break
+            }
+        }
+
+        guard isCurrent() else {
+            Logger.info("Discarded a contact import that a reset overtook", context: "ContactsManager")
+            throw CancellationError()
+        }
+        for contact in imported {
+            removedContactKeys.remove(contact.publicKey)
+            if let owner {
+                deletedContacts.remove(contact.publicKey, of: owner)
+            }
+            rememberResolvedProfile(contact.profile, for: contact.publicKey)
+        }
+        let currentKeys = Set(contacts.map(\.publicKey))
+        let added = imported.filter { !currentKeys.contains($0.publicKey) }
+        if !added.isEmpty {
+            contacts = (contacts + added).sorted(by: Self.isOrderedByName)
+        }
+        Logger.info("Imported \(imported.count) new contacts", context: "ContactsManager")
+        if let failure {
+            throw failure
+        }
+    }
+
+    // MARK: - Update Contact
+
+    /// True while work started now still belongs to its session: `isSessionCurrent` still holds and no reset or other
+    /// owner's load has run since.
+    private func sessionCheck(_ isSessionCurrent: @escaping @MainActor () -> Bool) -> @MainActor () -> Bool {
+        let generation = resolvedProfilesGeneration
+        return { [weak self] in
+            self?.resolvedProfilesGeneration == generation && isSessionCurrent()
+        }
+    }
+
+    /// Saves an edit made on a contact's edit screen once the lookup of a profile the row is still waiting for is done, so
+    /// the save keeps the bio, links and avatar that lookup finds. `makeEdit` runs only then and returns the fields to
+    /// save, such as by filling the form again from the row and uploading a new avatar. Returns the saved profile.
+    ///
+    /// An edit belongs to the session Save was tapped in, bound before it waits for anything. Once `isSessionCurrent` is
+    /// false, or a reset or another owner's load has run, it stops quietly and returns nil: `makeEdit` does not run, or its
+    /// result or error is dropped, and it writes no local override and reports no error. The lookup or upload it waits for
+    /// can finish after a sign-out, and the next identity may have saved a contact with the same key. `expectedIdentity` is
+    /// the pubky signed in when Save was tapped; the edit is dropped just as quietly unless it is still signed in when the
+    /// edit is written, or when `makeEdit` throws `identityChanged` for an avatar upload refused the same way.
+    func saveContactEdit(
+        publicKey: String,
+        expectedIdentity: String,
+        isSessionCurrent: @escaping @MainActor () -> Bool,
+        makeEdit: @MainActor () async throws -> ContactEdit
+    ) async throws -> PubkyProfile? {
+        // In line with the contact's tag changes: a change queued while this saves applies over it, and neither is lost.
+        let key = Self.contactKey(for: publicKey)
+        // An edit of a contact removed, or removed while it runs, is dropped before its upload and after it.
+        guard let isListed = listedCheck(key) else { return nil }
+        let isCurrent = sessionCheck(isSessionCurrent)
+        let isLive: @MainActor () -> Bool = { isCurrent() && isListed() }
+        let previousChange = tagChanges[key]
+        let (saved, markSaved) = AsyncStream<Void>.makeStream()
+        tagChanges[key] = Task<Void, Error> { for await _ in saved {} }
+        defer { markSaved.finish() }
+        _ = await previousChange?.result
+        guard isLive() else { return nil }
+        await resolvePendingContactProfile(publicKey: publicKey)
+        guard isLive() else { return nil }
+        let edit: ContactEdit
+        do {
+            edit = try await makeEdit()
+        } catch PubkyServiceError.identityChanged {
+            Logger.info("Dropped a contact edit whose avatar upload was for an identity that is no longer signed in", context: "ContactsManager")
+            return nil
+        } catch {
+            guard isLive() else { return nil }
+            throw error
+        }
+        guard isListed() else { return nil }
+        return await updateContact(
+            publicKey: publicKey,
+            name: edit.name,
+            bio: edit.bio,
+            imageUrl: edit.imageUrl,
+            links: edit.links,
+            tags: edit.tags,
+            expectedIdentity: expectedIdentity,
+            isListed: isListed,
+            isCurrent: isCurrent
+        )
+    }
+
+    /// Whether the contact is still the one listed when this was asked: not removed since, nor removed and added back. Nil
+    /// when it is removed already.
+    private func listedCheck(_ key: String) -> (@MainActor () -> Bool)? {
+        guard !removedContactKeys.contains(key) else { return nil }
+        let removals = contactRemovals[key, default: 0]
+        return { [weak self] in
+            guard let self else { return false }
+            return !removedContactKeys.contains(key) && contactRemovals[key, default: 0] == removals
+        }
+    }
+
+    /// Writes the contact's local override. `isCurrent` is checked once the signed-in identity is read, with
+    /// nothing suspending between that check and the writes: sign-out clears the local overrides, so an edit that lands
+    /// after the session changed must not write one back. Returns the saved profile, or nil when the edit was dropped.
+    @discardableResult
+    private func updateContact(
+        publicKey: String,
+        name: String,
+        bio: String,
+        imageUrl: String?,
+        links: [PubkyProfileLink],
+        tags: [String],
+        expectedIdentity: String,
+        isListed: @MainActor () -> Bool,
+        isCurrent: @MainActor () -> Bool
+    ) async -> PubkyProfile? {
+        guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else { return nil }
+
+        let contactData = PubkyProfileData(
+            name: name,
+            bio: bio,
+            image: imageUrl,
+            links: links.map { PubkyProfileData.Link(label: $0.label, url: $0.url) },
+            tags: tags
+        )
+
+        guard isCurrent() else { return nil }
+        let identity = await currentIdentity()
+        guard isCurrent() else {
+            Logger.info("Dropped a contact update that a session change overtook", context: "ContactsManager")
+            return nil
+        }
+        guard PubkyPublicKeyFormat.matches(identity, expectedIdentity) else {
+            Logger.info("Dropped a contact update for an identity that is no longer signed in", context: "ContactsManager")
+            return nil
+        }
+        guard isListed() else {
+            Logger.info("Dropped a contact update for a removed contact", context: "ContactsManager")
+            return nil
+        }
+        Self.upsertContactProfileOverride(publicKey: prefixedKey, data: contactData)
+
+        let updatedProfile = contactData.toProfile(publicKey: prefixedKey)
+        if let index = contacts.firstIndex(where: { $0.publicKey == prefixedKey }) {
+            contacts[index] = PubkyContact(publicKey: prefixedKey, profile: updatedProfile)
+            contacts.sort(by: Self.isOrderedByName)
+        }
+
+        Logger.info("Updated contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
+        return updatedProfile
+    }
+
+    /// Saves a tag change made on a contact's screen over the contact's latest profile once the changes queued before it
+    /// for that contact are done, so each one applies over the tags the last one saved. It first waits for the lookup of a
+    /// profile the row is still waiting for, so the save keeps the bio, links and avatar that lookup finds. `shownProfile`
+    /// stands in when the contact is no longer listed.
+    ///
+    /// A change belongs to the session it was queued in. Once `isSessionCurrent` is false, or a reset or another owner's
+    /// load has run, it stops quietly: it writes no local override and reports no error. `expectedIdentity` is the pubky
+    /// signed in when the change was queued; the change is dropped just as quietly unless it is still signed in.
+    func updateContactTags(
+        publicKey: String,
+        shownProfile: PubkyProfile,
+        expectedIdentity: String,
+        isSessionCurrent: @escaping @MainActor () -> Bool,
+        transform: @escaping ([String]) -> [String]
+    ) -> Task<Void, Error> {
+        let key = Self.contactKey(for: publicKey)
+        // A tag change of a contact removed, or removed while it waits, writes nothing.
+        guard let isListed = listedCheck(key) else { return Task<Void, Error> {} }
+        let isCurrent = sessionCheck(isSessionCurrent)
+        let previousChange = tagChanges[key]
+        let change = Task<Void, Error> {
+            _ = await previousChange?.result
+            // A removal cancels the contact's last queued change.
+            guard isCurrent(), isListed(), !Task.isCancelled else { return }
+            await resolvePendingContactProfile(publicKey: publicKey)
+            guard isCurrent(), isListed(), !Task.isCancelled else { return }
+            let latest = contacts.first(where: { $0.publicKey == key })?.profile ?? shownProfile
+            await updateContact(
+                publicKey: publicKey,
+                name: latest.name,
+                bio: latest.bio,
+                imageUrl: latest.imageUrl,
+                links: latest.links,
+                tags: transform(latest.tags),
+                expectedIdentity: expectedIdentity,
+                isListed: isListed,
+                isCurrent: isCurrent
+            )
+        }
+        tagChanges[key] = change
+        return change
+    }
+
+    // MARK: - Delete Contact
+
+    /// The running deletes of each contact in this session. Its screens wait for the delete to finish instead of closing
+    /// when a contacts refresh no longer lists it, so the delete's progress and toast stay together.
+    private var runningRemovals: [String: Set<UUID>] = [:]
+    /// Moves on a sign-out or a switch to another identity, never on the session's first load.
+    private var removalSession = 0
+
+    func isRemoving(publicKey: String) -> Bool {
+        runningRemovals.keys.contains { PubkyPublicKeyFormat.matches($0, publicKey) }
+    }
+
+    /// True while no sign-out, reset or switch has ended the removal session and a sign-in is still the one in force now.
+    private func removalCheck() -> @MainActor () -> Bool {
+        let session = removalSession
+        let signIn = currentSignIn()
+        return { [weak self] in signIn != nil && self?.removalSession == session && self?.currentSignIn() == signIn }
+    }
+
+    private func endRemovalSession() {
+        removalSession += 1
+        runningRemovals = [:]
+    }
+
+    /// Removes the contact from the allow list, then drops its override. Also stops the profile lookups of the contact, the
+    /// running refresh's and any a screen started. Throws `CancellationError` when a reset or a sign-in change overtook the
+    /// removal, leaving the next session's state as it is.
+    func removeContact(publicKey: String) async throws {
+        guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
+            throw ContactsManagerError.invalidPublicKey
+        }
+        let isCurrent = removalCheck()
+        guard isCurrent() else { throw CancellationError() }
+        let removal = UUID()
+        runningRemovals[prefixedKey, default: []].insert(removal)
+        defer {
+            runningRemovals[prefixedKey]?.remove(removal)
+            if runningRemovals[prefixedKey]?.isEmpty == true {
+                runningRemovals[prefixedKey] = nil
+            }
+        }
+
+        let owner = await currentIdentity()
+        guard isCurrent() else { throw CancellationError() }
+        if let owner {
+            deletedContacts.add(prefixedKey, of: owner)
+        }
+        do {
+            try await contactsHost.removeContact(publicKey: prefixedKey)
+        } catch {
+            // A sign-out or reset that closed the wallet fails the removal with a wallet error; that is its cancellation.
+            guard isCurrent() else { throw CancellationError() }
+            throw error
+        }
+        guard isCurrent() else {
+            Logger.info("Kept the contacts a reset loaded during a contact removal", context: "ContactsManager")
+            throw CancellationError()
+        }
+        stopProfileLookups(for: [prefixedKey])
+        removedContactKeys.insert(prefixedKey)
+        contactRemovals[prefixedKey, default: 0] += 1
+        tagChanges[prefixedKey]?.cancel()
+        tagChanges[prefixedKey] = nil
+        Self.removeContactProfileOverrides(publicKeys: [prefixedKey])
+        contacts.removeAll { $0.publicKey == prefixedKey }
+
+        Logger.info("Removed contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
+    }
+
+    /// Stops the running profile refresh and every lookup a screen started first: every contact is going, their reads would
+    /// only compete with the removals, and a contact can be added back with a newer profile before one returns. Removes
+    /// every contact it can and throws the first failure, leaving listed only the contacts still saved. Throws
+    /// `CancellationError` when a reset overtook it, leaving the next session's state as it is.
+    func deleteAllContacts() async throws {
+        let isCurrent = removalCheck()
+        guard isCurrent() else { throw CancellationError() }
+        stopProfileRefresh()
+        stopPendingProfileLookups()
+        let saved: [PaykitContactEntry]
+        do {
+            saved = try await contactsHost.contacts()
+        } catch {
+            guard isCurrent() else { throw CancellationError() }
+            throw error
+        }
+        let owner = await currentIdentity()
+        guard isCurrent() else { throw CancellationError() }
+
+        let keys = saved.map { Self.contactKey(for: $0.publicKey) }
+        var deletedKeys = Set<String>()
+        var failure: Error?
+        // A reset or another identity's wallet may take over meanwhile; nothing removes that session's contacts.
+        for key in keys where isCurrent() {
+            if let owner {
+                deletedContacts.add(key, of: owner)
+            }
+            do {
+                try await contactsHost.removeContact(publicKey: key)
+                deletedKeys.insert(key)
+            } catch {
+                guard isCurrent() else { break }
+                failure = failure ?? error
+            }
+        }
+        guard isCurrent() else {
+            Logger.info("Kept the contacts a reset loaded while deleting all contacts", context: "ContactsManager")
+            throw CancellationError()
+        }
+        for key in deletedKeys {
+            tagChanges[key]?.cancel()
+            tagChanges[key] = nil
+            contactRemovals[key, default: 0] += 1
+        }
+        removedContactKeys.formUnion(deletedKeys)
+        Self.removeContactProfileOverrides(publicKeys: deletedKeys)
+        contacts.removeAll { deletedKeys.contains($0.publicKey) }
+        if let failure {
+            throw failure
+        }
+
+        // Every saved contact is gone, so clear any local-only state too.
+        Self.clearContactProfileOverrides()
+        contacts.removeAll()
+        Logger.info("Deleted all contacts", context: "ContactsManager")
+    }
+
+    func deleteAllContactsBestEffort() async {
+        do {
+            try await deleteAllContacts()
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.warn("Continuing after contact cleanup failed: \(error)", context: "ContactsManager")
+            Self.clearContactProfileOverrides()
+            contacts.removeAll()
+        }
+    }
+
+    // MARK: - Remote Contact Discovery
+
+    /// Stops quietly, with nothing pending, when a sign-out or another identity's load overtakes the discovery.
+    @discardableResult
+    func prepareImport(profile: PubkyProfile?, publicKey: String) async -> ImportPreparation {
+        clearPendingImport()
+        useResolvedProfiles(of: publicKey)
+        let generation = resolvedProfilesGeneration
+        let importGeneration = importGeneration
+        await discoverRemoteContacts(publicKey: publicKey)
+
+        // A sign-out, another identity's load or a later import that overtook it owns what is pending now.
+        guard generation == resolvedProfilesGeneration, importGeneration == self.importGeneration else { return .overtaken }
+        guard !Task.isCancelled else {
+            clearPendingImport()
+            return .overtaken
+        }
+        guard !pendingImportContacts.isEmpty else {
+            return .none
+        }
+
+        pendingImportProfile = profile ?? PubkyProfile.placeholder(publicKey: ensurePubkyPrefix(publicKey))
+        return .ready(token: importGeneration)
+    }
+
+    /// Lists the pubky.app follows of `publicKey`, with their profiles, as contacts to import.
+    func discoverRemoteContacts(publicKey: String) async {
+        let fetchRemoteProfile = fetchRemoteProfile
+        await discoverRemoteContacts(
+            publicKey: publicKey,
+            fetchContactKeys: fetchFollows,
+            resolveProfile: { try await Self.resolveContactProfile(publicKey: $0, includePlaceholder: true, fetchRemoteProfile: fetchRemoteProfile) }
+        )
+    }
+
+    func discoverRemoteContacts(
+        publicKey: String,
+        fetchContactKeys: @escaping @Sendable (String) async throws -> [String],
+        resolveProfile: @escaping @Sendable (String) async throws -> PubkyProfile
+    ) async {
+        let prefixedKey = ensurePubkyPrefix(publicKey)
+        let generation = resolvedProfilesGeneration
+        let importGeneration = importGeneration
+        let isCurrent = { @MainActor [weak self] in
+            self?.resolvedProfilesGeneration == generation && self?.importGeneration == importGeneration && !Task.isCancelled
+        }
+
+        do {
+            let contactKeys = try await Task.detached {
+                try await fetchContactKeys(prefixedKey)
+            }.value
+
+            Logger.info("Discovered \(contactKeys.count) contacts from pubky.app", context: "ContactsManager")
+
+            // A key listed twice, in either form or case, is one contact.
+            var seen = Set<String>()
+            let discoveryResult: (contacts: [PubkyContact], failures: Int) = await withTaskGroup(of: Result<PubkyContact, Error>.self) { group in
+                for key in contactKeys {
+                    guard let pk = PubkyPublicKeyFormat.normalized(key), seen.insert(pk).inserted, !PubkyPublicKeyFormat.matches(pk, prefixedKey),
+                          !PubkyModerationBot.matches(pk)
+                    else { continue }
+                    group.addTask {
+                        do {
+                            let profile = try await resolveProfile(pk)
+                            return .success(PubkyContact(publicKey: pk, profile: profile))
+                        } catch {
+                            return .failure(error)
+                        }
+                    }
+                }
+
+                var results: [PubkyContact] = []
+                var failures = 0
+
+                for await result in group {
+                    switch result {
+                    case let .success(contact):
+                        results.append(contact)
+                    case .failure:
+                        failures += 1
+                    }
+                }
+
+                return (results, failures)
+            }
+
+            if discoveryResult.failures > 0 {
+                Logger.warn("Skipped \(discoveryResult.failures) remote contacts during discovery", context: "ContactsManager")
+            }
+
+            guard isCurrent() else { return }
+            pendingImportContacts = discoveryResult.contacts.sorted(by: Self.isOrderedByName)
+        } catch {
+            guard isCurrent() else { return }
+            Logger.warn("Failed to discover remote contacts: \(error)", context: "ContactsManager")
+            pendingImportContacts = []
+        }
+    }
+
+    private struct ResolvedContactProfile {
+        let profile: PubkyProfile
+        let resolvedAt: Date
+
+        func isFresh(at now: Date) -> Bool {
+            let age = now.timeIntervalSince(resolvedAt)
+            return age >= 0 && age < ContactsManager.contactProfileFreshness
+        }
+    }
+
+    /// A background refresh of saved contacts' profiles. `keys` holds each contact it looks up, and `pendingKeys` those
+    /// whose lookup has not finished, that no screen's lookup has taken over and that were not removed, whose rows may
+    /// still show only the key placeholder.
+    private struct ContactProfileRefresh {
+        let id: Int
+        let keys: Set<String>
+        var pendingKeys: Set<String>
+        /// One lookup per contact, so removing a contact can cancel its lookup alone.
+        let lookups: [String: Task<Void, Never>]
+        /// Finishes once every lookup has.
+        let task: Task<Void, Never>
+        /// Profiles found and not applied to the rows yet, applied together once `batchFlush` fires or the refresh ends.
+        var batchedProfiles: [String: PubkyProfile] = [:]
+        var batchFlush: Task<Void, Never>?
+
+        func cancel() {
+            lookups.values.forEach { $0.cancel() }
+            task.cancel()
+            batchFlush?.cancel()
+        }
+    }
+
+    // MARK: - Contact Profile Resolution
+
+    func fetchContactProfile(publicKey: String, includePlaceholder: Bool = false, retryTransient: Bool = false) async -> PubkyProfile? {
+        guard let normalizedKey = PubkyPublicKeyFormat.normalized(publicKey) else {
+            return nil
+        }
+
+        do {
+            return try await resolveContactProfile(publicKey: normalizedKey, includePlaceholder: includePlaceholder, retryTransient: retryTransient)
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func resolveContactProfile(
+        publicKey: String,
+        includePlaceholder: Bool = false,
+        retryTransient: Bool = false
+    ) async throws -> PubkyProfile {
+        try await Self.resolveContactProfile(
+            publicKey: publicKey,
+            includePlaceholder: includePlaceholder,
+            retryTransient: retryTransient,
+            fetchRemoteProfile: fetchRemoteProfile
+        )
+    }
+
+    nonisolated static let fetchRemoteContactProfile: @Sendable (String) async throws -> PubkyProfile? = {
+        try await remoteContactProfile(publicKey: $0)
+    }
+
+    /// The contact's pubky.app profile, or nil when it has none. A profile made in Paykit v0.1 before pubky.app may live
+    /// only in Bitkit's profile copy, which is read in its place.
+    nonisolated static func remoteContactProfile(publicKey: String) async throws -> PubkyProfile? {
+        let key = PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey
+        if let snapshot = try await PubkyService.fetchPubkyProfileWithRevision(publicKey: key) {
+            return PubkyProfile(publicKey: key, pubkyProfile: snapshot.profile)
+        }
+        return try await PubkyService.fetchBitkitProfileCopy(publicKey: key).map {
+            try PubkyAppProfileStore.bitkitProfile(from: $0).toProfile(publicKey: key)
+        }
+    }
+
+    /// A missing profile is never retried. `retryTransient` retries any other failure once and is for user-initiated
+    /// lookups only: a key with no pkarr record and a network failure can fail the same way, so a retry in bulk loads
+    /// doubles the wait for every contact without a profile.
+    nonisolated static func resolveContactProfile(
+        publicKey: String,
+        includePlaceholder: Bool = false,
+        retryTransient: Bool = false,
+        fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile
+    ) async throws -> PubkyProfile {
+        let prefixedKey = ensurePubkyPrefix(publicKey)
+        for attempt in 0 ..< 2 {
+            do {
+                if let profile = try await fetchRemoteProfile(prefixedKey) {
+                    return profile
+                }
+                throw PubkyServiceError.profileNotFound
+            } catch {
+                if retryTransient, attempt == 0, isRetryableContactProfileError(error) {
+                    Logger.warn(
+                        "Retrying contact profile resolution for '\(PubkyPublicKeyFormat.redacted(prefixedKey))' after transient error: \(error)",
+                        context: "ContactsManager"
+                    )
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    continue
+                }
+
+                if includePlaceholder, !(error is CancellationError) {
+                    let message = Self.isMissingContactsDataError(error)
+                        ? "No remote profile found"
+                        : "Failed to resolve remote profile"
+                    Logger.warn(
+                        "\(message) for '\(PubkyPublicKeyFormat.redacted(prefixedKey))', using placeholder: \(error)",
+                        context: "ContactsManager"
+                    )
+                    return PubkyProfile.placeholder(publicKey: prefixedKey)
+                }
+
+                Logger.warn(
+                    "Failed to resolve contact profile for '\(PubkyPublicKeyFormat.redacted(prefixedKey))': \(error)",
+                    context: "ContactsManager"
+                )
+                throw error
+            }
+        }
+
+        throw PubkyServiceError.profileNotFound
+    }
+
+    private nonisolated static func isRetryableContactProfileError(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return false
+        }
+        if case .profileNotFound? = error as? PubkyServiceError {
+            return false
+        }
+        return true
+    }
+
+    private nonisolated static func isOrderedByName(_ lhs: PubkyContact, _ rhs: PubkyContact) -> Bool {
+        lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+    }
+
+    private nonisolated static func contactKey(for publicKey: String) -> String {
+        PubkyPublicKeyFormat.normalized(publicKey) ?? ensurePubkyPrefix(publicKey)
+    }
+
+    /// Overrides keep the key and format Paykit v0.1 used, which backups carry through `BackupService`.
+    private nonisolated static func loadContactProfileOverrides() -> [String: PubkyProfileData] {
+        BackupService.storedContactProfileOverrides() ?? [:]
+    }
+
+    private nonisolated static func saveContactProfileOverrides(_ overrides: [String: PubkyProfileData]) {
+        BackupService.restoreContactProfileOverrides(overrides)
+        Task { @MainActor in
+            SettingsViewModel.shared.notifyAppStateChanged()
+        }
+    }
+
+    private nonisolated static func upsertContactProfileOverride(publicKey: String, data: PubkyProfileData) {
+        var overrides = loadContactProfileOverrides()
+        overrides[contactKey(for: publicKey)] = data
+        saveContactProfileOverrides(overrides)
+    }
+
+    private nonisolated static func removeContactProfileOverrides(publicKeys: Set<String>) {
+        let overrides = loadContactProfileOverrides()
+        guard overrides.keys.contains(where: publicKeys.contains) else { return }
+        saveContactProfileOverrides(overrides.filter { !publicKeys.contains($0.key) })
+    }
+
+    private nonisolated static func clearContactProfileOverrides() {
+        guard !loadContactProfileOverrides().isEmpty else { return }
+        saveContactProfileOverrides([:])
+    }
+
+    nonisolated static func isMissingContactsDataError(_ error: Error) -> Bool {
+        if case .profileNotFound = error as? PubkyServiceError {
+            return true
+        }
+
+        if let appError = error as? AppError,
+           isMissingContactsDataMessage(appError.debugMessage)
+        {
+            return true
+        }
+
+        let nsError = error as NSError
+
+        if nsError.domain == NSCocoaErrorDomain {
+            let cocoaCode = CocoaError.Code(rawValue: nsError.code)
+            if cocoaCode == .fileNoSuchFile || cocoaCode == .fileReadNoSuchFile {
+                return true
+            }
+        }
+
+        if nsError.domain == NSPOSIXErrorDomain, nsError.code == Int(ENOENT) {
+            return true
+        }
+
+        if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorFileDoesNotExist {
+            return true
+        }
+
+        if let underlyingError = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isMissingContactsDataError(underlyingError)
+        }
+
+        if isMissingContactsDataMessage(String(describing: error))
+            || isMissingContactsDataMessage(String(reflecting: error))
+        {
+            return true
+        }
+
+        if isMissingContactsDataMessage(error.localizedDescription) {
+            return true
+        }
+
+        return false
+    }
+
+    private nonisolated static func isMissingContactsDataMessage(_ message: String?) -> Bool {
+        guard let message else {
+            return false
+        }
+
+        let normalized = message.lowercased()
+        return normalized.contains("404")
+            || normalized.contains("no such file")
+            || normalized.contains("does not exist")
+            || normalized.contains("profile not found")
+            || normalized.contains("profilenotfound")
+            || (normalized.contains("fetch failed") && normalized.contains("not found"))
+    }
+}
+
+private extension PubkyProfile {
+    /// Compares everything a contact's row and screen show. A `PubkyProfileLink` gets a new id each time one is made, so
+    /// links compare by label and URL.
+    func hasSameContent(as other: PubkyProfile) -> Bool {
+        publicKey == other.publicKey && name == other.name && bio == other.bio && imageUrl == other.imageUrl
+            && tags == other.tags && status == other.status
+            && links.map(\.label) == other.links.map(\.label) && links.map(\.url) == other.links.map(\.url)
+    }
+}
+
+extension ContactsManager {
+    /// The one wait for the Paykit wallet that contacts are read from and saved to: returns whether it opened within
+    /// `limit`, the same as on Android. Throws `CancellationError` when the caller is cancelled or the link is no longer
+    /// wanted, such as after a newer link, a sign-out or a profile deletion.
+    nonisolated static func awaitWallet(
+        limit: Duration = .seconds(30),
+        poll: Duration = .milliseconds(250),
+        isWanted: @MainActor () -> Bool = { true },
+        isOpen: () async -> Bool = { await PaykitWalletService.shared.nativeWallet != nil }
+    ) async throws -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: limit)
+        while true {
+            guard await isWanted() else { throw CancellationError() }
+            let isOpen = await isOpen()
+            // The check can outlast a sign-out or deletion, whose link then gets no answer.
+            guard await isWanted() else { throw CancellationError() }
+            if isOpen {
+                return true
+            }
+            guard clock.now < deadline else { return false }
+            try await Task.sleep(for: poll)
+        }
+    }
+}
