@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/bitkit-core",
       "state" : {
-        "revision" : "dc4d7c238ec9994bb31596e8c0e913d322b78277",
-        "version" : "0.8.0-rc27"
+        "revision" : "64e0c37b656658337338ffec6f1a8c67c63973bd",
+        "version" : "0.8.0-rc28"
       }
     },
     {
