@@ -146,8 +146,11 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             confirmError = error
         }
 
-        func confirmAllowanceExecutor(hold _: AllowanceHold, userConfirmed: Bool) async throws {
+        private(set) var confirmedHolds: [AllowanceHold] = []
+
+        func confirmAllowanceExecutor(hold: AllowanceHold, userConfirmed: Bool) async throws {
             try checkRead("confirm")
+            confirmedHolds.append(hold)
             calls.append("confirm \(userConfirmed)")
             if let error = confirmError {
                 confirmError = nil
@@ -164,8 +167,17 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             resumeOutcome = outcome
         }
 
+        private var resumeReadError: Error?
+
+        func failResumeReads(with error: Error?) {
+            resumeReadError = error
+        }
+
         func allowanceResume(record: Data) async throws -> AllowanceResume {
-            resumes[record] ?? .notOffered(reason: .notHeld)
+            if let resumeReadError {
+                throw resumeReadError
+            }
+            return resumes[record] ?? .notOffered(reason: .notHeld)
         }
 
         func confirmAllowanceResume(token _: AllowanceResumeToken, userConfirmed: Bool) async throws -> ResumeOutcome {
@@ -805,6 +817,30 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["resume true", "confirm true"], "The offered one, then the one held only for a yes; not the third")
+    }
+
+    func testAResumeThatOwesARecordReadConfirmsTheHoldThatStandsAfterIt() async throws {
+        let (before, after) = try (view(1, confirmationNeeded: true), view(1, confirmationNeeded: true))
+        await wallet.set(views: [before])
+        await wallet.oweRead(for: ["confirm"])
+        await wallet.set(viewsAfterCatchUp: [after])
+
+        try await host().resumeAutomaticPayments()
+
+        let holds = await wallet.confirmedHolds
+        XCTAssertEqual(holds.count, 1)
+        XCTAssertTrue(holds.first === after.hold)
+    }
+
+    func testAnAllowanceThatEndedMeanwhileIsNotResumed() async throws {
+        try await wallet.set(views: [view(1, confirmationNeeded: true)])
+        await wallet.oweRead(for: ["confirm"])
+        try await wallet.set(viewsAfterCatchUp: [view(1, status: .ended)])
+
+        try await host().resumeAutomaticPayments()
+
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["catchUp"])
     }
 
     func testOneAllowanceThatCantBeResumedDoesntStopTheOthersAndIsReported() async throws {
