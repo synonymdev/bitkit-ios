@@ -26,6 +26,7 @@ final class PaymentRequestsModel {
     private let now: () -> Date
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
+    @ObservationIgnored private var latestLoad: Task<Bool, Never>?
     /// The subscriptions as they were last read, which say when the next payment falls due.
     @ObservationIgnored private var subscriptions: [PaykitSubscription] = []
     @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
@@ -114,6 +115,15 @@ final class PaymentRequestsModel {
         opening = Opening(request: request)
     }
 
+    /// Opens the payment a tapped subscription reminder was for once the list has it. The tap waits while `canOpen` doesn't
+    /// hold or the wallet can't be read; one paid or ended meanwhile opens nothing.
+    func openDue(of tap: PaykitSubscriptionReminders.Tap, canOpen: () -> Bool, onEnded: () -> Void) async {
+        guard let due = tap.due, canOpen(), await load(), tap.due == due, canOpen() else { return }
+        tap.due = nil
+        guard let request = incoming.first(where: { due.isFor($0) && $0.isPayable }) else { return onEnded() }
+        open(request)
+    }
+
     /// Opens the first payment of a subscription accepted in the sheet `presentationID`, in that sheet's place. False when it
     /// can't be paid any more, which leaves the sheet up.
     func openFirstPayment(_ due: PaykitIncomingRequest, from presentationID: UUID, in sheets: SheetViewModel) async -> Bool {
@@ -144,11 +154,26 @@ final class PaymentRequestsModel {
         }
     }
 
-    func load() async {
+    /// Loads the requests; false when the wallet can't be read. A load that a newer one replaces ends with that one, so
+    /// whoever waits for the list has it then.
+    @discardableResult
+    func load() async -> Bool {
         loads += 1
         let load = loads
+        var latest = Task { await read(load) }
+        latestLoad = latest
+        var isRead = await latest.value
+        while let newer = latestLoad, newer != latest {
+            latest = newer
+            isRead = await newer.value
+        }
+        return isRead
+    }
+
+    private func read(_ load: Int) async -> Bool {
         // A payment that falls due during the load isn't in it yet, so the next one is counted from here.
         let started = now()
+        var isRead = false
         do {
             let incoming = try await host.incomingRequests()
             let sent = try await host.sentRequests()
@@ -156,7 +181,7 @@ final class PaymentRequestsModel {
             // A file read, so off the main actor, as `PaykitPaymentCheckRefresh` reads it.
             let checks = checks
             let checked = await Task.detached { checks.all() }.value
-            guard load == loads else { return }
+            guard load == loads else { return false }
             // Before the new list replaces the one that still had them payable.
             update()
             // One can have expired, or started being paid, since the host read it.
@@ -166,21 +191,23 @@ final class PaymentRequestsModel {
             self.sent = sent
             self.checked = checked
             self.subscriptions = subscriptions ?? self.subscriptions
+            isRead = true
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
             // notification loads them once it opens.
-            guard load == loads else { return }
+            guard load == loads else { return false }
             incoming = []
             sent = []
             checked = []
             subscriptions = []
         } catch {
-            guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
+            guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(error)", context: "PaymentRequestsModel")
         }
         hasLoaded = true
         scheduleNextExpiration()
         scheduleNextRenewal(after: started)
+        return isRead
     }
 
     func decline(_ request: PaykitIncomingRequest) async throws {
@@ -228,8 +255,7 @@ final class PaymentRequestsModel {
         nextRenewal = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
-            // In a task of its own, since the load cancels this one.
-            Task { await self?.load() }
+            await self?.load()
         }
     }
 }

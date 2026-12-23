@@ -254,6 +254,93 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(host.reads, reads)
     }
 
+    func testALoadThatANewerOneReplacesEndsWithIt() async throws {
+        let gates = [AsyncStream<Void>.makeStream(), AsyncStream<Void>.makeStream()]
+        var started = 0
+        host.whileReading = {
+            let gate = gates[started]
+            started += 1
+            for await _ in gate.stream {}
+        }
+        var pendingAfterFirst: Int?
+        let first = Task {
+            await model.load()
+            pendingAfterFirst = model.pending.count
+        }
+        while started < 1 {
+            await Task.yield()
+        }
+        host.incoming = [received(1)]
+        let second = Task { await model.load() }
+        while started < 2 {
+            await Task.yield()
+        }
+
+        gates[0].continuation.finish()
+        try await Task.sleep(for: .milliseconds(100))
+        gates[1].continuation.finish()
+        await first.value
+        _ = await second.value
+
+        XCTAssertEqual(pendingAfterFirst, 1, "Who waited for the list has it")
+    }
+
+    // MARK: The payment of a tapped reminder
+
+    private let tap = PaykitSubscriptionReminders.Tap()
+
+    /// A reminder of `renewing`'s next period was tapped, which is due.
+    private func tapRenewal() throws {
+        date = start.addingTimeInterval(1)
+        try listRenewing()
+        tap.due = .init(requestHash: renewing.id.requestHash, periodStart: renewal)
+    }
+
+    func testATappedReminderOpensItsPaymentOnceTheListHasIt() async throws {
+        try tapRenewal()
+
+        await model.openDue(of: tap, canOpen: { true }, onEnded: { XCTFail("It can be paid") })
+
+        let opening = try XCTUnwrap(model.opening?.request)
+        XCTAssertEqual(opening.period?.startsAt, renewal)
+        XCTAssertNil(model.obstacle(toPaying: opening.id), "It would open as unavailable")
+        XCTAssertNil(tap.due)
+    }
+
+    func testATappedReminderWaitsWhileItsPaymentCantOpen() async throws {
+        try tapRenewal()
+        let due = tap.due
+        var canOpen = true
+        host.whileReading = { canOpen = false }
+
+        await model.openDue(of: tap, canOpen: { canOpen }, onEnded: { XCTFail("Nothing ended") })
+        XCTAssertNil(model.opening, "Such as another identity that signed in meanwhile")
+        XCTAssertEqual(tap.due, due)
+
+        host.whileReading = nil
+        host.failure = PaykitRequestsError.walletUnavailable
+        await model.openDue(of: tap, canOpen: { true }, onEnded: { XCTFail("Nothing ended") })
+        XCTAssertNil(model.opening)
+        XCTAssertEqual(tap.due, due)
+
+        host.failure = nil
+        await model.openDue(of: tap, canOpen: { true }, onEnded: { XCTFail("Nothing ended") })
+        XCTAssertNotNil(model.opening)
+        XCTAssertNil(tap.due)
+    }
+
+    func testATappedReminderOfAPaymentThatEndedOpensNothing() async throws {
+        try tapRenewal()
+        host.incoming = []
+        var ended = 0
+
+        await model.openDue(of: tap, canOpen: { true }, onEnded: { ended += 1 })
+
+        XCTAssertNil(model.opening)
+        XCTAssertNil(tap.due)
+        XCTAssertEqual(ended, 1)
+    }
+
     // MARK: The first payment of a subscription
 
     private func subscriptionSheet() throws -> (SheetViewModel, UUID) {

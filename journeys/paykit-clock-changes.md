@@ -27,7 +27,8 @@ On iOS, Ring identities are selected from the shared identity list. There is no 
    whether it shows Expired while the clock is ahead, and whether it is payable again once the clock
    is correct and its real expiry has not passed.
 6. Tap a due subscription reminder with Bitkit open, then repeat with Bitkit closed before the tap.
-   After unlock the tap opens the confirmation (`PaymentRequestConfirm`) of that exact unpaid period.
+   After unlock the tap opens the confirmation (`PaymentRequestConfirm`) of that exact unpaid period,
+   also when tapped the moment the period starts, and never says that the request is unavailable.
    Record tap-to-screen timing separately from wallet open and unlock.
 7. Pay that period, then verify its reminder is gone and the next one is scheduled for the following
    billing boundary. Cancel the subscription and verify no further reminder is posted.
