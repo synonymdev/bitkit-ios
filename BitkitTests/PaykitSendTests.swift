@@ -647,6 +647,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func decline(_: RequestId) async throws {}
+    func endSubscription(_: RequestId) async throws {}
 
     func sendRequest(to _: String, sats _: UInt64, note _: String, expiresAt _: Date?,
                      endpoints _: [ListEndpoint]) async throws -> PaykitSentRequest

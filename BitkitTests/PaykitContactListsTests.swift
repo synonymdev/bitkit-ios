@@ -798,7 +798,7 @@ final class PaykitContactListsTests: XCTestCase {
             let lists = makeLists()
             await receive(lists, wallet)
             // No check of the contacts follows the removal.
-            try await PaykitWalletContacts(wallet: { wallet }, unblocked: {}, lists: lists).removeContact(publicKey: alice.publicKey)
+            try await PaykitWalletContacts(wallet: { wallet }, blocksChanged: {}, lists: lists).removeContact(publicKey: alice.publicKey)
             if next.isClosed {
                 await lists.walletClosed()
             }

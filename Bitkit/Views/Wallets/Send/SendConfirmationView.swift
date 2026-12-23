@@ -36,7 +36,7 @@ struct SendConfirmationView: View {
     var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
 
     @State private var showDetails = false
-    @State private var routedIncomingRequestId: RequestId?
+    @State private var routedIncomingRequestId: PaykitIncomingRequest.ID?
     /// Set when Confirm picks a request's source itself, so that switch isn't routed twice.
     @State private var skipNextSourceReroute = false
     @State private var refusedRouteSource: WalletType?
@@ -664,7 +664,7 @@ struct SendConfirmationView: View {
     }
 
     private var reviewTitle: String {
-        t(oneOffPaymentRequest == nil ? "wallet__send_review" : "wallet__payment_request")
+        t(oneOffPaymentRequest.map(\.titleKey) ?? "wallet__send_review")
     }
 
     func onchainView(_ invoice: OnChainInvoice) -> some View {

@@ -61,6 +61,6 @@ struct PaykitSavingsRetry {
     }
 
     private func request(_ paysFor: String) async -> PaykitIncomingRequest? {
-        try? await host.incomingRequests().first { $0.id.requestHash.hex == paysFor }
+        try? await host.incomingRequests().first { $0.id.journalKey == paysFor }
     }
 }

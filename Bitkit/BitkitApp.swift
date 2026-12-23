@@ -121,8 +121,10 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         completionHandler(Self.foregroundPresentationOptions(for: userInfo))
     }
 
+    /// The app already opens a due subscription payment while in the foreground, so its notification stays silent.
     static func foregroundPresentationOptions(for userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
-        [.banner, .badge, .sound]
+        guard userInfo["bitkit_action"] as? String != PaykitSubscriptionReminders.action else { return [] }
+        return [.banner, .badge, .sound]
     }
 
     /// Handle taps on notifications
@@ -135,6 +137,9 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
 
         if userInfo["bitkit_action"] as? String == SparkExitManager.notificationAction {
             Task { @MainActor in SparkExitManager.shared.opensProgress = true }
+        } else if userInfo["bitkit_action"] as? String == PaykitSubscriptionReminders.action {
+            let due = PaykitSubscriptionReminders.Reminder(userInfo: userInfo)
+            Task { @MainActor in PaykitSubscriptionReminders.Tap.shared.due = due }
         } else {
             PushNotificationManager.shared.handleNotification(userInfo)
         }

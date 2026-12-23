@@ -20,6 +20,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     static let shared = PaykitWalletContacts()
 
     private let wallet: @Sendable () async -> PaykitContactsWallet?
+    private let subscriptionEnds: @Sendable (_ publicKey: String) async throws -> [Date?]
     /// Runs after each block and unblock, so the request lists follow it at once.
     private let blocksChanged: @Sendable () -> Void
     /// Told who was saved and who is being removed, so the first gets a payment list and the second's is taken back.
@@ -28,10 +29,14 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
 
     init(
         wallet: @escaping @Sendable () async -> PaykitContactsWallet? = { await PaykitWalletService.shared.nativeWallet },
+        subscriptionEnds: @escaping @Sendable (_ publicKey: String) async throws -> [Date?] = {
+            try await PaykitWalletRequests.shared.activeSubscriptionEnds(with: $0)
+        },
         blocksChanged: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() },
         lists: PaykitContactLists = .shared
     ) {
         self.wallet = wallet
+        self.subscriptionEnds = subscriptionEnds
         self.blocksChanged = blocksChanged
         self.lists = lists
     }
@@ -97,10 +102,15 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     }
 
     /// Takes the payment list back, then removes the reply grant and, last, the kept peer, each only when it applies: a
-    /// delete cut short leaves the contact listed, so deleting it again finishes it.
+    /// delete cut short leaves the contact listed, so deleting it again finishes it. Neither side could write about a
+    /// subscription that still runs, so it has to end first.
     func removeContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
+        let ends = try await subscriptionEnds(publicKey)
+        guard ends.isEmpty else {
+            throw PaykitContactsError.activeSubscription(endsAt: ends.contains(nil) ? nil : ends.compactMap(\.self).max())
+        }
         try await turns.run {
             await lists.contactRemoved(publicKey, wallet: wallet)
             do {

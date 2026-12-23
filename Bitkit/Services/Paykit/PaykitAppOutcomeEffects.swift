@@ -107,6 +107,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
             try checks.save(PaykitPaymentCheck(
                 attemptId: attemptId,
                 requestHash: payment?.requestHash,
+                periodStart: payment?.period?.startsAt,
                 activity: attempt.flatMap(activity(of:))
             ))
         case .open:
@@ -120,8 +121,10 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         await notify(notice)
     }
 
-    func keepUnanswered(_ attempt: PaykitMethodAttempt, requestHash: Data?) throws {
-        try checks.save(PaykitPaymentCheck(attemptId: attempt.attemptId, requestHash: requestHash, activity: activity(of: attempt)))
+    func keepUnanswered(_ attempt: PaykitMethodAttempt, for id: PaykitIncomingRequest.ID?) throws {
+        try checks.save(PaykitPaymentCheck(
+            attemptId: attempt.attemptId, requestHash: id?.request.requestHash, periodStart: id?.periodStart, activity: activity(of: attempt)
+        ))
     }
 
     /// The activity an attempt made, once its rail gave one.
@@ -199,12 +202,15 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
 struct PaykitPaymentCheck: Codable, Equatable {
     let attemptId: String
     let requestHash: Data?
+    /// The start in milliseconds of the Billing Period paid, for a subscription.
+    let periodStart: UInt64?
     let activityId: String?
     let usdtTransferId: String?
 
-    init(attemptId: String, requestHash: Data?, activity: PaykitAppOutcomeEffects.Activity?) {
+    init(attemptId: String, requestHash: Data?, periodStart: UInt64? = nil, activity: PaykitAppOutcomeEffects.Activity?) {
         self.attemptId = attemptId
         self.requestHash = requestHash
+        self.periodStart = periodStart
         switch activity {
         case let .wallet(id):
             activityId = id
@@ -216,6 +222,10 @@ struct PaykitPaymentCheck: Codable, Equatable {
             activityId = nil
             usdtTransferId = nil
         }
+    }
+
+    func isFor(_ request: PaykitIncomingRequest) -> Bool {
+        requestHash == request.requestId.requestHash && periodStart == request.id.periodStart
     }
 }
 

@@ -248,6 +248,7 @@ struct AppScene: View {
                     navigation.navigate(.sparkExitProgress)
                 }
             }
+            .task(id: PaykitSubscriptionReminders.Tap.shared.due) { await openDueSubscriptionPayment() }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
             .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) {
                 guard scenePhase == .active, network.isConnected, !wipeCoordinator.isGateUp else { return }
@@ -423,6 +424,8 @@ struct AppScene: View {
             .onReceive(PaykitAppApproval.ended) { app.toastResumedShopApproval($0.outcome) }
             // A read got through to the Dispatch, so an approval that couldn't may now.
             .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppChanges(onlyPendingApprovals: true) }
+            // A reminder tapped before the wallet opened waits for it.
+            .onReceive(PaykitWalletService.walletOpenedPublisher) { Task { await openDueSubscriptionPayment() } }
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
             // from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
@@ -1422,13 +1425,45 @@ struct AppScene: View {
         if let session = pubkyProfile.automaticPaykitSession {
             PaykitWalletService.sessionActivated(identity: session.publicKey)
         }
-        paymentRequestPresenter.presentIfReady(PaymentRequestPresenter.Live(
-            session: { pubkyProfile.automaticPaykitSession },
-            identity: { $0.publicKey },
-            lastFeedReadIdentity: { PaykitWalletService.lastFeedReadIdentity },
-            isReady: { canPresentPaymentRequest },
-            present: { openPaymentRequest($0, destinations: $1) }
-        ))
+        guard PaykitSubscriptionReminders.Tap.shared.due == nil else {
+            Task { await openDueSubscriptionPayment() }
+            return
+        }
+        Task {
+            guard await !presentSubscriptionProposal() else { return }
+            paymentRequestPresenter.presentIfReady(PaymentRequestPresenter.Live(
+                session: { pubkyProfile.automaticPaykitSession },
+                identity: { $0.publicKey },
+                lastFeedReadIdentity: { PaykitWalletService.lastFeedReadIdentity },
+                isReady: { canPresentPaymentRequest },
+                present: { openPaymentRequest($0, destinations: $1) }
+            ))
+        }
+    }
+
+    /// A subscription a contact proposed opens its review by itself once, before anything else and under the same conditions
+    /// as a payment request. Whether it did.
+    private func presentSubscriptionProposal() async -> Bool {
+        guard canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession,
+              PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, session.publicKey),
+              let proposal = await paymentRequestPresenter.unshownProposal(identity: session.publicKey),
+              canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
+        else { return false }
+        sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .review(proposal)))
+        return true
+    }
+
+    /// A tapped subscription reminder opens the payment it was for before any other request opens on its own, once a payment
+    /// request may be shown. One paid or ended meanwhile opens nothing.
+    private func openDueSubscriptionPayment() async {
+        let tap = PaykitSubscriptionReminders.Tap.shared
+        guard let due = tap.due, canPresentPaymentRequest,
+              let requests = try? await PaykitWalletRequests.shared.incomingRequests(),
+              tap.due == due, canPresentPaymentRequest
+        else { return }
+        tap.due = nil
+        guard let request = requests.first(where: { due.isFor($0) && $0.isPayable }) else { return presentIfReady() }
+        openPaymentRequest(request)
     }
 
     /// Shows the request in Send at once, which turns into its review once the ways to pay it are known. Only one the user
@@ -1475,7 +1510,7 @@ struct AppScene: View {
             let destinations = if let known {
                 known
             } else {
-                try await PaykitWalletRequests.shared.destinations(of: request.id, held: request.held)
+                try await PaykitWalletRequests.shared.destinations(of: request)
             }
             guard isCurrent(preparation) else { return nil }
             let context = ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: destinations)

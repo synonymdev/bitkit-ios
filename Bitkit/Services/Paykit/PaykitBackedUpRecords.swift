@@ -18,9 +18,10 @@ struct PaykitBackedUpRequest: Codable, Equatable {
     /// How that payment arrived.
     let paidWith: PaykitMethodAttempt.Rail?
 
-    /// Nil while its send may still turn out to have failed, which takes the request out of the list again.
+    /// Nil while its send may still turn out to have failed, which takes the request out of the list again, and for a
+    /// subscription, which would come back as a one-time request.
     init?(_ order: PaykitSentRequest) {
-        guard !order.isSendUnclear else { return nil }
+        guard !order.isSendUnclear, order.frequency == nil else { return nil }
         payer = order.payer
         sats = order.sats
         usdtUnits = order.usdtUnits

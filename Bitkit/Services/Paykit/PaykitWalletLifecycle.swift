@@ -15,6 +15,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
+        /// Awaited when a start finds nothing to open: Paykit is off, or nobody is signed in.
+        var nothingToOpen: @Sendable () async -> Void = {}
         /// Ends a wait the feed is in at a close, so the close never waits it out.
         var endFeedWait: @Sendable () -> Void = {}
         /// Called at a close once the closed wallet's feed, if any, ended.
@@ -134,7 +136,10 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private func open(_ attempt: PaykitOpenAttempt) async throws {
         guard attempt.isCurrent, wallet == nil else { return }
         do {
-            guard let opened = try await operations.open(attempt) else { return }
+            guard let opened = try await operations.open(attempt) else {
+                await operations.nothingToOpen()
+                return
+            }
             guard attempt.isCurrent else {
                 if attempt.identityLeft {
                     await operations.identityLeaves(opened)

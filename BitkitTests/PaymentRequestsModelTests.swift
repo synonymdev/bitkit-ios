@@ -10,12 +10,13 @@ final class PaymentRequestsModelTests: XCTestCase {
         var incoming: [PaykitIncomingRequest] = []
         var sent: [PaykitSentRequest] = []
         var legacy: [LegacyPaykitPayment] = []
-        var beingPaid: Set<RequestId> = []
+        var beingPaid: Set<PaykitIncomingRequest.ID> = []
         private(set) var declined: [RequestId] = []
+        private(set) var dismissed: [PaykitIncomingRequest.ID] = []
         /// Runs after the received requests were read and before the load ends.
         var whileReading: (@MainActor () async -> Void)?
 
-        var requestsBeingPaid: Set<RequestId> {
+        var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
             beingPaid
         }
 
@@ -32,9 +33,15 @@ final class PaymentRequestsModelTests: XCTestCase {
             legacy
         }
 
+        func endSubscription(_: RequestId) async throws {}
+
         func decline(_ id: RequestId) async throws {
             declined.append(id)
-            incoming.removeAll { $0.id == id }
+            incoming.removeAll { $0.requestId == id }
+        }
+
+        func dismissPeriod(of request: PaykitIncomingRequest) async throws {
+            dismissed.append(request.id)
         }
 
         func pay(_: RequestId, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
@@ -260,7 +267,8 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         try await model.decline(received(1))
 
-        XCTAssertEqual(host.declined, [received(1).id])
+        XCTAssertEqual(host.declined, [received(1).requestId])
+        XCTAssertEqual(host.dismissed, [])
         XCTAssertEqual(model.pending.map(\.id), [.incoming(received(2).id)])
     }
 

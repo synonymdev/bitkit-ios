@@ -3,7 +3,13 @@ import UserNotifications
 import XCTest
 
 final class ForegroundNotificationTests: XCTestCase {
-    func testNotificationsShowABannerInTheForeground() {
+    func testDueSubscriptionPaymentShowsNoBannerInTheForeground() {
+        let options = AppDelegate.foregroundPresentationOptions(for: ["bitkit_action": "paykit_subscription_due"])
+
+        XCTAssertEqual(options, [], "The in-app due sheet already shows the payment")
+    }
+
+    func testOtherNotificationsShowABannerInTheForeground() {
         XCTAssertEqual(AppDelegate.foregroundPresentationOptions(for: [:]), [.banner, .badge, .sound])
     }
 

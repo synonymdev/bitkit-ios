@@ -1,8 +1,21 @@
 import Foundation
 import Paykit
 
-/// A one-time request a contact sent this identity, as Paykit holds it.
+/// A payment a contact asked this identity for, as Paykit holds it: a one-time request, or one Billing Period of a
+/// subscription the user accepted.
 struct PaykitIncomingRequest: Identifiable {
+    /// Each Billing Period is paid, dismissed and shown on its own.
+    struct ID: Hashable {
+        let request: RequestId
+        /// The Billing Period's start in milliseconds; nil for a one-time request.
+        var periodStart: UInt64?
+
+        /// What the payment journal says a payment was for.
+        var journalKey: String {
+            request.requestHash.hex + (periodStart.map { ":\($0)" } ?? "")
+        }
+    }
+
     enum Status: Equatable {
         /// Nothing paid it yet: the user can pay it.
         case payable
@@ -20,7 +33,8 @@ struct PaykitIncomingRequest: Identifiable {
         case unavailable
     }
 
-    let id: RequestId
+    /// The request it belongs to, which every Billing Period of a subscription shares.
+    let requestId: RequestId
     let payee: String
     let amount: Amount
     /// The amount in whole sats, nil for another asset or a fraction of a sat.
@@ -40,8 +54,10 @@ struct PaykitIncomingRequest: Identifiable {
     var paidViaSpending = false
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
+    /// The Billing Period of a subscription it pays, always by hand; nil for a one-time request.
+    let period: BillingPeriod?
 
-    /// When the payee made the request, by its own clock.
+    /// When the payee made the request, by its own clock; when a Billing Period started.
     let createdAt: Date
     /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
     /// the request was paid.
@@ -49,6 +65,14 @@ struct PaykitIncomingRequest: Identifiable {
 
     /// What a restore left open about the request. The Pay screen says so, and Paykit gets it back when the user pays.
     let held: PaymentRefusal?
+
+    var id: ID {
+        ID(request: requestId, periodStart: period?.startsAt)
+    }
+
+    var titleKey: String {
+        period == nil ? "wallet__payment_request" : "subscriptions__subscription"
+    }
 
     var isPayable: Bool {
         status == .payable || status == .held
@@ -70,7 +94,7 @@ struct PaykitIncomingRequest: Identifiable {
     /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
     /// call the request open right after one, so what it holds never offers a second payment. One read earlier has expired
     /// once its expiry passed.
-    func shown(beingPaid ids: Set<RequestId>, at date: Date = Date()) -> PaykitIncomingRequest {
+    func shown(beingPaid ids: Set<ID>, at date: Date = Date()) -> PaykitIncomingRequest {
         guard isDeclinable else { return self }
         var request = self
         if ids.contains(id) {
@@ -107,19 +131,93 @@ struct PaykitIncomingRequest: Identifiable {
     }
 
     init(_ request: OneTimeRequest, payee: String) {
-        id = request.id
+        requestId = request.id
         self.payee = payee
         amount = request.amount
         sats = PaykitBitcoin.sats(request.amount)
         usdtUnits = PaykitUsdt.units(request.amount)
         note = request.note
-        expiresAt = request.payableUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+        expiresAt = request.payableUntilMs.map { Date(paykitMs: $0) }
         isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
-        createdAt = Date(timeIntervalSince1970: TimeInterval(request.createdAtMs) / 1000)
+        period = nil
+        createdAt = Date(paykitMs: request.createdAtMs)
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
         status = Self.status(request.status, receipted: request.receipt != nil)
+    }
+
+    private init(_ request: RecurringRequest, payee: String, period: BillingPeriod, status: Status) {
+        requestId = request.id
+        self.payee = payee
+        amount = request.amount
+        sats = PaykitBitcoin.sats(request.amount)
+        usdtUnits = PaykitUsdt.units(request.amount)
+        note = request.note
+        expiresAt = request.periodDeadlineS.map { period.startDate.addingTimeInterval(TimeInterval($0)) }
+        isMerchantRequest = request.label != nil
+        manualOnly = true
+        self.period = period
+        createdAt = period.startDate
+        stopReason = PaykitPaymentReference.stopReason(request.stopReason)
+        held = request.held
+        self.status = status
+    }
+
+    /// What a subscription asks for at `now`: a payment for each Billing Period that has started and ended after the user
+    /// accepted it, missed ones included. Subscribing schedules nothing, so the user pays each, and a proposal asks for none.
+    /// Once canceled only the periods paid, or perhaps paid, stay. `payments` are the wallet's own attempts.
+    static func requests(_ request: RecurringRequest, payee: String, payments: [PaymentEntry], now: Date) -> [PaykitIncomingRequest] {
+        guard request.wasAccepted else { return [] }
+        let recorded = request.periods.map(\.billingPeriod)
+        let due = request.asksForPeriods ? periods(of: request, now: now) : []
+        return Set(recorded + due).sorted { $0.startsAt < $1.startsAt }
+            .map { PaykitIncomingRequest(request, payee: payee, period: $0, status: status(of: $0, in: request, payments: payments)) }
+            .filter { request.asksForPeriods || [.paid, .beingPaid, .mayBePaid].contains($0.status) }
+    }
+
+    /// As many periods as 3.2 listed at most.
+    private static let maximumPeriods = 10000
+
+    private static func periods(of request: RecurringRequest, now: Date) -> [BillingPeriod] {
+        var periods: [BillingPeriod] = []
+        var atMs = max(request.acceptanceCreatedAtMs ?? request.acceptedBy(now).paykitMs, request.recurrence.startsAt)
+        while atMs <= now.paykitMs, periods.count < maximumPeriods,
+              let period = try? billingPeriodAt(recurrence: request.recurrence, atMs: atMs)
+        {
+            periods.append(period)
+            atMs = period.endsAt
+        }
+        return periods
+    }
+
+    /// Where one Billing Period of an accepted subscription stands. While an attempt to pay it has no known outcome it is
+    /// never payable; one whose only attempts failed is.
+    private static func status(of period: BillingPeriod, in request: RecurringRequest, payments: [PaymentEntry]) -> Status {
+        let record = request.periods.first { $0.billingPeriod == period }
+        let attempts = payments.filter {
+            $0.payee == request.id.payee && $0.requestHash == request.id.requestHash && $0.period == period
+        }
+        if record?.paid == true {
+            return .paid
+        }
+        if attempts.contains(where: { ![.finished, .abandoned].contains($0.stage) }) {
+            return .beingPaid
+        }
+        if attempts.contains(where: \.paidByMethod) {
+            return .paid
+        }
+        if record?.mayBePaid == true {
+            return .mayBePaid
+        }
+        return switch request.status {
+        case .held: .held
+        case .beingPaidHere: .beingPaid
+        case .beingHandledByOtherWallet: .handledElsewhere
+        case .mayBePaid: .mayBePaid
+        case .paid: .paid
+        case .open, .subscribed, .ended, .rejected, .cancelled, .expired, .blocked, .divergent, .unrecorded, .other: .payable
+        }
     }
 
     static func status(_ status: OneTimeRequestStatus, receipted: Bool) -> Status {
@@ -142,6 +240,47 @@ struct PaykitIncomingRequest: Identifiable {
     }
 }
 
+extension RecurringRequest {
+    /// Whether the user is subscribed. Paykit pays a period only once the subscription is accepted, so a period being paid or
+    /// paid shows acceptance.
+    var isSubscribed: Bool {
+        switch status {
+        case .subscribed, .beingPaidHere, .beingHandledByOtherWallet, .mayBePaid, .paid: true
+        case .held, .blocked, .divergent: acceptanceCreatedAtMs != nil || !periods.isEmpty
+        case .open, .ended, .rejected, .cancelled, .expired, .unrecorded, .other: false
+        }
+    }
+
+    /// Whether the user ever accepted it, as far as Paykit still shows it.
+    var wasAccepted: Bool {
+        isSubscribed || status == .ended || acceptanceCreatedAtMs != nil || !periods.isEmpty
+    }
+
+    /// Where it stands as a subscription; nil for one Bitkit can't show as one. One from a blocked payee isn't listed.
+    var subscriptionState: PaykitSubscriptionState? {
+        switch status {
+        case .open: .proposed
+        case .subscribed, .beingPaidHere, .beingHandledByOtherWallet, .mayBePaid, .paid, .ended: .activeRecurring
+        case .rejected: .rejected
+        case .cancelled: .canceled
+        case .expired: .proposalExpired
+        case .held: isSubscribed ? .activeRecurring : .proposed
+        case .divergent: isSubscribed ? .activeRecurring : nil
+        case .blocked, .unrecorded, .other: nil
+        }
+    }
+
+    /// Whether its unpaid periods are the user's to pay: not once it was canceled, nor while its payee is blocked.
+    var asksForPeriods: Bool {
+        subscriptionState == .activeRecurring && status != .divergent
+    }
+
+    /// The latest time the user can have accepted it, for a record that doesn't tell when that was.
+    func acceptedBy(_ now: Date) -> Date {
+        periods.map(\.billingPeriod.startDate).min() ?? now
+    }
+}
+
 extension OneTimeRequest {
     /// The last moment a payment of it may go out, in Unix milliseconds: the earlier of its expiry and its payment deadline.
     var payableUntilMs: UInt64? {
@@ -149,6 +288,13 @@ extension OneTimeRequest {
     }
 
     /// What its payee wrote about it; empty for nothing.
+    var note: String {
+        PaykitPaymentReference.note(metadataJson: metadataJson, label: label, reference: paymentReference)
+    }
+}
+
+extension RecurringRequest {
+    /// The subscription's name, which each of its payments keeps; empty for none.
     var note: String {
         PaykitPaymentReference.note(metadataJson: metadataJson, label: label, reference: paymentReference)
     }
