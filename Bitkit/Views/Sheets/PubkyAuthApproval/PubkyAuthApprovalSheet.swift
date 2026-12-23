@@ -47,6 +47,13 @@ func pubkyAuthLiteralText(_ value: String) -> String {
     }
 }
 
+extension PubkyAuthRequest {
+    /// Who asks, empty when the request doesn't say. A shop without a name goes by its App ID, as in the list of apps.
+    var requesterName: String {
+        PaykitAuthorizedApp.displayName(clientID) ?? shop.map { PaykitAuthorizedApp.unnamedTitle(appId: $0.appId) } ?? ""
+    }
+}
+
 /// A homeserver that refuses the signup code and a failed connection get their own messages, since retrying is safe for both.
 func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
     switch error {
@@ -719,7 +726,7 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private var requesterText: String {
-        pubkyAuthLiteralText(config.request.clientID)
+        config.request.requesterName
     }
 
     private var descriptionText: some View {

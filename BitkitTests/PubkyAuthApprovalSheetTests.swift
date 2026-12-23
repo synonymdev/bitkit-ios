@@ -1153,6 +1153,14 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertNil(ToastWindowManager.shared.currentToast, "It is told once")
     }
 
+    func testAShopWithoutAVisibleNameGoesByItsAppId() throws {
+        for (name, shown) in [("shop.test", "shop.test"), ("%20", "App 0707…0707"), ("%E2%80%8B%20", "App 0707…0707")] {
+            let link = approvalTestAuthUrl().replacingOccurrences(of: "&cid=shop.test", with: "&cid=\(name)")
+
+            XCTAssertEqual(try parseShopTestUrl(link).requesterName, shown)
+        }
+    }
+
     @MainActor
     func testAnOpenSheetShowsTheSuccessOfItsShopWithoutAToast() throws {
         defer { ToastWindowManager.shared.hideToast() }
