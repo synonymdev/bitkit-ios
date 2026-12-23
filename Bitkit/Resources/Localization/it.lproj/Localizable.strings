@@ -2111,6 +2111,7 @@
 "subscriptions__allowances" = "Plafond";
 "subscriptions__allowances_empty_headline" = "Imposta\n<accent>i plafond</accent>";
 "subscriptions__allowances_paused_description" = "I dati dei tuoi budget sono più vecchi di quelli che questo wallet ha già usato. Le richieste chiederanno la tua approvazione finché non riprendi.";
+"subscriptions__allowances_paused_ended_description" = "Potresti aver terminato alcuni budget dopo questo backup. Controlla l'elenco prima di riprendere.";
 "subscriptions__allowances_paused_restore_description" = "Questo wallet è stato ripristinato da un backup. Le richieste chiederanno la tua approvazione finché non riprendi.";
 "subscriptions__allowances_paused_resume" = "Riprendi";
 "subscriptions__allowances_paused_title" = "Pagamenti automatici in pausa";

@@ -33,6 +33,17 @@ final class AllowancesUITests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "label == %@", "Selected 01"), evaluatedWith: selected)], timeout: uiTimeout)
     }
 
+    func testResumingAfterARestoreSaysThatSomeAllowancesMayHaveEnded() {
+        app.launchArguments.append("-allowances-restored")
+        app.launch()
+
+        let notice = app.descendants(matching: .any)["AllowancesPaused"]
+        XCTAssertTrue(notice.waitForExistence(timeout: uiTimeout))
+        let ended = "You may have ended some allowances after this backup. Check the list before you resume."
+        XCTAssertTrue(notice.staticTexts[ended].exists)
+        XCTAssertTrue(notice.buttons["AllowancesResume"].exists)
+    }
+
     func testAPauseShowsAlsoWithoutAnAllowance() {
         app.launchArguments.append("-allowances-alarm")
         app.launch()
