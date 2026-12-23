@@ -436,6 +436,11 @@ actor PubkySessionService {
         return session.sessionSecret
     }
 
+    /// Whether a session is stored that this launch hasn't opened.
+    func isSessionUnopened() -> Bool {
+        session == nil && (try? Keychain.loadString(key: .paykitSession))?.isEmpty == false
+    }
+
     /// The current session or, before a restore, the stored one, which stays inactive: for the last calls of an identity
     /// that leaves this phone.
     func currentOrStoredSession() async throws -> PubkyGrantSession? {
