@@ -327,6 +327,11 @@ struct SendSheet: View {
         config.preparation != nil && flow.incomingPaymentRequest == nil
     }
 
+    /// Whether the fee rate and the funding source of a review are still worked out.
+    private var isConfirmSetupPending: Bool {
+        flow.isSetupPending || flow.isFallbackFundingPending || holdsContactPayment
+    }
+
     private var isMissingLnurlPayData: Bool {
         guard app.lnurlPayData == nil, !app.isHandlingScannedData, !flow.isSubmittingPayment else { return false }
         return Self.isLnurlPayRoute(flow.navigationPath.last ?? currentRoot)
@@ -950,6 +955,9 @@ struct SendSheet: View {
     var body: some View {
         Sheet(id: .send, data: config) {
             content
+                .onChange(of: flow.navigationPath.last ?? currentRoot) { _, route in
+                    config.preparation?.firstPayment?.opened(route)
+                }
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
         .interactiveDismissDisabled(!hwSend.canLeave || flow.isConfirmLocked)
@@ -2019,7 +2027,8 @@ struct SendSheet: View {
             UsdtSendView(onDetails: { id in
                 flow.usdtDetails = id
             }, initialRecipient: recipient, initialAmount: amount, embedded: true, paymentContext: app.contactPaymentContext,
-            sendPayment: app.contactPaymentContext.map { context in { try await payUsdt($0, context: context) } }, onBack: {
+            sendPayment: app.contactPaymentContext.map { context in { try await payUsdt($0, context: context) } },
+            firstPayment: config.preparation?.firstPayment, onBack: {
                 if flow.navigationPath.isEmpty {
                     sheets.hideSheet()
                 } else {
@@ -2044,7 +2053,8 @@ struct SendSheet: View {
                 preparingRequest: isPreparingRequest ? config.preparation?.request : nil,
                 isAmountReviewRequired: $flow.isAmountReviewRequired,
                 amountIsRoot: currentRoot == .amount,
-                isSetupPending: flow.isSetupPending || flow.isFallbackFundingPending || holdsContactPayment,
+                isSetupPending: isConfirmSetupPending,
+                firstPayment: config.preparation?.firstPayment,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
                 onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) },
@@ -2117,16 +2127,18 @@ struct SendSheet: View {
                 routingCacheResetAttempted: flow.routingCacheResetAttempted, isUnclear: true, navigationPath: $flow.navigationPath
             )
         case let .success(paymentId, walletId):
-            SendSuccess(paymentId: paymentId, walletId: walletId)
+            SendSuccess(paymentId: paymentId, walletId: walletId, isFirstPayment: config.preparation?.firstPayment != nil)
         case let .recoveredSuccess(paymentId, walletId):
             SendSuccess(
                 paymentId: paymentId,
                 walletId: walletId,
-                isRecoveredPayment: true
+                isRecoveredPayment: true,
+                isFirstPayment: config.preparation?.firstPayment != nil
             )
         case let .failure(context):
             SendFailure(
                 context: context,
+                isFirstPayment: config.preparation?.firstPayment != nil,
                 onRetryReady: { didResetRoutingCaches in
                     if didResetRoutingCaches {
                         flow.routingCacheResetAttempted = true
@@ -2147,6 +2159,8 @@ struct SendSheet: View {
                 isSubmittingPayment: $flow.isSubmittingPayment,
                 requestPinCheck: requestPinCheck,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                isSetupPending: isConfirmSetupPending,
+                firstPayment: config.preparation?.firstPayment,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
                 onDestinationChanged: { await reviewChangedDestination($0) }

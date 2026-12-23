@@ -56,6 +56,11 @@ struct PaykitDestination {
         units.map { PaykitAmount(asset: kind == .usdt ? .usdt : .btc, atomic: $0) }
     }
 
+    /// Whether it takes what `other` reads, a dollar being one USDT.
+    func costs(_ other: PaykitAmount) -> Bool {
+        price == other || other.asset == .usd && kind == .usdt && units != nil && units == PaykitUsdt.units(ofValue: other.value)
+    }
+
     func isAmount(_ other: Amount) -> Bool {
         guard amount.asset == other.asset else { return false }
         return kind == .usdt ? PaykitUsdt.units(amount) == PaykitUsdt.units(other) : PaykitBitcoin.msats(amount) == PaykitBitcoin.msats(other)

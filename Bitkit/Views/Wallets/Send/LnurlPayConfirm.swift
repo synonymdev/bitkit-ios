@@ -14,6 +14,9 @@ struct LnurlPayConfirm: View {
     @Binding var isSubmittingPayment: Bool
     let requestPinCheck: () async -> Bool
     let routingCacheResetAttempted: Bool
+    /// True while the send sheet is still choosing the funding source.
+    var isSetupPending = false
+    var firstPayment: SubscriptionFirstPayment?
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
@@ -34,6 +37,12 @@ struct LnurlPayConfirm: View {
             if let lnurlPayData = app.lnurlPayData {
                 confirmationContent(lnurlPayData: lnurlPayData)
             }
+        }
+        .covered(by: firstPayment)
+        .onChange(of: isSetupPending, initial: true) { _, isPending in
+            guard !isPending, let firstPayment else { return }
+            // The PIN screen cancels this view's own tasks.
+            Task { await firstPayment.pay(if: app.lnurlPayData != nil, paySwiped) }
         }
         .alert(t("common__are_you_sure"), isPresented: $showWarningAlert) {
             Button(t("common__dialog_cancel"), role: .cancel) {
@@ -147,16 +156,19 @@ struct LnurlPayConfirm: View {
                 accentColor: .greenAccent,
                 isDisabled: isPreviewingContact,
                 isLoading: isSubmittingPayment,
-                resetCount: swipeLock.idleReturns
-            ) {
-                swipeLock.begin()
-                defer { swipeLock.end() }
-                try await submitPayment()
-            }
+                resetCount: swipeLock.idleReturns,
+                onComplete: paySwiped
+            )
         }
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
         .sheetBackground()
+    }
+
+    private func paySwiped() async throws {
+        swipeLock.begin()
+        defer { swipeLock.end() }
+        try await submitPayment()
     }
 
     private var reviewTitle: String {

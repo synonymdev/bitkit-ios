@@ -372,21 +372,45 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return (paid + sold).filter { $0.map { $0 > date } ?? true }
     }
 
-    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws {
-        try await orderWork {
+    @discardableResult
+    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitApprovedPeriod? {
+        let approved: PaykitApprovedPeriod? = try await orderWork {
             let wallet = try await openWallet()
-            let held = isHoldShown ? try await wallet.recurringRequests().entries.first { $0.id == id }?.held : nil
+            let proposal = try? await wallet.recurringRequests().entries.first { $0.id == id }
+            let held = isHoldShown ? proposal?.held : nil
+            let due = await duePeriod(of: proposal, held: held)
             do {
-                _ = try await wallet.acceptSubscription(
+                let sent = try await wallet.acceptSubscription(
                     id: id, options: held.map { AcceptOptions(possiblyCancelledConfirmed: $0, blockedConfirmed: nil) }
                 )
+                // Paykit pays no period while the acceptance hasn't left this device.
+                if case .kept = sent.delivery {
+                    return nil
+                }
             } catch let error as WalletError where Self.failure(of: error)?.code() == "subscribed" {
                 // An acceptance that landed earlier.
             }
+            return due
         }
         storeChanged()
         notifyChanged()
         await refreshReminders()
+        return approved
+    }
+
+    /// The period that accepting `proposal` makes due, asked for before the acceptance so that this approves its payment too:
+    /// Paykit then pays only what was known. Nil before it starts, and while Paykit can't tell where it goes.
+    private func duePeriod(of proposal: RecurringRequest?, held: PaymentRefusal?) async -> PaykitApprovedPeriod? {
+        let nowMs = now().paykitMs
+        guard let proposal, proposal.recurrence.startsAt <= nowMs,
+              let period = try? billingPeriodAt(recurrence: proposal.recurrence, atMs: nowMs)
+        else { return nil }
+        do {
+            return try await PaykitApprovedPeriod(period: period, destinations: destinations(of: period, request: proposal.id, held: held))
+        } catch {
+            Logger.info("No first payment with the subscription: \(PaykitWalletService.describe(error))", context: Self.context)
+            return nil
+        }
     }
 
     func dismissPeriod(of request: PaykitIncomingRequest) async throws {
@@ -455,15 +479,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// The feed is read first: Paykit judges the period's start and deadline, and its payment details, by the last read.
     func periodDestinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination] {
         guard let period = request.period else { throw PaykitRequestsError.unknownRequest }
+        return try await destinations(of: period, request: request.requestId, held: request.held)
+    }
+
+    /// The feed is read first: Paykit judges the period's start and deadline, and its payment details, by the last read.
+    private func destinations(of period: BillingPeriod, request id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination] {
         let payer = try await openDestinations()
         let wallet = try await openWallet()
         await readFeedUnlessFresh(wallet)
-        let recurring = try await wallet.recurringRequests().entries.first { $0.id == request.requestId }
-        return try await destinations(PaykitPreview(hasRates: recurring?.conversion != nil), held: request.held) {
-            try await payer.periodDestinationPreview(id: request.requestId, period: period, options: $0)
+        let recurring = try await wallet.recurringRequests().entries.first { $0.id == id }
+        return try await destinations(PaykitPreview(hasRates: recurring?.conversion != nil), held: held) {
+            try await payer.periodDestinationPreview(id: id, period: period, options: $0)
         }
     }
 

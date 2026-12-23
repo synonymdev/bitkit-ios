@@ -754,6 +754,17 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertNil(app.fixedLightningAmountSats)
     }
 
+    func testAnApprovedPaymentSkipsAmountOnlyWhenUsdtIsTheOnlyWay() {
+        let usdt = requestContext([usdtDestination], amount: usdtDestination.amount)
+        let mixed = requestContext([usdtDestination, destination(onchainEndpoint, contactPayAddress)])
+
+        XCTAssertEqual(
+            PaymentNavigationHelper.approvedUsdtRoute(usdt), .usdt(recipient: usdtDestination.payload, amount: "2.50")
+        )
+        XCTAssertNil(PaymentNavigationHelper.approvedUsdtRoute(mixed), "The user picks what to pay with")
+        XCTAssertNil(PaymentNavigationHelper.approvedUsdtRoute(requestContext([])))
+    }
+
     func testFixedLightningAmountOnlyAppliesToFixedLightningFunding() {
         let app = appWithInvoice(paymentHash: "fixed", amountSatoshis: 10000)
         app.selectedWalletToPayFrom = .lightning

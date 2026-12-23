@@ -27,6 +27,7 @@ struct SendConfirmationView: View {
     var amountIsRoot = false
     /// True while the send sheet is still loading the fee rate and choosing the funding source.
     var isSetupPending = false
+    var firstPayment: SubscriptionFirstPayment?
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
@@ -54,6 +55,7 @@ struct SendConfirmationView: View {
     @State private var manualCoinsRequestedContext: ConfirmationContext?
     @State private var isPreparingDirectOnchainSend = false
     @State private var isPreviewingContact = false
+    @State private var isReviewPrepared = false
     /// The hardware wallet Confirm switched to because Savings could not pay the fixed amount.
     @State private var savingsFallbackWalletId: String?
     @State private var onchainFeeCalculationId: Int?
@@ -492,20 +494,11 @@ struct SendConfirmationView: View {
                 title: t("wallet__send_swipe"),
                 accentColor: accentColor,
                 isDisabled: isSwipeDisabled,
-                isLoading: walletSwitchContext != nil || Self.isSwipeLoading(
-                    isFeeRateMissing: isFeeRateMissing,
-                    feeRateLoadFailed: wallet.feeRateLoadFailed,
-                    isPreparingRequest: preparingRequest != nil,
-                    isSetupPending: isRequestSetupPending,
-                    isSubmittingPayment: isSubmittingPayment
-                ),
+                isLoading: isSwipeLoading,
                 swipeProgress: $swipeProgress,
-                resetCount: swipeLock.idleReturns
-            ) {
-                swipeLock.begin()
-                defer { swipeLock.end() }
-                try await submitPayment()
-            }
+                resetCount: swipeLock.idleReturns,
+                onComplete: paySwiped
+            )
         }
         // The payment's inputs stay as swiped while the swipe runs
         .allowsHitTesting(!swipeLock.isLocked)
@@ -531,6 +524,12 @@ struct SendConfirmationView: View {
                 }
                 guard preparingRequest == nil, !isRequestSetupPending, !returnToAmountReviewIfNeeded() else { return }
                 await prepareReview()
+                isReviewPrepared = !Task.isCancelled
+            }
+            .onChange(of: isReviewSettled, initial: true) { _, isSettled in
+                guard isSettled, let firstPayment else { return }
+                // The PIN screen cancels this view's own tasks.
+                Task { await firstPayment.pay(if: paysWithoutReview, paySwiped) }
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -605,6 +604,7 @@ struct SendConfirmationView: View {
 
     private var confirmationContent: some View {
         confirmationPreparation
+            .covered(by: firstPayment)
             .onChange(of: sendContext) {
                 if sendContext != walletSwitchContext {
                     walletSwitchContext = nil
@@ -1065,6 +1065,12 @@ struct SendConfirmationView: View {
         }
     }
 
+    private func paySwiped() async throws {
+        swipeLock.begin()
+        defer { swipeLock.end() }
+        try await submitPayment()
+    }
+
     private func submitPayment() async throws {
         guard !isSubmittingPayment else { return }
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
@@ -1432,6 +1438,37 @@ struct SendConfirmationView: View {
         )
     }
 
+    private var isSwipeLoading: Bool {
+        walletSwitchContext != nil || Self.isSwipeLoading(
+            isFeeRateMissing: isFeeRateMissing,
+            feeRateLoadFailed: wallet.feeRateLoadFailed,
+            isPreparingRequest: preparingRequest != nil,
+            isSetupPending: isRequestSetupPending,
+            isSubmittingPayment: isSubmittingPayment
+        )
+    }
+
+    /// Whether the source and the fee are worked out, so the swipe answers, or stays disabled until the user does something.
+    private var isReviewSettled: Bool {
+        isReviewPrepared && !isSwipeLoading && !isPreparingOnchainSend && !isAwaitingSavingsSync
+    }
+
+    /// Whether a payment approved elsewhere can go out as this review has it: not from a hardware wallet, with coins the
+    /// user picks or for a fee that isn't known.
+    private var paysWithoutReview: Bool {
+        guard !isSwipeDisabled, !hwSend.isActive else { return false }
+        return app.selectedWalletToPayFrom != .onchain || transactionFee > 0 && settings.coinSelectionMethod != .manual
+    }
+
+    private var isAwaitingSavingsSync: Bool {
+        app.selectedWalletToPayFrom == .onchain && Self.awaitsSavingsSync(
+            isHardwarePayment: hwSend.isActive,
+            hasSavingsHistory: wallet.hasSavingsHistory,
+            hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
+            transactionFee: transactionFee
+        )
+    }
+
     private var isSwipeDisabled: Bool {
         Self.isSwipeDisabled(
             walletType: app.selectedWalletToPayFrom,
@@ -1444,13 +1481,7 @@ struct SendConfirmationView: View {
             isAmountReviewRequired: requiresAmountReview,
             isPreparingOnchainSend: isPreparingOnchainSend,
             isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom,
-            isAwaitingSavingsSync: app.selectedWalletToPayFrom == .onchain
-                && Self.awaitsSavingsSync(
-                    isHardwarePayment: hwSend.isActive,
-                    hasSavingsHistory: wallet.hasSavingsHistory,
-                    hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
-                    transactionFee: transactionFee
-                ),
+            isAwaitingSavingsSync: isAwaitingSavingsSync,
             isPreviewingContact: isPreviewingContact
         )
     }

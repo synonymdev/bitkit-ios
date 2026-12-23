@@ -12,6 +12,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         private var answers: [[PaykitSubscription]]
         private var holdsFirst: Bool
         private var held: CheckedContinuation<Void, Never>?
+        private let approved: PaykitApprovedPeriod?
         private let acceptError: Error?
         private(set) var reads = 0
         private(set) var accepted: [RequestId] = []
@@ -25,12 +26,14 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             sent: [PaykitSentRequest] = [],
             subscriptions answers: [[PaykitSubscription]] = [[]],
             holdsFirst: Bool = false,
+            approved: PaykitApprovedPeriod? = nil,
             acceptError: Error? = nil
         ) {
             self.incoming = incoming
             self.sent = sent
             self.answers = answers
             self.holdsFirst = holdsFirst
+            self.approved = approved
             self.acceptError = acceptError
         }
 
@@ -53,11 +56,12 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             return answer
         }
 
-        func acceptSubscription(_ id: RequestId, isHoldShown _: Bool) async throws {
+        func acceptSubscription(_ id: RequestId, isHoldShown _: Bool) async throws -> PaykitApprovedPeriod? {
             accepted.append(id)
             if let acceptError {
                 throw acceptError
             }
+            return approved
         }
 
         func decline(_ id: RequestId) async throws {
@@ -162,7 +166,46 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
 
         let accepted = await host.accepted
         XCTAssertEqual(accepted, [recurring(1).id])
-        XCTAssertEqual(payment?.id, due.first?.id)
+        XCTAssertEqual(payment?.request.id, due.first?.id)
+        XCTAssertNil(payment?.destinations, "Where it goes wasn't known, so it gets its own review")
+    }
+
+    private func destination(_ amount: Amount, endpoint: String = PaykitBitcoin.lightningBolt11) -> PaykitDestination {
+        PaykitDestination(appId: Data([4]), endpoint: endpoint, payload: "payload", payloadHash: Data([5]), amount: amount)
+    }
+
+    func testOnlyAPaymentOfTheAmountAndPeriodReviewedIsApprovedWithTheSubscription() async throws {
+        let due = try XCTUnwrap(payments(1).first)
+        let period = try XCTUnwrap(due.period)
+        let asked = destination(PaykitBitcoin.amount(sats: 1500))
+        let later = BillingPeriod(startsAt: period.endsAt, endsAt: period.endsAt + 86_400_000)
+        let cases: [(BillingPeriod, [PaykitDestination], Bool)] = [
+            (period, [asked], true),
+            (later, [asked], false),
+            (period, [], false),
+            (period, [asked, destination(PaykitBitcoin.amount(sats: 1501))], false),
+        ]
+        for (index, (period, destinations, isApproved)) in cases.enumerated() {
+            let host = try FakeHost(
+                incoming: [due], subscriptions: [[subscription(1)]],
+                approved: PaykitApprovedPeriod(period: period, destinations: destinations)
+            )
+
+            let payment = try await SubscriptionsModel(host: host).accept(subscription(1, status: .open))
+
+            XCTAssertEqual(payment?.request.id, due.id)
+            XCTAssertEqual(payment?.destinations, isApproved ? destinations : nil, "Case \(index)")
+        }
+    }
+
+    func testADollarCostsOneUsdtAndNothingElse() throws {
+        let price = try PaykitAmount(asset: .usd, value: "5")
+        let usdt = { self.destination(Amount(asset: PaykitUsdt.asset, value: $0), endpoint: PaykitUsdt.identifier) }
+
+        XCTAssertTrue(usdt("5").costs(price))
+        XCTAssertFalse(usdt("5.01").costs(price), "At another rate the user sees what it costs first")
+        XCTAssertFalse(destination(PaykitBitcoin.amount(sats: 500)).costs(price))
+        XCTAssertTrue(try usdt("5").costs(PaykitAmount(asset: .usdt, value: "5")))
     }
 
     func testAnAcceptanceThatFailedOrDidNotStartTheSubscriptionIsNeverSuccess() async throws {

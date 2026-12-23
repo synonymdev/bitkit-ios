@@ -211,6 +211,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         private(set) var accepted: [(id: RequestId, options: AcceptOptions?)] = []
         private var acceptError: Error?
 
+        private var acceptDelivery = MessageDelivery.accepted(acceptedAtMs: 1)
+
+        func set(acceptDelivery: MessageDelivery) {
+            self.acceptDelivery = acceptDelivery
+        }
+
         func set(acceptError: Error?) {
             self.acceptError = acceptError
         }
@@ -220,7 +226,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             if let acceptError {
                 throw acceptError
             }
-            return SentMessage(msgId: "m", delivery: .kept(batchId: Data([1])))
+            return SentMessage(msgId: "m", delivery: acceptDelivery)
         }
 
         private var allowanceViews: [AllowanceView] = []
@@ -4096,6 +4102,54 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTFail("A failed acceptance is never a success")
         } catch let error as WalletError {
             XCTAssertEqual(PaykitWalletRequests.failure(of: error)?.code(), "expired")
+        }
+    }
+
+    func testAnAcceptanceApprovesThePeriodDueNowWhereItCouldBePaidBefore() async throws {
+        let payee = try key(3).bytes
+        let id = RequestId(payee: payee, requestHash: requestId.requestHash)
+        let start = Date().paykitMs - dayMs / 2
+        let held = PaykitFakeRefusal(.heldAfterRestore(record: Data([3])))
+        await wallet.set(recurring: [recurring(status: .held, payee: payee, startsAt: start, held: held)])
+        let wallet = try XCTUnwrap(wallet)
+        let shown = [destination(PaykitBitcoin.lightningBolt11), destination("btc-regtest-p2wpkh")]
+        let destinations = FakeDestinations(shown, plans: plans)
+        let acceptedBefore = OSAllocatedUnfairLock(initialState: [Int]())
+        await destinations.set(beforePeriod: {
+            let count = await wallet.accepted.count
+            acceptedBefore.withLock { $0.append(count) }
+        })
+
+        let approved = try await host(destinations: destinations).acceptSubscription(id, isHoldShown: true)
+
+        let (periods, asked, accepted) = await (destinations.periods, destinations.asked, wallet.accepted.count)
+        XCTAssertEqual(approved?.period, BillingPeriod(startsAt: start, endsAt: start + dayMs))
+        XCTAssertEqual(approved?.destinations, shown)
+        XCTAssertEqual(periods.map(\.id), [id])
+        XCTAssertTrue(asked.first?.confirmedRefusals.first === held, "The review said so")
+        XCTAssertEqual(acceptedBefore.withLock { $0 }, [0], "Asked before the acceptance, which approves it")
+        XCTAssertEqual(accepted, 1)
+    }
+
+    func testAnAcceptanceApprovesNoPaymentThatCantFollowIt() async throws {
+        let payee = try key(3).bytes
+        let id = RequestId(payee: payee, requestHash: requestId.requestHash)
+        let now = Date().paykitMs
+        let known = [destination(PaykitBitcoin.lightningBolt11)]
+        let cases: [(String, UInt64, [PaykitDestination], MessageDelivery)] = [
+            ("The first period hasn't started", now + dayMs, known, .accepted(acceptedAtMs: 1)),
+            ("Where it goes comes after the acceptance", now - 1000, [], .accepted(acceptedAtMs: 1)),
+            ("The acceptance hasn't left this device", now - 1000, known, .kept(batchId: Data([1]))),
+        ]
+        for (index, (name, start, shown, delivery)) in cases.enumerated() {
+            await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: start)])
+            await wallet.set(acceptDelivery: delivery)
+
+            let approved = try await host(destinations: FakeDestinations(shown, plans: plans)).acceptSubscription(id, isHoldShown: false)
+
+            XCTAssertNil(approved, name)
+            let accepted = await wallet.accepted.count
+            XCTAssertEqual(accepted, index + 1, "\(name): the user subscribed all the same")
         }
     }
 

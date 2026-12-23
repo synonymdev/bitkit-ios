@@ -437,7 +437,9 @@ struct AppScene: View {
             }
             .onChange(of: pubkyProfile.automaticPaykitSession) { presentIfReady() }
             .onChange(of: paymentRequests.opening?.id) {
-                guard let opening = paymentRequests.opening, !openPaymentRequest(opening.request, openingId: opening.id) else { return }
+                guard let opening = paymentRequests.opening,
+                      !openPaymentRequest(opening.request, openingId: opening.id, firstPayment: opening.firstPayment)
+                else { return }
                 paymentRequests.endOpening(opening.id)
             }
             .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
@@ -1597,7 +1599,10 @@ struct AppScene: View {
     /// whether Send shows it.
     @discardableResult
     private func openPaymentRequest(
-        _ request: PaykitIncomingRequest, openingId: PaymentRequestsModel.Opening.ID? = nil, destinations: [PaykitDestination]? = nil
+        _ request: PaykitIncomingRequest,
+        openingId: PaymentRequestsModel.Opening.ID? = nil,
+        firstPayment: PaykitFirstPayment? = nil,
+        destinations: [PaykitDestination]? = nil
     ) -> Bool {
         guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return false }
         if let obstacle = paymentRequests.obstacle(toPaying: request.id) {
@@ -1606,7 +1611,12 @@ struct AppScene: View {
             }
             return false
         }
-        let preparation = PaymentRequestPreparation(request: request, session: pubkyProfile.currentSession, openingId: openingId)
+        let preparation = PaymentRequestPreparation(
+            request: request,
+            session: pubkyProfile.currentSession,
+            openingId: openingId,
+            firstPayment: firstPayment.map { SubscriptionFirstPayment($0.subscription) }
+        )
         paymentRequestPreparation = preparation
         sheets.showSheet(.send, data: SendConfig(
             view: .confirm,
@@ -1614,7 +1624,7 @@ struct AppScene: View {
             onDismiss: { preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed) }
         ))
         Task {
-            let obstacle = await prepare(request, for: preparation, destinations: destinations)
+            let obstacle = await prepare(request, for: preparation, destinations: destinations ?? firstPayment?.destinations)
             guard preparation.resolvedRoute == nil else {
                 paymentRequests.endOpening(preparation.openingId)
                 return
@@ -1648,8 +1658,9 @@ struct AppScene: View {
                 alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
             )
             guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return nil }
+            let approvedRoute = preparation.firstPayment == nil ? nil : PaymentNavigationHelper.approvedUsdtRoute(context)
             guard PaymentNavigationHelper.appropriateSendRoute(app: app, currency: currency, settings: settings) != nil,
-                  let route = PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
+                  let route = approvedRoute ?? PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
             else {
                 guard app.didRejectScannedPayment else { return .unavailable }
                 markPaymentRequestShown(request)

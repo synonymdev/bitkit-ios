@@ -378,18 +378,32 @@ final class PaymentRequestsModelTests: XCTestCase {
         return try (sheets, XCTUnwrap(sheets.activeSheetConfiguration?.presentationID))
     }
 
+    private func firstPayment(_ request: PaykitIncomingRequest, destinations: [PaykitDestination]? = nil) throws -> PaykitFirstPayment {
+        try PaykitFirstPayment(
+            subscription: XCTUnwrap(PaykitSubscription(renewing, payee: "pubkypayee")), request: request, destinations: destinations
+        )
+    }
+
     func testTheFirstPaymentOpensInPlaceOfTheSheetThatAccepted() async throws {
-        let (sheets, accepted) = try subscriptionSheet()
-        host.incoming = [received(1)]
+        let approved = PaykitDestination(
+            appId: Data([4]), endpoint: PaykitBitcoin.lightningBolt11, payload: "payload", payloadHash: Data([5]),
+            amount: PaykitBitcoin.amount(sats: 1500)
+        )
+        for destinations in [[approved], nil] {
+            let (sheets, accepted) = try subscriptionSheet()
+            host.incoming = [received(1)]
+            model.opening.map { model.endOpening($0.id) }
 
-        let opens = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+            let opens = try await model.openFirstPayment(firstPayment(received(1), destinations: destinations), from: accepted, in: sheets)
 
-        XCTAssertTrue(opens)
-        XCTAssertNil(sheets.activeSheetConfiguration)
-        for _ in 0 ..< 300 where model.opening == nil {
-            try await Task.sleep(for: .milliseconds(10))
+            XCTAssertTrue(opens)
+            XCTAssertNil(sheets.activeSheetConfiguration)
+            for _ in 0 ..< 300 where model.opening == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(model.opening?.request.id, received(1).id)
+            XCTAssertEqual(model.opening?.firstPayment?.destinations, destinations, "Only an approved one goes out by itself")
         }
-        XCTAssertEqual(model.opening?.request.id, received(1).id)
     }
 
     func testTheFirstPaymentLeavesASheetThatCameUpMeanwhile() async throws {
@@ -400,7 +414,7 @@ final class PaymentRequestsModelTests: XCTestCase {
             sheets.showSheet(.receive)
         }
 
-        _ = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+        _ = try await model.openFirstPayment(firstPayment(received(1)), from: accepted, in: sheets)
 
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .receive)
         try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.2))
@@ -411,7 +425,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         let (sheets, accepted) = try subscriptionSheet()
         host.incoming = [received(1, status: .paid)]
 
-        let opens = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+        let opens = try await model.openFirstPayment(firstPayment(received(1)), from: accepted, in: sheets)
 
         XCTAssertFalse(opens, "The sheet then says that the subscription runs")
         XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, accepted)

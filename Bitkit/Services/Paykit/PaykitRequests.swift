@@ -226,6 +226,20 @@ struct PaykitPreview: Equatable {
     var hasRates = false
 }
 
+/// The Billing Period due at once, and the ways it could be paid when the user accepted its subscription.
+struct PaykitApprovedPeriod {
+    let period: BillingPeriod
+    let destinations: [PaykitDestination]
+}
+
+/// The first payment of a subscription the user just accepted.
+struct PaykitFirstPayment {
+    let subscription: PaykitSubscription
+    let request: PaykitIncomingRequest
+    /// The ways to pay it that the acceptance approved; nil when the payment needs a review of its own.
+    let destinations: [PaykitDestination]?
+}
+
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
     /// The requests received, without those of a blocked payee.
@@ -250,8 +264,10 @@ protocol PaykitRequestsHost: Sendable {
     /// keeps it.
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
     /// Accepts a subscription a contact proposed. Nothing is paid: each period is a payment of its own. `isHoldShown` when
-    /// the user saw that the contact may have canceled it.
-    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws
+    /// the user saw that the contact may have canceled it. Gives the period that can be paid now, unless Paykit tells only
+    /// later where it goes.
+    @discardableResult
+    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitApprovedPeriod?
     /// Refuses a request.
     func decline(_ id: RequestId) async throws
     /// Ends a subscription the user pays, so no later period is due.
@@ -315,7 +331,7 @@ extension PaykitRequestsHost {
         throw PaykitRequestsError.walletUnavailable
     }
 
-    func acceptSubscription(_: RequestId, isHoldShown _: Bool) async throws {
+    func acceptSubscription(_: RequestId, isHoldShown _: Bool) async throws -> PaykitApprovedPeriod? {
         throw PaykitRequestsError.walletUnavailable
     }
 

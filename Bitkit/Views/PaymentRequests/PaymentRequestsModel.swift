@@ -20,6 +20,8 @@ final class PaymentRequestsModel {
     struct Opening: Identifiable {
         let id = UUID()
         let request: PaykitIncomingRequest
+        /// Set when the swipe that subscribed approved it.
+        var firstPayment: PaykitFirstPayment?
     }
 
     private let host: PaykitRequestsHost
@@ -138,12 +140,14 @@ final class PaymentRequestsModel {
 
     /// Opens the first payment of a subscription accepted in the sheet `presentationID`, in that sheet's place. False when it
     /// can't be paid any more, which leaves the sheet up.
-    func openFirstPayment(_ due: PaykitIncomingRequest, from presentationID: UUID, in sheets: SheetViewModel) async -> Bool {
+    func openFirstPayment(_ payment: PaykitFirstPayment, from presentationID: UUID, in sheets: SheetViewModel) async -> Bool {
         await load()
         // The sheet can have closed, or another taken its place, during the load.
         guard sheets.activeSheetConfiguration?.presentationID == presentationID else { return true }
-        guard let request = incoming.first(where: { $0.id == due.id && $0.isPayable }) else { return false }
-        sheets.hideSheetBeforePerforming(reason: "Subscription accepted") { self.open(request) }
+        guard let request = incoming.first(where: { $0.id == payment.request.id && $0.isPayable }) else { return false }
+        sheets.hideSheetBeforePerforming(reason: "Subscription accepted") {
+            self.opening = Opening(request: request, firstPayment: payment.destinations == nil ? nil : payment)
+        }
         return true
     }
 

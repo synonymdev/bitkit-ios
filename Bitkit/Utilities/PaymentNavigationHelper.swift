@@ -277,6 +277,12 @@ struct PaymentNavigationHelper {
         }
     }
 
+    /// The payment of a request that only takes USDT and whose amount the user approved already, so Amount isn't shown first.
+    static func approvedUsdtRoute(_ context: ContactPaymentContext) -> SendRoute? {
+        guard let usdt = context.destination(.usdt), let price = usdt.price, context.destinations.allSatisfy({ $0.kind == .usdt }) else { return nil }
+        return .usdt(recipient: usdt.value, amount: price.inputValue)
+    }
+
     /// True while the user is still where they picked a contact: on the same `visit` of its screen, under the same sheet and
     /// with the app not locked since. Reads all three now.
     static func contactPickCheck(app: AppViewModel, sheets: SheetViewModel, visit: @escaping () -> Int?) -> () -> Bool {

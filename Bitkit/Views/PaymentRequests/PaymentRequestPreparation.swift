@@ -8,13 +8,21 @@ final class PaymentRequestPreparation {
     private let session: PubkyProfileManager.SignedInSession?
     /// The user's opening of the request, nil when it opened by itself.
     let openingId: PaymentRequestsModel.Opening.ID?
+    /// Set for the first payment of a subscription, approved by the swipe that subscribed.
+    let firstPayment: SubscriptionFirstPayment?
     var paymentContext: ContactPaymentContext?
     var isSuspendedForAppLock = false
 
-    init(request: PaykitIncomingRequest, session: PubkyProfileManager.SignedInSession?, openingId: PaymentRequestsModel.Opening.ID? = nil) {
+    init(
+        request: PaykitIncomingRequest,
+        session: PubkyProfileManager.SignedInSession?,
+        openingId: PaymentRequestsModel.Opening.ID? = nil,
+        firstPayment: SubscriptionFirstPayment? = nil
+    ) {
         self.request = request
         self.session = session
         self.openingId = openingId
+        self.firstPayment = firstPayment
     }
 
     func visibleRequest(
@@ -76,6 +84,8 @@ final class PaymentRequestPreparation {
               !isSubmittingPayment, !isHardwarePayment, !app.paykitUsesUsdt,
               ownsResolvedContext(session: session, app: app, sheets: sheets)
         else { return false }
+        // The lock can have closed a warning or the PIN of this payment.
+        firstPayment?.leaveToUser()
         resolvedRoute = .confirm
         return true
     }
@@ -89,6 +99,7 @@ final class PaymentRequestPreparation {
         guard !Task.isCancelled, ownsSheet(sheets), paymentContext != nil,
               visibleRequest(session: session, paymentContext: app.contactPaymentContext) != nil
         else { return false }
+        firstPayment?.opened(route)
         resolvedRoute = route
         return true
     }
