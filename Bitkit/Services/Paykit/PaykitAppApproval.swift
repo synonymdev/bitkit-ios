@@ -21,6 +21,72 @@ protocol PaykitAppApprovalHost: Sendable {
 
 extension WalletHost: PaykitAppApprovalHost {}
 
+/// One opening of the Paykit wallet, for the calls its identity's key signs. From its close on none starts, and the close waits
+/// for those that run, so the key signs nothing after a sign-out or a wipe.
+final class PaykitSigningWallet: Sendable {
+    private struct State {
+        var isOpen = true
+        var running = 0
+        var waiting: [CheckedContinuation<Void, Never>] = []
+    }
+
+    /// The identity the wallet opened with.
+    let publicKey: String
+    private let host: PaykitAppApprovalHost
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(host: PaykitAppApprovalHost, publicKey: String) {
+        self.host = host
+        self.publicKey = publicKey
+    }
+
+    /// Throws once the wallet closes, without making the call.
+    func run<T>(_ call: (PaykitAppApprovalHost) async throws -> T) async throws -> T {
+        let isOpen = state.withLock {
+            $0.running += $0.isOpen ? 1 : 0
+            return $0.isOpen
+        }
+        guard isOpen else { throw PaykitAppApprovalError.walletUnavailable }
+        defer { callEnded() }
+        return try await call(host)
+    }
+
+    /// Lets no call start anymore.
+    func close() {
+        state.withLock { $0.isOpen = false }
+    }
+
+    /// Returns once no call runs.
+    func callsEnded() async {
+        await withCheckedContinuation { continuation in
+            let isIdle = state.withLock {
+                guard $0.running > 0 else { return true }
+                $0.waiting.append(continuation)
+                return false
+            }
+            if isIdle {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func callEnded() {
+        let waiting = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            state.running -= 1
+            guard state.running == 0 else { return [] }
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        waiting.forEach { $0.resume() }
+    }
+}
+
+/// The key of the identity with the open wallet it signs in. The key is kept for one use only.
+struct PaykitAppSigner {
+    let secretKeyHex: String
+    let wallet: PaykitSigningWallet
+}
+
 /// What this run of the app knows of its approvals: how each last stood, and when they were last gone on with.
 final class PaykitAppApprovalProgress: Sendable {
     static let shared = PaykitAppApprovalProgress()
@@ -80,8 +146,8 @@ struct PaykitAppApproval: Sendable {
 
     /// The key the Paykit wallet opens with: Bitkit's own, or the one Pubky Ring shares for a pubky linked from it.
     var secretKeyHex: @Sendable () -> String? = { PaykitWalletService.heldSecretKeyHex() }
-    /// The host of the open Paykit wallet; nil while none is open.
-    var host: @Sendable () async -> PaykitAppApprovalHost? = { await PaykitWalletService.shared.host }
+    /// The open Paykit wallet; nil while none is open.
+    var wallet: @Sendable () async -> PaykitSigningWallet? = { await PaykitWalletService.shared.signingWallet }
     /// Opens the Paykit wallet, which enrolls this identity's own Bitkit the first time, and answers with what kept it closed.
     var openWallet: @Sendable () async -> Error? = { await PaykitWalletService.shared.start() }
     /// What a grant needs first, done before Paykit asks for one: the grant itself has less than a minute.
@@ -100,42 +166,54 @@ struct PaykitAppApproval: Sendable {
     var progress = PaykitAppApprovalProgress.shared
     var now: @Sendable () -> Date = { Date() }
 
-    /// Approves the shop whose sign-in `link` the user accepted.
-    func approve(_ shop: PaykitShopRequest, link: String) async throws -> AppApprovalOutcome {
-        let secretKeyHex = try await open(link: link)
-        let app = try await review(link: link, secretKeyHex: secretKeyHex)
-        return try await approve(app, of: shop, secretKeyHex: secretKeyHex)
+    /// Approves the shop whose sign-in `link` the user accepted for the pubky the screen showed.
+    func approve(_ shop: PaykitShopRequest, link: String, shownPublicKey: String?) async throws -> AppApprovalOutcome {
+        let signer = try await open(link: link, shownPublicKey: shownPublicKey)
+        let app = try await review(link: link, signer: signer)
+        return try await approve(app, of: shop, signer: signer)
     }
 
-    /// The key that signs for `link`, with the Paykit wallet open; throws when the link names another pubky.
-    func open(link: String) async throws -> String {
+    /// What signs for `link`, with the Paykit wallet open; throws when the link names another pubky.
+    func open(link: String, shownPublicKey: String?) async throws -> PaykitAppSigner {
         guard let secretKeyHex = secretKeyHex() else { throw PaykitAppApprovalError.walletUnavailable }
-        try PubkyAuthRequest.requireExpectedSigner(authUrl: link) { try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
-        guard await host() == nil else { return secretKeyHex }
+        let publicKey = try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)
+        try PubkyAuthRequest.requireExpectedSigner(authUrl: link) { publicKey }
+        guard PubkyPublicKeyFormat.matches(publicKey, shownPublicKey) else { throw PaykitAppApprovalError.walletUnavailable }
+        if let signer = await openSigner(secretKeyHex) {
+            return signer
+        }
         let failure = await openWallet()
-        guard await host() != nil else {
+        guard let signer = await openSigner(secretKeyHex) else {
             throw PaykitWalletService.isManagedElsewhere(failure) ? WalletError.NotSigner : PaykitAppApprovalError.walletUnavailable
         }
-        return secretKeyHex
+        return signer
+    }
+
+    /// Nil while no wallet of the key's identity is open.
+    private func openSigner(_ secretKeyHex: String) async -> PaykitAppSigner? {
+        guard let wallet = await wallet(),
+              let publicKey = try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex),
+              PubkyPublicKeyFormat.matches(wallet.publicKey, publicKey)
+        else { return nil }
+        return PaykitAppSigner(secretKeyHex: secretKeyHex, wallet: wallet)
     }
 
     /// Paykit's own check of the request in `link`. Nothing is signed or sent for it.
-    func review(link: String, secretKeyHex: String) async throws -> ReviewedApp {
-        try await callSigner(secretKeyHex) { try await $0.reviewApp(identitySecret: $1, link: link) }
+    func review(link: String, signer: PaykitAppSigner) async throws -> ReviewedApp {
+        try await callSigner(signer) { try await $0.reviewApp(identitySecret: $1, link: link) }
     }
 
     /// Approves the shop the user accepted. A review is approved once: another try needs a new review and the user's next yes.
-    func approve(_ app: ReviewedApp, of shop: PaykitShopRequest, secretKeyHex: String) async throws -> AppApprovalOutcome {
-        try await prepareGrants(secretKeyHex)
-        guard await host() != nil else { throw PaykitAppApprovalError.walletUnavailable }
-        var identitySecret = secretKeyHex.hexaData
+    func approve(_ app: ReviewedApp, of shop: PaykitShopRequest, signer: PaykitAppSigner) async throws -> AppApprovalOutcome {
+        try await prepareGrants(signer.secretKeyHex)
+        var identitySecret = signer.secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         let outcome: AppApprovalOutcome
         do {
-            outcome = try await approveReviewed(app, identitySecret, grants(secretKeyHex))
+            outcome = try await signer.wallet.run { _ in try await approveReviewed(app, identitySecret, grants(signer)) }
         } catch let error as WalletError {
             // Only after a storage error can Paykit have kept the approval, and then resuming tells how it ended.
-            guard case .Storage = error, let kept = await keptOutcome(of: shop, secretKeyHex: secretKeyHex) else { throw error }
+            guard case .Storage = error, let kept = await keptOutcome(of: shop, signer: signer) else { throw error }
             Logger.warn("Resumed an app's approval after \(PaykitWalletService.describe(error))", context: Self.context)
             outcome = kept
         }
@@ -149,11 +227,12 @@ struct PaykitAppApproval: Sendable {
     ///   ends one that stays pending.
     @discardableResult
     func resume(onlyPending: Bool = false) async -> [ResumedAppApproval] {
-        guard let secretKeyHex = secretKeyHex(), await host() != nil, progress.beginResume(now: now(), onlyPending: onlyPending)
+        guard let secretKeyHex = secretKeyHex(), let signer = await openSigner(secretKeyHex),
+              progress.beginResume(now: now(), onlyPending: onlyPending)
         else { return [] }
         do {
             try await prepareGrants(secretKeyHex)
-            return try await finishApprovals(secretKeyHex).filter { progress.update($0.appId, $0.outcome) }
+            return try await finishApprovals(signer).filter { progress.update($0.appId, $0.outcome) }
         } catch WalletError.NotSigner {
             return []
         } catch {
@@ -164,9 +243,9 @@ struct PaykitAppApproval: Sendable {
     }
 
     /// How the approval of `shop` stands after its call failed; nil when Paykit kept none.
-    private func keptOutcome(of shop: PaykitShopRequest, secretKeyHex: String) async -> AppApprovalOutcome? {
+    private func keptOutcome(of shop: PaykitShopRequest, signer: PaykitAppSigner) async -> AppApprovalOutcome? {
         do {
-            let approvals = try await finishApprovals(secretKeyHex)
+            let approvals = try await finishApprovals(signer)
             let others = approvals.filter { $0.appId != shop.appId && progress.update($0.appId, $0.outcome) }
             await Self.tell(others)
             return approvals.first { $0.appId == shop.appId }?.outcome
@@ -185,9 +264,9 @@ struct PaykitAppApproval: Sendable {
         }
     }
 
-    private func finishApprovals(_ secretKeyHex: String) async throws -> [ResumedAppApproval] {
-        let grants = grants(secretKeyHex)
-        let resumed = try await callSigner(secretKeyHex) { try await $0.resumeAppApprovals(identitySecret: $1, grants: grants) }
+    private func finishApprovals(_ signer: PaykitAppSigner) async throws -> [ResumedAppApproval] {
+        let grants = grants(signer)
+        let resumed = try await callSigner(signer) { try await $0.resumeAppApprovals(identitySecret: $1, grants: grants) }
         if let error = resumed.periodicWorkError {
             Logger.warn("Paykit signer work stopped: \(PaykitWalletService.describe(error))", context: Self.context)
             progress.resumeSoon()
@@ -198,21 +277,22 @@ struct PaykitAppApproval: Sendable {
         return resumed.approvals
     }
 
-    private func grants(_ secretKeyHex: String) -> PaykitGrantApprover {
-        PaykitGrantApprover(secretKeyHex: secretKeyHex, approve: approveGrant)
+    private func grants(_ signer: PaykitAppSigner) -> PaykitGrantApprover {
+        PaykitGrantApprover(secretKeyHex: signer.secretKeyHex) { [approveGrant] link, capabilities, clientId, secretKeyHex in
+            try await signer.wallet.run { _ in try await approveGrant(link, capabilities, clientId, secretKeyHex) }
+        }
     }
 
     /// The signer does one call at a time. Paykit waits a few seconds for the one before to end and then answers `InUse`, so
     /// the call is made again, for as long as the wallet stays open. Not for `ReviewedApp.approve`, which works once.
     private func callSigner<T>(
-        _ secretKeyHex: String, _ call: (_ host: PaykitAppApprovalHost, _ identitySecret: Data) async throws -> T
+        _ signer: PaykitAppSigner, _ call: (_ host: PaykitAppApprovalHost, _ identitySecret: Data) async throws -> T
     ) async throws -> T {
-        var identitySecret = secretKeyHex.hexaData
+        var identitySecret = signer.secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         while true {
-            guard let host = await host() else { throw PaykitAppApprovalError.walletUnavailable }
             do {
-                return try await call(host, identitySecret)
+                return try await signer.wallet.run { try await call($0, identitySecret) }
             } catch WalletError.Storage(failure: .InUse) {
                 try Task.checkCancellation()
             }
@@ -263,6 +343,8 @@ final class PaykitGrantApprover: GrantApprover {
             // The case alone: the reason may quote the link, which holds the sign-in secret.
             Logger.warn("App grant failed: \(String(describing: error).prefix { $0 != "(" })", context: "PaykitGrantApprover")
             return .failure(Self.isBeforeSending(error) ? .NotSent : .Unknown)
+        } catch PaykitAppApprovalError.walletUnavailable {
+            return .failure(.NotSent)
         } catch {
             Logger.warn("App grant failed: \(type(of: error))", context: "PaykitGrantApprover")
             return .failure(.Unknown)

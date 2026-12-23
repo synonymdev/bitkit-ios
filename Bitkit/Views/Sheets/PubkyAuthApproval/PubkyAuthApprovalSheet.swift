@@ -823,7 +823,9 @@ struct PubkyAuthApprovalSheet: View {
         let isStillUnlocked = app.lockCheck()
         do {
             try await PubkyAuthShopAuthorization(
-                approve: { try await PaykitAppApproval().approve(shop, link: link) },
+                approve: { [shownPublicKey] in
+                    try await PaykitAppApproval().approve(shop, link: link, shownPublicKey: shownPublicKey)
+                },
                 show: {
                     state = $0
                     if $0 == .success {
@@ -852,8 +854,12 @@ struct PubkyAuthApprovalSheet: View {
         } ?? t("pubky_auth__watch_only_account_fallback_name")
     }
 
+    private var shownPublicKey: String? {
+        pubkyProfile.publicKey ?? pubkyProfile.profile?.publicKey
+    }
+
     private var truncatedPublicKey: String {
-        pubkyAuthDisplayPublicKey(pubkyProfile.publicKey ?? pubkyProfile.profile?.publicKey)
+        pubkyAuthDisplayPublicKey(shownPublicKey)
     }
 
     private func onBack() {
