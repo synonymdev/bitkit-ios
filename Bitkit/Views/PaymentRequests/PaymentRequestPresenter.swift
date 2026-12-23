@@ -76,14 +76,18 @@ final class PaymentRequestPresenter {
               live.session() == session,
               PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
         else { return }
-        // Only requests the wallet still lists are kept, as master prunes them.
-        let stored = shown.load(identity)
-        let kept = stored.intersection(requests.map(\.id))
-        if kept != stored {
-            shown.save(kept, identity)
+        // Only requests the wallet still lists are kept, as master prunes them. It lists a blocked payee's too, or they
+        // would open again once the payee is unblocked.
+        if !shown.load(identity).isSubset(of: requests.map(\.id)), let listed = try? await host.listedRequests() {
+            guard !Task.isCancelled, live.session() == session else { return }
+            let stored = shown.load(identity)
+            let kept = stored.intersection(listed)
+            if kept != stored {
+                shown.save(kept, identity)
+            }
         }
         // Send marks its request shown once it appears, so one that never came up, or can't be paid yet, opens later.
-        for request in Self.unshown(requests, shown: kept) {
+        for request in Self.unshown(requests, shown: shown.load(identity)) {
             guard live.isReady() else { return }
             let destinations = try? await host.destinations(of: request.id, held: nil)
             guard !Task.isCancelled, live.session() == session else { return }

@@ -40,7 +40,20 @@ final class PaymentRequestPresenterTests: XCTestCase {
                 }
             }
             guard let answer else { throw PaykitRequestsError.walletUnavailable }
+            listed = blocked.union(answer.map(\.id))
             return answer
+        }
+
+        /// Requests of a blocked payee, which the wallet lists but doesn't show.
+        private var blocked: Set<RequestId> = []
+        private var listed: Set<RequestId> = []
+
+        func setBlocked(_ ids: Set<RequestId>) {
+            blocked = ids
+        }
+
+        func listedRequests() async throws -> Set<RequestId> {
+            listed
         }
 
         /// Requests that can't be paid yet, as before a release that shows where they go.
@@ -207,6 +220,21 @@ final class PaymentRequestPresenterTests: XCTestCase {
         await presenter.presentIfReady(scene.live)?.value
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id], "Once the wallet no longer listed it, the id was dropped as master does")
+    }
+
+    func testAShownRequestOfAPayeeBlockedForAWhileDoesntOpenAgain() async {
+        let host = FakeHost(answers: [[request], [], [request]])
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [request.id])
+        await host.setBlocked([request.id])
+        await presenter.presentIfReady(scene.live)?.value
+        await host.setBlocked([])
+        await presenter.presentIfReady(scene.live)?.value
+
+        XCTAssertEqual(scene.shown, [request.id])
     }
 
     func testARequestWhoseSheetNeverAppearedOpensAtTheNextCheck() async {

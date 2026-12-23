@@ -290,6 +290,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return await addingPaidEndpoints(listed, wallet: wallet)
     }
 
+    func listedRequests() async throws -> Set<RequestId> {
+        try await Set(openWallet().requests().map(\.id))
+    }
+
     /// Gives each paid request the endpoint it was paid to, and whether spending paid it. Only its icon needs that, so
     /// payments that can't be read leave the list as it is.
     private func addingPaidEndpoints(

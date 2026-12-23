@@ -534,6 +534,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let sent = try await host.sentRequests()
         XCTAssertEqual(incoming.map(\.payee), [other.publicKey])
         XCTAssertEqual(sent.map(\.payer), [other.publicKey])
+        let listed = try await host.listedRequests()
+        XCTAssertEqual(listed.filter { $0.payee == blocked.bytes }.count, 1, "Still the wallet's, so it doesn't open again as new")
 
         await wallet.set(requests: [
             oneTime(payee: blocked.bytes), oneTime(payee: blocked.bytes, status: .cancelled), oneTime(payee: other.bytes),

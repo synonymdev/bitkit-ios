@@ -152,6 +152,8 @@ struct PaykitPreview: Equatable {
 protocol PaykitRequestsHost: Sendable {
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
+    /// Every request the wallet has, those of a blocked payee included.
+    func listedRequests() async throws -> Set<RequestId>
     /// The requests a payment is under way for, from the user's tap until Paykit's own record shows how it ended.
     var requestsBeingPaid: Set<RequestId> { get }
     /// The ways the request can be paid now, the wallet's first choice first. `held` is the request's own, which the review
@@ -182,6 +184,10 @@ protocol PaykitRequestsHost: Sendable {
 }
 
 extension PaykitRequestsHost {
+    func listedRequests() async throws -> Set<RequestId> {
+        try await Set(incomingRequests().map(\.id))
+    }
+
     var requestsBeingPaid: Set<RequestId> {
         []
     }
