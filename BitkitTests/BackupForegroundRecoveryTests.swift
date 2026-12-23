@@ -6,7 +6,8 @@ import XCTest
 @MainActor
 final class BackupForegroundRecoveryTests: XCTestCase {
     func testForegroundRecoversEveryPendingCategoryWithoutStaleAlert() async throws {
-        let fixture = try Fixture(categories: BackupCategory.allCases.filter { $0 != .lightningConnections })
+        // Paykit's store goes into the stored copy instead, see `PaykitStoreUploadTests`.
+        let fixture = try Fixture(categories: BackupCategory.allCases.filter { $0 != .lightningConnections && $0 != .paykitStore })
         defer { fixture.removeDefaults() }
         let uploads = UploadRecorder()
         let service = fixture.service(uploadBackup: { key, _ in await uploads.record(key) })
