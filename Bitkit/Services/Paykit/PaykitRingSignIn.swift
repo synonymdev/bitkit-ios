@@ -478,6 +478,7 @@ actor PaykitRingSignIn {
     /// its installation is missing.
     private func unusedSession(of state: PaykitRingSignInState?) -> String? {
         guard let state, let session = state.unusedSession else { return nil }
+        guard case .accepted = state.step else { return session }
         do {
             return try calls.isInstalled(state, session) ? nil : session
         } catch {

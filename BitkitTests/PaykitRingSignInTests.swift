@@ -1186,6 +1186,19 @@ final class PaykitRingSignInTests: XCTestCase {
         }
     }
 
+    func testASignOutEndsAnUnusedSessionAlsoWhenTheEnrollmentCannotBeRead() async {
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = leavingAtTheGrant(world, changing: { calls in
+            calls.isInstalled = { _, _ in throw Bitkit.KeychainError.failedToLoad }
+        })
+        _ = await signIn.signIn(pubky: Self.pubky)
+        XCTAssertEqual(world.saved?.step, .granted(session: "session-s1"))
+
+        await signIn.stop()
+
+        XCTAssertEqual(world.revoked, ["session-s1"])
+    }
+
     /// The wallet goes on with that session, though only the save after its installation is missing.
     func testASignOutKeepsTheSessionOfAnInstalledWallet() async {
         for isKilled in [false, true] {
