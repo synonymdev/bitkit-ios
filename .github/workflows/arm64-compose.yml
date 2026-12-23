@@ -147,9 +147,28 @@ jobs:
 
       - name: Install E2E and Docker dependencies
         run: |
-          brew install ffmpeg uv sdl3 sdl3_image jpeg-turbo colima qemu docker docker-compose
+          brew install uv sdl3 sdl3_image jpeg-turbo colima qemu docker docker-compose
           mkdir -p "$HOME/.docker/cli-plugins"
           ln -sf "$(brew --prefix)/bin/docker-compose" "$HOME/.docker/cli-plugins/docker-compose"
+
+      - name: Monitor macOS resources every 15 seconds
+        id: monitor
+        run: |
+          mkdir -p "$RUNNER_TEMP/resources"
+          top -l 0 -s 15 -n 15 -o cpu -stats pid,command,cpu,mem \
+            > "$RUNNER_TEMP/resources/top.log" 2>&1 < /dev/null &
+          echo "top_pid=$!" >> "$GITHUB_OUTPUT"
+          (
+            set +e
+            while true; do
+              date -u '+%Y-%m-%dT%H:%M:%SZ'
+              sysctl vm.swapusage kern.memorystatus_vm_pressure_level
+              vm_stat
+              ps -axo pid,pcpu,rss,comm | awk 'NR == 1 || /qemu-system|Simulator|simulator|launchd_sim|SpringBoard|WebDriverAgent|Bitkit|trezord|firmware-emu|node$/'
+              sleep 15
+            done
+          ) > "$RUNNER_TEMP/resources/host.log" 2>&1 < /dev/null &
+          echo "host_pid=$!" >> "$GITHUB_OUTPUT"
 
       - name: Start ARM64 Docker with QEMU software emulation
         id: engine
@@ -178,7 +197,7 @@ jobs:
                   chown '{{ .User }}' /run/docker.sock
                 fi
           YAML
-          colima start --verbose --vm-type qemu --arch aarch64 --cpu 3 --memory 6 --disk 30
+          colima start --verbose --vm-type qemu --arch aarch64 --cpu 2 --memory 3 --disk 30
 
       - name: Keep writable LND data off Colima's SSHFS mount
         run: |
@@ -273,12 +292,29 @@ jobs:
         id: gate
         timeout-minutes: 120
         env:
-          RECORD_VIDEO: "true"
+          RECORD_VIDEO: "false"
           ATTEMPT: "1"
         shell: bash
         run: |
           ./ci_run_ios.sh --mochaOpts.grep '@ios_gate' 2>&1 | tee "$RUNNER_TEMP/ios-gate.log"
           grep -E '(^|[^0-9])13 passing ' "$RUNNER_TEMP/ios-gate.log"
+
+      - name: Stop resource monitoring
+        if: always() && steps.monitor.outcome == 'success'
+        env:
+          TOP_PID: ${{ steps.monitor.outputs.top_pid }}
+          HOST_PID: ${{ steps.monitor.outputs.host_pid }}
+        run: |
+          kill "$TOP_PID" "$HOST_PID" 2>/dev/null || true
+          tail -n 50 "$RUNNER_TEMP/resources/host.log"
+
+      - name: Upload resource samples
+        if: always() && steps.monitor.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: hosted-arm64-resources
+          path: ${{ runner.temp }}/resources/
+          retention-days: 7
 
       - name: Upload E2E artifacts
         if: always() && steps.gate.outcome != 'skipped'
