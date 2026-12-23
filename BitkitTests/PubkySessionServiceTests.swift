@@ -4,7 +4,7 @@ import XCTest
 
 final class PubkySessionServiceTests: XCTestCase {
     private static let rawPublicKey = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
+    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey, .paykitEnrollment]
 
     // The service writes the device's own keychain entries, so the ones there before a test come back after it.
     private var savedKeychain: [(KeychainEntryType, Data?)] = []
@@ -953,6 +953,47 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(stored, "stored-secret")
         let session = await service.session
         XCTAssertNil(session, "It stays inactive")
+    }
+
+    /// A sign-out leaves the store and its enrollment here. The next identity's sign-out or wipe can come before its
+    /// own wallet opens and replaces them.
+    func testATeardownWithNoWalletOpenTouchesOnlyTheIdentityThatLeaves() throws {
+        let (keyA, keyB) = (String(repeating: "0a", count: 32), String(repeating: "0b", count: 32))
+        let a = try PubkyProfileManager.publicKeyFromSecretKey(keyA)
+        let b = try PubkyProfileManager.publicKeyFromSecretKey(keyB)
+        let scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
+        let signIns: [(name: String, signIn: (_ secretKeyHex: String, _ pubky: String) throws -> Void)] = [
+            ("made in Bitkit", { secretKeyHex, _ in
+                try Keychain.upsert(key: .pubkySecretKey, data: Data(secretKeyHex.utf8))
+            }),
+            ("from Pubky Ring", { _, pubky in
+                AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+            }),
+        ]
+        func leaving() -> PaykitEnrollmentState? {
+            PaykitWalletService.heldIdentity().flatMap { PaykitWalletService.enrollment(of: $0) }
+        }
+        for ringSession in [nil, "ring"] {
+            var kept = try PaykitEnrollmentState.fresh(identity: a, scopes: scopes)
+            kept.ringSession = ringSession
+            try KeychainPaykitEnrollmentStateStore().save(kept)
+            for (name, signIn) in signIns {
+                try signIn(keyA, a)
+                XCTAssertEqual(leaving(), kept, "\(name): its own")
+                try signOutLocally()
+                XCTAssertNil(leaving(), "\(name): a wipe with nobody signed in")
+                try signIn(keyB, b)
+                XCTAssertNil(leaving(), "\(name): another identity's")
+                try signOutLocally()
+            }
+        }
+    }
+
+    private func signOutLocally() throws {
+        for key in [KeychainEntryType.paykitSession, .pubkySecretKey] {
+            try Keychain.delete(key: key)
+        }
+        AdoptedPubkyReference.current = nil
     }
 
     func testASignOutEndsOnThisPhoneWhenTheServerCannotEndTheSession() async throws {

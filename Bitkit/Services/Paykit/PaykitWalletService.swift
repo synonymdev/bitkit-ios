@@ -162,6 +162,8 @@ final class PaykitWalletService: Sendable {
     /// session goes, and once no start can open another wallet. It gets the time `remoteCleanup` has left; a wipe
     /// passes the one its other remote steps share.
     func shutdown(remoteCleanup: RemoteCleanup? = nil) async {
+        // Read before anything waits: another identity can be signed in once a slow stop gets to the wallet.
+        let identity = Self.heldIdentity()
         let cleanup = if let remoteCleanup {
             remoteCleanup
         } else {
@@ -172,7 +174,7 @@ final class PaykitWalletService: Sendable {
         await Self.shutDown(ringSignIn, lifecycle, teardown: { wallet in
             await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }, installed: {
-            await Self.openForWithdrawal { enrollment in
+            await Self.openForWithdrawal(of: identity) { enrollment in
                 await cleanup.run(leaving: reserve) { _ in
                     await Self.homeserverSession(of: enrollment, PubkySessionService.shared)
                 } ?? nil
@@ -237,16 +239,16 @@ final class PaykitWalletService: Sendable {
         }
     )
 
-    /// The installed wallet, opened only to withdraw the public endpoints while none is open, as before the node
-    /// started. It pays nothing. Nil when they are down already, no wallet is installed or no session is left to write
-    /// with.
-    private static func openForWithdrawal(session: (PaykitEnrollmentState) async -> String?) async -> NativeWallet? {
-        guard await !PaykitPublicEndpoints.shared.isTakenDown,
-              let state = try? KeychainPaykitEnrollmentStateStore().load(),
-              let appId = state.appId, let identity = state.identity,
-              state.matches(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey),
+    /// The wallet installed for `identity`, opened only to withdraw its public endpoints while none is open, as before
+    /// the node started. It pays nothing. Nil when they are down already, no wallet is installed for the identity or no
+    /// session is left to write with.
+    private static func openForWithdrawal(
+        of identity: String?, session: (PaykitEnrollmentState) async -> String?
+    ) async -> NativeWallet? {
+        guard let identity, let enrollment = Self.enrollment(of: identity), let appId = enrollment.appId,
+              await !PaykitPublicEndpoints.shared.isTakenDown(identity: identity, appId: appId),
               FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
-              let session = await session(state)
+              let session = await session(enrollment)
         else { return nil }
         do {
             try await PubkySessionService.shared.configureClient()
@@ -261,6 +263,16 @@ final class PaykitWalletService: Sendable {
             Logger.warn("Paykit wallet not opened to withdraw its endpoints: \(describe(error))", context: context)
             return nil
         }
+    }
+
+    /// The enrollment kept on this phone when it is `identity`'s. A sign-out leaves it here, so it can also be that of
+    /// an identity that left before, whose endpoints are not for the next one to withdraw.
+    static func enrollment(of identity: String) -> PaykitEnrollmentState? {
+        guard let state = try? KeychainPaykitEnrollmentStateStore().load(),
+              PubkyPublicKeyFormat.matches(state.identity, identity),
+              state.scopes == PaykitSdkEnrollmentSteps.scopes.recordKey
+        else { return nil }
+        return state
     }
 
     /// The session an installed wallet writes with: the one Ring granted it, else the identity's own. A wipe before
@@ -333,6 +345,14 @@ final class PaykitWalletService: Sendable {
         }
         guard let key, !key.isEmpty else { return nil }
         return key
+    }
+
+    /// The identity signed in on this phone: the pubky linked from Pubky Ring, else the one whose key Bitkit holds.
+    static func heldIdentity() -> String? {
+        if let adopted = AdoptedPubkyReference.current {
+            return PubkyPublicKeyFormat.normalized(adopted.pubky)
+        }
+        return heldSecretKeyHex().flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
     }
 
     /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once
