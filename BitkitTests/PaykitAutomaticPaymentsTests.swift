@@ -1093,6 +1093,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(try store.load().map(\.state), [.paid])
     }
 
+    func testNoOtherAllowanceIsTriedOnceTheWalletCloses() async throws {
+        payer.answer(.success(.refused(code: "allowance_limit")))
+        payer.holdNext()
+        let service = try await service(paying: [allowance(1), allowance(2)])
+        try await wallet.set(requests: [request()])
+        let pass = service.afterReceive(wallet)
+        await payer.waitUntilHeld()
+
+        service.stop()
+        await payer.release()
+        await pass.value
+
+        XCTAssertEqual(payer.payments.map(\.allowance), [1])
+        XCTAssertEqual(told.withLock { $0 }, [])
+    }
+
     func testAReadWhileAPassRunsStartsOneMoreAfterIt() async throws {
         let service = try await service(paying: [allowance()])
         try await wallet.set(requests: [request(1)])

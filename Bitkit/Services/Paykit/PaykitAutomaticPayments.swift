@@ -352,6 +352,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func payCandidate(_ candidate: Candidate) async -> CandidateEnd {
         let (request, sats) = (candidate.request, candidate.sats)
         for allowance in candidate.usable {
+            guard !Task.isCancelled else { return .notPaid }
             do {
                 // A task of its own, as a payment is never cut short by a pass that was stopped, nor by the user leaving the app.
                 let payment = Task {
