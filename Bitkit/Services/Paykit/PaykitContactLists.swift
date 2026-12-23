@@ -717,17 +717,24 @@ actor PaykitContactLists {
             {
                 continue
             }
-            let isFunded = try? await sources.isFunded(address)
-            let isReachable = await isServerReachable()
-            // The wallet closed meanwhile, and another may be open. Closing waits for the pass, so nothing more is asked.
-            guard isOpen(wallet) else { return [] }
-            // The node also says no when the server doesn't answer. Its syncs fail then too, and so would the next request.
-            guard isFunded == true || isReachable else { break }
-            if let isFunded {
-                balanceChecks[address] = (isFunded, now)
-            }
+            guard await askServer(about: address, wallet, now) else { break }
         }
+        // The wallet closed meanwhile, and another may be open.
+        guard isOpen(wallet) else { return [] }
         return addresses.filter { balanceChecks[$0]?.isFunded == true }
+    }
+
+    /// False when the server can't be reached: the node then says no for every address, after a wait that holds up its other
+    /// calls. False also once the wallet closed, which waits for the pass, so nothing more is asked.
+    private func askServer(about address: String, _ wallet: PaykitListsWallet, _ now: UInt64) async -> Bool {
+        guard await isServerReachable(), isOpen(wallet) else { return false }
+        let isFunded = try? await sources.isFunded(address)
+        let isReachable = await isServerReachable()
+        guard isOpen(wallet), isFunded == true || isReachable else { return false }
+        if let isFunded {
+            balanceChecks[address] = (isFunded, now)
+        }
+        return true
     }
 
     private func isServerReachable() async -> Bool {
