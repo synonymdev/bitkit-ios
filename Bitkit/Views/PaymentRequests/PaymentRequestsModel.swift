@@ -223,7 +223,7 @@ final class PaymentRequestsModel {
             subscriptions = []
         } catch {
             guard load == loads, !(error is CancellationError) else { return false }
-            Logger.warn("Payment requests not loaded: \(error)", context: "PaymentRequestsModel")
+            Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")
         }
         hasLoaded = true
         scheduleNextExpiration()
