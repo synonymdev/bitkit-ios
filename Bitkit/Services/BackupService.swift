@@ -162,6 +162,8 @@ class BackupService {
     private let usdtBackupWriter = WalletBackupWriter()
     private let usdtRecoveryBackup: UsdtRecoveryBackupStore
     private let legacyPaykitStorage: LegacyPaykitWalletBackup.Storage
+    private let onchainAttempts: OnchainSendAttemptService
+    private let attemptWallet: () async throws -> OnchainSendAttemptBackup.Wallet
     @MainActor weak var usdtWallet: UsdtWalletManager? {
         didSet {
             // A wallet recreated after a wipe replaces the one Paykit reads its USDT balance from.
@@ -248,6 +250,11 @@ class BackupService {
         isSparkExitActive: @escaping () async -> Bool = { @MainActor in SparkExitManager.shared.isExiting },
         usdtRecoveryBackup: UsdtRecoveryBackupStore = UsdtRecoveryBackupStore(),
         legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
+        onchainAttempts: OnchainSendAttemptService = .shared,
+        // VssBackupClient's existing custom backup namespace is explicitly wallet index 0.
+        attemptWallet: @escaping () async throws -> OnchainSendAttemptBackup.Wallet = {
+            try await OnchainSendAttemptBackup.Wallet.backupNamespace(index: 0)
+        },
         uploadBackup: @escaping (String, Data) async throws -> Void = { key, data in
             _ = try await VssBackupClient.shared.putObject(key: key, data: data)
         },
@@ -300,6 +307,8 @@ class BackupService {
         self.backupData = backupData
         self.usdtRecoveryBackup = usdtRecoveryBackup
         legacyPaykitStorage = legacyPaykit
+        self.onchainAttempts = onchainAttempts
+        self.attemptWallet = attemptWallet
         self.uploadBackup = uploadBackup
         self.waitForBackupDelay = waitForBackupDelay
         self.waitForTemporaryFailureDelay = waitForTemporaryFailureDelay
@@ -1126,7 +1135,7 @@ class BackupService {
         // Before the recovery counts as finished, so one that can't keep them runs again.
         if !legacyPayments.isEmpty {
             try await LegacyPaykitWalletBackup.add(
-                usdtPayments: legacyPayments, walletBackup: legacyWallet, sending: OnchainSendAttemptService.shared.blockingAttempt(),
+                usdtPayments: legacyPayments, walletBackup: legacyWallet, sending: onchainAttempts.blockingAttempt(),
                 to: legacyPaykitStorage
             )
         }
@@ -1165,9 +1174,8 @@ class BackupService {
                 try walletRestoreGate.retain(dataBytes)
                 let payload = try JSONDecoder().decode(WalletBackupV1.self, from: dataBytes)
                 if let paymentState = payload.paykitPaymentState {
-                    // VssBackupClient's existing custom backup namespace is explicitly wallet index 0.
-                    let backupWallet = try await OnchainSendAttemptBackup.Wallet.backupNamespace(index: 0)
-                    try await OnchainSendAttemptService.shared.restoreBackup(paymentState.activeOnchainAttempt?.restored(wallet: backupWallet))
+                    let backupWallet = try await attemptWallet()
+                    try await onchainAttempts.restoreBackup(paymentState.activeOnchainAttempt?.restored(wallet: backupWallet))
                 }
                 try LegacyPaykitWalletBackup(payload, recoveredUsdtPayments: legacyUsdtPayments).save(to: legacyPaykitStorage)
                 if let paykitWallet = payload.paykitWallet {
@@ -1798,8 +1806,8 @@ class BackupService {
 
         case .wallet:
             let changes = WalletBackupChangeTracker()
-            let legacyPaykit = try await legacyPaykitWalletBackup()
-            let attemptWallet = try await OnchainSendAttemptBackup.Wallet.backupNamespace(index: 0)
+            try walletRestoreGate.requireReplacementBackupAllowed()
+            let attemptWallet = try await attemptWallet()
             return try await changes.capture {
                 try walletRestoreGate.requireReplacementBackupAllowed()
                 let transfers = try TransferStorage.shared.getAll()
@@ -1814,7 +1822,9 @@ class BackupService {
                     guard !Env.isUsdtEnabled else { throw UsdtError.BackupUnavailable }
                     usdtSnapshot = nil
                 }
-                let activeOnchainAttempt = try await OnchainSendAttemptService.shared.backupSnapshot(wallet: attemptWallet)
+                let activeOnchainAttempt = try await onchainAttempts.backupSnapshot(wallet: attemptWallet)
+                // After the send: one that finishes meanwhile settles its proof first, so the backup has one or the other.
+                let legacyPaykit = try await legacyPaykitWalletBackup()
                 let paykitWallet = try PaykitBackedUpRecords().snapshot()
                 let payload = try WalletBackupV1(
                     version: 1,
@@ -2118,7 +2128,7 @@ class BackupService {
         try walletRestoreGate.requireReplacementBackupAllowed()
         let wipeGeneration = try captureWipeGeneration()
         return try await LegacyPaykitWalletBackup.retained(
-            storage: legacyPaykitStorage, sending: OnchainSendAttemptService.shared.blockingAttempt(),
+            storage: legacyPaykitStorage, sending: onchainAttempts.blockingAttempt(),
             whileCurrent: { write in
                 // Written together with the check, so nothing of a wiped wallet is kept for the next one.
                 try self.stateQueue.sync {

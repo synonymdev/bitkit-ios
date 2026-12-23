@@ -289,8 +289,8 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         let remote = try await fetchRemote()
         // A remote backup that can't be read throws rather than counting as one without these fields.
         let fields = try remote.map { try JSONDecoder().decode(RemoteFields.self, from: $0) }
+        // The wallet backup and the import from 3.2 can both be here: whoever comes second takes what the first one kept.
         return try updateLock.withLock {
-            // The wallet backup and the import from 3.2 can both be here: whoever comes second takes what the first one kept.
             if let data = try storage.load() {
                 return try JSONDecoder().decode(Self.self, from: data)
             }
@@ -360,8 +360,11 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         try changeProof(of: attempt, in: storage) { $0.merging(settled) { $1 } }
     }
 
+    /// Whether `attempt` still has to settle this proof. A settled one stays as it is: another phone may have paid.
     private static func isProof(_ fields: [String: JSONValue], of attempt: OnchainSendAttempt) -> Bool {
-        guard let request = attempt.requestId.map(OnchainSendAttemptBackup.RequestID.init) else { return false }
+        guard fields["onchainAcceptanceVerified"] != .bool(true),
+              let request = attempt.requestId.map(OnchainSendAttemptBackup.RequestID.init)
+        else { return false }
         return proof(
             fields, startedBy: attempt.recoveryContext?.paymentIdentity, for: request, to: attempt.address,
             amountSats: String(attempt.amountSats)
@@ -374,21 +377,27 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
         of attempt: OnchainSendAttempt, in storage: Storage, _ change: ([String: JSONValue]) -> [String: JSONValue]?
     ) throws {
         guard attempt.requestId != nil, attempt.recoveryContext?.paymentIdentity != nil else { return }
+        // Nil when there is nothing to change, so nothing is saved either.
         func changed(_ proofs: JSONValue?, _ backedUp: ([String: JSONValue]) -> [String: JSONValue]) -> JSONValue? {
-            (proofs?.array).map { .array($0.compactMap { entry in
+            guard let proofs = proofs?.array else { return nil }
+            let updated = proofs.compactMap { entry in
                 guard let fields = entry.object, isProof(backedUp(fields), of: attempt) else { return entry }
                 return change(fields).map(JSONValue.object)
-            }) }
+            }
+            return updated == proofs ? nil : .array(updated)
         }
         // Fields that can't be read can't be backed up either, so they never hold up the payment.
         try updateLock.withLock {
             if let data = try storage.load() {
-                guard var retained = try? JSONDecoder().decode(Self.self, from: data) else { return }
-                let proofs = changed(retained.paykitPaymentState?["pendingProofs"]) { $0 }
+                guard var retained = try? JSONDecoder().decode(Self.self, from: data),
+                      let proofs = changed(retained.paykitPaymentState?["pendingProofs"], { $0 })
+                else { return }
                 retained.paykitPaymentState?["pendingProofs"] = proofs
                 try retained.save(to: storage)
-            } else if let data = try storage.loadProofs(), var local = try? JSONDecoder().decode([String: JSONValue].self, from: data) {
-                local["proofs"] = changed(local["proofs"], backupProof)
+            } else if let data = try storage.loadProofs(), var local = try? JSONDecoder().decode([String: JSONValue].self, from: data),
+                      let proofs = changed(local["proofs"], backupProof)
+            {
+                local["proofs"] = proofs
                 try storage.saveProofs(JSONEncoder().encode(local))
             }
         }
