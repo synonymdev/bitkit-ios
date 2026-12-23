@@ -93,6 +93,19 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         status = .requested
     }
 
+    /// How long after its expiry a dollar request still takes a payment at its fixed rate, so one made in time can confirm.
+    private static let confirmationMs: UInt64 = 24 * 60 * 60 * 1000
+
+    /// The latest time a payment of a dollar request counts at, in Unix milliseconds. A bitcoin request has none.
+    var paymentDeadlineMs: UInt64? {
+        guard usdCents != nil, let expiresAt else { return nil }
+        return UInt64(expiresAt.timeIntervalSince1970 * 1000) + Self.confirmationMs
+    }
+
+    func isPastDeadline(_ arrivedAtMs: UInt64) -> Bool {
+        paymentDeadlineMs.map { arrivedAtMs > $0 } ?? false
+    }
+
     /// Arbitrum may set a block's time up to a day behind real time.
     private static let transferTimeTolerance: TimeInterval = 24 * 60 * 60
 

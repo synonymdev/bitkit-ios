@@ -98,6 +98,25 @@ final class PaykitReceiptsTests: XCTestCase {
         XCTAssertNil(paid)
     }
 
+    func testBitcoinThatCameADayAfterADollarRequestsExpiryDoesntPayIt() async throws {
+        let day: UInt64 = 24 * 60 * 60
+        func paidAt(confirmedAt: UInt64, usdCents: UInt64?) async throws -> UInt64? {
+            let request = PaykitSentRequest(
+                id: UUID(), payer: "pubkypayer", sats: 1500, note: "", createdAt: Date(timeIntervalSince1970: 50),
+                expiresAt: Date(timeIntervalSince1970: 100), invoice: nil, address: "bcrt1qrequest", status: .requested, usdCents: usdCents
+            )
+            return try await received(1500, confirmedAt: confirmedAt).paidAt(request)
+        }
+
+        let inTime = try await paidAt(confirmedAt: 100 + day, usdCents: 150)
+        let late = try await paidAt(confirmedAt: 101 + day, usdCents: 150)
+        let bitcoin = try await paidAt(confirmedAt: 101 + day, usdCents: nil)
+
+        XCTAssertEqual(inTime, (100 + day) * 1000)
+        XCTAssertNil(late)
+        XCTAssertEqual(bitcoin, (101 + day) * 1000)
+    }
+
     @MainActor
     func testALightningReadThatFailsDoesntHideAnOnchainPaymentAndIsNoAnswerWithoutOne() async throws {
         // No node runs in a unit test, so Lightning can't answer.

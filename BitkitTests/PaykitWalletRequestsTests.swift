@@ -2082,15 +2082,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.sent(order).amount, draft.amount)
     }
 
-    func testABitcoinRequestWithoutARateHasNoPaymentDeadline() async throws {
+    func testABitcoinRequestThatAlsoTakesUsdtHasNoPaymentDeadline() async throws {
         let payer = try key(2)
         await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
+        let rates = [ConversionRate(asset: "usdt", value: "100000")]
 
-        _ = try await host().sendRequest(
+        let order = try await host().sendRequest(
             to: payer.publicKey,
             offer: PaykitRequestOffer(
                 price: PaykitAmount(asset: .btc, atomic: 1500), sats: 1500,
-                endpoints: [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")], rates: []
+                endpoints: Self.ownEndpoints + [ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")], rates: rates
             ),
             note: "",
             expiresAt: Date(timeIntervalSince1970: 4_000_000_000)
@@ -2098,9 +2099,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let drafts = await wallet.drafts
         XCTAssertEqual(drafts.first?.draft.amount, PaykitBitcoin.amount(sats: 1500))
-        XCTAssertNil(drafts.first?.draft.conversion)
+        XCTAssertEqual(drafts.first?.draft.conversion, .fixed(rates: rates))
         XCTAssertNil(drafts.first?.draft.paymentDeadlineMs)
         XCTAssertEqual(drafts.first?.draft.proposalExpiresAtMs, 4_000_000_000_000)
+        XCTAssertEqual(order.usdtUnits, 1_500_000)
     }
 
     func testABitcoinRequestPaidOnlyInUsdtKeepsItsPrice() async throws {

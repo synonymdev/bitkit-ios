@@ -165,8 +165,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// How long a proof may take to follow the money before the request is cancelled at the payer.
     static let proofWait: TimeInterval = 60 * 60
 
-    /// How long after its expiry a request at a fixed rate still credits a payment made before it.
-    static let confirmationTime: TimeInterval = 24 * 60 * 60
     /// How old the last read of the feed may be when a payment starts.
     static let freshRead: TimeInterval = 5
     /// How many reads in a row look for a request, so a feed that keeps growing doesn't hold its screen.
@@ -641,12 +639,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         )
         order.usdCents = price.asset == .usd ? price.atomic : nil
         order.usdtUnits = offer.usdtUnits
-        // The expiry ends when the payer may pay. The deadline is the latest payment time Paykit credits, so at a fixed rate it
-        // leaves time for a payment made before the expiry to confirm on-chain. Without a rate none is set.
         return try await send(
-            order, amount: price.wire, endpoints: offer.endpoints,
-            paymentDeadline: offer.rates.isEmpty ? nil : expiresAt?.addingTimeInterval(Self.confirmationTime),
-            conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
+            order, amount: price.wire, endpoints: offer.endpoints, conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
         )
     }
 
@@ -654,7 +648,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         _ order: PaykitSentRequest,
         amount: Amount,
         endpoints: [ListEndpoint],
-        paymentDeadline: Date? = nil,
         conversion: RequestConversion? = nil
     ) async throws -> PaykitSentRequest {
         guard PaykitPaymentReference.fits(order.note) else { throw PaykitRequestsError.noteTooLong }
@@ -663,7 +656,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             destination: .endpoints(endpoints: endpoints),
             paymentReference: PaykitPaymentReference.make(note: order.note, orderId: order.id),
             proposalExpiresAtMs: order.expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) },
-            paymentDeadlineMs: paymentDeadline.map { UInt64($0.timeIntervalSince1970 * 1000) },
+            paymentDeadlineMs: order.paymentDeadlineMs,
             acceptedEndpointIdentifiers: nil,
             conversion: conversion,
             recurrence: nil,
