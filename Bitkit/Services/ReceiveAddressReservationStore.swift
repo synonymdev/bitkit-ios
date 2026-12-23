@@ -138,13 +138,15 @@ actor ReceiveAddressReservationStore {
 
     /// Raises the reserved index ceilings and adds the legacy public addresses and the addresses given to contacts that
     /// another device on this wallet backed up, keeping this device's own reservations and assignments, except for an address
-    /// that device reserved too and whose list never went out here.
+    /// that device reserved or published too and whose list never went out here.
     func mergeBackup(
         _ highestReservedReceiveIndexByAddressType: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]] = [:],
         legacyPublicAddresses: [String]
     ) {
         let (known, unsent) = (ledger.contactAssignmentHistory, ledger.unsentAddresses)
-        giveUpUnsentAddresses(reservedIn: Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses))
+        giveUpUnsentAddresses(
+            reservedIn: Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses), orPublished: legacyPublicAddresses
+        )
         ledger.contactAssignmentHistory = Self.joined(ledger.contactAssignmentHistory, givenAddresses)
         if ledger.contactAssignmentHistory != known || ledger.unsentAddresses != unsent {
             persist()
@@ -175,10 +177,11 @@ actor ReceiveAddressReservationStore {
     }
 
     /// Whose such an address is only the other device's record says from then on, as no contact here ever learns of it.
-    private func giveUpUnsentAddresses(reservedIn ceilings: [String: UInt32]) {
+    private func giveUpUnsentAddresses(reservedIn ceilings: [String: UInt32], orPublished published: [String]) {
         guard let unsent = ledger.unsentAddresses, !unsent.isEmpty else { return }
         let isGivenUp = { (entry: PaykitGivenAddress) in
-            entry.address.map(unsent.contains) == true && ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
+            guard let address = entry.address, unsent.contains(address) else { return false }
+            return published.contains(address) || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
         }
         let history = ledger.contactAssignmentHistory
         ledger.unsentAddresses = unsent.subtracting(history.values.joined().filter(isGivenUp).compactMap(\.address))
