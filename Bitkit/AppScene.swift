@@ -347,7 +347,7 @@ struct AppScene: View {
             .onChange(of: scenePhase) { _, phase in
                 showPendingExpiryToast()
                 showPendingProfileUpdateToast()
-                showPendingSubscriptionsEndedToast()
+                showPendingSubscriptionsEndedToast(isActive: phase == .active)
                 if phase == .active {
                     presentIfReady()
                 }
@@ -1497,8 +1497,9 @@ struct AppScene: View {
     }
 
     /// Tells once, from the import, that the update ended the user's subscriptions and allowances. It stays until closed.
-    private func showPendingSubscriptionsEndedToast() {
-        guard scenePhase == .active, isPinVerified || !settings.pinEnabled, let session = pubkyProfile.automaticPaykitSession
+    /// A task's `scenePhase` is the one it started with, so by default this goes by the live one.
+    private func showPendingSubscriptionsEndedToast(isActive: Bool? = nil) {
+        guard isActive ?? isSceneActive, isPinVerified || !settings.pinEnabled, let session = pubkyProfile.automaticPaykitSession
         else { return }
         contactsManager.legacyPaykitImport.showDueNotice(for: session.publicKey) {
             app.toast(
