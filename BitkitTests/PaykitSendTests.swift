@@ -534,6 +534,24 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testThePayeeIsOnAPaymentThatPaidBeforeSentOpens() async throws {
+        for (outcome, payees) in [
+            (PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil), ["contact"]), (.uncertain(attemptId: "a1"), []),
+        ] {
+            let linked = OSAllocatedUnfairLock(initialState: [String]())
+            var send = send(contact)
+            send.effects = PaykitAppOutcomeEffects(
+                checks: send.effects.checks, linkContact: { payee, _ in linked.withLock { $0.append(payee) } }, notify: { _ in },
+                onchainSend: { _ in nil }
+            )
+            host.answer = .success(PaykitPayment(result: .outcome(outcome), attempt: attempt(.lightning)))
+
+            _ = try await send.pay(send.plan(rail: .lightning, sats: 1500, destination: destinations[0]), isShown: { true })
+
+            XCTAssertEqual(linked.withLock { $0 }, payees)
+        }
+    }
+
     // MARK: Helpers
 
     private func send(_ context: ContactPaymentContext) -> PaykitSend {

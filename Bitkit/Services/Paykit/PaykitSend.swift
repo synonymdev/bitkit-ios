@@ -96,6 +96,10 @@ struct PaykitSend {
             guard isShown() else { return nil }
             throw PaykitDestinationChanged()
         }
+        if case let .outcome(outcome) = payment.result, case .paid = PaykitOutcomeRank(outcome) {
+            // Before Sent opens, whose details show it. The outcome's own handling, which does the same, can still be waiting.
+            await effects.link(payment.attempt, to: context.publicKey)
+        }
         guard !isShown() else { return payment }
         if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt) {
             await effects.notify(notice)

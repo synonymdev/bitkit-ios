@@ -561,7 +561,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard let period = request.period else { throw PaykitRequestsError.unknownRequest }
         lock.withLock { paymentsInFlight[request.id, default: 0] += 1 }
         let payment = try await following(request.id) { try await payNow(request.id, period: period, plan: plan) }
-        await refreshReminders()
+        // They ask the wallet too, which the user who paid doesn't wait for.
+        Task { await refreshReminders() }
         return payment
     }
 
@@ -892,10 +893,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         switch decision {
         case let .outcome(outcome):
             // The payment is decided; an outcome not handled now comes back from the feed and is handled there.
-            do {
-                try await handleOutcomes([outcome], wallet: wallet, isShown: isShown)
-            } catch {
-                Logger.warn("Paykit payment outcome not handled yet: \(PaykitWalletService.describe(error))", context: Self.context)
+            let handling = nextOutcomeTask {
+                do {
+                    try await self.handleOutcomesInOrder([outcome], wallet: wallet, isShown: isShown)
+                } catch {
+                    Logger.warn("Paykit payment outcome not handled yet: \(PaykitWalletService.describe(error))", context: Self.context)
+                }
+            }
+            // Handling one asks the wallet, which can be busy for long. Whoever watches a payment that paid isn't kept waiting for
+            // that, as Paykit has it recorded and doesn't pay it again.
+            if !isShown || PaykitOutcomeRank(outcome) != .paid {
+                _ = await handling.result
             }
             return .outcome(outcome)
         case let .error(error):
@@ -1430,7 +1438,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// One batch at a time, so the outcome ledger never loses a rank to a batch running alongside.
     private func inOutcomeOrder(_ body: @escaping @Sendable () async throws -> Void) async throws {
-        let task = lock.withLock {
+        try await nextOutcomeTask(body).value
+    }
+
+    private func nextOutcomeTask(_ body: @escaping @Sendable () async throws -> Void) -> Task<Void, Error> {
+        lock.withLock {
             let previous = outcomesTail
             let next = Task {
                 _ = await previous?.result
@@ -1439,7 +1451,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             outcomesTail = next
             return next
         }
-        try await task.value
     }
 
     /// The Paykit store was deleted: the payments that went out were that store's, and the next one may list their
@@ -1468,8 +1479,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The wallet closed. Returns once no work with it writes any more, and what was learned for it counts no longer.
     func walletClosed() async {
-        await outcomesHandled()
         await ordersSettled()
+        // After the payments among them, whose outcomes can still be handled when they end.
+        await outcomesHandled()
         // A payment can arrive before the next one opens.
         lock.withLock { isReceivedCheckOwed = true }
         locksReaders().walletClosed()
