@@ -1316,6 +1316,7 @@ final class SparkManager: ChannelFreeLightningRail {
                 let failedAt = UInt64(Date().timeIntervalSince1970)
                 Task {
                     await Self.settleAfterFailedWithdrawal(
+                        journaled,
                         failedAt: failedAt,
                         syncWallet: {
                             _ = try await self.requireSdk().syncWallet(request: SyncWalletRequest())
@@ -1427,26 +1428,28 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    /// Settles a withdrawal whose send failed or has an unknown outcome from the sync after it. That sync returns even
-    /// when it never reached Spark, so only one that completed after `failedAt` may close an unlisted one as unsent.
+    /// Settles a withdrawal whose send failed or has an unknown outcome from the sync after it.
     static func settleAfterFailedWithdrawal(
+        _ pending: SparkContactWithdrawal,
         failedAt: UInt64,
         syncWallet: () async throws -> Void,
         hasSynced: (UInt64) async -> Bool,
         settle: (_ allowClear: Bool) async -> Void
     ) async {
         guard await (try? syncWallet()) != nil else { return }
-        await settleAfterSync(since: failedAt, hasSynced: hasSynced, settle: settle)
+        await settleAfterSync(pending, failedAt: failedAt, hasSynced: hasSynced, settle: settle)
     }
 
-    /// Spark reports a sync that never reached it as done too, its `.synced` event included, so only one that completed
-    /// after `since` may close an unlisted withdrawal as unsent.
+    /// Spark reports a sync that never reached it as done too, its `.synced` event included, and may list a withdrawal it
+    /// just sent only on a later one. So only a sync that reached it after the expiry of `pending`, and after its send
+    /// failed, may close an unlisted withdrawal as unsent.
     static func settleAfterSync(
-        since: UInt64,
+        _ pending: SparkContactWithdrawal,
+        failedAt: UInt64 = 0,
         hasSynced: (UInt64) async -> Bool,
         settle: (_ allowClear: Bool) async -> Void
     ) async {
-        let synced = await hasSynced(since)
+        let synced = await hasSynced(max(failedAt, contactWithdrawalExpiry(pending)))
         await settle(synced)
     }
 
@@ -1473,10 +1476,14 @@ final class SparkManager: ChannelFreeLightningRail {
 
     nonisolated static let contactWithdrawalExpirySecs: UInt64 = 600
 
+    nonisolated static func contactWithdrawalExpiry(_ pending: SparkContactWithdrawal) -> UInt64 {
+        pending.startedAt + contactWithdrawalExpirySecs
+    }
+
     /// An attempt Spark never returned nor listed is taken as unsent only after the expiry. Spark can list its payment
     /// without withdrawal details while the payout may still go out, so only one it failed is unsent too.
     nonisolated static func canCloseUnlisted(_ pending: SparkContactWithdrawal, listed: Payment? = nil, now: UInt64) -> Bool {
-        pending.paymentId == nil && (listed?.status ?? .failed) == .failed && now >= pending.startedAt + contactWithdrawalExpirySecs
+        pending.paymentId == nil && (listed?.status ?? .failed) == .failed && now >= contactWithdrawalExpiry(pending)
     }
 
     /// The attempt's own payment, by the id Spark returned or the idempotency key it keeps as the id, also while Spark
@@ -2608,11 +2615,13 @@ final class SparkManager: ChannelFreeLightningRail {
             await LightningService.shared.listRailSendsIfUnseeded()
             await refreshState()
             await LightningService.shared.endExpiredRailSendUncertainties()
-            await Self.settleAfterSync(
-                since: Self.pendingContactWithdrawal?.startedAt ?? 0,
-                hasSynced: { await self.hasSynced(after: $0) },
-                settle: { await self.settleContactWithdrawal(allowClear: $0) }
-            )
+            if let pending = Self.pendingContactWithdrawal {
+                await Self.settleAfterSync(
+                    pending,
+                    hasSynced: { await self.hasSynced(after: $0) },
+                    settle: { await self.settleContactWithdrawal(allowClear: $0) }
+                )
+            }
             await settleCrossChainSend()
         case .newDeposits, .claimedDeposits:
             await refreshState()

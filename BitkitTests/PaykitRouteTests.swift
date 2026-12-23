@@ -238,31 +238,37 @@ final class PaykitRouteTests: XCTestCase {
         )
     }
 
-    func testAFailedWithdrawalStaysOpenAfterASyncThatNeverReachedSpark() async {
+    func testAnUnlistedWithdrawalClosesOnlyAfterASyncThatReachedSparkPastItsExpiry() async {
+        let pending = SparkContactWithdrawal(address: onchain.value, amountSats: 20000, contact: "contact", startedAt: 1000)
+        let expiry = 1000 + SparkManager.contactWithdrawalExpirySecs
         var allowedClears: [Bool] = []
         // The sync call returns, but Spark keeps its failed sync in `lastSyncError`, so it never synced after the failure.
         await SparkManager.settleAfterFailedWithdrawal(
-            failedAt: 1000,
+            pending,
+            failedAt: 1001,
             syncWallet: {},
             hasSynced: { _ in false },
             settle: { allowedClears.append($0) }
         )
         XCTAssertEqual(allowedClears, [false], "A sync that never reached Spark can't show the withdrawal was never sent")
 
-        var syncedAfter: UInt64?
-        await SparkManager.settleAfterFailedWithdrawal(
-            failedAt: 1000,
-            syncWallet: {},
-            hasSynced: { syncedAfter = $0; return true },
-            settle: { allowedClears.append($0) }
-        )
-        XCTAssertEqual(syncedAfter, 1000)
-        XCTAssertEqual(allowedClears, [false, true])
+        var syncedAfter: [UInt64] = []
+        for failedAt in [1001, expiry + 5] {
+            await SparkManager.settleAfterFailedWithdrawal(
+                pending,
+                failedAt: failedAt,
+                syncWallet: {},
+                hasSynced: { syncedAfter.append($0); return true },
+                settle: { allowedClears.append($0) }
+            )
+        }
+        XCTAssertEqual(syncedAfter, [expiry, expiry + 5], "A sync before the expiry, or before the send call ended, may not list it yet")
+        XCTAssertEqual(allowedClears, [false, true, true])
 
         // Spark's `.synced` event also follows a sync that never reached it.
-        await SparkManager.settleAfterSync(since: 900, hasSynced: { syncedAfter = $0; return false }, settle: { allowedClears.append($0) })
-        XCTAssertEqual(syncedAfter, 900)
-        XCTAssertEqual(allowedClears, [false, true, false], "A synced event alone can't show the withdrawal was never sent")
+        await SparkManager.settleAfterSync(pending, hasSynced: { syncedAfter.append($0); return false }, settle: { allowedClears.append($0) })
+        XCTAssertEqual(syncedAfter.last, expiry)
+        XCTAssertEqual(allowedClears, [false, true, true, false], "A synced event alone can't show the withdrawal was never sent")
     }
 
     func testAWithdrawalTheBalanceCantCoverWithItsFeeIsRefused() throws {
