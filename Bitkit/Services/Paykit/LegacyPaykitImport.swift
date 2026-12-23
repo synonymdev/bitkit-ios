@@ -204,7 +204,7 @@ final class LegacyPaykitImport {
         }
         let backup = await walletBackup()
         try check()
-        usdtContacts.restore(Self.usdtContacts(in: backup?.paykitPaymentState ?? [:], of: publicKey))
+        usdtContacts.restore([identity.hex: Self.usdtContacts(in: backup?.paykitPaymentState ?? [:], of: publicKey)])
         let since = try saved.current().legacyImportWaitingSince(of: identity)
         let isOver = since.map { currentDate().timeIntervalSince($0) >= Self.waitLimit } ?? false
         let old: Old

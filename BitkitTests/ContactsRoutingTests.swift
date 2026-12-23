@@ -295,6 +295,7 @@ final class ContactsRoutingTests: XCTestCase {
         for route in [
             Route.contacts, .contactDetail(publicKey: contactKey), .contactSaved(publicKey: contactKey),
             .addContact(publicKey: contactKey), .editContact(publicKey: contactKey), .contactImportOverview, .contactImportSelect,
+            .authorizedApps,
         ] {
             XCTAssertTrue(route.isPubkyIdentityRoute, "\(route)")
         }
@@ -469,7 +470,7 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertFalse(contacts.hasPendingImport, "The import this adoption prepared goes with it")
     }
 
-    func testAdoptionOfARingIdentityOffersNoImport() async {
+    func testAdoptionOfARingIdentityOffersItsFollowsForImport() async {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
@@ -484,13 +485,13 @@ final class ContactsRoutingTests: XCTestCase {
             isContactsEnabled: true
         )
 
-        XCTAssertEqual(contacts.preparedImports, 0)
+        XCTAssertEqual(contacts.preparedImports, 1)
     }
 
-    func testAContactLinkWaitsForTheClosedPaykitWalletThenRoutes() async throws {
+    func testAContactLinkOfARingIdentityWaitsForTheClosedPaykitWalletThenRoutes() async throws {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
-        AdoptedPubkyReference.current = nil
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
         let contacts = ClosedWalletContactsManager()
         var waits = 0
         let router = ContactLinkRouter(isPaykitUIEnabled: { true }, awaitWallet: { _ in
@@ -521,48 +522,43 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertEqual(routedLinks, [link], "Once the wallet opens the link routes, never dropped with a scan error")
     }
 
-    func testAContactLinkFailsAtOnceForARingIdentity() async {
-        let savedReference = AdoptedPubkyReference.current
-        defer { AdoptedPubkyReference.current = savedReference }
-        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
-        let profile = PubkyProfileManager()
-        profile.publicKey = ownKey
-        profile.isInitialized = true
-        let contacts = DiscoveryCountingContactsManager()
-
-        do {
-            _ = try await preparePubkyContactLink(profile: profile, contacts: contacts)
-            XCTFail("A Ring identity's contact link must fail")
-        } catch {
-            XCTAssertEqual(error as? ContactsManagerError, .ringIdentity)
-        }
-    }
-
-    func testARingIdentitysOwnLinkOpensAndOnlyAnAddContactLinkFails() async throws {
-        let savedReference = AdoptedPubkyReference.current
-        defer { AdoptedPubkyReference.current = savedReference }
-        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
-        let profile = PubkyProfileManager()
-        profile.publicKey = ownKey
-        profile.isInitialized = true
-        let contacts = DiscoveryCountingContactsManager()
-
-        let ownLinkOpens = try await preparePubkyContactLink(profile: profile, contacts: contacts, linkPublicKey: ownKey)
-        XCTAssertTrue(ownLinkOpens)
-        do {
-            _ = try await preparePubkyContactLink(profile: profile, contacts: contacts, linkPublicKey: contactKey)
-            XCTFail("A Ring identity's link to add a contact must fail")
-        } catch {
-            XCTAssertEqual(error as? ContactsManagerError, .ringIdentity)
-        }
-    }
-
-    func testARingIdentitysLinksRouteWithoutWaitingForContactsThatNeverLoad() {
+    func testASignedInIdentitysContactLinkWaitsForItsContacts() {
         XCTAssertFalse(canRoutePubkyContactLink(
             isPaykitUIActive: true, isPubkyInitialized: true, hasLoadedContacts: false, hasSignedInIdentity: true
         ))
         XCTAssertTrue(canRoutePubkyContactLink(
-            isPaykitUIActive: true, isPubkyInitialized: true, hasLoadedContacts: false, hasSignedInIdentity: true, isRingIdentity: true
+            isPaykitUIActive: true, isPubkyInitialized: true, hasLoadedContacts: true, hasSignedInIdentity: true
+        ))
+    }
+
+    func testALinkToTheUsersOwnPubkyRoutesWhileTheWalletIsClosed() async throws {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        for adopted in [nil, (SharedPubkyKeychain.ringSourceApp, ownKey)] {
+            AdoptedPubkyReference.current = adopted
+            let router = ContactLinkRouter(isPaykitUIEnabled: { true }, awaitWallet: { _ in
+                XCTFail("The profile needs no wallet")
+                return false
+            })
+            router.mounted(isSceneActive: true)
+            let app = AppViewModel()
+            let profile = PubkyProfileManager()
+            profile.publicKey = ownKey
+            profile.authState = .authenticated
+            profile.isInitialized = true
+            let link = try XCTUnwrap(URL(string: "bitkit://contact?pubky=\(ownKey)"))
+            let routed = expectation(description: "routed")
+
+            app.retainDeepLink(link)
+            await router.handle(app: app, profile: profile, contacts: ClosedWalletContactsManager()) {
+                XCTAssertEqual(app.pendingDeepLinkURL, link)
+                routed.fulfill()
+            }
+
+            await fulfillment(of: [routed], timeout: 5)
+        }
+        XCTAssertTrue(canRoutePubkyContactLink(
+            isPaykitUIActive: true, isPubkyInitialized: true, hasLoadedContacts: false, hasSignedInIdentity: true, isOwnLink: true
         ))
     }
 

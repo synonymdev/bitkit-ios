@@ -9,6 +9,8 @@ enum BackupCategory: String, CaseIterable {
     case widgets = "WIDGETS"
     case metadata = "METADATA"
     case sparkExit = "SPARK_EXIT"
+    /// Paykit's own store. It has no row in the settings: the wallet's row tells when it isn't backed up.
+    case paykitStore = "paykit_store"
 }
 
 // MARK: - UI Extensions
@@ -20,7 +22,7 @@ extension BackupCategory {
             return "bolt-hollow"
         case .activity:
             return "transfer"
-        case .wallet:
+        case .wallet, .paykitStore:
             return "timer-alt"
         case .usdt:
             return "usdt-settings"
@@ -41,7 +43,7 @@ extension BackupCategory {
             return t("settings__backup__category_connections")
         case .activity:
             return t("settings__backup__category_transaction_log")
-        case .wallet:
+        case .wallet, .paykitStore:
             return t("settings__backup__category_wallet")
         case .usdt:
             return t("usdt__settings_title")

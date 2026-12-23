@@ -22,6 +22,16 @@ final class WalletBackupRestoreGateTests: XCTestCase {
         XCTAssertTrue(BackupService.shared.hasPendingWalletRestore())
     }
 
+    func testThePaykitWalletOpensOnlyOnceAPendingWalletRestoreEnded() async throws {
+        try Keychain.upsert(key: .paykitPendingBackupRestore, data: Data())
+        let allowedDuring = await PaykitWalletService.allowsOpen()
+        try Keychain.delete(key: .paykitPendingBackupRestore)
+        let allowedAfter = await PaykitWalletService.allowsOpen()
+
+        XCTAssertFalse(allowedDuring, "The signer the backup names may still be missing")
+        XCTAssertTrue(allowedAfter)
+    }
+
     func testWalletBackupRestoreGateBlocksStartUntilRestoreCompletion() {
         XCTAssertTrue(WalletBackupRestoreGate.blocksWalletStart(
             isRestoreRunning: true,

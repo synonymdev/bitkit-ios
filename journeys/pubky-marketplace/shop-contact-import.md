@@ -25,7 +25,7 @@ import keeps the peer and allows it to connect in the open wallet. Existing labe
 and records remain unchanged, and a deleted contact stays blocked in the wallet, so
 it is not added again. After an update from Bitkit 3.2 the people deleted there are
 blocked first, and no seller is imported before that. A pubky linked from Pubky Ring
-has no contacts, so nothing is imported for it. Importing never authorizes payment.
+imports contacts like one created in Bitkit. Importing never authorizes payment.
 
 The cases below were written for Paykit v0.1, where imports ran on each request poll
 and started linking; on v0.2 read "poll" as one of the triggers above and drop the

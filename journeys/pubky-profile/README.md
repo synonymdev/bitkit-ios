@@ -18,11 +18,14 @@ contacts itself is covered by [`journeys/contacts`](../contacts/README.md). Wher
   identity has no profile. A lookup for an identity with no profile can take several seconds to give
   up. Tapping a row adopts that identity: only the tapped row shows a spinner, and every row is
   disabled until adoption finishes.
+- `ring-managed-pubky.xml` chooses a pubky that Pubky Ring manages: Ring opens and asks to approve
+  Bitkit, and Bitkit signs in once it did, also after the screen was left or Bitkit was closed. A
+  pubky nobody manages yet signs in without opening Ring.
 - `contact-import-after-leaving.xml` adopts a Ring identity with many follows, taps Import All and
   leaves the import overview straight away. Leaving does not stop the import, and an import that
   finishes after you left does not take you to Pay Contacts. Contacts then lists every follow.
 - `contacts-list-loading.xml` relaunches and opens Contacts. The saved contacts show straight away
-  under the names they were saved with, and each fills in its profile name and avatar as its lookup
+  under the names they last had, and each fills in its profile name and avatar as its lookup
   finishes. The rows fill in a few at a time, at most every 300 ms, rather than the list re-sorting
   once per contact. Reopening Contacts in the same session shows the profiles already found straight
   away, and does not look up again a profile found less than ten minutes ago, so only contacts still
@@ -51,6 +54,10 @@ header.
 
 Without Pubky Ring, run the steps as a manual test and name the missing capability in the PR.
 Tapping a row signs in with that Ring identity, so use identities you are happy to adopt.
+
+**Pubky that Ring manages.** The Ring setup above, with a Pubky Ring that answers Paykit requests. One
+identity must have approved another app in Ring before, and one must never have been used with a
+Paykit v0.2 app. A pubky keeps who manages it, so a second run needs a fresh one for the last steps.
 
 **Contact import after leaving.** The Ring setup above, with an identity that follows many pubkys
 on pubky.app (62, as in [`import-all-contacts.xml`](../contacts/import-all-contacts.xml)), so the

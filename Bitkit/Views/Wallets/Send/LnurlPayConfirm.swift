@@ -26,6 +26,7 @@ struct LnurlPayConfirm: View {
     @State private var biometricErrorMessage = ""
     @State private var comment = ""
     @State private var swipeLock = ConfirmSwipeLock()
+    @State private var isPreviewingContact = false
     @FocusState private var isCommentFocused: Bool
 
     var body: some View {
@@ -144,6 +145,7 @@ struct LnurlPayConfirm: View {
             SwipeButton(
                 title: t("wallet__send_swipe"),
                 accentColor: .greenAccent,
+                isDisabled: isPreviewingContact,
                 isLoading: isSubmittingPayment,
                 resetCount: swipeLock.idleReturns
             ) {
@@ -190,15 +192,18 @@ struct LnurlPayConfirm: View {
             // Also what the contact's new review starts from, when it no longer takes an LNURL.
             wallet.sendAmountSats = sats
         }
+        isPreviewingContact = true
+        defer { isPreviewingContact = false }
         do {
             try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats))
         } catch is CancellationError {
         } catch {
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
     private func authorizeAndPerformPayment() async throws {
+        let reviewedDestination = app.paykitDestination
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100, Self.isOver100Usd(app: app, wallet: wallet, currency: currency) {
             showWarningAlert = true
@@ -233,6 +238,7 @@ struct LnurlPayConfirm: View {
             }
         }
 
+        try app.ensurePaysReviewed(reviewedDestination)
         try await performPayment()
     }
 

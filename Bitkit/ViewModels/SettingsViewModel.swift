@@ -570,12 +570,43 @@ class SettingsViewModel: NSObject, ObservableObject {
         return true
     }
 
+    /// Types asked for since `pruneEmptyAddressTypesAfterRestore` last began, as a merge does before it saves its reservations.
+    private var ensuredAddressTypes: Set<AddressScriptType> = []
+
     func ensureMonitoring(_ addressType: AddressScriptType) {
+        ensuredAddressTypes.insert(addressType)
         if !addressTypesToMonitor.contains(addressType) {
             var current = addressTypesToMonitor
             current.append(addressType)
             addressTypesToMonitor = current
         }
+    }
+
+    func ensureMonitoring(_ addressTypes: Set<AddressScriptType>) {
+        addressTypes.forEach(ensureMonitoring)
+    }
+
+    typealias MonitorOnNode = @Sendable (AddressScriptType, _ isCurrent: @escaping @Sendable () -> Bool) async throws -> Void
+
+    /// Has the running node watch types `ensureMonitoring` just added, until `isCurrent` says their wallet is gone. One that
+    /// isn't running does from its next start.
+    func monitorOnRunningNode(_ addressTypes: Set<AddressScriptType>, isCurrent: @escaping @Sendable () -> Bool, monitor: MonitorOnNode) async {
+        for addressType in addressTypes {
+            guard isCurrent() else { return }
+            // Also for one the node still watches, as its removal may be queued: this waits behind it.
+            do {
+                try await monitor(addressType, isCurrent)
+            } catch {
+                guard isCurrent() else { return }
+                guard !Self.nodeAlreadyInDesiredState(error, enabled: true) else { continue }
+                Logger.warn("\(addressType) is monitored only from the node's next start: \(error)", context: "SettingsViewModel")
+            }
+        }
+    }
+
+    /// After a restore, watches every type with an address someone else holds, whatever the backed up settings say.
+    func monitorReservedAddressTypes(reservations: ReceiveAddressReservationStore = .shared) async {
+        await ensureMonitoring(reservations.reservedAddressTypes())
     }
 
     func monitorAllAddressTypes() {
@@ -630,25 +661,25 @@ class SettingsViewModel: NSObject, ObservableObject {
     }
 
     /// After restore, disables monitoring for address types with zero balance.
-    /// Keeps nativeSegwit as primary and monitored; only types with funds stay monitored.
-    func pruneEmptyAddressTypesAfterRestore() async {
+    /// Keeps nativeSegwit as primary and monitored; only types with funds, or with an address someone else holds, stay
+    /// monitored.
+    func pruneEmptyAddressTypesAfterRestore(
+        reservations: ReceiveAddressReservationStore = .shared, balance: ((AddressScriptType) async throws -> UInt64)? = nil
+    ) async {
         guard !isChangingAddressType else { return }
 
-        var newMonitored = addressTypesToMonitor
-        var changed = false
-
-        for type in addressTypesToMonitor {
-            // Always keep nativeSegwit (primary, required for Lightning)
-            if type == .nativeSegwit {
-                continue
-            }
-
+        ensuredAddressTypes = []
+        var emptyTypes: Set<AddressScriptType> = []
+        // Always keep nativeSegwit (primary, required for Lightning)
+        for type in addressTypesToMonitor where type != .nativeSegwit {
             do {
-                let balance = try await getBalanceForAddressType(type)
+                let balance = if let balance {
+                    try await balance(type)
+                } else {
+                    try await getBalanceForAddressType(type)
+                }
                 if balance == 0 {
-                    newMonitored.removeAll { $0 == type }
-                    changed = true
-                    Logger.debug("Pruned empty address type from monitoring: \(type)", context: "SettingsViewModel")
+                    emptyTypes.insert(type)
                 }
             } catch {
                 Logger.warn("Could not check balance for \(type), keeping monitored: \(error)")
@@ -656,18 +687,17 @@ class SettingsViewModel: NSObject, ObservableObject {
             }
         }
 
-        if !newMonitored.contains(.nativeSegwit) {
-            newMonitored.append(.nativeSegwit)
-            changed = true
-        }
+        // Another device's backup may have joined during the checks, so only the types found empty leave the list as it is now.
+        let reservedTypes = await reservations.reservedAddressTypes()
+        let toRemove = emptyTypes.intersection(addressTypesToMonitor).subtracting(reservedTypes).subtracting(ensuredAddressTypes)
+        guard !toRemove.isEmpty || !isMonitoring(.nativeSegwit) else { return }
 
-        guard changed else { return }
-
-        let toRemove = addressTypesToMonitor.filter { !newMonitored.contains($0) }
-        addressTypesToMonitor = newMonitored
-        for type in toRemove {
+        addressTypesToMonitor.removeAll { toRemove.contains($0) }
+        ensureMonitoring(.nativeSegwit)
+        for type in toRemove where !isMonitoring(type) {
             do {
                 try await lightningService.removeAddressTypeFromMonitor(type)
+                Logger.debug("Pruned empty address type from monitoring: \(type)", context: "SettingsViewModel")
             } catch {
                 Logger.error("Failed to remove address type \(type) from monitor: \(error)")
             }
@@ -675,7 +705,7 @@ class SettingsViewModel: NSObject, ObservableObject {
         do {
             try await lightningService.sync()
             Logger.info(
-                "Pruned empty address types after restore: \(newMonitored.map(\.stringValue).joined(separator: ","))",
+                "Pruned empty address types after restore: \(addressTypesToMonitor.map(\.stringValue).joined(separator: ","))",
                 context: "SettingsViewModel"
             )
         } catch {

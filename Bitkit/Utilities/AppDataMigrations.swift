@@ -54,6 +54,10 @@ enum AppDataMigrations {
                     defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
                 }
             }
+            // 3.2 backed up only the highest index it gave contacts. Who got which address goes up now, not at the next change.
+            if defaults.data(forKey: ReceiveAddressReservationStore.defaultsKey) != nil {
+                BackupService.markWalletBackupRequiredBeforeObservation(defaults: defaults)
+            }
             // 3.2.0's own pending removal: migration 6's mark, or a sign-out or wipe, removes the endpoints now.
             defaults.removeObject(forKey: publicPaykitCleanupPendingKey)
             defaults.set(6, forKey: versionKey)

@@ -53,6 +53,7 @@ struct SendConfirmationView: View {
     @State private var walletSwitchRun: WalletSwitchRun?
     @State private var manualCoinsRequestedContext: ConfirmationContext?
     @State private var isPreparingDirectOnchainSend = false
+    @State private var isPreviewingContact = false
     /// The hardware wallet Confirm switched to because Savings could not pay the fixed amount.
     @State private var savingsFallbackWalletId: String?
     @State private var onchainFeeCalculationId: Int?
@@ -592,11 +593,13 @@ struct SendConfirmationView: View {
     /// sent, so where the payment goes is asked for the amount shown.
     private func previewContactAmount() async {
         guard let sats = wallet.sendAmountSats, !app.paykitUsesUsdt else { return }
+        isPreviewingContact = true
+        defer { isPreviewingContact = false }
         do {
-            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats))
+            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats), hwSend: hwSend)
         } catch is CancellationError {
         } catch {
-            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
@@ -1066,6 +1069,7 @@ struct SendConfirmationView: View {
         guard !isSubmittingPayment else { return }
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
+        let reviewedDestination = app.paykitDestination
         guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,
               refusedRouteSource != app.selectedWalletToPayFrom,
               !prepareRequestCoinsIfNeeded(), !isPreparingOnchainSend else { throw CancellationError() }
@@ -1118,6 +1122,7 @@ struct SendConfirmationView: View {
                 }
             }
         }
+        try app.ensurePaysReviewed(reviewedDestination)
 
         if hwSend.isActive {
             let consentedToNewSignature = warnings.contains(.retainedHardwarePayment)
@@ -1410,10 +1415,11 @@ struct SendConfirmationView: View {
         isAmountReviewRequired: Bool = false,
         isPreparingOnchainSend: Bool = false,
         isRouteRefused: Bool = false,
-        isAwaitingSavingsSync: Bool = false
+        isAwaitingSavingsSync: Bool = false,
+        isPreviewingContact: Bool = false
     ) -> Bool {
         isAwaitingSavingsSync || isAmountReviewRequired || isPreparingRequest || isSetupPending || isPreparingWallet || isPreparingOnchainSend ||
-            isRouteRefused
+            isRouteRefused || isPreviewingContact
             || isHardwareConfirmationUnavailable
             || isFeeRateMissing(walletType: walletType, isHardwarePayment: isHardwarePayment, feeRate: feeRate)
     }
@@ -1444,7 +1450,8 @@ struct SendConfirmationView: View {
                     hasSavingsHistory: wallet.hasSavingsHistory,
                     hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
                     transactionFee: transactionFee
-                )
+                ),
+            isPreviewingContact: isPreviewingContact
         )
     }
 

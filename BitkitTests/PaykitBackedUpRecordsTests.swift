@@ -37,7 +37,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
 
     private var records: PaykitBackedUpRecords {
         PaykitBackedUpRecords(
-            saved: saved, usdtContacts: PaykitUsdtContacts(defaults: defaults),
+            saved: saved, usdtContacts: PaykitUsdtContacts(defaults: defaults, identity: { self.enrolled }),
             receipts: PaykitRestoredReceipts(defaults: defaults, orders: orders), identity: { self.enrolled },
             restoreRequests: { try self.requests.restore($0) }
         )
@@ -54,10 +54,11 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
 
     private func sampleOrder() throws -> PaykitSentRequest {
         try PaykitSentRequest(
-            id: XCTUnwrap(UUID(uuidString: iosRequest)), payer: XCTUnwrap(sample().usdtContacts.first { $0.key.hasSuffix(":12") }?.value), sats: 1500,
+            id: XCTUnwrap(UUID(uuidString: iosRequest)),
+            payer: XCTUnwrap(sample().usdtContacts[identity.hex]?.first { $0.key.hasSuffix(":12") }?.value), sats: 1500,
             note: "Coffee", createdAt: Date(timeIntervalSince1970: 1_766_361_600.123), expiresAt: Date(timeIntervalSince1970: 1_766_448_000.123),
             invoice: "lnbcrt15u1request", address: "bcrt1qrequest", requestHash: Data(repeating: 0x22, count: 32), status: .accepted,
-            paidAtMs: 1_766_365_200_000
+            paidAtMs: 1_766_365_200_000, paidWith: .lightning
         )
     }
 
@@ -125,7 +126,9 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertEqual(records.receipts.load(), sample.receipts.sorted())
         XCTAssertEqual(restored(iosRequest), try sampleOrder())
         XCTAssertEqual(restored(dollarRequest)?.sats, 5123)
-        XCTAssertNil(restored(dollarRequest)?.usdtUnits, "What a dollar request takes in USDT isn't its price")
+        XCTAssertEqual(restored(dollarRequest)?.price, PaykitAmount(asset: .usd, atomic: 500), "What it takes in USDT isn't its price")
+        XCTAssertEqual(restored(dollarRequest)?.usdtUnits, 5_000_000)
+        XCTAssertEqual(restored(dollarRequest)?.usdtReceived?.units, 5_000_000)
         XCTAssertEqual(restored(usdtRequest)?.usdtUnits, 2_500_000)
         XCTAssertEqual(orders.saved.count, 3, "Neither a status this version doesn't know nor another identity's request is shown")
         XCTAssertEqual(try records.snapshot().parts.filter { $0.key != "receipts" }, sample.parts.filter { $0.key != "receipts" })
@@ -139,14 +142,14 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         try orders.save([unclear])
         XCTAssertTrue(try records.snapshot().isEmpty, "A request whose send may have failed isn't backed up")
         try orders.save([sampleOrder()])
-        records.usdtContacts.set("contact", forTransfer: "transfer")
+        try records.usdtContacts.set("contact", forTransfer: "transfer")
         records.receipts.restore(["HASH"])
 
         let snapshot = try records.snapshot()
 
         let entry = try XCTUnwrap(sample().sentRequests(of: identity)[iosRequest])
         XCTAssertEqual(snapshot.parts, [
-            "usdtContacts": .object(["transfer": .string("contact")]), "receipts": .array([.string("hash")]),
+            "usdtContacts": .object([identity.hex: .object(["transfer": .string("contact")])]), "receipts": .array([.string("hash")]),
             "sentRequests": .object([identity.hex: .object([iosRequest: entry])]),
         ])
     }
@@ -156,21 +159,44 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         var here = try sampleOrder()
         here.status = .cancelled
         try orders.save([here])
-        let transfer = try XCTUnwrap(sample.usdtContacts.keys.first)
-        records.usdtContacts.set("here", forTransfer: transfer)
+        let transfer = try XCTUnwrap(sample.usdtContacts[identity.hex]?.keys.first)
+        try records.usdtContacts.set("here", forTransfer: transfer)
         try saved.update { $0.add(sample) }
 
         try records.restore()
         try records.restore()
 
-        XCTAssertEqual(records.usdtContacts.contact(forTransfer: transfer), "here")
+        XCTAssertEqual(records.usdtContacts.all()[identity.hex]?[transfer], "here")
         XCTAssertEqual(restored(iosRequest), here)
         XCTAssertEqual(orders.saved.count, 3)
         XCTAssertEqual(try records.snapshot().sentRequests(of: identity)[iosRequest]?.object?["status"], .string("cancelled"))
     }
 
+    func testAUsdtTransferShowsItsContactOnlyToTheIdentityThatPaid() throws {
+        let me = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let other = "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o"
+        let (identity, otherIdentity) = try (PaykitWalletContacts.peer(me), PaykitWalletContacts.peer(other))
+        enrolled = identity
+        try records.usdtContacts.set("mine", forTransfer: "1")
+        try records.keep()
+        enrolled = otherIdentity
+        try records.restore()
+        try records.usdtContacts.set("theirs", forTransfer: "2")
+
+        XCTAssertNil(records.usdtContacts.contact(forTransfer: "1", of: other))
+        XCTAssertEqual(records.usdtContacts.contact(forTransfer: "2", of: other), "theirs")
+        XCTAssertEqual(records.usdtContacts.contact(forTransfer: "1", of: me), "mine", "It is there again once they are back")
+        XCTAssertNil(records.usdtContacts.contact(forTransfer: "1", of: nil))
+        XCTAssertEqual(try records.snapshot().parts["usdtContacts"], .object([
+            identity.hex: .object(["1": .string("mine")]), otherIdentity.hex: .object(["2": .string("theirs")]),
+        ]))
+    }
+
     func testMissingAndUnreadablePartsRestoreNothing() throws {
-        for json in ["{}", #"{"usdtContacts":1,"receipts":2,"sentRequests":{}}"#, #"{"sentRequests":{"\#(identity.hex)":{"no id":{}}}}"#] {
+        for json in [
+            "{}", #"{"usdtContacts":1,"receipts":2,"sentRequests":{}}"#, #"{"usdtContacts":{"transfer":"contact","\#(identity.hex)":{}}}"#,
+            #"{"sentRequests":{"\#(identity.hex)":{"no id":{}}}}"#,
+        ] {
             let backup = try backup(json)
             try saved.update { $0 = backup }
 
@@ -221,9 +247,9 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
     }
 
     func testEachChangeOfABackedUpRecordAsksForABackupAndNoOtherChangeDoes() async throws {
-        let contacts = await backupsAskedFor {
-            records.usdtContacts.set("contact", forTransfer: "transfer")
-            records.usdtContacts.set("contact", forTransfer: "transfer")
+        let contacts = try await backupsAskedFor {
+            try records.usdtContacts.set("contact", forTransfer: "transfer")
+            try records.usdtContacts.set("contact", forTransfer: "transfer")
         }
         XCTAssertEqual(contacts, 1)
 
@@ -296,14 +322,16 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         var records = records
         records.receipts.orders = PaykitSentRequestFile(url: url)
-        records.usdtContacts.set("contact", forTransfer: "transfer")
+        try records.usdtContacts.set("contact", forTransfer: "transfer")
         records.receipts.restore(["hash"])
         let earlier = try sample()
         try saved.update { $0.add(earlier) }
 
         let snapshot = try records.snapshot()
 
-        XCTAssertEqual(snapshot.usdtContacts, earlier.usdtContacts.merging(["transfer": "contact"]) { own, _ in own })
+        var contacts = earlier.usdtContacts
+        contacts[identity.hex]?["transfer"] = "contact"
+        XCTAssertEqual(snapshot.usdtContacts, contacts)
         XCTAssertEqual(Set(snapshot.receipts), Set(earlier.receipts + ["hash"]))
         XCTAssertEqual(snapshot.sentRequests(of: identity), earlier.sentRequests(of: identity))
         try records.keep()

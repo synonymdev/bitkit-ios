@@ -84,11 +84,12 @@ final class PaykitReceiptsTests: XCTestCase {
     func testARequestIsPaidOnceItsFullAmountIsConfirmedAtItsAddress() async throws {
         let request = order(address: "bcrt1qrequest", status: .requested)
 
-        let paid = try await received(1500, confirmedAt: 100).paidAt(request)
-        let short = try await received(1499, confirmedAt: 100).paidAt(request)
-        let unconfirmed = try await received(1500, confirmedAt: nil).paidAt(request)
+        let paid = try await received(1500, confirmedAt: 100).payment(request)
+        let short = try await received(1499, confirmedAt: 100).payment(request)
+        let unconfirmed = try await received(1500, confirmedAt: nil).payment(request)
 
-        XCTAssertEqual(paid, 100_000)
+        XCTAssertEqual(paid?.paidAtMs, 100_000)
+        XCTAssertEqual(paid?.rail, .onchain)
         XCTAssertNil(short)
         XCTAssertNil(unconfirmed)
     }
@@ -96,9 +97,28 @@ final class PaykitReceiptsTests: XCTestCase {
     func testARequestWithoutABitcoinPriceIsNeverTakenForPaid() async throws {
         let request = order(address: "bcrt1qrequest", status: .requested, usdtUnits: 5_000_000)
 
-        let paid = try await received(1500, confirmedAt: 100).paidAt(request)
+        let paid = try await received(1500, confirmedAt: 100).payment(request)
 
         XCTAssertNil(paid)
+    }
+
+    func testBitcoinThatCameADayAfterADollarRequestsExpiryDoesntPayIt() async throws {
+        let day: UInt64 = 24 * 60 * 60
+        func paidAt(confirmedAt: UInt64, usdCents: UInt64?) async throws -> UInt64? {
+            let request = PaykitSentRequest(
+                id: UUID(), payer: "pubkypayer", sats: 1500, note: "", createdAt: Date(timeIntervalSince1970: 50),
+                expiresAt: Date(timeIntervalSince1970: 100), invoice: nil, address: "bcrt1qrequest", status: .requested, usdCents: usdCents
+            )
+            return try await received(1500, confirmedAt: confirmedAt).payment(request)?.paidAtMs
+        }
+
+        let inTime = try await paidAt(confirmedAt: 100 + day, usdCents: 150)
+        let late = try await paidAt(confirmedAt: 101 + day, usdCents: 150)
+        let bitcoin = try await paidAt(confirmedAt: 101 + day, usdCents: nil)
+
+        XCTAssertEqual(inTime, (100 + day) * 1000)
+        XCTAssertNil(late)
+        XCTAssertEqual(bitcoin, (101 + day) * 1000)
     }
 
     @MainActor
@@ -106,11 +126,25 @@ final class PaykitReceiptsTests: XCTestCase {
         // No node runs in a unit test, so Lightning can't answer.
         let request = order(invoice: ChannelFreeRailTests.invoice, address: "bcrt1qrequest", status: .requested)
 
-        let paid = try await received(1500, confirmedAt: 100).paidAt(request)
-        XCTAssertEqual(paid, 100_000)
+        let paid = try await received(1500, confirmedAt: 100).payment(request)
+        XCTAssertEqual(paid?.paidAtMs, 100_000)
+        XCTAssertEqual(paid?.rail, .onchain)
         do {
-            _ = try await received(1, confirmedAt: 100).paidAt(request)
+            _ = try await received(1, confirmedAt: 100).payment(request)
             XCTFail("What can't be read is not a payment that isn't there")
+        } catch is PaykitRailUnavailable {}
+    }
+
+    @MainActor
+    func testALateOnchainPaymentDoesntHideALightningReadThatFailed() async throws {
+        let request = PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1500, note: "", createdAt: Date(timeIntervalSince1970: 50),
+            expiresAt: Date(timeIntervalSince1970: 100), invoice: ChannelFreeRailTests.invoice, address: "bcrt1qrequest", status: .requested,
+            usdCents: 150
+        )
+        do {
+            _ = try await received(1500, confirmedAt: 101 + 24 * 60 * 60).payment(request)
+            XCTFail("The invoice may have been paid in time")
         } catch is PaykitRailUnavailable {}
     }
 }

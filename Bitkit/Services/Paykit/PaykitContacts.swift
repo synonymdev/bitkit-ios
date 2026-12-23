@@ -11,8 +11,8 @@ struct PaykitContactEntry: Equatable, Sendable {
 /// The contact calls every contacts screen goes through. Membership lives on the Dispatch allow list (kept peers);
 /// names and profile overrides stay in the app.
 ///
-/// Saving a contact unblocks it if the deny list holds it, then keeps it, which alone admits its messages (`unblock`,
-/// `keepPeer`). Removing one drops both admission reasons (`removeReply`, then `removeKeptPeer`), so it can send nothing new.
+/// Saving a contact keeps it, which alone admits its messages, then unblocks it if the deny list holds it (`keepPeer`,
+/// `unblock`). Removing one drops both admission reasons (`removeReply`, then `removeKeptPeer`), so it can send nothing new.
 protocol PaykitContactsHost: Sendable {
     /// Kept peers, blocked ones left out, in the allow list's order.
     func contacts() async throws -> [PaykitContactEntry]

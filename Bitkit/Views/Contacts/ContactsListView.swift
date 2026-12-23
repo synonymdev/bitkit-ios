@@ -9,6 +9,8 @@ struct ContactsListView: View {
     @State private var searchText = ""
     @State private var showAddContactSheet = false
     @State private var loadGeneration = 0
+    /// One showing of the screen, during which a retry may open Pubky Ring.
+    @State private var visit = PaykitOpenAttempt()
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -19,20 +21,15 @@ struct ContactsListView: View {
             NavigationBar(title: t("contacts__nav_title"))
                 .padding(.horizontal, 16)
 
-            // A Ring identity has no contacts here, so there is nothing to search or add.
-            if !pubkyProfile.isRingAdoptedIdentity {
-                searchAndAddBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 16)
-                    .padding(.bottom, 8)
-            }
+            searchAndAddBar
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
 
             Group {
-                if pubkyProfile.isRingAdoptedIdentity {
-                    ringUnavailableContent
-                } else if contactsManager.isAwaitingFirstLoad {
+                if contactsManager.isAwaitingFirstLoad {
                     loadingContent
-                } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
+                } else if let errorMessage = contactsManager.listLoadError {
                     errorContent(message: errorMessage)
                 } else if contactsManager.contacts.isEmpty && !contactsManager.isLoading && !isSearching {
                     emptyContent
@@ -56,6 +53,12 @@ struct ContactsListView: View {
         .task(id: loadGeneration) {
             await loadContacts()
         }
+        .onAppear { visit = PaykitOpenAttempt() }
+        .onDisappear {
+            visit.end()
+            // As on the choice screen, leaving ends the wait for Ring that a retry started.
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
+        }
         // Contacts can arrive from any load, such as the one an opened wallet starts, not only this screen's.
         .onChange(of: contactsManager.contacts.isEmpty) { _, isEmpty in
             if !isEmpty {
@@ -77,7 +80,7 @@ struct ContactsListView: View {
         .onChange(of: contactsManager.shouldOpenAddContactSheet, initial: true) { _, shouldOpen in
             guard shouldOpen else { return }
             contactsManager.shouldOpenAddContactSheet = false
-            showAddContactSheet = !pubkyProfile.isRingAdoptedIdentity
+            showAddContactSheet = true
         }
     }
 
@@ -254,23 +257,19 @@ struct ContactsListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var ringUnavailableContent: some View {
-        VStack {
-            Spacer()
-            BodyMText(t("contacts__unavailable_ring"), textColor: .white64)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
-                .accessibilityIdentifier("ContactsUnavailableRing")
-            Spacer()
-        }
-        .padding(.horizontal, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    /// A failed start leaves the wallet closed, so a retry starts it again.
+    /// A failed start leaves the wallet closed, so a retry starts it again, or asks Pubky Ring when Ring manages the pubky.
     private func retry() {
-        Task.detached { await PaykitWalletService.shared.start() }
+        // A shop that waits for an earlier sign-in doesn't come back with this one.
+        PaykitRingShopApproval.shared.signInEnded()
+        Task { [visit] in
+            do {
+                try await pubkyProfile.retryPaykitWallet(visit: visit)
+            } catch is CancellationError {
+                return
+            } catch {
+                app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
+            }
+        }
         loadGeneration += 1
     }
 
@@ -308,7 +307,7 @@ struct ContactsListView: View {
     }
 
     private func loadContacts() async {
-        guard let pk = pubkyProfile.publicKey, !pubkyProfile.isRingAdoptedIdentity else { return }
+        guard let pk = pubkyProfile.publicKey else { return }
 
         let session = pubkyProfile.currentSession
         do {
@@ -325,10 +324,13 @@ struct ContactsListView: View {
 
             if !contactsManager.contacts.isEmpty {
                 app.hasSeenContactsIntro = true
+            }
+            // Before the first load the list's place shows the error.
+            if !contactsManager.contacts.isEmpty, contactsManager.hasLoaded {
                 app.toast(
                     type: .error,
                     title: t("contacts__error_loading"),
-                    description: error.localizedDescription
+                    description: AppViewModel.toastDescription(for: error)
                 )
             }
         }

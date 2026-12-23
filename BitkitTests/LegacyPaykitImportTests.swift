@@ -96,6 +96,8 @@ final class LegacyPaykitImportTests: XCTestCase {
             try write(.unblock(key(peer)), of: peer)
             denied.removeAll { $0 == peer }
         }
+
+        func withdrawListFrom(recipient _: Data) async throws {}
     }
 
     private var wallet = FakeWallet()
@@ -119,8 +121,10 @@ final class LegacyPaykitImportTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         defaults = try makeIsolatedDefaults()
-        snapshotAppDefaults(Self.overridesKey)
-        UserDefaults.standard.removeObject(forKey: Self.overridesKey)
+        for key in [Self.overridesKey, RememberedContacts.key] {
+            snapshotAppDefaults(key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     /// What 3.2 had uploaded, and what it had on the homeserver after the user deleted Robin and renamed Alex.
@@ -188,7 +192,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private var contacts: PaykitWalletContacts {
-        PaykitWalletContacts(wallet: { [wallet] in wallet }, denyListRead: { _, _ in })
+        PaykitWalletContacts(wallet: { [wallet] in wallet }, denyListChanged: {})
     }
 
     /// The import as a start of the app has it.
@@ -315,8 +319,9 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
     }
 
-    func testUsdtPaymentsGetTheirContactOnceAndOnlyThisIdentitys() async {
-        PaykitUsdtContacts(defaults: defaults).set("pubky\(Self.seller)", forTransfer: "0xhere:1")
+    func testUsdtPaymentsGetTheirContactOnceAndOnlyThisIdentitys() async throws {
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try PaykitUsdtContacts(defaults: defaults, identity: { identity }).set("pubky\(Self.seller)", forTransfer: "0xhere:1")
         func attempt(_ id: String, _ identity: String) -> JSONValue {
             .object(["quoteId": .string(id), "identity": .string(identity), "contact": .string("pubky\(Self.alex)")])
         }
@@ -332,9 +337,9 @@ final class LegacyPaykitImportTests: XCTestCase {
 
         await assertRunFails(start())
 
-        XCTAssertEqual(PaykitUsdtContacts(defaults: defaults).all(), [
+        XCTAssertEqual(PaykitUsdtContacts(defaults: defaults).all(), [identity.hex: [
             "0xsent:1": "pubky\(Self.alex)", "0xreceived:1": "pubky\(Self.robin)", "0xhere:1": "pubky\(Self.seller)",
-        ], "They need neither the homeserver nor the old state")
+        ]], "They need neither the homeserver nor the old state")
     }
 
     // MARK: - The payments in the history
@@ -877,7 +882,7 @@ final class LegacyPaykitImportTests: XCTestCase {
                 guard !isOpen else { return wallet }
                 await self.open(Self.seller)
                 return other
-            }, denyListRead: { _, _ in })
+            }, denyListChanged: {})
 
             await assertRunFails(start(host: host))
 
@@ -1051,7 +1056,7 @@ final class LegacyPaykitImportTests: XCTestCase {
                 await self.addBack(Self.robin)
             }
             return wallet
-        }, denyListRead: { _, _ in })
+        }, denyListChanged: {})
         let legacyImport = start(host: host)
         running = legacyImport
 

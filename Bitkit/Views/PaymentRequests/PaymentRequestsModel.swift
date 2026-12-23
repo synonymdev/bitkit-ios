@@ -14,10 +14,10 @@ final class PaymentRequestsModel {
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
     private(set) var expired: [RequestId] = []
     private(set) var expirations = 0
-    /// The request the user asked to pay, which the scene opens in Send.
+    /// The request the user asked to pay, which the scene opens in Send, until its review shows or it couldn't open.
     private(set) var opening: Opening?
 
-    struct Opening {
+    struct Opening: Identifiable {
         let id = UUID()
         let request: PaykitIncomingRequest
     }
@@ -91,12 +91,19 @@ final class PaymentRequestsModel {
         opening = Opening(request: request)
     }
 
+    func isOpening(_ id: RequestId) -> Bool {
+        opening?.request.id == id
+    }
+
+    func endOpening(_ id: Opening.ID?) {
+        if opening?.id == id {
+            opening = nil
+        }
+    }
+
     /// Whether the request can't be paid any more, so its review closes. A payment under way ends the review itself.
     func isOver(_ id: RequestId) -> Bool {
-        switch incoming.first(where: { $0.id == id })?.status {
-        case .handledElsewhere, .paid, .declined, .cancelled, .expired, .blocked, .unavailable: true
-        case .payable, .held, .beingPaid, .mayBePaid, nil: false
-        }
+        incoming.first { $0.id == id }?.isOver == true
     }
 
     /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load

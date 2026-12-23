@@ -937,6 +937,41 @@
 "pubky_auth__signup_description" = "Create a new Pubky identity on this homeserver. Only continue if you trust it.";
 "pubky_auth__approval_failed" = "Authorization Failed";
 "pubky_auth__identity_unavailable_desc" = "Check your connection and try again.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> is requesting permission to request payments for you. It cannot spend your funds.";
+"pubky_auth__service_permission_request" = "Request payments";
+"pubky_auth__service_permission_contacts" = "Read your contacts";
+"pubky_auth__service_permission_received" = "Record received payments";
+"pubky_auth__service_success" = "You authorized with pubky <accent>{pubky}</accent> and gave <accent>{clientId}</accent> permission to request payments for you.";
+"pubky_auth__service_finishing" = "This is taking a little longer. Bitkit will finish it by itself.";
+"pubky_auth__service_unconfirmed_title" = "Authorization Not Confirmed";
+"pubky_auth__service_unconfirmed" = "Check the service. If you aren't connected, sign in from it again.";
+"pubky_auth__service_sign_in_again" = "Please sign in from the service again.";
+"pubky_auth__service_other_signer" = "Another app or device manages this pubky. Approve the request there.";
+"pubky_auth__service_label_taken" = "A different app is already connected under this name. Disconnect it in Authorized Apps, then sign in from the service again.";
+"authorized_apps__title" = "Authorized Apps";
+"authorized_apps__details_title" = "App Details";
+"authorized_apps__app_id" = "App ID";
+"authorized_apps__app_id_short" = "App ID {id}";
+"authorized_apps__unnamed" = "App {id}";
+"authorized_apps__calls_itself" = "Calls itself";
+"authorized_apps__permissions" = "Permissions";
+"authorized_apps__expires" = "Expires";
+"authorized_apps__this_device" = "This device";
+"authorized_apps__expired" = "Expired";
+"authorized_apps__disconnected" = "Disconnected";
+"authorized_apps__empty" = "No apps are connected to this pubky yet.";
+"authorized_apps__load_error_title" = "Could Not Load Apps";
+"authorized_apps__try_again" = "Please try again.";
+"authorized_apps__other_signer" = "Another app or device manages this pubky. Its apps are listed there.";
+"authorized_apps__cannot_spend" = "It cannot spend your funds.";
+"authorized_apps__wallet_permissions" = "Request payments, pay from its own wallet and manage your contacts.";
+"authorized_apps__permissions_unavailable" = "Permissions unavailable";
+"authorized_apps__disconnect" = "Disconnect";
+"authorized_apps__disconnect_title" = "Disconnect App";
+"authorized_apps__disconnect_service" = "{name} can no longer request payments for you, and its open requests can no longer be paid. It keeps what you already shared with it. To connect it again, sign in from the service.";
+"authorized_apps__disconnect_wallet" = "This app can no longer pay or request payments with this pubky.";
+"authorized_apps__disconnect_pending" = "Disconnected. Bitkit will finish removing its access by itself.";
+"authorized_apps__disconnect_error_title" = "Could Not Disconnect App";
 "profile__auth_error_signup_code_rejected" = "The homeserver did not accept this signup code. Try again or use another signup link.";
 "watch_only_accounts__active_section" = "Active accounts";
 "watch_only_accounts__copy_xpub" = "Copy xpub";
@@ -2185,10 +2220,7 @@
 "wallet__payment_request_after_expiry" = "Received · After expiry";
 "wallet__payment_request_before_request" = "Received · Before request";
 
-"pubky_auth__usdt_intro_description" = "To earn, you need to share your USDT address with Paykit. It can view sales activity, but cannot spend funds.";
-"pubky_auth__usdt_intro_optional" = "You can share your USDT address with Paykit to receive earnings. It can view sales activity, but cannot spend funds.";
 "pubky_auth__usdt_unavailable" = "Your USDT address is unavailable. Please try again.";
-"pubky_auth__shared_usdt" = "Also, you shared a USDT address with Paykit.";
 "pubky_auth__shared_bitcoin" = "Also, you shared a watch-only Bitcoin account with Paykit.";
 "pubky_auth__shared_both" = "Also, you shared a watch-only Bitcoin account and USDT address with Paykit.";
 "usdt__deposit_batch" = "Converted batch";
@@ -2205,7 +2237,6 @@
 "usdt__copy_details" = "Copy Details";
 
 "pubky_auth__share_usdt_optional" = "Also share my USDT address";
-"pubky_auth__share_usdt" = "Share my USDT address";
 
 "usdt__receive_network_title" = "USDT Network";
 
@@ -2275,4 +2306,3 @@
 "onboarding__connection_settings" = "Connection settings";
 "onboarding__connection_saved" = "Saved. Retry to continue restoring.";
 "wallet__balance_updating" = "Updating balance…";
-"contacts__unavailable_ring" = "Contacts aren't available yet for a pubky linked from Pubky Ring.";

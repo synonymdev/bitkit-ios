@@ -4,6 +4,8 @@ import Foundation
 struct PaykitBackedUpRequest: Codable, Equatable {
     let payer: String
     let sats: UInt64
+    /// Its price when it is in US dollars, in cents.
+    let usdCents: UInt64?
     /// What it takes in USDT, in atomic units: its price when it is neither in bitcoin nor in dollars.
     let usdtUnits: UInt64?
     let note: String
@@ -15,12 +17,22 @@ struct PaykitBackedUpRequest: Codable, Equatable {
     let requestHash: String?
     let status: PaykitSentRequest.Status
     let paidAt: UInt64?
+    /// How that payment arrived.
+    let paidWith: PaykitMethodAttempt.Rail?
+    let usdtReceived: UsdtReceived?
+
+    struct UsdtReceived: Codable, Equatable {
+        let transfer: String
+        let units: UInt64
+        let receivedAt: UInt64
+    }
 
     /// Nil while its send may still turn out to have failed, which takes the request out of the list again.
     init?(_ order: PaykitSentRequest) {
         guard !order.isSendUnclear else { return nil }
         payer = order.payer
         sats = order.sats
+        usdCents = order.usdCents
         usdtUnits = order.usdtUnits
         note = order.note
         createdAt = Self.milliseconds(order.createdAt)
@@ -30,15 +42,18 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         requestHash = order.requestHash?.hex
         status = order.status
         paidAt = order.paidAtMs
+        paidWith = order.paidWith
+        usdtReceived = order.usdtReceived.map { UsdtReceived(transfer: $0.transfer, units: $0.units, receivedAt: $0.receivedAtMs) }
     }
 
     /// Nil for a request priced in something this version can't show.
     func order(id: UUID) -> PaykitSentRequest? {
-        let price = sats == 0 ? usdtUnits : nil
-        guard sats > 0 || price != nil else { return nil }
+        guard sats > 0 || usdCents != nil || usdtUnits != nil else { return nil }
         return PaykitSentRequest(
             id: id, payer: payer, sats: sats, note: note, createdAt: Self.date(createdAt), expiresAt: expiresAt.map(Self.date),
-            invoice: invoice, address: address, requestHash: requestHash?.hexaData, status: status, usdtUnits: price, paidAtMs: paidAt
+            invoice: invoice, address: address, requestHash: requestHash?.hexaData, status: status, usdtUnits: usdtUnits, usdCents: usdCents,
+            usdtReceived: usdtReceived.map { PaykitUsdtReceived(transfer: $0.transfer, units: $0.units, receivedAtMs: $0.receivedAt) },
+            paidAtMs: paidAt, paidWith: paidWith
         )
     }
 
@@ -60,9 +75,13 @@ struct PaykitBackedUpRecords {
     var saved: PaykitWalletBackupStore = .keychain
     var usdtContacts: PaykitUsdtContacts = .live
     var receipts = PaykitRestoredReceipts()
-    /// Whose requests this device holds: they belong to the identity enrolled here, not to the one signed in.
-    var identity: () throws -> Data? = { try KeychainPaykitEnrollmentStateStore().load()?.identity.map(PaykitWalletContacts.peer) }
+    var identity: () throws -> Data? = PaykitBackedUpRecords.enrolledIdentity
     var restoreRequests: ([PaykitSentRequest]) throws -> Void = { try PaykitWalletRequests.shared.restore($0) }
+
+    /// Whose requests and USDT contacts this device writes: they belong to the identity enrolled here, not to the one signed in.
+    static func enrolledIdentity() throws -> Data? {
+        try KeychainPaykitEnrollmentStateStore().load()?.identity.map(PaykitWalletContacts.peer)
+    }
 
     /// What the next wallet backup carries: the records as they are now, with what an earlier or another device's backup has
     /// beyond them. Throws when they can't be read now, so an upload never takes that for none.

@@ -2310,6 +2310,16 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(SendSheet.sparkCanPay(amountSats: 99750, isReady: true, balanceSats: 100_000))
     }
 
+    func testAPaykitPaymentSparkCanPayWaitsForTheNodeButForNoChannel() {
+        for isNodeRunning in [false, true] {
+            let waits = SendSheet.waitsForNode(
+                isNodeRunning: isNodeRunning, isLightningPayment: true, hasAnyChannels: true, hasUsableChannels: false, sparkCanPay: true,
+                isPaykitPayment: true
+            )
+            XCTAssertEqual(waits, !isNodeRunning)
+        }
+    }
+
     func testTheSendSheetLetsSparkPayWhileTheNodeIsDown() {
         let payable = SendSheet.sparkCanPay(amountSats: 99750, isReady: true, balanceSats: 100_000)
         XCTAssertFalse(

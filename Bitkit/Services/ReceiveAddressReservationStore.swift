@@ -3,8 +3,31 @@ import Foundation
 import LDKNode
 import os
 
-/// Receive addresses another person holds, so ordinary Receive must never offer them: each payment request's own, and those
-/// Paykit v0.1 handed to contacts or published as public endpoints, which stay published on homeservers. Continues the
+/// An address this wallet gave one contact, as both apps keep it and back it up.
+struct PaykitGivenAddress: Codable, Equatable {
+    let addressType: String
+    let receiveIndex: UInt32
+    /// Nil for one 3.2 gave, which kept only the index, until the node has worked it out.
+    var address: String?
+
+    func isSameAddress(as other: PaykitGivenAddress) -> Bool {
+        receiveIndex == other.receiveIndex && addressType == other.addressType
+    }
+}
+
+extension PaykitGivenAddress {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        addressType = try container.decode(String.self, forKey: .addressType)
+        receiveIndex = try container.decode(UInt32.self, forKey: .receiveIndex)
+        address = try container.decodeIfPresent(String.self, forKey: .address).flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
+/// Receive addresses another person holds, so ordinary Receive must never offer them: those given to contacts in payment
+/// lists and requests, and those Paykit v0.1 published as public endpoints, which stay published on homeservers. Those the
+/// wallet's own money was sent to are kept with them, by index only. Which contact got which address is kept for good, so a
+/// payment to it is still theirs after they were removed or the user signed out; only a wallet wipe clears it. Continues the
 /// ledger and legacy list Paykit v0.1 wrote.
 actor ReceiveAddressReservationStore {
     static let shared = ReceiveAddressReservationStore()
@@ -29,7 +52,7 @@ actor ReceiveAddressReservationStore {
         receiveAddressInvalidatedSubject.eraseToAnyPublisher()
     }
 
-    private static let defaultsKey = "privatePaykitAddressReservations"
+    static let defaultsKey = "privatePaykitAddressReservations"
     private static let schemaVersion = 1
     static let legacyPublicAddressesKey = "publicPaykitLegacyAddresses"
 
@@ -38,24 +61,26 @@ actor ReceiveAddressReservationStore {
     struct AddressOperations {
         var resolve: (LDKNode.AddressType, UInt32) async throws -> String
         var reveal: (LDKNode.AddressType, UInt32, @escaping @Sendable () -> Bool) async throws -> Void
+        var derive: Derive = { _, _ in throw CancellationError() }
 
         static let live = AddressOperations(
             resolve: { try await LightningService.shared.addressInfoForType($0, atIndex: $1).address },
-            reveal: { try await LightningService.shared.revealReceiveAddresses(to: $1, forType: $0, isCurrent: $2) }
+            reveal: { try await LightningService.shared.revealReceiveAddresses(to: $1, forType: $0, isCurrent: $2) },
+            derive: { try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1) }
         )
     }
 
     private let defaults: UserDefaults
     private let operations: AddressOperations
-    /// Moves on with each `clear()`, so a reveal the wiped wallet started stops before the next wallet's node.
-    private nonisolated let revealEpoch = OSAllocatedUnfairLock(initialState: 0)
+    /// Moves on with each `clear()`, so a reveal or an address the wiped wallet started stops before the next wallet's node.
+    private nonisolated let walletEpoch = OSAllocatedUnfairLock(initialState: 0)
     private var ledger: Ledger
 
     init(defaults: UserDefaults = .standard, operations: AddressOperations = .live) {
         self.defaults = defaults
         self.operations = operations
         if let data = defaults.data(forKey: Self.defaultsKey), let decoded = try? JSONDecoder().decode(Ledger.self, from: data) {
-            ledger = decoded
+            ledger = decoded.keepingCurrentAssignmentsAsGiven()
         } else {
             ledger = .empty
         }
@@ -68,25 +93,40 @@ actor ReceiveAddressReservationStore {
         return highest.isEmpty ? nil : highest
     }
 
+    func givenAddressesSnapshot() -> [String: [PaykitGivenAddress]]? {
+        ledger.contactAssignmentHistory.isEmpty ? nil : ledger.contactAssignmentHistory
+    }
+
     func legacyPublicAddressesSnapshot() -> [String]? {
         let addresses = defaults.stringArray(forKey: Self.legacyPublicAddressesKey) ?? []
         return addresses.isEmpty ? nil : addresses
     }
 
-    func restoreBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32]?, legacyPublicAddresses: [String]? = nil) {
+    /// The address types with an address someone else holds, who can still pay it, or the wallet's own money went to: money
+    /// sent there is seen only while the wallet monitors the type.
+    func reservedAddressTypes() -> Set<LDKNode.AddressType> {
+        Set(highestReservedReceiveIndexByAddressType().keys.compactMap(LDKNode.AddressType.from(string:)))
+    }
+
+    func restoreBackup(
+        _ highestReservedReceiveIndexByAddressType: [String: UInt32]?, givenAddresses: [String: [PaykitGivenAddress]]? = nil,
+        legacyPublicAddresses: [String]? = nil
+    ) {
         let legacyAddresses = Set(legacyPublicAddressesSnapshot() ?? []).union(legacyPublicAddresses ?? [])
         defaults.set(legacyAddresses.sorted(), forKey: Self.legacyPublicAddressesKey)
         var ceilings = self.highestReservedReceiveIndexByAddressType()
         for (addressType, ceiling) in highestReservedReceiveIndexByAddressType ?? [:] {
             ceilings[addressType] = max(ceilings[addressType] ?? 0, ceiling)
         }
+        let given = Self.joined(ledger.contactAssignmentHistory, givenAddresses ?? [:])
+        ceilings = Self.ceilings(ceilings, reaching: given)
 
-        // An older backup cannot release addresses that this wallet already exposed.
+        // An older backup cannot release addresses that this wallet already exposed, nor forget who got one.
         ledger = Ledger(
             version: Self.schemaVersion,
             reservedReceiveIndexesByAddressType: [:],
             contactAssignments: [:],
-            contactAssignmentHistory: [:],
+            contactAssignmentHistory: given,
             restoredReservedReceiveIndexCeilingsByAddressType: ceilings
         )
         persist()
@@ -96,16 +136,25 @@ actor ReceiveAddressReservationStore {
         }
     }
 
-    /// Raises the reserved index ceilings and adds the legacy public addresses another device on this wallet backed up,
-    /// keeping this device's own reservations and assignments.
-    func mergeBackup(_ highestReservedReceiveIndexByAddressType: [String: UInt32], legacyPublicAddresses: [String]) {
+    /// Raises the reserved index ceilings and adds the legacy public addresses and the addresses given to contacts that
+    /// another device on this wallet backed up, keeping this device's own reservations and assignments, except for an address
+    /// that device reserved or published too and whose list never went out here.
+    func mergeBackup(
+        _ highestReservedReceiveIndexByAddressType: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]] = [:],
+        legacyPublicAddresses: [String]
+    ) {
+        let (known, unsent) = (ledger.contactAssignmentHistory, ledger.unsentAddresses)
+        giveUpUnsentAddresses(
+            reservedIn: Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses), orPublished: legacyPublicAddresses
+        )
+        ledger.contactAssignmentHistory = Self.joined(ledger.contactAssignmentHistory, givenAddresses)
+        if ledger.contactAssignmentHistory != known || ledger.unsentAddresses != unsent {
+            persist()
+            Self.walletBackupDataChangedSubject.send()
+        }
         let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
         let addresses = currentAddresses.union(legacyPublicAddresses)
-        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
-        // Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may
-        // still mean the other device reserved an index below it, which the shown address may be. Indexes start at zero,
-        // so a type with no restored ceiling takes the other device's, zero included.
-        let raised = highestReservedReceiveIndexByAddressType.filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
+        let raised = raisedCeilings(by: highestReservedReceiveIndexByAddressType, givenAddresses: givenAddresses)
         guard addresses != currentAddresses || !raised.isEmpty else { return }
         // As after a restore: the cached receive address may be one the other device reserved or exposed. Removed before
         // the addresses and ceilings are saved, so a stop between the two never leaves it cached.
@@ -127,8 +176,62 @@ actor ReceiveAddressReservationStore {
         Self.walletBackupDataChangedSubject.send()
     }
 
+    /// Whose such an address is only the other device's record says from then on, as no contact here ever learns of it.
+    private func giveUpUnsentAddresses(reservedIn ceilings: [String: UInt32], orPublished published: [String]) {
+        guard let unsent = ledger.unsentAddresses, !unsent.isEmpty else { return }
+        let isGivenUp = { (entry: PaykitGivenAddress) in
+            guard let address = entry.address, unsent.contains(address) else { return false }
+            return published.contains(address) || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
+        }
+        let history = ledger.contactAssignmentHistory
+        ledger.unsentAddresses = unsent.subtracting(history.values.joined().filter(isGivenUp).compactMap(\.address))
+        ledger.contactAssignmentHistory = history.mapValues { $0.filter { !isGivenUp($0) } }.filter { !$0.value.isEmpty }
+    }
+
+    /// The address types another device's backup reserves addresses of that no backup merged or restored here did.
+    func newlyReservedAddressTypes(
+        in highestReservedReceiveIndexByAddressType: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]]
+    ) -> Set<LDKNode.AddressType> {
+        let raised = raisedCeilings(by: highestReservedReceiveIndexByAddressType, givenAddresses: givenAddresses)
+        return Set(raised.keys.compactMap(LDKNode.AddressType.from(string:)))
+    }
+
+    /// Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may still
+    /// mean the other device reserved an index below it, which the shown address may be. Indexes start at zero, so a type
+    /// with no restored ceiling takes the other device's, zero included.
+    private func raisedCeilings(by ceilings: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]]) -> [String: UInt32] {
+        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
+        return Self.ceilings(ceilings, reaching: givenAddresses).filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
+    }
+
+    /// An address a contact got is reserved also when the ceilings kept beside the record don't reach it.
+    private static func ceilings(_ ceilings: [String: UInt32], reaching given: [String: [PaykitGivenAddress]]) -> [String: UInt32] {
+        given.values.joined().reduce(into: ceilings) { $0[$1.addressType] = max($0[$1.addressType] ?? 0, $1.receiveIndex) }
+    }
+
+    /// Every address of both records, each once per contact. Nothing is dropped, not even under a key that isn't a
+    /// public key this version reads: the address was given, so it is never free again.
+    private static func joined(
+        _ record: [String: [PaykitGivenAddress]], _ other: [String: [PaykitGivenAddress]]
+    ) -> [String: [PaykitGivenAddress]] {
+        var joined = record
+        for (contact, added) in other {
+            let contact = PubkyPublicKeyFormat.normalized(contact) ?? contact
+            var given = joined[contact] ?? []
+            for entry in added {
+                if let known = given.firstIndex(where: { $0.isSameAddress(as: entry) }) {
+                    given[known].address = given[known].address ?? entry.address
+                } else {
+                    given.append(entry)
+                }
+            }
+            joined[contact] = given
+        }
+        return joined
+    }
+
     func clear() {
-        revealEpoch.withLock { $0 += 1 }
+        walletEpoch.withLock { $0 += 1 }
         defaults.removeObject(forKey: Self.legacyPublicAddressesKey)
         ledger = .empty
         defaults.removeObject(forKey: Self.defaultsKey)
@@ -137,32 +240,35 @@ actor ReceiveAddressReservationStore {
 
     // MARK: - Reusable Receive
 
-    /// A fresh address of the selected type for the wallet's own Savings, never one a contact holds or Paykit published.
+    /// A fresh address of the selected type for the wallet's own Savings, never one Receive shows, a contact holds or Paykit
+    /// published. Reserved for good but recorded as no contact's, so while the money is on its way this device gives it to no
+    /// contact, nor does another on this wallet once it merged the backup.
     func nextSavingsAddress() async throws -> String {
         let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
-        return try await nextNonReservedReceiveAddress(addressType: addressType) {
-            try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1)
-        }
-    }
-
-    /// A payment request's own address, reserved for good: its payer keeps it, paid or not, so neither Receive nor another
-    /// request ever offers it again, also after a restore.
-    func requestAddress(
-        addressType: LDKNode.AddressType? = nil,
-        isCurrent: @escaping @Sendable () -> Bool = { true },
-        derive: Derive = { try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1) }
-    ) async throws -> String {
-        let addressType = addressType ?? .fromStorage(defaults.string(forKey: "selectedAddressType"))
-        var info = try await nextNonReserved(addressType: addressType, isCurrent: isCurrent, derive: derive)
-        while info.address == reusableOnchainAddress {
-            let previousIndex = info.index
-            info = try await nextNonReserved(addressType: addressType, isCurrent: isCurrent, derive: derive)
-            guard info.index > previousIndex else { throw AppError(message: "Unable to reserve payment request address", debugMessage: nil) }
-        }
+        let info = try await nextUnshown(addressType: addressType)
         reserve(info.index, addressType: addressType)
         persist()
         Self.walletBackupDataChangedSubject.send()
         return info.address
+    }
+
+    /// The same for money that must move whatever the reservations do: takes the address of `fallback`, unreserved, rather
+    /// than fail or wait when they give none in time.
+    nonisolated func nextSavingsAddress(
+        within timeout: Duration = .seconds(3), orElse fallback: () async throws -> String
+    ) async throws -> String {
+        let address = await withDeadline(timeout) { () -> String? in
+            do {
+                return try await self.nextSavingsAddress()
+            } catch {
+                Logger.warn("No Savings address past the reserved ones: \(error)", context: "ReceiveAddressReservationStore")
+                return nil
+            }
+        }
+        if let address = address ?? nil {
+            return address
+        }
+        return try await fallback()
     }
 
     /// Derives the next receive address past every reserved index and legacy public address.
@@ -201,18 +307,40 @@ actor ReceiveAddressReservationStore {
         return info
     }
 
-    /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs, and once the user
+    /// The next address past the reserved ones that Receive doesn't show either, for the caller to reserve. None once the
+    /// wallet it was asked for is wiped.
+    private func nextUnshown(
+        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> LightningService.AddressDerivationInfo {
+        let started = walletEpoch.withLock { $0 }
+        let current: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == started && isCurrent() }
+        var info = try await nextNonReserved(addressType: addressType, isCurrent: current, derive: operations.derive)
+        while info.address == reusableOnchainAddress {
+            let previousIndex = info.index
+            info = try await nextNonReserved(addressType: addressType, isCurrent: current, derive: operations.derive)
+            guard info.index > previousIndex else { throw AppError(message: "Unable to advance reserved payment address", debugMessage: nil) }
+        }
+        return info
+    }
+
+    /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs and once the user
     /// monitors another address type.
     static func revealReservedForWallet() async {
+        await shared.revealReserved(isCurrent: shared.walletCheck())
+    }
+
+    /// Whether the wallet of this call is still the app's and no wipe holds wallet work, for work that outlives its caller.
+    nonisolated func walletCheck() async -> @Sendable () -> Bool {
+        let started = walletEpoch.withLock { $0 }
         let wipe = await MainActor.run { WipeCoordinator.shared }
-        await shared.revealReserved(isCurrent: { wipe.allowsWalletWork })
+        return { [walletEpoch] in wipe.allowsWalletWork && walletEpoch.withLock { $0 } == started }
     }
 
     /// Reveals each monitored address type up to its highest reserved index once the node runs, as 3.2.0 did, so a
     /// restored wallet's scan finds a payment to a reserved address of a type Receive does not derive from.
     func revealReserved(isCurrent: @escaping @Sendable () -> Bool = { true }) async {
-        let started = revealEpoch.withLock { $0 }
-        let current: @Sendable () -> Bool = { [revealEpoch] in !Task.isCancelled && revealEpoch.withLock { $0 } == started && isCurrent() }
+        let started = walletEpoch.withLock { $0 }
+        let current: @Sendable () -> Bool = { [walletEpoch] in !Task.isCancelled && walletEpoch.withLock { $0 } == started && isCurrent() }
         let state = LightningService.addressTypeStateFromUserDefaults(defaults)
         for (addressTypeString, highestReserved) in highestReservedReceiveIndexByAddressType() {
             guard current() else { return }
@@ -228,6 +356,93 @@ actor ReceiveAddressReservationStore {
         }
     }
 
+    // MARK: - Contacts
+
+    /// An address for `contact`'s next payment list or for a request to them, reserved for good and recorded as theirs before
+    /// the caller can send it: they keep it, paid or not, so neither Receive nor another list or request ever offers it
+    /// again, also after a restore. One `isForList` is told to nobody before `startSending`.
+    func newAddress(
+        for contact: String, addressType: LDKNode.AddressType? = nil, isForList: Bool = false,
+        isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> String {
+        guard let contact = PubkyPublicKeyFormat.normalized(contact) else {
+            throw AppError(message: "Unable to reserve an address for an unknown contact", debugMessage: nil)
+        }
+        let addressType = addressType ?? .fromStorage(defaults.string(forKey: "selectedAddressType"))
+        let info = try await nextUnshown(addressType: addressType, isCurrent: isCurrent)
+        reserve(info.index, addressType: addressType)
+        ledger.contactAssignmentHistory[contact, default: []].append(
+            PaykitGivenAddress(addressType: addressType.stringValue, receiveIndex: info.index, address: info.address)
+        )
+        if isForList {
+            ledger.unsentAddresses = (ledger.unsentAddresses ?? []).union([info.address])
+        }
+        persist()
+        Self.walletBackupDataChangedSubject.send()
+        return info.address
+    }
+
+    /// Whether no other phone on this wallet may have given out `address`, which `contact` was given here. Every address given
+    /// here lies past those known until then, so another phone's reservations that reach it later say it may have. Once a
+    /// backup holds it, that phone counts it among its own, and only a contact who got it there too tells.
+    func isHeld(_ address: String, onlyBy contact: String, isBackedUp: Bool) -> Bool {
+        guard let contact = PubkyPublicKeyFormat.normalized(contact),
+              let given = ledger.contactAssignmentHistory[contact]?.last(where: { $0.address == address }),
+              legacyPublicAddressesSnapshot()?.contains(address) != true
+        else { return false }
+        let isAnothersToo = ledger.contactAssignmentHistory.contains { holder, addresses in
+            holder != contact && addresses.contains { $0.isSameAddress(as: given) }
+        }
+        guard !isAnothersToo else { return false }
+        return isBackedUp || ledger.restoredReservedReceiveIndexCeilingsByAddressType[given.addressType].map { given.receiveIndex > $0 } ?? true
+    }
+
+    /// Whether the list with `address` may go to `contact`, see `isHeld`. From then on the address counts as theirs for good,
+    /// as they may have got it whatever becomes of the send.
+    func startSending(_ address: String, to contact: String, isBackedUp: Bool) -> Bool {
+        guard isHeld(address, onlyBy: contact, isBackedUp: isBackedUp) else { return false }
+        if ledger.unsentAddresses?.remove(address) != nil {
+            persist()
+        }
+        return true
+    }
+
+    /// The contact who got these addresses, all paid by one transaction, in a list or a request. Nil when none did, and when
+    /// more than one did, as two phones on one wallet can give one address to two contacts before their records join.
+    func contact(forAddresses addresses: [String]) async -> String? {
+        await fillInAddresses()
+        let paid = Set(addresses.map { $0.lowercased() })
+        let paidEntries = ledger.contactAssignmentHistory.values.joined().filter { $0.address.map { paid.contains($0.lowercased()) } == true }
+        let contacts = ledger.contactAssignmentHistory.filter { _, given in
+            given.contains { entry in paidEntries.contains { $0.isSameAddress(as: entry) } }
+        }
+        return contacts.count == 1 ? contacts.keys.first : nil
+    }
+
+    /// Works out the addresses 3.2 kept only the index of, once each. One the node can't give now, such as one of a type it
+    /// doesn't monitor, stays without and is tried again at the next call.
+    private func fillInAddresses() async {
+        let started = walletEpoch.withLock { $0 }
+        var resolved: [String: [UInt32: String]] = [:]
+        for entry in ledger.contactAssignmentHistory.values.joined() where entry.address == nil {
+            guard let addressType = LDKNode.AddressType.from(string: entry.addressType) else { continue }
+            let address = try? await operations.resolve(addressType, entry.receiveIndex)
+            guard walletEpoch.withLock({ $0 }) == started else { return }
+            if let address {
+                resolved[entry.addressType, default: [:]][entry.receiveIndex] = address
+            }
+        }
+        guard !resolved.isEmpty, walletEpoch.withLock({ $0 }) == started else { return }
+        ledger.contactAssignmentHistory = ledger.contactAssignmentHistory.mapValues { given in
+            given.map { entry in
+                var entry = entry
+                entry.address = entry.address ?? resolved[entry.addressType]?[entry.receiveIndex]
+                return entry
+            }
+        }
+        persist()
+    }
+
     func isUnavailableForReusableReceive(address: String) async -> Bool {
         guard !address.isEmpty else { return false }
         if legacyPublicAddressesSnapshot()?.contains(address) == true {
@@ -239,18 +454,24 @@ actor ReceiveAddressReservationStore {
                   addressType.matchesAddressFormat(address, network: Env.network)
             else { continue }
 
+            // An address a contact got is kept as text, so it is compared without being worked out again.
+            let given = givenAddresses(ofType: addressTypeString)
+            if given.values.contains(address) {
+                return true
+            }
+
             // A restored backup keeps only each type's ceiling, and every index up to it stays reserved. The range is walked
             // in place, never collected, and each index is resolved once.
             var explicitIndexes = Array(ledger.reservedReceiveIndexesByAddressType[addressTypeString] ?? [])
             if let restoredCeiling = ledger.restoredReservedReceiveIndexCeilingsByAddressType[addressTypeString] {
-                for receiveIndex in 0 ... restoredCeiling {
+                for receiveIndex in 0 ... restoredCeiling where given[receiveIndex] == nil {
                     if await isReserved(address, addressType, receiveIndex) {
                         return true
                     }
                 }
                 explicitIndexes.removeAll { $0 <= restoredCeiling }
             }
-            for receiveIndex in explicitIndexes.sorted() {
+            for receiveIndex in explicitIndexes.sorted() where given[receiveIndex] == nil {
                 if await isReserved(address, addressType, receiveIndex) {
                     return true
                 }
@@ -258,6 +479,12 @@ actor ReceiveAddressReservationStore {
         }
 
         return false
+    }
+
+    /// The addresses of one type given to contacts, by index, without those still to be worked out.
+    private func givenAddresses(ofType addressType: String) -> [UInt32: String] {
+        let given = ledger.contactAssignmentHistory.values.joined().filter { $0.addressType == addressType }
+        return Dictionary(given.compactMap { entry in entry.address.map { (entry.receiveIndex, $0) } }) { first, _ in first }
     }
 
     /// Whether `address` is the one at the reserved `receiveIndex`. Every await of the walk is here, so it fails closed:
@@ -318,7 +545,8 @@ actor ReceiveAddressReservationStore {
         }
     }
 
-    /// The schema Paykit v0.1 wrote; contact and public assignments are kept only so a write does not drop them.
+    /// The schema Paykit v0.1 wrote. The address each contact had then was in `contactAssignments`: it joins those given, and
+    /// nothing is written there any more, as an address given once never goes out again.
     private struct Ledger: Codable {
         static let empty = Ledger(
             version: ReceiveAddressReservationStore.schemaVersion,
@@ -331,9 +559,24 @@ actor ReceiveAddressReservationStore {
         var version: Int
         var reservedReceiveIndexesByAddressType: [String: Set<UInt32>]
         var contactAssignments: [String: StoredAssignment]
-        var contactAssignmentHistory: [String: [StoredAssignment]]
+        /// Every address each contact got, by the contact's normalized public key.
+        var contactAssignmentHistory: [String: [PaykitGivenAddress]]
         var restoredReservedReceiveIndexCeilingsByAddressType: [String: UInt32]
         var publicAssignments: [String: StoredAssignment]?
+        /// Those in the history whose payment list never started to go out, so no contact knows them. On this device only.
+        var unsentAddresses: Set<String>?
+
+        func keepingCurrentAssignmentsAsGiven() -> Ledger {
+            var ledger = self
+            for (contact, assignment) in contactAssignments {
+                let current = PaykitGivenAddress(addressType: assignment.addressType, receiveIndex: assignment.receiveIndex)
+                if contactAssignmentHistory[contact]?.contains(where: { $0.isSameAddress(as: current) }) != true {
+                    ledger.contactAssignmentHistory[contact, default: []].append(current)
+                }
+            }
+            ledger.contactAssignments = [:]
+            return ledger
+        }
     }
 
     private struct StoredAssignment: Codable {

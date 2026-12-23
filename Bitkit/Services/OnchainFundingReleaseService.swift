@@ -95,11 +95,13 @@ actor OnchainFundingReleaseService {
 
     private func finishRelease(_ attempt: OnchainSendAttempt, context: OnchainSendPendingContext) async throws {
         guard try await attemptService.pendingAttempt(context: context) == attempt else { throw OnchainSendAttemptError.unresolved }
-        try await attemptService.abandonUnbroadcast(attempt)
         if let requestId = attempt.requestId {
             // A Paykit payment's lookup then waits for a confirmed spend of these coins, as until then the original can confirm.
+            // Kept before the attempt goes: stopped in between, the release is only finished again, while without the
+            // attempt and this the payment would stay pending for good.
             paykitSends.released(requestId: requestId, releaseTxid: attempt.releaseTxid, inputs: attempt.recoveryContext?.inputs)
         }
+        try await attemptService.abandonUnbroadcast(attempt)
         do {
             try LegacyPaykitWalletBackup.retireProof(of: attempt, in: legacyPaykit)
         } catch {

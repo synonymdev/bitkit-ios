@@ -2,6 +2,7 @@
 import enum BitkitCore.PubkyError
 import struct BitkitCore.PubkyGrantSession
 import Combine
+import enum Paykit.WalletError
 import UIKit
 import XCTest
 
@@ -53,6 +54,20 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryModeClosesThePaykitWalletAndOpensNone() async {
+        defer { PaykitWalletService.isRecoveryModeShown = false }
+        let closed = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+        PaykitWalletService.isRecoveryModeShown = true
+        await fulfillment(of: [closed], timeout: 5)
+        let allowedDuring = await PaykitWalletService.allowsOpen()
+        PaykitWalletService.isRecoveryModeShown = false
+        let allowedAfter = await PaykitWalletService.allowsOpen()
+
+        XCTAssertFalse(allowedDuring, "A session restored in Recovery Mode opens no wallet")
+        XCTAssertTrue(allowedAfter)
+    }
+
+    @MainActor
     func testAProfileDeletionClosesThePaykitWalletsOneOpenGate() async throws {
         let manager = PubkyProfileManager()
         let allowedBefore = await PaykitWalletService.allowsOpen()
@@ -77,16 +92,13 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testAFailedSignOutStartsThePaykitWalletItStoppedAgain() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         let savedStop = PubkyProfileManager.stopPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
             PubkyProfileManager.stopPaykitWallet = savedStop
         }
         var events: [String] = []
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { events.append("start") }
         PubkyProfileManager.stopPaykitWallet = { events.append("stop") }
         let manager = PubkyProfileManager()
@@ -101,20 +113,12 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
-    func testTheSuiteKeepsAFailedSignOutAwayFromTheLiveWallet() {
-        XCTAssertFalse(PubkyProfileManager.isNodeRunning(), "A failed sign-out in this suite never starts the live Paykit wallet")
-    }
-
-    @MainActor
     func testAnIdentityClearedDuringTheDeletionIsOwedNoWalletStart() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
         let manager = PubkyProfileManager()
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
@@ -133,14 +137,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testASignOutThatSucceedsAfterAFailedOneInsideADeletionCancelsTheQueuedStart() async throws {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
 
         try await withEmptyIdentityStorage {
@@ -158,14 +159,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testASecondSignOutStartedDuringTheFirstRunsAfterItAndOwesNoWalletStart() async throws {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
 
         try await withEmptyIdentityStorage {
@@ -207,14 +205,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testASignOutAskedDuringAResetRunsAfterItAndOwesNoWalletStart() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
         let manager = PubkyProfileManager()
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
@@ -252,14 +247,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testASignOutWaitingBehindAnAbandonedSessionDiscardOwesNoWalletStart() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
         let manager = PubkyProfileManager()
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
@@ -310,14 +302,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testASignOutWaitingBehindADiscardThatOnlyForgotTheSessionOwesNoWalletStart() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
         let manager = PubkyProfileManager()
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
@@ -345,14 +334,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testASignOutAskedWhileADiscardEndsItsTeardownOwesNoWalletStart() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
         let ending = expectation(description: "The discard is ending its teardown")
         let (release, releaseSink) = AsyncStream<Void>.makeStream()
@@ -416,14 +402,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testASignOutInsideADeletionQueuedBehindAResetOwesNoWalletStart() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
         let manager = PubkyProfileManager()
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
@@ -508,14 +491,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testAFailedSignOutInsideADeletionStartsTheWalletOnceTheDeletionEnds() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var deletionInFlightAtStart: [Bool] = []
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { deletionInFlightAtStart.append(PubkyProfileManager.isProfileDeletionInFlight) }
         let manager = PubkyProfileManager()
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
@@ -532,14 +512,11 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testARestoreWhileSignedInRetriesThePaykitOpen() async {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
         let savedStart = PubkyProfileManager.startPaykitWallet
         defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
             PubkyProfileManager.startPaykitWallet = savedStart
         }
         var starts = 0
-        PubkyProfileManager.isNodeRunning = { true }
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
         let manager = PubkyProfileManager()
         manager.publicKey = "pubky" + String(repeating: "y", count: 52)
@@ -1358,13 +1335,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let preferenceKeys = ["pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_setup_pending"]
         let savedPreferences = preferenceKeys.map { defaults.object(forKey: $0) }
-        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
             AdoptedPubkyReference.current = savedReference
             for (key, value) in zip(preferenceKeys, savedPreferences) {
                 defaults.set(value, forKey: key)
             }
-            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, value) in zip(keys, savedCredentials) {
                 if let value {
                     try? Keychain.upsert(key: key, data: value)
@@ -1529,13 +1504,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let preferenceKeys = ["pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_setup_pending"]
         let savedPreferences = preferenceKeys.map { defaults.object(forKey: $0) }
-        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
             AdoptedPubkyReference.current = savedReference
             for (key, value) in zip(preferenceKeys, savedPreferences) {
                 defaults.set(value, forKey: key)
             }
-            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, value) in zip(keychainKeys, savedCredentials) {
                 if let value {
                     try? Keychain.upsert(key: key, data: value)
@@ -1617,6 +1590,347 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertNotNil(manager.publicKey)
         XCTAssertEqual(manager.authState, .authenticated)
         XCTAssertTrue(manager.isProfileSetupPending)
+    }
+
+    @MainActor
+    func testAPubkyAnotherInstallationManagesIsLeftAsItWas() async throws {
+        TeardownSeams.stub()
+        let savedReference = AdoptedPubkyReference.current
+        let savedCheck = PubkyProfileManager.isAdoptedIdentityManagedElsewhere
+        defer {
+            AdoptedPubkyReference.current = savedReference
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = savedCheck
+            TeardownSeams.restore()
+        }
+        AdoptedPubkyReference.current = nil
+        let calls = TeardownEvents()
+        PubkyProfileManager.beginProfileTeardown = { calls.record("teardown") }
+        PubkyProfileManager.stopPaykitWallet = {
+            XCTAssertNil(AdoptedPubkyReference.current, "No start may find the pubky any more")
+            calls.record("wallet stopped")
+        }
+        PubkyProfileManager.endProfileTeardown = { calls.record("teardown over") }
+        PubkyProfileManager.isAdoptedIdentityManagedElsewhere = {
+            XCTAssertEqual(AdoptedPubkyReference.current?.pubky, "ring-identity", "Asked while the pubky is the current one")
+            calls.record("asked")
+            return true
+        }
+        let manager = PubkyProfileManager()
+
+        do {
+            _ = try await manager.adoptRingIdentity(
+                pubky: "ring-identity",
+                loadSecret: { _, _ in String(repeating: "02", count: 32) },
+                signIn: { _ in calls.record("signed in") },
+                signOut: { calls.record("signed out") },
+                fetchProfile: { _ in
+                    XCTFail("The sign-in ends before the profile")
+                    return nil
+                }
+            )
+            XCTFail("Bitkit may not sign in by itself")
+        } catch is PubkyProfileManager.RingManagesIdentity {}
+
+        XCTAssertEqual(calls.take(), ["signed in", "asked", "teardown", "wallet stopped", "signed out", "teardown over"])
+        XCTAssertNil(AdoptedPubkyReference.current)
+        XCTAssertNil(manager.publicKey)
+        XCTAssertFalse(manager.isAuthenticated)
+        XCTAssertFalse(manager.isAdoptingRingIdentity)
+    }
+
+    /// Paykit's answer can take 20 seconds.
+    @MainActor
+    func testARingSignInEndsWhenAWipeCameWhilePaykitAnswered() async throws {
+        TeardownSeams.stub()
+        let savedReference = AdoptedPubkyReference.current
+        let savedCheck = PubkyProfileManager.isAdoptedIdentityManagedElsewhere
+        defer {
+            AdoptedPubkyReference.current = savedReference
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = savedCheck
+            TeardownSeams.restore()
+        }
+        for isManaged in [false, true] {
+            AdoptedPubkyReference.current = nil
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = {
+                await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: { AdoptedPubkyReference.current = nil })
+                return isManaged
+            }
+            let manager = PubkyProfileManager()
+
+            do {
+                _ = try await manager.adoptRingIdentity(
+                    pubky: "ring-identity",
+                    loadSecret: { _, _ in String(repeating: "02", count: 32) },
+                    signIn: { _ in },
+                    signOut: { XCTFail("The session may be the next identity's by now") },
+                    fetchProfile: { _ in nil }
+                )
+                XCTFail("The identity is gone")
+            } catch is CancellationError {}
+
+            XCTAssertNil(manager.publicKey)
+            XCTAssertNil(AdoptedPubkyReference.current)
+        }
+    }
+
+    @MainActor
+    func testRingIsAskedOnlyForAPubkyItManages() async {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        func signIn(isManaged: Bool, isOpen: Bool = false, ending: PaykitRingSignIn.Ending = .signedIn) async -> ([String], Error?) {
+            let manager = PubkyProfileManager()
+            var steps: [String] = []
+            do {
+                let adopted = try await manager.signInWithRingIdentity(
+                    pubky: profile.publicKey,
+                    isRequestOpen: { _ in isOpen },
+                    askRing: { _ in
+                        steps.append("ask")
+                        return ending
+                    },
+                    adopt: { _ in
+                        steps.append("adopt")
+                        // Once Ring approved Bitkit, its wallet opens with that approval.
+                        guard !isManaged || steps.contains("ask") else { throw PubkyProfileManager.RingManagesIdentity() }
+                        return profile
+                    }
+                )
+                XCTAssertEqual(adopted?.publicKey, profile.publicKey)
+                return (steps, nil)
+            } catch {
+                return (steps, error)
+            }
+        }
+
+        let own = await signIn(isManaged: false)
+        XCTAssertEqual(own.0, ["adopt"])
+        XCTAssertNil(own.1)
+        let managed = await signIn(isManaged: true)
+        XCTAssertEqual(managed.0, ["adopt", "ask", "adopt"])
+        XCTAssertNil(managed.1)
+        let open = await signIn(isManaged: true, isOpen: true)
+        XCTAssertEqual(open.0, ["ask", "adopt"], "An open request goes on without another look")
+        let cancelled = await signIn(isManaged: true, ending: .cancelled)
+        XCTAssertEqual(cancelled.0, ["adopt", "ask"])
+        XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
+        let failed = await signIn(isManaged: true, ending: .failed)
+        XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+    }
+
+    @MainActor
+    func testRingStaysClosedOnceTheUserLeftTheScreen() async {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        for isOpen in [false, true] {
+            let visit = PaykitOpenAttempt()
+            do {
+                _ = try await PubkyProfileManager().signInWithRingIdentity(
+                    pubky: profile.publicKey, visit: visit,
+                    isRequestOpen: { _ in
+                        if isOpen {
+                            visit.end()
+                        }
+                        return isOpen
+                    },
+                    askRing: { _ in
+                        XCTFail("Ring would open over the next screen")
+                        return .signedIn
+                    },
+                    adopt: { _ in
+                        visit.end()
+                        throw PubkyProfileManager.RingManagesIdentity()
+                    }
+                )
+                XCTFail("Bitkit may not sign in by itself")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "Nothing to show")
+            }
+        }
+    }
+
+    @MainActor
+    func testAPubkyBitkitManagesIsSignedInAlsoAfterTheUserLeftTheScreen() async throws {
+        let profile = makeProfile(publicKey: "pubky" + String(repeating: "y", count: 52), name: "Alice")
+        let visit = PaykitOpenAttempt()
+
+        let adopted = try await PubkyProfileManager().signInWithRingIdentity(
+            pubky: profile.publicKey, visit: visit,
+            isRequestOpen: { _ in false },
+            askRing: { _ in
+                XCTFail("Ring has no say over it")
+                return .failed
+            },
+            adopt: { _ in
+                visit.end()
+                return profile
+            }
+        )
+
+        XCTAssertEqual(adopted?.publicKey, profile.publicKey)
+    }
+
+    @MainActor
+    func testARetryAsksRingOnlyWhileAnotherInstallationSignsForItsPubky() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        let key = String(repeating: "y", count: 52)
+        func retry(_ failure: Error?, isRing: Bool = true, ending: PaykitRingSignIn.Ending = .signedIn) async -> ([String], Error?) {
+            AdoptedPubkyReference.current = isRing ? (SharedPubkyKeychain.ringSourceApp, key) : nil
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky\(key)"
+            var steps: [String] = []
+            do {
+                try await manager.retryPaykitWallet(
+                    start: {
+                        steps.append("start")
+                        // Once Ring approved Bitkit, the wallet opens with that approval.
+                        return steps.contains("ask") ? nil : failure
+                    },
+                    isRequestOpen: { _ in false },
+                    askRing: {
+                        XCTAssertEqual($0, key)
+                        steps.append("ask")
+                        return ending
+                    }
+                )
+                return (steps, nil)
+            } catch {
+                return (steps, error)
+            }
+        }
+
+        for failure in [WalletError.NotSigner, .SignerRestoreRequired] {
+            let managed = await retry(failure)
+            XCTAssertEqual(managed.0, ["start", "ask", "start"])
+            XCTAssertNil(managed.1)
+            let own = await retry(failure, isRing: false)
+            XCTAssertEqual(own.0, ["start"], "Ring has no say over a pubky made in Bitkit")
+        }
+        for failure in [nil, WalletError.RuntimeUnavailable] {
+            let quiet = await retry(failure)
+            XCTAssertEqual(quiet.0, ["start"])
+            XCTAssertNil(quiet.1)
+        }
+        let cancelled = await retry(WalletError.NotSigner, ending: .cancelled)
+        XCTAssertEqual(cancelled.0, ["start", "ask"])
+        XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
+        let failed = await retry(WalletError.NotSigner, ending: .failed)
+        XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+    }
+
+    @MainActor
+    func testARetryLeavesRingClosedOnceTheUserLeftTheContacts() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        let key = String(repeating: "y", count: 52)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, key)
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky\(key)"
+        let visit = PaykitOpenAttempt()
+
+        do {
+            try await manager.retryPaykitWallet(
+                visit: visit,
+                start: {
+                    visit.end()
+                    return WalletError.NotSigner
+                },
+                isRequestOpen: { _ in false },
+                askRing: { _ in
+                    XCTFail("Ring would open over the next screen")
+                    return .signedIn
+                }
+            )
+            XCTFail("Another installation signs for the pubky")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "Nothing to show")
+        }
+    }
+
+    /// Ring answered after a retry whose wait had ended: Bitkit was closed, or the user left Contacts.
+    @MainActor
+    func testAnApprovalForThePubkySignedInOpensItsWallet() async throws {
+        let savedStart = PubkyProfileManager.startPaykitWallet
+        defer { PubkyProfileManager.startPaykitWallet = savedStart }
+        var starts = 0
+        PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        let pubky = "pubky" + String(repeating: "y", count: 52)
+        let manager = PubkyProfileManager()
+        manager.isInitialized = true
+        manager.publicKey = pubky
+
+        let isSignedIn = try await manager.resumeRingSignIn(resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") })
+        XCTAssertTrue(isSignedIn)
+        XCTAssertEqual(starts, 1)
+
+        do {
+            _ = try await manager.resumeRingSignIn(resume: { (pubky, .failed) })
+            XCTFail("A failure must reach the user")
+        } catch is PaykitRingSignIn.Failed {}
+        XCTAssertEqual(starts, 1)
+    }
+
+    @MainActor
+    func testASignInThroughRingLeftOpenSignsInOnceRingApprovedBitkit() async throws {
+        let (pubky, other) = ("pubky" + String(repeating: "y", count: 52), "pubky" + String(repeating: "b", count: 52))
+        func adopted(_ ending: PaykitRingSignIn.Ending?, signedIn: String? = nil, isInitialized: Bool = true) async throws -> [String] {
+            let manager = PubkyProfileManager()
+            manager.isInitialized = isInitialized
+            manager.publicKey = signedIn
+            var adopted: [String] = []
+            let isSignedIn = try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
+            XCTAssertEqual(isSignedIn, ending == .signedIn && isInitialized && signedIn != other)
+            return adopted
+        }
+
+        let approved = try await adopted(.signedIn)
+        XCTAssertEqual(approved, [pubky])
+        let quiet = try await [
+            adopted(nil), adopted(.cancelled), adopted(.signedIn, signedIn: pubky), adopted(.failed, signedIn: other),
+            adopted(.signedIn, isInitialized: false), adopted(.signedIn, signedIn: other),
+        ]
+        XCTAssertEqual(quiet, Array(repeating: [], count: 6))
+        do {
+            _ = try await adopted(.failed)
+            XCTFail("A failure must reach the user")
+        } catch {
+            XCTAssertTrue(error is PaykitRingSignIn.Failed)
+        }
+    }
+
+    /// A shop that waited over a lock for Bitkit's own approval gets no turn when Ring didn't give it.
+    @MainActor
+    func testASignInThroughRingThatEndsTakesTheShopThatWaitedForItAlong() async throws {
+        for (ending, isKept) in [(PaykitRingSignIn.Ending.cancelled, false), (.failed, false), (nil, true)] {
+            let ring = FakeRing()
+            let shops = ring.approval()
+            try? await shops.signIn(
+                link: shopTestAuthUrl(), pubky: ring.pubky, choice: .init(accountName: "Shop"), isLockedSince: { true }
+            ) { throw CancellationError() }
+            XCTAssertNotNil(try ring.state())
+            let manager = PubkyProfileManager()
+            manager.isInitialized = true
+
+            _ = try? await manager.resumeRingSignIn(resume: { ending.map { (ring.pubky, $0) } }, shops: shops)
+
+            XCTAssertEqual(try ring.state() != nil, isKept)
+            XCTAssertEqual(shops.signedIn()?.ending, isKept ? .signedIn : nil)
+        }
+    }
+
+    /// Ring's approval arrives while the app goes on by itself, at launch or at Ring's return.
+    @MainActor
+    func testARingApprovalAfterTheIdentityChangedSignsNothingIn() async throws {
+        TeardownSeams.stub()
+        defer { TeardownSeams.restore() }
+        let manager = PubkyProfileManager()
+        manager.isInitialized = true
+
+        let isSignedIn = try await manager.resumeRingSignIn(resume: {
+            await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: {})
+            return ("pubky" + String(repeating: "y", count: 52), .signedIn)
+        }, adopt: { _ in XCTFail("A sign-out or a wipe came first") })
+
+        XCTAssertFalse(isSignedIn)
+        XCTAssertNil(manager.publicKey)
     }
 
     @MainActor
@@ -2213,6 +2527,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTAssertEqual(manager.profile?.tags, ["friend", "work"])
             XCTAssertEqual(manager.profile?.tagsUnread, false)
 
+            let v01Removals = TeardownEvents()
+            PubkyProfileManager.removeV01EndpointsOnce = { v01Removals.record($0) }
             try await manager.createIdentity(
                 name: "Renamed",
                 bio: restored.bio,
@@ -2222,6 +2538,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 baseTagsUnread: restored.tagsUnread
             )
 
+            XCTAssertEqual(v01Removals.take(), [ringKeyA], "A removal still owed for the identity runs")
             let published = await publications.published
             let profile = try XCTUnwrap(published.first)
             XCTAssertEqual(published.count, 1)
@@ -2235,9 +2552,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         snapshotAppDefaultsDomain()
         let keys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
         let saved = try keys.map { try Keychain.load(key: $0) }
-        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
-            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, data) in zip(keys, saved) {
                 if let data {
                     try? Keychain.upsert(key: key, data: data)
@@ -2360,6 +2675,8 @@ final class PubkyProfileManagerTests: XCTestCase {
         )
         var shouldFailActivation = true
         var activationCount = 0
+        let v01Removals = TeardownEvents()
+        PubkyProfileManager.removeV01EndpointsOnce = { v01Removals.record($0) }
 
         func rejectConcurrentSignup() async {
             do {
@@ -2406,8 +2723,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertNil(manager.publicKey)
         XCTAssertFalse(manager.isProfileSetupPending)
 
+        XCTAssertEqual(v01Removals.take(), [])
+
         shouldFailActivation = false
         try await completeSignup()
+        XCTAssertEqual(v01Removals.take(), ["pubky_test"], "A removal still owed for the identity runs")
         XCTAssertEqual(activationCount, 2)
         XCTAssertEqual(manager.publicKey, "pubky_test")
         XCTAssertEqual(manager.authState, .authenticated)
@@ -2719,8 +3039,11 @@ final class PubkyProfileManagerTests: XCTestCase {
             await stub.setProfile(nil, for: ringKeyA)
             await stub.setHoldsRequests(true)
 
+            let v01Removals = TeardownEvents()
+            PubkyProfileManager.removeV01EndpointsOnce = { v01Removals.record($0) }
             let adopted = try await manager.completeRingAdoptionForTesting(publicKey: ringKeyA)
             XCTAssertEqual(adopted?.tags, ["friend", "work"], "Adoption reuses the cached row")
+            XCTAssertEqual(v01Removals.take(), [ringKeyA], "A removal still owed for the identity runs")
             await stub.waitForRequests(2)
 
             let save = Task {
@@ -4046,6 +4369,21 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testASignInFromTheProfileEndsTheTurnOfAShopThatWaited() async throws {
+        let ring = FakeRing()
+        let shops = ring.approval()
+        try? await shops.signIn(
+            link: shopTestAuthUrl(), pubky: ring.pubky, choice: .init(accountName: "Shop"), isLockedSince: { true }
+        ) { throw CancellationError() }
+        XCTAssertNotNil(try ring.state())
+
+        // No Pubky Ring secret is stored under test, so signing in fails.
+        _ = try? await PubkyChoiceView.adoptRingIdentity(bareRingKeyA, pubkyProfile: PubkyProfileManager(), shops: shops) {}
+
+        XCTAssertNil(try ring.state())
+    }
+
+    @MainActor
     func testAdoptingStopsOnlyTheOtherRowLookupsAndAFailedAdoptReloadsTheRows() async {
         let stub = RemoteProfileStub(profiles: [ringKeyA: makeProfile(publicKey: ringKeyA, name: "Alice")], holdsRequests: true)
         let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) })
@@ -5314,27 +5652,23 @@ private final class LockedCalls: @unchecked Sendable {
 @MainActor
 enum TeardownSeams {
     typealias Seam = @MainActor () async -> Void
-    private static var saved: (begin: Seam, stop: Seam, end: Seam, isNodeRunning: @MainActor () -> Bool, start: @MainActor () -> Void)?
-    private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void, end: @MainActor () -> Void)?
+    private static var saved: (begin: Seam, stop: Seam, end: Seam, start: @MainActor () -> Void)?
+    private static var savedV01: (remove: @MainActor (String) -> Void, drop: @MainActor () -> Void)?
 
     static func stub() {
         saved = (
             PubkyProfileManager.beginProfileTeardown, PubkyProfileManager.stopPaykitWallet, PubkyProfileManager.endProfileTeardown,
-            PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet
+            PubkyProfileManager.startPaykitWallet
         )
         PubkyProfileManager.beginProfileTeardown = {}
         PubkyProfileManager.stopPaykitWallet = {}
         PubkyProfileManager.endProfileTeardown = {}
-        // A failed sign-out starts the wallet again, which must not reach the live node or Paykit wallet.
-        PubkyProfileManager.isNodeRunning = { false }
-        PubkyProfileManager.startPaykitWallet = { XCTFail("A test started the live Paykit wallet") }
+        // A failed sign-out starts the wallet again, which must not reach the live Paykit wallet.
+        PubkyProfileManager.startPaykitWallet = {}
         // Neither may touch the simulator's own defaults or homeserver.
-        savedV01 = (
-            PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.dropUnnamedV01Removal, PubkyProfileManager.endV01Removal
-        )
+        savedV01 = (PubkyProfileManager.removeV01EndpointsOnce, PubkyProfileManager.dropUnnamedV01Removal)
         PubkyProfileManager.removeV01EndpointsOnce = { _ in }
         PubkyProfileManager.dropUnnamedV01Removal = {}
-        PubkyProfileManager.endV01Removal = {}
         // A sign-out that runs to the end leaves the live session, the simulator's keychain and its image cache alone.
         savedSessionEnd = (
             PubkyProfileManager.endSignedInSession, PubkyProfileManager.forgetUnrestoredSession,
@@ -5356,13 +5690,11 @@ enum TeardownSeams {
         PubkyProfileManager.beginProfileTeardown = saved.begin
         PubkyProfileManager.stopPaykitWallet = saved.stop
         PubkyProfileManager.endProfileTeardown = saved.end
-        PubkyProfileManager.isNodeRunning = saved.isNodeRunning
         PubkyProfileManager.startPaykitWallet = saved.start
         self.saved = nil
         if let savedV01 {
             PubkyProfileManager.removeV01EndpointsOnce = savedV01.remove
             PubkyProfileManager.dropUnnamedV01Removal = savedV01.drop
-            PubkyProfileManager.endV01Removal = savedV01.end
             self.savedV01 = nil
         }
         if let savedSessionEnd {
