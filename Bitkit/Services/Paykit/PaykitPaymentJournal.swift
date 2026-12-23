@@ -87,14 +87,6 @@ struct PaykitMethodAttempt: Codable, Equatable {
         rail == .usdt ? nil : PaykitBitcoin.sats(Amount(asset: PaykitBitcoin.asset, value: amountValue))
     }
 
-    /// The reason of an attempt that was stopped before anything went out, as when its wallet closed.
-    static let cancelled = "cancelled"
-
-    /// Whether only that kept an automatic payment from being made, so it can be made once a wallet is open again.
-    var wasCutShort: Bool {
-        allowance != nil && state == .failed && failureReason == Self.cancelled
-    }
-
     /// Why it failed, when the user is told more than that it did.
     var refusal: PaykitPaymentRefusal? {
         failureReason.flatMap(PaykitPaymentRefusal.init(rawValue:))

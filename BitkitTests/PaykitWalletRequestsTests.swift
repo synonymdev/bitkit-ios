@@ -5166,6 +5166,43 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAnAutomaticPaymentTheCloseStoppedAfterItBeganLeavesTheRequestUnpaid() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        var request = oneTime(payee: payee)
+        request.manualOnly = false
+        await wallet.set(allowances: [allowance(from: payee)])
+        let app = app()
+        await app.automatic.afterReceive(wallet).value
+        await wallet.set(requests: [request])
+        var stopped = lightningAttempt("a1", paymentHash: "abcd")
+        stopped.paysFor = PaykitIncomingRequest.ID(request: request.id).journalKey
+        stopped.allowance = "01"
+        stopped.state = .failed
+        stopped.failureReason = "cancelled"
+        await wallet.set(begins: "a1")
+        await wallet.set(payError: WalletError.Closed)
+        await wallet.set(beforePaying: { [journalStore, stopped] in
+            try? journalStore?.save([stopped])
+            app.automatic.stop()
+        })
+        await app.automatic.afterReceive(wallet).value
+        await wallet.set(payError: nil)
+
+        for (host, automatic) in [app, self.app()] {
+            await automatic.afterReceive(wallet).value
+            let listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.payable], "The user can pay it")
+            XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [false])
+        }
+        let calls = await wallet.allowancePayCalls.count
+        XCTAssertEqual(calls, 1)
+        let unanswered = await effects.unanswered
+        XCTAssertEqual(unanswered, [], "Nothing was sent, so nothing says that it may be paid")
+        let applied = await effects.applied
+        XCTAssertEqual(applied, [])
+    }
+
     /// What can change while an automatic payment waits for another payment to end.
     private enum Change: CaseIterable {
         case none, allowancesOff, appLeft, cancelled, paused, ended, paidByHand

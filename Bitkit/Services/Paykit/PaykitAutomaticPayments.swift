@@ -378,9 +378,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                         }
                     }
                 }
-                let result = try await payment.value
-                guard !isCutShort(result) else { return .notPaid }
-                switch result {
+                switch try await payment.value {
+                case let .refused(code) where !Self.waitingCodes.contains(code) && isStoppedBeforeItBegan(request.id):
+                    return .notPaid
                 case .refused(code: "allowance_limit"):
                     continue
                 case let .refused(code) where Self.waitingCodes.contains(code):
@@ -400,7 +400,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     break
                 }
             } catch {
-                guard !isInterrupted else { return .notPaid }
+                guard !isStoppedBeforeItBegan(request.id) else { return .notPaid }
                 Logger.warn("A covered request stays the user's to pay: \(PaykitWalletService.describe(error))", context: Self.context)
                 handBack(candidate, forGood: false)
             }
@@ -412,19 +412,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return .notPaid
     }
 
-    /// Whether the wallet closes or iOS took its store, so what a payment answers can come from that alone.
-    private var isInterrupted: Bool {
-        Task.isCancelled || isStoreLost()
+    /// Whether the wallet closes, or iOS took its store, with no payment of the request begun, so its answer comes from that
+    /// alone. The next open wallet goes on with the request then. Once one was begun it never does: the user may have paid
+    /// that invoice or address from elsewhere, and a second payment can get another one.
+    private func isStoppedBeforeItBegan(_ id: RequestId) -> Bool {
+        guard Task.isCancelled || isStoreLost() else { return false }
+        return (try? attempted().contains(PaykitIncomingRequest.ID(request: id).journalKey)) == false
     }
 
-    /// Whether that kept the payment from being made: nothing was sent, and the next open wallet goes on with the request.
-    private func isCutShort(_ result: PaykitPayResult?) -> Bool {
-        guard isInterrupted else { return false }
-        switch result {
-        case let .refused(code): return !Self.waitingCodes.contains(code)
-        case let .outcome(.failed(attemptId, _)): return (try? journal.attempt(attemptId))?.wasCutShort == true
-        default: return false
-        }
+    /// The requests a payment was ever begun for, whatever became of it.
+    private func attempted() throws -> Set<String> {
+        try Set(journal.attempts().compactMap(\.paysFor))
     }
 
     /// Asked right before Paykit is told to pay, since a payment can wait for another one: whether the Allowance
@@ -540,8 +538,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard !allowances.isEmpty else { return [] }
         let (state, handedBackKeys, leftKeys) = try lock.withLock { try (file.load(), handedBack, leftForGood) }
         let records = Set(allowances.map(\.record.hex))
-        // One a payment was ever started for isn't tried again, whatever became of it, unless a closing wallet stopped it.
-        let attempted = try Set(journal.attempts().filter { !$0.wasCutShort }.compactMap(\.paysFor))
+        // None of these is tried again.
+        let attempted = try attempted()
         return requests.compactMap { request in
             let covering = allowances.filter { Self.covers($0, request, in: state) }
             guard !covering.isEmpty, request.status == .open, request.held == nil, !request.manualOnly,

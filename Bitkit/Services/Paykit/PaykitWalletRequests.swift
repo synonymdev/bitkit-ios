@@ -564,10 +564,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         return try await orderWork {
             let payment = try await pay()
-            // An unclear result doesn't name its attempt itself.
+            // An unclear result doesn't name its attempt itself. Its method can know that nothing was sent, as when the wallet
+            // closed first.
             let attemptId = payment.result.attemptId ?? payment.attempt?.attemptId
+            let sentNothing = payment.result == .unknown && payment.attempt?.state == .failed
             lock.withLock {
-                if payment.result.mayHaveGoneOut, !failedAttempts.contains(attemptId ?? "") {
+                if payment.result.mayHaveGoneOut, !sentNothing, !failedAttempts.contains(attemptId ?? "") {
                     paidRequests.insert(id)
                 }
             }
