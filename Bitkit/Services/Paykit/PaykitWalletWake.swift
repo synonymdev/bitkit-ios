@@ -1,0 +1,202 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// What a push wake does with the wallet: one receive and the request list. No payment resumes and no Allowance pays.
+protocol PaykitWakeWallet: Sendable {
+    /// One bounded receive; true while more waits to be read at once.
+    func receive() async throws -> Bool
+    func requests() async throws -> [OneTimeRequest]
+    func shutdown() async
+}
+
+/// Opens the installed Paykit wallet for a push wake, from the app or the notification extension, through the app group
+/// store: it reads the feed, lists the requests and shuts down. It pays nothing: its payment method refuses every pay,
+/// and the payments a restart cut short and an Allowance's due payments wait for the next start in the app. Built only on
+/// files the extension compiles, never on the payment rails.
+struct PaykitWalletWake {
+    /// How many receives a wake reads at most before it lists the requests.
+    static let maxReceives = 5
+
+    /// Whether Paykit may open at all: the flag is on and the network has a Dispatch.
+    var isEnabled: () -> Bool = { PaykitFeatureFlags.isUIEnabled && Env.paykitDispatchOrigin != nil }
+    /// The public key of the identity whose wallet is installed on this device, nil when none is.
+    var identity: () -> String? = Self.storedIdentity
+    /// The scopes the installed wallet must have been enrolled with, when the caller knows them: a wallet enrolled with
+    /// others is not woken.
+    var scopes: String?
+    var directory: URL = Env.paykitStorage
+    var enrollment: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()
+    /// Loads the installed wallet under its App ID; throws `StorageError.InUse` while another process holds the store.
+    var load: (_ directory: URL, _ appId: Data) async throws -> PaykitWakeWallet
+
+    /// `includesUsdt` is the app's own `Env.isUsdtEnabled`, passed in since a notification extension's bundle lacks the
+    /// USDT settings it reads.
+    init(homeserver: @escaping () -> WalletHomeserver, includesUsdt: Bool) {
+        load = { directory, appId in
+            let host = try WalletHost(
+                store: PaykitWalletStore(directory: directory),
+                homeserver: homeserver(),
+                method: PaykitWakePaymentMethod(),
+                declaration: PaykitWakePaymentMethod.declaration,
+                endpoints: PaykitWakePaymentMethod.endpoints(includesUsdt: includesUsdt)
+            )
+            return try await PaykitWakeNativeWallet(wallet: host.load(appId: appId))
+        }
+    }
+
+    init(
+        isEnabled: @escaping () -> Bool, identity: @escaping () -> String?, directory: URL, enrollment: PaykitEnrollmentStateStore,
+        load: @escaping (URL, Data) async throws -> PaykitWakeWallet
+    ) {
+        self.isEnabled = isEnabled
+        self.identity = identity
+        self.directory = directory
+        self.enrollment = enrollment
+        self.load = load
+    }
+
+    /// The installed wallet's App ID: nil unless the enrollment marker names the identity (and the scopes, when given) and
+    /// its store is on disk.
+    func installedAppId() -> Data? {
+        guard let identity = identity(), let state = try? enrollment.load(), state.identity == identity,
+              scopes.map({ state.matches(identity: identity, scopes: $0) }) ?? true, let appId = state.appId,
+              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: directory).path)
+        else { return nil }
+        return appId
+    }
+
+    /// The payable requests, nil when Paykit is off, the wallet isn't installed for the identity, another process holds
+    /// it (`InUse`), or it fails to open or read. The wallet is always shut down before this returns.
+    /// Stops early, shut down and with nil, once `isCurrent` turns false, as at a wipe or shutdown in the app.
+    func openForWake(isCurrent: @Sendable () -> Bool = { true }) async -> [PaykitIncomingRequest]? {
+        guard isCurrent(), isEnabled(), let appId = installedAppId() else { return nil }
+        let wallet: PaykitWakeWallet
+        do {
+            wallet = try await load(directory, appId)
+        } catch {
+            Logger.info("Paykit wallet not opened for a wake: \(Self.describe(error))", context: "PaykitWalletWake")
+            return nil
+        }
+        do {
+            for _ in 0 ..< Self.maxReceives {
+                guard isCurrent(), !Task.isCancelled, try await wallet.receive() else { break }
+            }
+            guard isCurrent(), !Task.isCancelled else {
+                await wallet.shutdown()
+                return nil
+            }
+            let requests = try await wallet.requests().compactMap { request -> PaykitIncomingRequest? in
+                guard let payee = try? Self.publicKey(request.id.payee) else { return nil }
+                return PaykitIncomingRequest(request, payee: payee)
+            }
+            await wallet.shutdown()
+            return requests.filter { $0.status == .payable }
+        } catch {
+            Logger.warn("Paykit wake read failed: \(Self.describe(error))", context: "PaykitWalletWake")
+            await wallet.shutdown()
+            return nil
+        }
+    }
+
+    static func isInUse(_ error: Error) -> Bool {
+        if case .InUse = error as? StorageError {
+            return true
+        }
+        if case let .Storage(failure) = error as? WalletError, case .InUse = failure {
+            return true
+        }
+        return false
+    }
+
+    private static func describe(_ error: Error) -> String {
+        isInUse(error) ? "in use" : String(describing: type(of: error))
+    }
+
+    /// The public key of the identity whose secret key this device keeps, nil when it keeps none.
+    static func storedIdentity() -> String? {
+        guard let key = try? Keychain.loadString(key: .pubkySecretKey), !key.isEmpty else { return nil }
+        return (try? BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: key)))
+            .flatMap(PubkyPublicKeyFormat.normalized)
+    }
+
+    private static func publicKey(_ peer: Data) throws -> String {
+        try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromBytes(bytes: peer))
+    }
+}
+
+private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
+    let wallet: NativeWallet
+
+    func receive() async throws -> Bool {
+        let report = try await wallet.receive()
+        return report.more && !report.stopped
+    }
+
+    func requests() async throws -> [OneTimeRequest] {
+        try await wallet.requests()
+    }
+
+    func shutdown() async {
+        do {
+            try await wallet.shutdown()
+        } catch {
+            Logger.warn("Paykit wake shutdown failed", context: "PaykitWalletWake")
+        }
+    }
+}
+
+/// The wake's payment method: it pays nothing and judges no proof, so a receive in the wake changes no payment. A proof
+/// waits as not yet verified, and a lookup as not known yet, until the app's own method answers them.
+final class PaykitWakePaymentMethod: PaymentMethod, @unchecked Sendable {
+    static let reason = "paykit wake pays nothing"
+
+    /// The app's own declaration and endpoints, so the installed wallet sees the same method.
+    static let declaration = MethodDeclaration(
+        idempotent: true,
+        idempotencyRetentionMs: nil,
+        history: true,
+        historyRetentionMs: nil,
+        historySurvivesRestore: false,
+        longestCompletionMs: 24 * 60 * 60 * 1000,
+        paymentTimeToleranceMs: 2 * 60 * 60 * 1000
+    )
+
+    static func endpoints(includesUsdt: Bool) -> [EndpointSupport] {
+        PaykitBitcoin.endpointSupport() + (includesUsdt ? [PaykitUsdt.endpointSupport] : [])
+    }
+
+    func selectEndpoints(candidates: [EndpointCandidate], amount _: Amount?) throws -> SelectedEndpoints {
+        SelectedEndpoints(payable: [], failures: candidates.map { EndpointFailure(id: $0.id, error: .NotSubmitted(reason: Self.reason)) })
+    }
+
+    func transfer(endpoint _: String, payload _: String, amount _: Amount) throws -> MethodTransfer {
+        throw MethodError.NotSubmitted(reason: Self.reason)
+    }
+
+    func pay(payment _: MethodPayment) async throws -> MethodOutcome {
+        throw MethodError.NotSubmitted(reason: Self.reason)
+    }
+
+    /// Never nil, which would let a payment be made again.
+    func payment(attemptId _: String) async throws -> MethodOutcome? {
+        throw MethodError.Unknown(reason: Self.reason)
+    }
+
+    func allowanceHistory(payer _: Data) async throws -> [MethodHandoff]? {
+        nil
+    }
+
+    func verify(proof _: MethodProof) async throws -> UInt64? {
+        throw MethodError.Unknown(reason: Self.reason)
+    }
+
+    /// The app method's rule, read from the proof alone: a failure here would drop a proof for good.
+    func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {
+        Self.settlementId(proofJson: proofJson)
+    }
+
+    static func settlementId(proofJson: Data) -> Data? {
+        PaykitBitcoin.Proof(json: proofJson)?.settlementId ?? PaykitUsdt.Proof(json: proofJson)?.settlementId
+    }
+}

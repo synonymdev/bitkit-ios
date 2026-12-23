@@ -1,0 +1,120 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// USDT on Arbitrum as Paykit names it: the endpoint, the amount in atomic units (6 digits), and Bitkit's proof profile,
+/// an EIP-712 signature by the sending account over a binding both sides rebuild from what their method calls carry.
+enum PaykitUsdt {
+    static let asset = "usdt"
+    static let identifier = "usdt-arbitrum-address"
+    static let fractionDigits: UInt32 = 6
+    static let chainId = "42161"
+    /// Binding fields no method call carries to both sides, so both sides use these constants.
+    static let bindingPayer = "paykit"
+    static let bindingAppId = "bitkit"
+    static let bindingReference = "paykit"
+
+    static var endpointSupport: EndpointSupport {
+        EndpointSupport(identifier: identifier, fractionDigits: fractionDigits)
+    }
+
+    // MARK: Amounts
+
+    static func amount(units: UInt64) -> Amount {
+        Amount(asset: asset, value: PaykitBitcoin.decimalString(units: units, digits: Int(fractionDigits)))
+    }
+
+    /// The exact atomic units of a USDT `amount`; nil for another asset, a fraction of a unit or a malformed value.
+    static func units(_ amount: Amount) -> UInt64? {
+        guard amount.asset == asset else { return nil }
+        return PaykitBitcoin.units(amount.value, digits: Int(fractionDigits))
+    }
+
+    // MARK: Endpoint
+
+    /// The Arbitrum address an endpoint payload names, lowercased; nil for a malformed one. Accepts the bare address,
+    /// and v0.1's `{"chain_id","token","value"}` object.
+    static func address(payload: String) -> String? {
+        var value = payload.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("{") {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any],
+                  object["chain_id"] as? String == chainId, let address = object["value"] as? String
+            else { return nil }
+            value = address
+        }
+        guard value.count == 42, let address = try? usdtValidateRecipient(value: value, destination: .arbitrum) else { return nil }
+        return address.lowercased()
+    }
+
+    // MARK: Proof
+
+    /// What the payer signs and the payee checks. The attempt ID ties the proof to one Paykit payment, and the payee's
+    /// address to one recipient.
+    static func binding(payeeAddress: String, attemptId: String) -> UsdtPaymentProofBinding {
+        UsdtPaymentProofBinding(
+            payer: bindingPayer,
+            payee: payeeAddress.lowercased(),
+            paymentAppId: bindingAppId,
+            paymentRequestId: attemptId,
+            paymentReference: bindingReference,
+            paymentEndpointIdentifier: identifier,
+            periodStartsAt: "",
+            periodEndsAt: "",
+            conversionQuoteId: ""
+        )
+    }
+
+    /// The proof a USDT payment carries in `paykit.payment_proof`, encoded with sorted keys.
+    struct Proof: Codable, Equatable {
+        static let type = "erc20-transfer-eip712"
+
+        let type: String
+        let chainId: String
+        let transactionHash: String
+        let receiptLogIndex: String
+        let signature: String
+
+        enum CodingKeys: String, CodingKey {
+            case type, signature
+            case chainId = "chain_id"
+            case transactionHash = "transaction_hash"
+            case receiptLogIndex = "receipt_log_index"
+        }
+
+        init(_ proof: UsdtPaymentProof) {
+            type = Self.type
+            chainId = proof.chainId
+            transactionHash = proof.transactionHash.lowercased()
+            receiptLogIndex = proof.receiptLogIndex
+            signature = proof.signature
+        }
+
+        init?(json: Data) {
+            guard let proof = try? JSONDecoder().decode(Proof.self, from: json), proof.type == Self.type,
+                  proof.chainId == PaykitUsdt.chainId, proof.transactionHash.count == 66, proof.transactionHash.hasPrefix("0x"),
+                  proof.transactionHash.dropFirst(2).allSatisfy(\.isHexDigit), proof.logIndex != nil, !proof.signature.isEmpty
+            else { return nil }
+            self = proof
+        }
+
+        var core: UsdtPaymentProof {
+            UsdtPaymentProof(chainId: chainId, transactionHash: transactionHash, receiptLogIndex: receiptLogIndex, signature: signature)
+        }
+
+        var json: Data {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return (try? encoder.encode(self)) ?? Data()
+        }
+
+        private var logIndex: UInt64? {
+            receiptLogIndex.allSatisfy { $0.isASCII && $0.isNumber } ? UInt64(receiptLogIndex) : nil
+        }
+
+        /// The transfer's log in its receipt, as core names a verified payment: UTF-8 of
+        /// `42161:0x<lowercase hash>:<decimal log index>`. One log is one settlement, whoever's attempt reports it.
+        var settlementId: Data? {
+            logIndex.map { Data("\(chainId):\(transactionHash.lowercased()):\($0)".utf8) }
+        }
+    }
+}

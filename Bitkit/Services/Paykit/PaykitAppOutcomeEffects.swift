@@ -1,0 +1,247 @@
+import Foundation
+import Paykit
+
+/// What a payment outcome does in the app: a paid one puts the payee on the payment's activity, one that may already
+/// have paid is kept as a check the request list and the activity show, and the user hears how a payment ended.
+/// Registered at launch, before any `receive` can hand Paykit's outcomes to the host.
+struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
+    enum Notice: Equatable {
+        case paid
+        case failed
+        case needsCheck
+    }
+
+    /// Where a paid attempt shows: a wallet activity, by payment hash or txid, or a USDT transfer.
+    enum Activity: Equatable {
+        /// A Lightning payment, by payment hash, or an on-chain send, by txid.
+        case wallet(id: String)
+        case usdt(transferId: String)
+    }
+
+    private static let context = "PaykitAppOutcomeEffects"
+
+    let checks: PaykitPaymentChecks
+    let linkContact: @Sendable (_ publicKey: String, _ activity: Activity) async throws -> Void
+    let notify: @Sendable (Notice) async -> Void
+    /// The hold invoice hash of a swap-routed on-chain attempt, nil for others.
+    var swapHoldHash: @Sendable (_ attemptId: String) -> String? = { PaykitRailOnchainSends.shared.send($0)?.holdHash }
+
+    static let live = PaykitAppOutcomeEffects(
+        checks: .live,
+        linkContact: { publicKey, activity in
+            switch activity {
+            case let .wallet(id):
+                try await linkWalletActivity(
+                    publicKey: publicKey, id: id, contacts: ActivityService.sentPaymentContacts,
+                    setContact: { publicKey, id in
+                        // A Lightning payment reaches the activity list only once LDK's payments are synced into it.
+                        if let payments = await LightningService.shared.listPayments() {
+                            try await CoreService.shared.activity.syncLdkNodePayments(payments)
+                        }
+                        try await CoreService.shared.activity.setContact(publicKey, forActivity: id)
+                    }
+                )
+            case let .usdt(transferId):
+                PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
+            }
+        },
+        notify: { notice in
+            await MainActor.run { show(notice) }
+        }
+    )
+
+    /// Puts the payee on a wallet activity. The contact is remembered first, so a row written while it is set still takes
+    /// it, and forgotten once set; kept when setting it fails, for the row written later.
+    static func linkWalletActivity(
+        publicKey: String,
+        id: String,
+        contacts: SentPaymentContacts,
+        setContact: (_ publicKey: String, _ id: String) async throws -> Void
+    ) async throws {
+        contacts.remember(publicKey, forPayment: id)
+        try await setContact(publicKey, id)
+        contacts.forget(payment: id)
+    }
+
+    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async throws {
+        let attemptId = PaykitOutcomeRank.attemptId(outcome)
+        switch PaykitOutcomeRank(outcome) {
+        case .paid:
+            try checks.clear(attemptId: attemptId)
+            await link(payment: payment, attempt: attempt)
+            await notify(.paid)
+        case .failed:
+            try checks.clear(attemptId: attemptId)
+            await notify(.failed)
+        case .needsCheck:
+            // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
+            try checks.save(PaykitPaymentCheck(
+                attemptId: attemptId,
+                requestHash: payment?.requestHash,
+                activity: attempt.flatMap(activity(of:))
+            ))
+            await notify(.needsCheck)
+        case .open:
+            break
+        }
+    }
+
+    func keepUnanswered(_ attempt: PaykitMethodAttempt, requestHash: Data?) throws {
+        try checks.save(PaykitPaymentCheck(attemptId: attempt.attemptId, requestHash: requestHash, activity: activity(of: attempt)))
+    }
+
+    /// The activity an attempt made, once its rail gave one.
+    static func activity(_ attempt: PaykitMethodAttempt) -> Activity? {
+        switch attempt.rail {
+        case .lightning: attempt.paymentHash.map { .wallet(id: $0) }
+        case .onchain: attempt.txid.map { .wallet(id: $0) }
+        case .usdt: attempt.usdtQuoteId.map { .usdt(transferId: $0) }
+        }
+    }
+
+    /// The activity row an attempt shows as. A swap pays on-chain through a Lightning hold payment, the row the wallet's
+    /// activity lists for it, while its claim txid has none.
+    func activity(of attempt: PaykitMethodAttempt) -> Activity? {
+        if attempt.rail == .onchain, let holdHash = swapHoldHash(attempt.attemptId) {
+            return .wallet(id: holdHash)
+        }
+        return Self.activity(attempt)
+    }
+
+    private func link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async {
+        guard let payment, let attempt, let activity = activity(of: attempt),
+              let publicKey = try? PaykitWalletContacts.publicKey(payment.payee)
+        else { return }
+        // A missing activity must not hold back the outcome: it is acknowledged either way, and the link is only lost.
+        do {
+            try await linkContact(publicKey, activity)
+        } catch {
+            Logger.warn("Paykit payment not linked to its contact: \(error)", context: Self.context)
+        }
+    }
+
+    @MainActor
+    private static func show(_ notice: Notice) {
+        guard !ToastWindowManager.areToastsDisabled() else { return }
+        switch notice {
+        case .paid:
+            Haptics.notify(.success)
+            ToastWindowManager.shared.showToast(Toast(
+                type: .success,
+                title: t("wallet__payment_request"),
+                description: t("wallet__payment_request_paid"),
+                accessibilityIdentifier: "PaymentRequestPaidToast"
+            ))
+        case .failed:
+            Haptics.notify(.error)
+            ToastWindowManager.shared.showToast(Toast(
+                type: .error,
+                title: t("wallet__payment_request"),
+                description: t("wallet__payment_request_failed"),
+                accessibilityIdentifier: "PaymentRequestFailedToast"
+            ))
+        case .needsCheck:
+            Haptics.notify(.warning)
+            ToastWindowManager.shared.showToast(Toast(
+                type: .warning,
+                title: t("wallet__payment_request"),
+                description: t("wallet__payment_request_needs_check"),
+                accessibilityIdentifier: "PaymentRequestNeedsCheckToast"
+            ))
+        }
+    }
+}
+
+/// A payment that may have paid, as Paykit reported it or gave no answer for it, or that paid with its record still
+/// awaiting confirmation (Paykit spec 7.2, 8.3), until a paid or failed outcome for the same attempt replaces it.
+struct PaykitPaymentCheck: Codable, Equatable {
+    let attemptId: String
+    let requestHash: Data?
+    let activityId: String?
+    let usdtTransferId: String?
+
+    init(attemptId: String, requestHash: Data?, activity: PaykitAppOutcomeEffects.Activity?) {
+        self.attemptId = attemptId
+        self.requestHash = requestHash
+        switch activity {
+        case let .wallet(id):
+            activityId = id
+            usdtTransferId = nil
+        case let .usdt(transferId):
+            activityId = nil
+            usdtTransferId = transferId
+        case nil:
+            activityId = nil
+            usdtTransferId = nil
+        }
+    }
+}
+
+/// The payments to check, in a file next to the Paykit store so it goes with the store.
+struct PaykitPaymentChecks: Sendable {
+    let url: URL
+
+    static var live: PaykitPaymentChecks {
+        PaykitPaymentChecks(url: Env.paykitStorage.appendingPathComponent("payment-checks.json"))
+    }
+
+    func all() -> [PaykitPaymentCheck] {
+        (try? stored()) ?? []
+    }
+
+    /// The saved checks; none when no file was written yet. A file that can't be read throws, so a write never replaces
+    /// the checks it holds.
+    private func stored() throws -> [PaykitPaymentCheck] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try JSONDecoder().decode([PaykitPaymentCheck].self, from: Data(contentsOf: url))
+    }
+
+    func check(requestHash: Data) -> PaykitPaymentCheck? {
+        all().first { $0.requestHash == requestHash }
+    }
+
+    func check(activityId: String) -> PaykitPaymentCheck? {
+        all().first { $0.activityId?.caseInsensitiveCompare(activityId) == .orderedSame || $0.usdtTransferId == activityId }
+    }
+
+    func save(_ check: PaykitPaymentCheck) throws {
+        try write(stored().filter { $0.attemptId != check.attemptId } + [check])
+    }
+
+    func clear(attemptId: String) throws {
+        let checks = try stored()
+        guard checks.contains(where: { $0.attemptId == attemptId }) else { return }
+        try write(checks.filter { $0.attemptId != attemptId })
+    }
+
+    private func write(_ checks: [PaykitPaymentCheck]) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(checks).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
+/// The contact each USDT transfer paid through Paykit went to, by transfer ID; USDT transfers carry no contact.
+struct PaykitUsdtContacts: @unchecked Sendable {
+    let defaults: UserDefaults
+    static let key = "paykitUsdtContacts"
+
+    static var live: PaykitUsdtContacts {
+        PaykitUsdtContacts(defaults: .standard)
+    }
+
+    func contact(forTransfer transferId: String) -> String? {
+        (defaults.dictionary(forKey: Self.key) as? [String: String])?[transferId]
+    }
+
+    /// The contact's name, or its shortened key, while Paykit's UI is on.
+    static func displayName(forTransfer transferId: String, in contacts: [PubkyContact]) -> String? {
+        guard PaykitFeatureFlags.isUIEnabled, let key = live.contact(forTransfer: transferId) else { return nil }
+        return contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }?.displayName ?? PubkyPublicKeyFormat.displayTruncated(key)
+    }
+
+    func set(_ publicKey: String, forTransfer transferId: String) {
+        var contacts = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+        contacts[transferId] = publicKey
+        defaults.set(contacts, forKey: Self.key)
+    }
+}

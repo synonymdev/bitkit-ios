@@ -66,17 +66,6 @@ struct SendPendingScreen: View {
     @State private var abandoningOnchain = false
     @State private var isAuthenticatingRecovery = false
 
-    static func isReviewingRecovery(
-        scenePhase: ScenePhase,
-        showingRetryConfirmation: Bool,
-        retryApprovalMessage: String?,
-        showingAbandonConfirmation: Bool,
-        isAuthenticatingRecovery: Bool
-    ) -> Bool {
-        scenePhase != .background &&
-            (showingRetryConfirmation || retryApprovalMessage != nil || showingAbandonConfirmation || isAuthenticatingRecovery)
-    }
-
     private var pendingAmountSats: UInt64? {
         if let sparkWithdrawal {
             return sparkWithdrawal.amountSats

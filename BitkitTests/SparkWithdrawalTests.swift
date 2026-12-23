@@ -1,9 +1,14 @@
+import BigNumber
 @testable import Bitkit
 import BitkitCore
 import BreezSdkSpark
 import XCTest
 
 final class SparkWithdrawalTests: XCTestCase {
+    func testAWithdrawalSparkWouldSendOtherThanOnchainHasNoFeeAndIsRefused() {
+        XCTAssertThrowsError(try SparkManager.withdrawalFeeQuote(.sparkAddress(address: "spark", fee: BInt(0), tokenIdentifier: nil)))
+    }
+
     // MARK: - Quote reuse
 
     func testQuoteHoldsForTheSameAddressAndBalanceUntilShortlyBeforeItExpires() {

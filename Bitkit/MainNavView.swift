@@ -178,8 +178,34 @@ struct MainNavView: View {
             }
     }
 
-    private var navigationWithReceiveSheets: some View {
+    private var navigationWithPaykitSheets: some View {
         navigationWithGeneralSheets
+            .sheet(
+                item: $sheets.paymentRequestSheetItem,
+                // By presentation, so a late dismissal never closes the next request shown in its place.
+                onDismiss: { sheets.hideDismissedSheet(reason: "Payment request sheet dismissed") },
+                content: paymentRequestSheet
+            )
+            .sheet(
+                item: $sheets.contactPaymentSheetItem,
+                // By presentation, so a late dismissal never closes the next contact payment shown in its place.
+                onDismiss: { sheets.hideDismissedSheet(reason: "Contact payment sheet dismissed") },
+                content: contactPaymentSheet
+            )
+    }
+
+    private func paymentRequestSheet(_ config: PaymentRequestSheetItem) -> some View {
+        PaymentRequestSheet(config: config)
+            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+    }
+
+    private func contactPaymentSheet(_ config: ContactPaymentSheetItem) -> some View {
+        ContactPaymentSheet(config: config)
+            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+    }
+
+    private var navigationWithReceiveSheets: some View {
+        navigationWithPaykitSheets
             .sheet(
                 item: $sheets.receiveSheetItem,
                 onDismiss: {
@@ -533,7 +559,7 @@ struct MainNavView: View {
         switch route {
         case .contacts, .contactsIntro, .contactDetail, .contactSaved, .contactActivity, .assignActivityContact,
              .contactImportOverview, .contactImportSelect, .addContact, .editContact, .profile, .profileIntro,
-             .pubkyChoice, .createProfile, .editProfile:
+             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .createPaymentRequest:
             contactsDestination(route)
         case .settings, .support, .languageSettings, .currencySettings, .unitSettings, .transactionSpeedSettings,
              .quickpay, .quickpayIntro, .customSpeedSettings, .tagSettings, .widgetsSettings, .notifications,
@@ -706,6 +732,30 @@ struct MainNavView: View {
         case .pubkyChoice: return AnyView(PubkyChoiceView())
         case .createProfile: return AnyView(CreateProfileView())
         case .editProfile: return AnyView(EditProfileView())
+        case .payContacts:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    PayContactsView()
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case .paymentRequests:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    PaymentRequestsScreen()
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .createPaymentRequest(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    CreatePaymentRequestView(publicKey: publicKey)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
         default:
             assertionFailure("No destination for \(route)")
             return AnyView(EmptyView())

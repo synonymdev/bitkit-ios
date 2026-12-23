@@ -701,6 +701,7 @@ actor OnchainSendAttemptService {
         reviewedMiningFeeSats: UInt64? = nil,
         reapprovedCandidateTxid: String? = nil,
         beforeBroadcastAttempt: () async throws -> Void = {},
+        onPrepared: (_ candidateTxid: String) throws -> Void = { _ in },
         onPreDispatchFailure: (Error) async throws -> Void = { _ in throw OnchainSendAttemptError.preDispatchCleanupFailed }
     ) async throws -> OnchainSendResult {
         guard nativeDispatchInProgress == nil else { throw OnchainSendAttemptError.blocked(try? currentAttempt()) }
@@ -811,6 +812,8 @@ actor OnchainSendAttemptService {
                 )
                 try store.save([attempt])
                 knownAttempt = attempt
+                // The caller keeps the txid too before anything is broadcast, so a crash after the broadcast still names it.
+                try onPrepared(prepared.txid)
             }
             try await beforeBroadcastAttempt()
             try checkWallet(lightningService, index: walletIndex, node: dispatchNode)
@@ -1254,7 +1257,8 @@ actor OnchainSendAttemptService {
     }
 
     /// The same at startup, once the node has started and on each observed transaction, as the v0.1 reconcile settled it:
-    /// an upgraded wallet's accepted v0.1 request payment never holds back new sends or loses its sent activity.
+    /// an upgraded wallet's accepted v0.1 request payment, or a Paykit savings send whose follow-up failed when it was paid,
+    /// never holds back new sends or loses its sent activity.
     @discardableResult
     func resolveAcceptedRequestSend(walletId: String) async throws -> OnchainSendLocalResolution? {
         guard let attempt = try currentAttempt(), attempt.walletId == walletId else { return nil }

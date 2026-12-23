@@ -1822,6 +1822,7 @@ class PubkyProfileManager: ObservableObject {
         await Task.detached {
             await PubkySessionService.shared.invalidatePendingWork()
             await PaykitWalletService.shared.shutdown()
+            await PubkySwapsRouteService.stopBackgroundWork()
         }.value
     }
 

@@ -630,6 +630,114 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertNil(wallet)
     }
 
+    func testAStartAndAWipeWaitForAWakeAndTheWipeEndsIt() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        let wake = Task {
+            await lifecycle.whileClosed { attempt -> Bool? in
+                recorder.record("wake")
+                while attempt.isCurrent, !recorder.released {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+                recorder.record(attempt.isCurrent ? "wake done" : "wake stopped")
+                return true
+            }
+        }
+        await waitUntil { recorder.events.contains("wake") }
+
+        let start = Task { await lifecycle.start() }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(recorder.events, ["wake"], "The start waits for the wake, so it never finds the store in use")
+        recorder.release()
+        _ = await wake.value
+        await start.value
+        let wakeWhileOpen = await lifecycle.whileClosed { _ -> Bool? in true }
+        XCTAssertNil(wakeWhileOpen, "No wake opens a second handle while the app holds the wallet")
+        await lifecycle.shutdown()
+
+        let recorder2 = Recorder()
+        let wiped = makeLifecycle(recorder2)
+        let wake2 = Task {
+            await wiped.whileClosed { attempt -> Bool? in
+                recorder2.record("wake")
+                while attempt.isCurrent {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+                recorder2.record("wake stopped")
+                return nil
+            }
+        }
+        await waitUntil { recorder2.events.contains("wake") }
+        try await wiped.wipe()
+        _ = await wake2.value
+
+        XCTAssertEqual(recorder2.events, ["wake", "wake stopped", "remove store"], "The wipe ends the wake and deletes the store after it")
+    }
+
+    func testACloseReturnsWhileTheFeedWaits() async {
+        let waker = PaykitFeedWaker<Int>()
+        let waiting = expectation(description: "the feed waits")
+        let recorder = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" },
+            close: { _ in },
+            feed: { _ in
+                while !Task.isCancelled {
+                    // A wallet call that ignores cancellation and never answers.
+                    _ = try? await waker.wait {
+                        waiting.fulfill()
+                        try? await Task.sleep(for: .seconds(3600))
+                        return 0
+                    }
+                }
+            },
+            removeStore: {},
+            endFeedWait: { waker.reset() },
+            feedEnded: { recorder.record("feed ended") }
+        ))
+        await lifecycle.start()
+        await fulfillment(of: [waiting], timeout: 5)
+
+        await lifecycle.shutdown()
+
+        XCTAssertEqual(recorder.events, ["feed ended"], "The close ended the wait and saw the feed end")
+    }
+
+    func testAShutdownWithNoFeedStillEndsTheFeedsWaitAndReads() async {
+        let recorder = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in nil },
+            close: { _ in },
+            feed: { _ in },
+            removeStore: {},
+            endFeedWait: { recorder.record("end wait") },
+            feedEnded: { recorder.record("feed ended") }
+        ))
+
+        await lifecycle.shutdown()
+
+        XCTAssertEqual(recorder.events, ["end wait", "feed ended"], "A wake or reads from before the shutdown go with it")
+    }
+
+    func testAWipeWaitsForAPaymentOutcomeStillBeingHandledBeforeItRemovesTheStore() async throws {
+        let recorder = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" },
+            close: { _ in recorder.record("close") },
+            feed: { _ in },
+            removeStore: { recorder.record("remove store") },
+            drain: {
+                try? await Task.sleep(for: .milliseconds(50))
+                recorder.record("outcome handled")
+            }
+        ))
+        await lifecycle.start()
+
+        try await lifecycle.wipe()
+
+        XCTAssertEqual(recorder.events, ["close", "outcome handled", "remove store"])
+    }
+
     func testWipeRemovesTheStoreOnlyAfterTheFeedEnded() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
@@ -764,6 +872,106 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testRecordsStillBeingListedAreReadAgainBeforeWaiting() {
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: false, more: false, recordsUnlisted: true), .readAgain)
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false, recordsUnlisted: true), .backOff)
+    }
+
+    func testAClosedFeedForgetsItsReadsAndAResetEndsItsWait() async throws {
+        let reads = PaykitFeedReads()
+        reads.opened(identity: "identity")
+        reads.read()
+        XCTAssertEqual(reads.lastReadIdentity, "identity")
+        reads.closed()
+        XCTAssertNil(reads.lastReadIdentity)
+        reads.read()
+        XCTAssertNil(reads.lastReadIdentity, "A closed wallet's feed reads under no identity")
+
+        let waker = PaykitFeedWaker<Int>()
+        let started = expectation(description: "wait started")
+        let pending = Task {
+            try await waker.wait {
+                started.fulfill()
+                try await Task.sleep(for: .seconds(3600))
+                return 1
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        waker.reset()
+        let ended = try await pending.value
+        XCTAssertNil(ended, "A reset ends the wait in progress")
+        let fresh = try await waker.wait { 2 }
+        XCTAssertEqual(fresh, 2, "The next wait starts its own rather than joining the closed wallet's")
+
+        waker.wake()
+        waker.reset()
+        let afterPendingWake = try await waker.wait { 3 }
+        XCTAssertEqual(afterPendingWake, 3, "A reset clears a pending wake")
+    }
+
+    func testACancelledFeedEndsItsWait() async throws {
+        let waker = PaykitFeedWaker<Int>()
+        let started = expectation(description: "wait started")
+        let pending = Task {
+            try await waker.wait {
+                started.fulfill()
+                try? await Task.sleep(for: .seconds(3600))
+                return 1
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        pending.cancel()
+        let ended = try await pending.value
+        XCTAssertNil(ended, "A cancel ends the wait though the wallet call ignores it")
+
+        let fresh = PaykitFeedWaker<Int>()
+        fresh.wake()
+        let called = expectation(description: "the wallet call runs")
+        called.isInverted = true
+        let cancelledFirst = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await fresh.wait {
+                called.fulfill()
+                return 2
+            }
+        }
+        let early = try await cancelledFirst.value
+        XCTAssertNil(early, "A task cancelled before it waits doesn't wait")
+        await fulfillment(of: [called], timeout: 0.2)
+        let woken = try await fresh.wait { 3 }
+        XCTAssertNil(woken, "The cancelled wait left the pending wake for the next one")
+    }
+
+    func testAWakeEndsTheFeedsWaitOrItsNextOne() async throws {
+        let waker = PaykitFeedWaker<Int>()
+        let quiet = try await waker.wait { 1 }
+        XCTAssertEqual(quiet, 1, "With no wake the wait's own result comes back")
+
+        let started = expectation(description: "wait started")
+        let (answer, answers) = AsyncStream.makeStream(of: Int.self)
+        let pending = Task {
+            try await waker.wait {
+                started.fulfill()
+                for await value in answer {
+                    return value
+                }
+                return 0
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        waker.wake()
+        let woken = try await pending.value
+        XCTAssertNil(woken, "A wake ends a running wait")
+
+        let joined = Task { try await waker.wait { 3 } }
+        // Lets the next wait start while the ended one still runs.
+        try await Task.sleep(for: .milliseconds(200))
+        answers.yield(2)
+        let joinedValue = try await joined.value
+        XCTAssertEqual(joinedValue, 2, "The next wait joins the one still running rather than starting another")
+
+        waker.wake()
+        let early = try await waker.wait { 4 }
+        XCTAssertNil(early, "A wake with no wait running ends the next one")
+        let next = try await waker.wait { 5 }
+        XCTAssertEqual(next, 5, "Only once")
     }
 
     func testAListingThatKeepsFailingIsReadLessOften() {

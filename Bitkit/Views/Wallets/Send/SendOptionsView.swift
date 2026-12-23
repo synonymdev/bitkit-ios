@@ -168,7 +168,7 @@ struct SendOptionsView: View {
     }
 
     func handleContact() {
-        navigationPath.append(.comingSoon)
+        navigationPath.append(PaykitFeatureFlags.isUIEnabled && PaykitFeatureFlags.canPayWithoutRequest ? .contact : .comingSoon)
     }
 
     private func handleRoute(_ route: SendRoute) {

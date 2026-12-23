@@ -13,6 +13,8 @@ enum SheetID: String, CaseIterable {
     case lnurlWithdraw
     case pubkyAuthApproval
     case notifications
+    case paymentRequest
+    case contactPayment
     case quickpay
     case nfcIntro
     case usdtIntro
@@ -74,13 +76,20 @@ class SheetViewModel: ObservableObject {
     private var presentationVersion = 0
     /// The id of the most recent deferred replacement.
     private(set) var latestReplacementID: Int?
+    /// Whether the wallet may be worked on now; a wipe that started during a replacement's delay drops the sheet.
+    private let allowsWalletWork: () -> Bool
+
+    init(allowsWalletWork: @escaping () -> Bool = { MainActor.assumeIsolated { WipeCoordinator.shared.allowsWalletWork } }) {
+        self.allowsWalletWork = allowsWalletWork
+    }
 
     var isPubkyAuthApprovalShownOrPending: Bool {
         activeSheetConfiguration?.id == .pubkyAuthApproval || replacingSheetID == .pubkyAuthApproval
     }
 
     /// Shows a sheet. When another sheet is open, it closes first and the new one opens after a delay; the new one opens
-    /// only if `isCurrent` still holds then (e.g. the app has not locked since the route asked for it).
+    /// only if `isCurrent` still holds then (e.g. the app has not locked since the route asked for it) and no wallet wipe
+    /// started meanwhile, whichever scan, deep link or screen asked for it.
     func showSheet(_ id: SheetID, data: Any? = nil, isCurrent: @escaping () -> Bool = { true }) {
         if activeSheetConfiguration?.id == .send, id == .receivedTx {
             Logger.debug("Skipping received-transaction sheet while send is active", context: "SheetViewModel")
@@ -101,7 +110,7 @@ class SheetViewModel: ObservableObject {
                     replacingSheetID = nil
                 }
                 guard pendingReplacements.remove(replacement) != nil else { return }
-                guard isCurrent() else {
+                guard isCurrent(), allowsWalletWork() else {
                     Logger.debug("Dropped sheet \(id.rawValue): its route is no longer current", context: "SheetViewModel")
                     return
                 }
@@ -166,7 +175,7 @@ class SheetViewModel: ObservableObject {
                 isReplacingSheet = false
             }
             guard pendingReplacements.remove(replacement) != nil, isLatestReplacement,
-                  presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil
+                  presentationVersion == expectedPresentationVersion, activeSheetConfiguration == nil, allowsWalletWork()
             else {
                 onDiscard()
                 return
@@ -387,6 +396,35 @@ class SheetViewModel: ObservableObject {
         get {
             guard let config = activeSheetConfiguration, config.id == .notifications else { return nil }
             return NotificationsSheetItem()
+        }
+        set {
+            if newValue == nil {
+                activeSheetConfiguration = nil
+            }
+        }
+    }
+
+    var paymentRequestSheetItem: PaymentRequestSheetItem? {
+        get {
+            guard let config = activeSheetConfiguration, config.id == .paymentRequest,
+                  let request = config.data as? PaykitIncomingRequest
+            else { return nil }
+            return PaymentRequestSheetItem(request: request, presentationID: config.presentationID)
+        }
+        set {
+            if newValue == nil {
+                activeSheetConfiguration = nil
+            }
+        }
+    }
+
+    var contactPaymentSheetItem: ContactPaymentSheetItem? {
+        get {
+            guard let config = activeSheetConfiguration, config.id == .contactPayment,
+                  var item = config.data as? ContactPaymentSheetItem
+            else { return nil }
+            item.presentationID = config.presentationID
+            return item
         }
         set {
             if newValue == nil {
