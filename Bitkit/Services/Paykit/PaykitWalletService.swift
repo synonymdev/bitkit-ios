@@ -62,7 +62,7 @@ final class PaykitWalletService: Sendable {
     private init() {
         let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
         self.lifecycle = lifecycle
-        ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { await lifecycle.shutdown() }))
+        ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { try await lifecycle.shutdown(then: $0) }))
     }
 
     /// The open wallet, for hosts that call it directly (paykit-wake).
@@ -157,10 +157,17 @@ final class PaykitWalletService: Sendable {
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     /// A sign-in through Pubky Ring that still waits ends too.
     func shutdown() async {
-        await ringSignIn.stop()
-        await lifecycle.shutdown()
+        await Self.shutDown(ringSignIn, lifecycle)
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+    }
+
+    /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
+    /// of the identity signed in next.
+    static func shutDown(_ ringSignIn: PaykitRingSignIn, _ lifecycle: PaykitWalletLifecycle<some Sendable>) async {
+        async let ended: Void = ringSignIn.stop()
+        await lifecycle.shutdown()
+        await ended
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
