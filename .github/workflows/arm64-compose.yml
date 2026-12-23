@@ -67,7 +67,7 @@ jobs:
           cd firmware
           uv sync --frozen --python 3.13
           uv build --wheel python --out-dir "$GITHUB_WORKSPACE/native"
-          CFLAGS_aarch64_apple_darwin="-Wno-error=gnu-folding-constant" \
+          CFLAGS_aarch64_apple_darwin="-Wno-error=gnu-folding-constant -Wno-error=double-promotion" \
             uv run --no-sync make -C core build_unix_frozen TREZOR_MODEL=T2T1 PYOPT=0
           cp core/build/artifacts/latest/firmware-emu ../native/
       - run: |
@@ -81,6 +81,7 @@ jobs:
           retention-days: 1
 
   build-local:
+    needs: native-trezor
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -307,14 +308,14 @@ jobs:
               .addTable([
                 ['Stage', 'Hosted (iOS 26.5)', 'Existing pipeline', 'Difference'].map(data => ({data, header: true})),
                 row('Build job', seconds(build), 1239),
-                row('Native Trezor job (parallel)', seconds(native), undefined),
+                row('Native Trezor job', seconds(native), undefined),
                 row('Trezor smoke test', seconds(step('Verify native Trezor')), undefined),
                 row('E2E queue', seconds(test, 'created_at', 'started_at'), 3393),
                 row('Colima startup', seconds(step('Start ARM64 Docker')), undefined),
                 row('Regtest startup', seconds(step('Start Bitkit regtest')), 4),
                 row('Appium test step', seconds(step('Run E2E Tests')), 3448),
                 row('Entire E2E job including setup and cleanup', seconds(test), 3518),
-                row('Longest build + E2E excluding queues', Math.max(seconds(build), seconds(native)) + seconds(test), 4757)
+                row('Builds + E2E excluding queues', seconds(native) + seconds(build) + seconds(test), 4757)
               ])
               .addRaw('Only successful stages are timed. Both pipelines build on GitHub; the reference runs E2E on a self-hosted Mac.')
               .write()
