@@ -682,9 +682,12 @@ final class WatchOnlyAccountManager {
             try await share()
         } catch {
             do {
-                try await lifecycleCoordinator.withLock {
-                    try saveShops(earlier.filter { $0.id != id || $0.setupState == .active }.map { ($0.id, $0.shop) })
-                }
+                // In its own task, so that it also runs when the caller's was cancelled.
+                try await Task { @MainActor in
+                    try await lifecycleCoordinator.withLock {
+                        try saveShops(earlier.filter { $0.id != id || $0.setupState == .active }.map { ($0.id, $0.shop) })
+                    }
+                }.value
             } catch {
                 Logger.error("Failed to restore the shops of the accounts: \(error)", context: "WatchOnlyAccountManager")
             }
@@ -708,10 +711,13 @@ final class WatchOnlyAccountManager {
         }
     }
 
-    /// Finishes the setup of the account given to a shop whose approval completed after the user left it.
+    /// Finishes the setup of the account given to a shop whose approval completed after the user left it. A setup that runs
+    /// finishes by itself.
     func finishSetup(shop: WatchOnlyAccountShop) async throws {
         try await lifecycleCoordinator.withLock {
-            for account in accounts where account.shop == shop && account.setupState == .authorizing {
+            for account in accounts(for: node.currentWalletIndex)
+                where account.shop == shop && account.setupState == .authorizing && account.id != activeAuthorizationAttempt?.accountId
+            {
                 accounts = try WatchOnlyAccountStore.markSetupActive(id: account.id, defaults: defaults)
             }
         }

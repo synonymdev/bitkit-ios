@@ -80,7 +80,7 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
 
     func keptWalletIds() -> Set<String> {
         let tagged = ((try? BitkitCore.getAllPreActivityMetadata()) ?? []).map(\.walletId).filter { !$0.isEmpty }
-        return Set(loadPendingNames().keys).union(tagged)
+        return Set(loadPendingNames().keys).union(tagged).union(CoreService.shared.activity.keptContactWalletIds)
     }
 
     func taggedWalletIds() async -> Set<String>? {
@@ -126,6 +126,7 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
 
     func deleteKeptTags(walletId: String) async -> Bool {
         do {
+            try await CoreService.shared.activity.replaceHardwareContacts(ofWallet: walletId, with: [:])
             _ = try await CoreService.shared.activity.deleteByWalletId(walletId)
             return true
         } catch {

@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import os
 import Paykit
 
 /// An app that may use this identity, as Authorized Apps shows it.
@@ -48,6 +49,8 @@ struct PaykitAuthorizedApp: Identifiable, Equatable {
 struct PaykitAppRecords {
     private static let namesKey = "paykitAppNames"
     private static let disconnectedKey = "paykitDisconnectedApps"
+    /// Each change reads all records and writes them back.
+    private static let writing = OSAllocatedUnfairLock()
 
     var defaults = UserDefaults.standard
 
@@ -56,9 +59,11 @@ struct PaykitAppRecords {
     }
 
     func setName(_ name: String, of appId: Data, identity: String) {
-        var names = names
-        names[identity, default: [:]][appId.hex] = name
-        defaults.set(names, forKey: Self.namesKey)
+        Self.writing.withLock {
+            var names = names
+            names[identity, default: [:]][appId.hex] = name
+            defaults.set(names, forKey: Self.namesKey)
+        }
     }
 
     /// The removed apps with nothing left to end. Paykit lists a removed app for good, so without this it would be ended at
@@ -68,10 +73,12 @@ struct PaykitAppRecords {
     }
 
     func setDisconnected(_ appId: Data, identity: String) {
-        guard !isDisconnected(appId, identity: identity) else { return }
-        var disconnected = disconnected
-        disconnected[identity, default: []].append(appId.hex)
-        defaults.set(disconnected, forKey: Self.disconnectedKey)
+        Self.writing.withLock {
+            guard !isDisconnected(appId, identity: identity) else { return }
+            var disconnected = disconnected
+            disconnected[identity, default: []].append(appId.hex)
+            defaults.set(disconnected, forKey: Self.disconnectedKey)
+        }
     }
 
     private var names: [String: [String: String]] {
@@ -86,6 +93,8 @@ struct PaykitAppRecords {
 /// Lists the apps of the identity Bitkit holds, and disconnects them.
 struct PaykitAuthorizedApps {
     private static let context = "PaykitAuthorizedApps"
+    /// Posted when the list may have changed without the screen's doing.
+    static let changedNotification = Notification.Name("PaykitAuthorizedAppsChanged")
 
     var approval = PaykitAppApproval()
     var records = PaykitAppRecords()
@@ -129,12 +138,19 @@ struct PaykitAuthorizedApps {
     }
 
     /// Goes on with the disconnects that were cut short, for the app's start and its return to the front. It asks nothing, and
-    /// what fails is tried again the next time.
+    /// what fails is tried again the next time. One run at a time: both can come at once.
     func finishDisconnects() async {
         guard let secretKeyHex = approval.secretKeyHex(), let signer = await approval.openSigner(secretKeyHex) else { return }
+        let isFinishing = signer.wallet.isFinishingDisconnects
+        guard isFinishing.withLock({ isRunning in
+            defer { isRunning = true }
+            return !isRunning
+        }) else { return }
+        defer { isFinishing.withLock { $0 = false } }
         do {
             for app in try await summaries(signer) where app.isRevoked && !hasEnded(app, identity: signer.wallet.publicKey) {
                 try await disconnect(app.appId, signer: signer)
+                NotificationCenter.default.post(name: Self.changedNotification, object: nil)
             }
         } catch WalletError.NotSigner {
             return

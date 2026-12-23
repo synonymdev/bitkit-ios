@@ -46,6 +46,7 @@ struct ProfileView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @Environment(\.copiedPopupDuration) private var copiedPopupDuration
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var isRefreshing = true
     @State private var showSignOutConfirmation = false
@@ -102,6 +103,10 @@ struct ProfileView: View {
             visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.
             Task { await PaykitWalletService.shared.ringSignIn.pause() }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            hasPaykitKey = PaykitWalletService.heldSecretKeyHex() != nil
         }
         .task {
             await refreshProfile()
@@ -215,6 +220,7 @@ struct ProfileView: View {
             navigation.navigate(.authorizedApps)
         } label: {
             SettingsRow(title: t("authorized_apps__title"))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("ProfileAuthorizedApps")

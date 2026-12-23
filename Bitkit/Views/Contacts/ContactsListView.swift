@@ -29,7 +29,7 @@ struct ContactsListView: View {
             Group {
                 if contactsManager.isAwaitingFirstLoad {
                     loadingContent
-                } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
+                } else if let errorMessage = contactsManager.listLoadError {
                     errorContent(message: errorMessage)
                 } else if contactsManager.contacts.isEmpty && !contactsManager.isLoading && !isSearching {
                     emptyContent
@@ -57,7 +57,7 @@ struct ContactsListView: View {
         .onDisappear {
             visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.
-            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
         // Contacts can arrive from any load, such as the one an opened wallet starts, not only this screen's.
         .onChange(of: contactsManager.contacts.isEmpty) { _, isEmpty in
@@ -259,6 +259,8 @@ struct ContactsListView: View {
 
     /// A failed start leaves the wallet closed, so a retry starts it again, or asks Pubky Ring when Ring manages the pubky.
     private func retry() {
+        // A shop that waits for an earlier sign-in doesn't come back with this one.
+        PaykitRingShopApproval.shared.signInEnded()
         Task { [visit] in
             do {
                 try await pubkyProfile.retryPaykitWallet(visit: visit)
@@ -322,6 +324,9 @@ struct ContactsListView: View {
 
             if !contactsManager.contacts.isEmpty {
                 app.hasSeenContactsIntro = true
+            }
+            // Before the first load the list's place shows the error.
+            if !contactsManager.contacts.isEmpty, contactsManager.hasLoaded {
                 app.toast(
                     type: .error,
                     title: t("contacts__error_loading"),

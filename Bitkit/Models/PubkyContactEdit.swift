@@ -7,6 +7,14 @@ struct PubkyContactEdit: Codable, Equatable {
     var updatedAt: UInt64 = 0
 }
 
+extension PubkyContactEdit {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        profile = try container.decode(PubkyProfileData.self, forKey: .profile)
+        updatedAt = try container.decodeIfPresent(UInt64.self, forKey: .updatedAt) ?? 0
+    }
+}
+
 /// Each identity's edits by contact, both by normalized pubky; `ContactEdits.unknownIdentity` holds those of none known.
 typealias PubkyContactEdits = [String: [String: PubkyContactEdit]]
 

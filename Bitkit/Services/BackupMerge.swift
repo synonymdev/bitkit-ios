@@ -363,14 +363,6 @@ extension BackupMerge {
             let highestAccountIndexByWallet: [String: UInt32]?
         }
 
-        private struct Lenient<T: Decodable>: Decodable {
-            let value: T?
-
-            init(from decoder: Decoder) throws {
-                value = try? T(from: decoder)
-            }
-        }
-
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             transfers = ((try? container.decodeIfPresent([Lenient<Transfer>].self, forKey: .transfers)) ?? []).compactMap(\.value)

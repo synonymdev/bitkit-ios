@@ -441,13 +441,14 @@ actor ReceiveAddressReservationStore {
         let started = walletEpoch.withLock { $0 }
         var resolved: [String: [UInt32: String]] = [:]
         for entry in ledger.contactAssignmentHistory.values.joined() where entry.address == nil {
-            guard let addressType = LDKNode.AddressType.from(string: entry.addressType),
-                  let address = try? await operations.resolve(addressType, entry.receiveIndex)
-            else { continue }
+            guard let addressType = LDKNode.AddressType.from(string: entry.addressType) else { continue }
+            let address = try? await operations.resolve(addressType, entry.receiveIndex)
             guard walletEpoch.withLock({ $0 }) == started else { return }
-            resolved[entry.addressType, default: [:]][entry.receiveIndex] = address
+            if let address {
+                resolved[entry.addressType, default: [:]][entry.receiveIndex] = address
+            }
         }
-        guard !resolved.isEmpty else { return }
+        guard !resolved.isEmpty, walletEpoch.withLock({ $0 }) == started else { return }
         ledger.contactAssignmentHistory = ledger.contactAssignmentHistory.mapValues { given in
             given.map { entry in
                 var entry = entry

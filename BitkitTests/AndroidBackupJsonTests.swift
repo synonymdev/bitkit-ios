@@ -115,6 +115,20 @@ final class AndroidBackupJsonTests: XCTestCase {
         XCTAssertEqual((written["cache"] as? NSDictionary)?["hwActivityContacts"] as? [String: String], ["trezor:wallet:assigned": alice])
     }
 
+    func testAnUnreadableContactEntryLeavesTheOthers() throws {
+        let sample = """
+        {"version": 1, "createdAt": 1, "tagMetadata": [], "cache": {},
+         "pubkyContactEdits": {"pubkyme": {"pubkyalice": {"profile": {"name": "Alice"}}, "pubkybob": {"updatedAt": 5}}, "pubkyother": 1},
+         "pubkyRingContacts": {"pubkyme": [{"publicKey": "pubkyalice", "name": "Alice"}, {"name": "Bob"}], "pubkyother": 1}}
+        """
+
+        let backup = try JSONDecoder().decode(MetadataBackupV1.self, from: Data(sample.utf8))
+
+        let alice = PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: [])
+        XCTAssertEqual(backup.pubkyContactEdits, ["pubkyme": ["pubkyalice": PubkyContactEdit(profile: alice, updatedAt: 0)]])
+        XCTAssertEqual(backup.pubkyRingContacts, ["pubkyme": [RingContact(publicKey: "pubkyalice", name: "Alice")]])
+    }
+
     func testAndroidSettingsRestoreUnderIosKeysAndValues() throws {
         let suiteName = "AndroidBackupJsonTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
