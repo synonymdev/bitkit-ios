@@ -3232,6 +3232,11 @@ extension LightningService {
         return isStaleFailure(paymentHash: hash, from: rail)
     }
 
+    /// Whether Spark's list is complete up to `seconds`, by a wallet sync later than that.
+    func channelFreeRailHasSynced(after seconds: UInt64) async -> Bool {
+        await (channelFreeRail ?? channelFreePaymentHistory)?.hasSynced(after: seconds) ?? false
+    }
+
     /// The rail's Lightning payments, none where the rail doesn't run; throws when the rail could not list them, runs
     /// here but isn't connected, or no sync has reached it yet, so a payment it may hold is never read as one it never
     /// made.
