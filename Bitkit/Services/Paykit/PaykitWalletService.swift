@@ -194,7 +194,6 @@ final class PaykitWalletService: Sendable {
         let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
         async let ended: Void = PaykitRingShopApproval.shared.end()
         await Self.shutDown(ringSignIn, lifecycle, identityLeaves: identityLeaves) { wallet in
-            guard identityLeaves else { return }
             await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }
         await ended
@@ -218,7 +217,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
-    /// of the identity signed in next.
+    /// of the identity signed in next. `teardown` takes back what the identity published, so it runs only when that one leaves.
     static func shutDown<Wallet: Sendable>(
         _ ringSignIn: PaykitRingSignIn,
         _ lifecycle: PaykitWalletLifecycle<Wallet>,
@@ -226,7 +225,7 @@ final class PaykitWalletService: Sendable {
         teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil
     ) async {
         async let ended: Void = ringSignIn.stop()
-        await lifecycle.shutdown(identityLeaves: identityLeaves, teardown: teardown)
+        await lifecycle.shutdown(identityLeaves: identityLeaves, teardown: identityLeaves ? teardown : nil)
         await ended
     }
 
