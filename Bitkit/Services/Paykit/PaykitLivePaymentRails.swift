@@ -75,10 +75,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         plans.preview
     }
 
-    func offers(_ endpoints: [PaykitPreview.Endpoint]) {
-        plans.offers(endpoints)
-    }
-
     func estimatedSats(_ amount: Amount) -> UInt64? {
         let currency = CurrencyService.shared
         guard let rate = currency.loadCachedRates().flatMap({ currency.getCurrentRate(for: amount.asset.uppercased(), from: $0) }),

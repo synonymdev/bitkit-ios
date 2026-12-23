@@ -166,7 +166,11 @@ enum PaymentRequestEntry: Identifiable {
 enum PaymentRequestDisplay {
     /// The text for a payment Paykit refused with `code`; `otherwise` is for a refusal without a text of its own.
     static func refusalKey(_ code: String, otherwise: String) -> String {
-        code == "identity_unconfirmed" ? "wallet__payment_request_identity_unconfirmed" : otherwise
+        switch code {
+        case "identity_unconfirmed": "wallet__payment_request_identity_unconfirmed"
+        case "deadline_passed": "wallet__payment_request_expired"
+        default: otherwise
+        }
     }
 
     static func statusKey(_ status: PaykitIncomingRequest.Status) -> String {
@@ -224,6 +228,7 @@ enum PaymentRequestObstacle {
         switch code {
         case "waiting_for_list", "waiting_for_list_clock_behind": self = .waitingForDetails
         case "may_be_paid", "may_be_paid_reconcile": self = .beingPaid
+        case "deadline_passed": self = .expired
         default: self = .unavailable
         }
     }
