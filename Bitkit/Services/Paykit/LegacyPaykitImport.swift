@@ -114,12 +114,13 @@ final class LegacyPaykitImport {
     /// so when the app closes behind the PIN screen, the next start finds the notice still due.
     func showDueNotice(for publicKey: String, _ show: () -> Void) {
         guard let notice = dueNotice, PubkyPublicKeyFormat.matches(notice.publicKey, publicKey) else { return }
-        dueNotice = nil
-        // The user's other phone may have shown it since, which its backup says.
-        if (try? saved.current().isLegacyNoticeShown(of: notice.identity)) != true {
-            show()
-        }
         do {
+            // The user's other phone may have shown it since, which its backup says. While that can't be read, it stays due.
+            let isShown = try saved.current().isLegacyNoticeShown(of: notice.identity)
+            dueNotice = nil
+            if !isShown {
+                show()
+            }
             try saved.update {
                 $0.setLegacyNoticeShown(of: notice.identity)
                 if notice.isAll {

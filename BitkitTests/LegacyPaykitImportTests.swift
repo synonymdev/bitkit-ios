@@ -101,6 +101,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     private let wallet = FakeWallet()
     private var defaults: UserDefaults!
     private let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    private let isLocked = OSAllocatedUnfairLock(initialState: false)
     private var walletBackup: Result<LegacyPaykitWalletBackup, Error> = .success(LegacyPaykitWalletBackup())
     private var copy: Result<LegacyPaykitBackup, Error> = .failure(LegacyPaykitBackupError.InvalidBackup)
     private var state: Result<LegacyPaykitBackup?, Error> = .success(nil)
@@ -175,7 +176,13 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private var store: PaykitWalletBackupStore {
-        PaykitWalletBackupStore(load: { [saved] in saved.withLock { $0 } }, save: { [saved] data in saved.withLock { $0 = data } })
+        PaykitWalletBackupStore(
+            load: { [saved, isLocked] in
+                guard !isLocked.withLock({ $0 }) else { throw Dropped() }
+                return saved.withLock { $0 }
+            },
+            save: { [saved] data in saved.withLock { $0 = data } }
+        )
     }
 
     private var contacts: PaykitWalletContacts {
@@ -518,6 +525,20 @@ final class LegacyPaykitImportTests: XCTestCase {
         try store.update { $0.setLegacyNoticeShown(of: identity) }
 
         XCTAssertEqual(noticesShown(legacyImport), 0)
+        XCTAssertTrue(try isDone)
+    }
+
+    func testANoticeStaysDueWhileItCannotBeReadWhetherItWasShown() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let legacyImport = start()
+        try await run(legacyImport)
+
+        isLocked.withLock { $0 = true }
+        XCTAssertEqual(noticesShown(legacyImport), 0, "The user's other phone may have shown it")
+
+        isLocked.withLock { $0 = false }
+        XCTAssertEqual(noticesShown(legacyImport), 1)
         XCTAssertTrue(try isDone)
     }
 
