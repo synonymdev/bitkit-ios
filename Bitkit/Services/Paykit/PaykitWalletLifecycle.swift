@@ -11,8 +11,6 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         /// Runs while the wallet is open; the attempt it opened in ends once a shutdown or wipe begins.
         var feed: @Sendable (Wallet, PaykitOpenAttempt) async -> Void
         var removeStore: @Sendable () throws -> Void
-        /// Opens the installed wallet for a teardown that finds none open; nil when there is nothing to tear down.
-        var openForTeardown: @Sendable () async -> Wallet? = { nil }
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
         /// Awaited when a start finds nothing to open: Paykit is off, or nobody is signed in.
@@ -27,10 +25,12 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close(Teardown?, then: @Sendable () throws -> Void)
+        case open(PaykitOpenAttempt), close(Teardown?, Installed, then: @Sendable () throws -> Void)
     }
 
     typealias Teardown = @Sendable (Wallet) async -> Void
+    /// Opens the installed wallet for a teardown that finds none open; nil when there is nothing to tear down.
+    typealias Installed = @Sendable () async -> Wallet?
 
     private let operations: Operations
     private(set) var wallet: Wallet?
@@ -71,16 +71,20 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// Ends the feed and releases the store's writer, so another handle can open it. The attempt ends first, so a start
     /// still under way opens nothing; `teardown` then makes its last calls on the open wallet before it closes, or on
-    /// the installed one when none is open. Shutdowns run one at a time, so only the first finds the wallet open and an
-    /// overlapping one waits for it.
-    func shutdown(teardown: Teardown? = nil) async {
-        try? await shutdown(teardown: teardown, then: {})
+    /// the one `installed` opens when none is open. Shutdowns run one at a time, so only the first finds the wallet
+    /// open and an overlapping one waits for it.
+    func shutdown(teardown: Teardown? = nil, installed: @escaping Installed = { nil }) async {
+        try? await shutdown(teardown: teardown, installed: installed, then: {})
     }
 
     /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it.
-    func shutdown(teardown: Teardown? = nil, then body: @escaping @Sendable () throws -> Void) async throws {
+    func shutdown(
+        teardown: Teardown? = nil,
+        installed: @escaping Installed = { nil },
+        then body: @escaping @Sendable () throws -> Void
+    ) async throws {
         endAttempt()
-        try await run(.close(teardown, then: body))
+        try await run(.close(teardown, installed, then: body))
     }
 
     /// Shuts down, then deletes the store; throws when it could not be deleted.
@@ -126,15 +130,15 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             try await open(attempt)
-        case let .close(teardown, body):
+        case let .close(teardown, installed, body):
             if let wallet, let teardown {
                 // The feed stops first, so no receive runs on the wallet while the teardown makes its last calls.
                 feedTask?.cancel()
                 await teardown(wallet)
-            } else if let teardown, let installed = await operations.openForTeardown() {
+            } else if let teardown, let opened = await installed() {
                 // Closed again within this step, so the store never has two.
-                await teardown(installed)
-                await operations.close(installed)
+                await teardown(opened)
+                await operations.close(opened)
             }
             await close()
             try body()

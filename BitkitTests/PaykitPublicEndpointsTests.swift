@@ -838,23 +838,45 @@ final class PaykitPublicEndpointsTests: XCTestCase {
     func testTheEndpointsCountAsTakenDownOnlyOnceTheHomeserverHoldsTheWithdrawal() async {
         let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
         let wallet = FakePublicWallet()
+        let (identity, appId) = (FakeSources.identity, FakePublicWallet.appId)
         await endpoints.afterReceive(wallet)
-        var isTakenDown = await endpoints.isTakenDown
+        var isTakenDown = await endpoints.isTakenDown(identity: identity, appId: appId)
         XCTAssertFalse(isTakenDown)
 
         await wallet.answerNextPublications(Array(repeating: .owed(error: "transport"), count: 1000))
         await RemoteCleanup(limit: .milliseconds(50)).run { _ in await endpoints.withdraw(wallet) }
-        isTakenDown = await endpoints.isTakenDown
+        isTakenDown = await endpoints.isTakenDown(identity: identity, appId: appId)
         XCTAssertFalse(isTakenDown, "The homeserver doesn't hold it yet")
 
         await wallet.answerNextPublications([])
         await endpoints.withdraw(wallet)
-        isTakenDown = await endpoints.isTakenDown
+        isTakenDown = await endpoints.isTakenDown(identity: identity, appId: appId)
         XCTAssertTrue(isTakenDown)
+        isTakenDown = await endpoints.isTakenDown(identity: "pubky\(String(repeating: "b", count: 52))", appId: appId)
+        XCTAssertFalse(isTakenDown, "Another identity's are still up")
+        isTakenDown = await endpoints.isTakenDown(identity: identity, appId: Data(repeating: 9, count: 16))
+        XCTAssertFalse(isTakenDown, "So are those another app of the identity published")
 
         await endpoints.resume(PaykitOpenAttempt())
-        isTakenDown = await endpoints.isTakenDown
+        isTakenDown = await endpoints.isTakenDown(identity: identity, appId: appId)
         XCTAssertFalse(isTakenDown, "The next feed publishes again")
+    }
+
+    func testAnOlderWithdrawalThatEndsLateLeavesTheNewerOnesMark() async {
+        let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+        let (older, newer) = (FakePublicWallet(), FakePublicWallet())
+        await older.holdNextEdit()
+        let late = Task { await endpoints.withdraw(older) }
+        await older.waitUntilEditIsHeld()
+        // The older one's time is up, so the newer one doesn't wait for it.
+        late.cancel()
+
+        await endpoints.withdraw(newer)
+        await older.releaseEdit()
+        await late.value
+
+        let isTakenDown = await endpoints.isTakenDown(identity: FakeSources.identity, appId: FakePublicWallet.appId)
+        XCTAssertTrue(isTakenDown)
     }
 
     func testAnAddressThatCantBeCheckedStaysAndHoldsBackNeitherAPaidInvoiceNorUsdtTurnedOff() async {
@@ -1043,6 +1065,8 @@ final class PaykitPublicEndpointsTests: XCTestCase {
 }
 
 private final class FakeSources: Sendable {
+    static let identity = "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o"
+
     let publishing = OSAllocatedUnfairLock(initialState: true)
     let usdt = OSAllocatedUnfairLock(initialState: false)
     let clock = OSAllocatedUnfairLock<UInt64>(initialState: 1_000_000)
@@ -1115,7 +1139,7 @@ private final class FakeSources: Sendable {
                 return PaykitPublicEndpointsTests.usdtAddress
             },
             now: { self.clock.withLock { $0 } },
-            publicKey: { _ in "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o" }
+            publicKey: { _ in Self.identity }
         )
     }
 }
@@ -1140,6 +1164,8 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     private var hangsOnce = false
     private var holdsNextOwnRead = false
     private var heldOwnRead: CheckedContinuation<Void, Never>?
+    private var holdsNextEdit = false
+    private var heldEdit: CheckedContinuation<Void, Never>?
     private(set) var ownReads = 0
 
     func holdNextOwnRead() {
@@ -1149,6 +1175,21 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     func releaseOwnRead() {
         heldOwnRead?.resume()
         heldOwnRead = nil
+    }
+
+    func holdNextEdit() {
+        holdsNextEdit = true
+    }
+
+    func waitUntilEditIsHeld() async {
+        while heldEdit == nil {
+            await Task.yield()
+        }
+    }
+
+    func releaseEdit() {
+        heldEdit?.resume()
+        heldEdit = nil
     }
 
     func hangOnce() {
@@ -1198,6 +1239,12 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         Data(repeating: 7, count: 32)
     }
 
+    static let appId = Data(repeating: 1, count: 16)
+
+    func appId() async throws -> Data {
+        Self.appId
+    }
+
     func ownPublicEndpoints() async throws -> [PublicEndpoint] {
         ownReads += 1
         if holdsNextOwnRead {
@@ -1214,6 +1261,11 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
 
     func setPublicEndpoints(endpoints: [PublicEndpoint], expiresAtMs: UInt64?) async throws -> PublicationState {
         try beginEdit()
+        if holdsNextEdit {
+            holdsNextEdit = false
+            // Like a Paykit call, this edit ignores cancellation.
+            await withCheckedContinuation { heldEdit = $0 }
+        }
         sets.append(endpoints)
         own = endpoints
         return publish()
