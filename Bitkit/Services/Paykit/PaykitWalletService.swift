@@ -436,6 +436,9 @@ final class PaykitWalletService: Sendable {
             unfinishedRestore.withLock { $0 = nil }
             feedReads.closed()
             PaykitStoreBackups.shared.closed()
+            // The screens empty, also when the wallet opens again: it can be another one, or this one restored.
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         },
         drain: {
             await PaykitContactLists.shared.passEnded()
@@ -448,10 +451,6 @@ final class PaykitWalletService: Sendable {
             unfinishedRestore.withLock { $0 = nil }
             feedReads.away()
             PaykitStoreBackups.shared.closed()
-        },
-        gone: {
-            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
-            NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         }
     )
 

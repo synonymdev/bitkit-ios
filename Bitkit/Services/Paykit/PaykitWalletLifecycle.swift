@@ -26,7 +26,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var nothingToOpen: @Sendable () async -> Void = {}
         /// Ends a wait the feed is in at a close, so the close never waits it out.
         var endFeedWait: @Sendable () -> Void = {}
-        /// Called at a close once the closed wallet's feed, if any, ended.
+        /// Called at a close once the closed wallet's feed, if any, ended, and when a wallet that closed for the background doesn't
+        /// come back, as when Paykit is off by then.
         var feedEnded: @Sendable () -> Void = {}
         /// Awaited at a close after the feed: work the wallet started outside its feed, such as a payment's outcome, ends
         /// before the close does, so none of it writes after a wipe.
@@ -34,8 +35,6 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         /// Called in place of `feedEnded` when the wallet closed only while the app is in the background, so it comes back with
         /// the same identity.
         var away: @Sendable () -> Void = {}
-        /// Called when a wallet that closed for the background doesn't come back, as when Paykit is off by then.
-        var gone: @Sendable () -> Void = {}
     }
 
     private enum Step {
@@ -203,7 +202,6 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         guard isAway else { return }
         comesBack(false)
         operations.feedEnded()
-        operations.gone()
     }
 
     /// Returns once no start, shutdown or wipe runs or waits for one that does.

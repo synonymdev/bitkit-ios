@@ -2137,8 +2137,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             opened: { recorder.record("opened") },
             nothingToOpen: { recorder.record("nothing to open") },
             feedEnded: { recorder.record("forgotten") },
-            away: { recorder.record("away") },
-            gone: { recorder.record("gone") }
+            away: { recorder.record("away") }
         ))
     }
 
@@ -2274,7 +2273,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
         let wallet = await lifecycle.wallet
         XCTAssertEqual(wallet, "wallet3")
-        XCTAssertFalse(recorder.events.contains("gone"))
+        XCTAssertFalse(recorder.events.contains("forgotten"))
     }
 
     func testASignOutAfterAReturnThatFailedToReopenTakesListsAndEndpointsBackThroughTheInstalledWallet() async {
@@ -2319,14 +2318,11 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             await lifecycle.pause()
 
             await lifecycle.resume()
-            await waitUntil { recorder.events.contains("gone") && recorder.events.contains("nothing to open") }
+            await waitUntil { recorder.events.contains("forgotten") && recorder.events.contains("nothing to open") }
 
             XCTAssertFalse(lifecycle.isAway)
             XCTAssertTrue(recorder.events.contains("nothing to open"), "No reminder is left whose tap opens nothing")
-            XCTAssertEqual(
-                recorder.events.filter { $0 == "forgotten" || $0 == "gone" }, ["forgotten", "gone"],
-                "The screens empty as for any closed wallet"
-            )
+            XCTAssertEqual(recorder.events.filter { $0 == "forgotten" }.count, 1, "The screens empty as for any closed wallet")
         }
     }
 
@@ -2917,6 +2913,17 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     /// What is left of a restore holds the store, which a wipe deletes once the wallet closed.
+    /// Also when it opens again at once, as after "Use This Phone": what it listed before may be over since.
+    func testTheListsLoadAgainOnceAWalletClosed() async {
+        let told = [PaykitWalletRequests.changedNotification, PaykitWalletAllowances.changedNotification].map {
+            expectation(forNotification: $0, object: nil)
+        }
+
+        PaykitWalletService.operations.feedEnded()
+
+        await fulfillment(of: told, timeout: 5)
+    }
+
     func testAClosedWalletKeepsNothingOfItsRestore() {
         final class Store: Sendable {}
         var store: Store? = Store()
