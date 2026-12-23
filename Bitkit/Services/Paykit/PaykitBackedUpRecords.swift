@@ -43,7 +43,8 @@ struct PaykitBackedUpRequest: Codable, Equatable {
     }
 
     private static func milliseconds(_ date: Date) -> UInt64 {
-        UInt64((date.timeIntervalSince1970 * 1000).rounded())
+        // A damaged backup can hold a time outside the range.
+        UInt64(exactly: (date.timeIntervalSince1970 * 1000).rounded()) ?? 0
     }
 
     private static func date(_ milliseconds: UInt64) -> Date {
