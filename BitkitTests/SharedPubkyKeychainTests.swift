@@ -65,7 +65,7 @@ final class SharedPubkyKeychainTests: XCTestCase {
         }
     }
 
-    /// Pubky Ring reads the entry by this account and takes every account of the other service for a pubky made in Bitkit.
+    /// Pubky Ring reads the entry of each build by this account and takes every account of the other service for a pubky made in Bitkit.
     func testASignerIdIsSharedUnderItsOwnServiceAndGoesWithTheLocalState() async {
         snapshotAppDefaultsDomain()
         SharedSignerId.removeAll()
@@ -74,17 +74,65 @@ final class SharedPubkyKeychainTests: XCTestCase {
 
         SharedSignerId.share(Data(repeating: 0xAB, count: 16), for: "pubky\(key)")
 
-        var item: AnyObject?
-        let status = SecItemCopyMatching([
-            kSecClass: kSecClassGenericPassword, kSecAttrAccessGroup: Env.sharedKeychainGroup, kSecAttrService: SharedSignerId.service,
-            kSecAttrAccount: "to.bitkit:\(key)", kSecReturnData: true,
-        ] as CFDictionary, &item)
-        XCTAssertEqual(status, errSecSuccess)
-        XCTAssertEqual(item as? Data, Data(String(repeating: "ab", count: 16).utf8))
+        XCTAssertEqual(signerIdEntry(SharedPubkyKeychain.ownSourceApp, key), String(repeating: "ab", count: 16))
         XCTAssertNotEqual(SharedSignerId.service, SharedPubkyKeychain.service)
 
         await PubkyProfileManager.clearLocalAppState()
 
         XCTAssertNil(SharedSignerId.shared(for: key))
+    }
+
+    /// Every build used to write under the first name, so what is there may be this build's or the released app's.
+    func testASignerIdLeavesTheEntriesOfOtherBuildsAlone() {
+        SharedSignerId.removeAll()
+        let key = String(repeating: "y", count: 52)
+        let (ours, theirs) = (Data(repeating: 0xAB, count: 16), Data(repeating: 0xCD, count: 16))
+        let otherBuilds = ["to.bitkit", "to.bitkit.tnet"]
+        XCTAssertFalse(otherBuilds.contains(SharedPubkyKeychain.ownSourceApp))
+        defer {
+            SharedSignerId.removeAll()
+            otherBuilds.forEach { SecItemDelete(signerIdQuery($0, key) as CFDictionary) }
+        }
+        func add(_ signerId: Data, _ sourceApp: String) {
+            let item = signerIdQuery(sourceApp, key).merging([kSecValueData as String: Data(signerId.hex.utf8)]) { $1 }
+            XCTAssertEqual(SecItemAdd(item as CFDictionary, nil), errSecSuccess)
+        }
+        otherBuilds.forEach { add(theirs, $0) }
+
+        SharedSignerId.share(theirs, for: "other")
+        SharedSignerId.share(ours, for: key)
+        XCTAssertEqual(signerIdEntry(SharedPubkyKeychain.ownSourceApp, key), ours.hex)
+        SharedSignerId.share(Data(repeating: 0xEF, count: 16), for: key)
+        XCTAssertEqual(SharedSignerId.shared(for: key), String(repeating: "ef", count: 16), "A new ID replaces the one before")
+        SharedSignerId.remove(for: key)
+        XCTAssertNil(SharedSignerId.shared(for: key))
+        SharedSignerId.share(ours, for: key)
+        SharedSignerId.removeAll()
+
+        XCTAssertNil(signerIdEntry(SharedPubkyKeychain.ownSourceApp, key))
+        XCTAssertNil(SharedSignerId.shared(for: "other"))
+        for build in otherBuilds {
+            XCTAssertEqual(signerIdEntry(build, key), theirs.hex, build)
+        }
+
+        SecItemDelete(signerIdQuery("to.bitkit", key) as CFDictionary)
+        add(ours, "to.bitkit")
+        SharedSignerId.share(ours, for: key)
+        XCTAssertNil(signerIdEntry("to.bitkit", key), "Left there by this build")
+        XCTAssertEqual(SharedSignerId.shared(for: key), ours.hex)
+    }
+
+    private func signerIdQuery(_ sourceApp: String, _ key: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
+            kSecAttrService as String: SharedSignerId.service, kSecAttrAccount as String: "\(sourceApp):\(key)",
+        ]
+    }
+
+    private func signerIdEntry(_ sourceApp: String, _ key: String) -> String? {
+        var item: AnyObject?
+        let query = signerIdQuery(sourceApp, key).merging([kSecReturnData as String: true]) { $1 }
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 }
