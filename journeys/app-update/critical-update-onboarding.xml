@@ -1,0 +1,19 @@
+<journey name="critical update during onboarding">
+  <description>
+    Use a disposable simulator or test device without a wallet, a Release build with E2E off,
+    and an isolated v2 fixture at Env.updaterUrl in a local test checkout. Never edit the public
+    feeds for this journey. Use a fixture without caching and keep Android on a different policy.
+    For example, with CFBundleVersion 199, serve
+    {"platforms":{"ios":{"version":"3.3.1","buildNumber":201,"minimumSupportedBuild":200},
+    "android":{"version":"3.3.1","buildNumber":180,"minimumSupportedBuild":180}}}.
+    For a simulator, the fixture can run on the Mac at http://127.0.0.1:18744/release.json.
+    Check that the fixture received each launch request. Revert the test-only URL after the run.
+  </description>
+  <actions>
+    <action>Cold-start with the installed build below the iOS minimum. Wait for the response and verify Critical Update with Update Bitkit replaces onboarding. No optional prompt or dismiss control appears.</action>
+    <action>Relaunch and verify the same blocking screen. On a device with the App Store, tap Update Bitkit and verify that the Bitkit listing opens.</action>
+    <action>Set only the iOS minimum to the installed build, keeping latest higher. Cold-start and wait for the settle delay. Verify the optional update sheet appears over onboarding.</action>
+    <action>Cancel the optional update. Verify onboarding is usable and the prompt stays dismissed after a relaunch within 12 hours.</action>
+    <action>Set the iOS latest build and minimum to the installed build. Relaunch and verify onboarding without an update prompt.</action>
+  </actions>
+</journey>

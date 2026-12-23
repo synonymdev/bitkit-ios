@@ -556,7 +556,7 @@ enum Env {
     static var updaterUrl: String {
         isE2E
             ? "https://github.com/synonymdev/bitkit-e2e-tests/releases/download/updater/release.json"
-            : "https://github.com/synonymdev/bitkit/releases/download/updater/release.json"
+            : "https://github.com/synonymdev/bitkit/releases/download/updater-v2/release.json"
     }
 
     static let termsOfServiceUrl = "https://www.bitkit.to/terms-of-use"

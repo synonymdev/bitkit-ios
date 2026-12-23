@@ -420,6 +420,7 @@ enum AppRootContent: Equatable {
 struct AppScene: View {
     @Environment(\.scenePhase) var scenePhase
     @EnvironmentObject private var session: SessionManager
+    @ObservedObject private var updates = AppUpdateService.shared
 
     @StateObject private var app: AppViewModel
     @StateObject private var navigation = NavigationViewModel()
@@ -504,7 +505,7 @@ struct AppScene: View {
 
     /// Check if there's a critical update available
     private var hasCriticalUpdate: Bool {
-        AppUpdateService.shared.availableUpdate?.critical == true && !Env.isDebug
+        updates.availableUpdate == .required && !Env.isDebug
     }
 
     init(sessionManager: SessionManager) {
@@ -952,9 +953,12 @@ struct AppScene: View {
             .onReceive(BackupService.shared.backupFailurePublisher) { intervalMinutes in
                 handleBackupFailure(intervalMinutes: intervalMinutes)
             }
-            .onReceive(AppUpdateService.shared.$availableUpdate) { update in
-                guard update != nil else { return }
-                TimedSheetManager.shared.reevaluate()
+            .onChange(of: updates.availableUpdate) { _, update in
+                if update == .optional {
+                    TimedSheetManager.shared.reevaluate()
+                } else if sheets.appUpdateSheetItem != nil {
+                    sheets.hideSheetIfActive(.appUpdate, reason: "Update no longer optional")
+                }
             }
     }
 
