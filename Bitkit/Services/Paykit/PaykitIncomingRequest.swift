@@ -264,9 +264,14 @@ extension RecurringRequest {
         }
     }
 
+    /// Whether the user is subscribed but Paykit pays nothing on it, as its record contradicts itself.
+    var isUnavailable: Bool {
+        subscriptionState == .activeRecurring && (divergent || status == .divergent)
+    }
+
     /// Whether its unpaid periods are the user's to pay: not once it was canceled, nor while its payee is blocked.
     var asksForPeriods: Bool {
-        subscriptionState == .activeRecurring && status != .divergent
+        subscriptionState == .activeRecurring && !isUnavailable
     }
 
     /// The latest time the user can have accepted it, for a record that doesn't tell when that was.

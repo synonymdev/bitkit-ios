@@ -320,7 +320,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func subscriptions() async throws -> [PaykitSubscription] {
-        let paid = try await openWallet().recurringRequests().compactMap { request in
+        let wallet = try await openWallet()
+        let blocked = try await wallet.blockedCounterparties()
+        let paid = try await wallet.recurringRequests().filter { !blocked.contains($0.id.payee) }.compactMap { request in
             (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
         }
         return try await paid + sentRequests().compactMap(PaykitSubscription.init)

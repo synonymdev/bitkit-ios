@@ -464,6 +464,28 @@ final class PaykitSubscriptionTests: XCTestCase {
         }
     }
 
+    func testASubscriptionWhoseRecordIsDivergentIsNotActiveButCanBeCanceled() throws {
+        let now = try date("2027-02-15T08:00:00Z")
+        for status: RecurringRequestStatus in [.subscribed, .divergent] {
+            var request = try recurringRequest(status, paid: [period(january, february)])
+            request.acceptanceCreatedAtMs = try date(january).paykitMs
+            request.divergent = true
+            let subscription = try XCTUnwrap(PaykitSubscription(request, payee: "pubkypayee"))
+
+            let unavailable = t("wallet__payment_request_status_unavailable")
+            XCTAssertEqual(subscription.statusLabel(at: now), unavailable, "\(status)")
+            XCTAssertEqual(subscription.rowSubtitle(at: now), unavailable, "\(status)")
+            XCTAssertFalse(subscription.showsTiming(at: now), "\(status)")
+            XCTAssertTrue(subscription.canCancel(at: now), "\(status)")
+            let sections = subscriptionSections(subscriptions: [subscription], now: now)
+            XCTAssertTrue(sections.active.isEmpty, "\(status)")
+            XCTAssertEqual(sections.expired.map(\.id), [subscription.id], "\(status)")
+            XCTAssertEqual(subscriptionMonthlyCosts(subscriptions: [subscription], now: now).first?.atomic, 0, "\(status)")
+            XCTAssertTrue(PaykitSubscriptionReminders.reminders([subscription], now: now).isEmpty, "\(status)")
+            XCTAssertEqual(try payments(request, acceptedAt: january, now: "2027-02-15T08:00:00Z").map(\.status), [.paid], "\(status)")
+        }
+    }
+
     func testSubscriptionAcceptanceHistoryDistinguishesRejectedProposalFromCanceledSubscription() throws {
         XCTAssertFalse(try paid(.rejected).wasAccepted)
         XCTAssertTrue(try paid(.cancelled, paid: [period(january, february)]).wasAccepted)

@@ -675,6 +675,20 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(allSent.count, 2)
     }
 
+    func testNoSubscriptionWithABlockedContactIsListed() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try key(1)
+        await wallet.set(blocked: [contact.bytes])
+        // Paykit marks only a running one as blocked: a canceled one, and one a restore holds, keep their own status.
+        for status: RecurringRequestStatus in [.blocked, .cancelled, .held] {
+            await wallet.set(recurring: [recurring(status: status, payee: contact.bytes, acceptedAt: startMs, paidPeriods: [day(0)])])
+
+            let subscriptions = try await host().subscriptions()
+
+            XCTAssertTrue(subscriptions.isEmpty, "\(status)")
+        }
+    }
+
     func testSavingABlockedContactShowsItsRequestsAgain() async throws {
         let wallet = try XCTUnwrap(wallet)
         let contact = try key(1)

@@ -345,7 +345,7 @@ func subscriptionEndDate(subscription: PaykitSubscription) -> Date? {
 }
 
 /// The ACTIVE, EXPIRED and CREATED sections: a canceled subscription stays under ACTIVE, or under CREATED
-/// when the user created it, until it is paid through.
+/// when the user created it, until it is paid through. One that is unavailable doesn't run, so it is not under ACTIVE.
 func subscriptionSections(
     subscriptions: [PaykitSubscription],
     now: Date
@@ -1045,6 +1045,9 @@ extension PaykitSubscription {
         if isProposalVisible(at: now) {
             return t("subscriptions__pending")
         }
+        if isUnavailable, !isExpired(at: now) {
+            return t("wallet__payment_request_status_unavailable")
+        }
         return runsUntilPaidThrough(at: now) ? t("subscriptions__active") : t("subscriptions__expired")
     }
 
@@ -1083,6 +1086,9 @@ extension PaykitSubscription {
             guard let endsAt = recurrence.endDate else { return t("subscriptions__expired") }
             let end = canceledPaidThrough ?? endsAt
             return t("subscriptions__expires_date", variables: ["date": end.formatted(.dateTime.month(.wide).day())])
+        }
+        if isUnavailable {
+            return t("wallet__payment_request_status_unavailable")
         }
         if let endsAt = recurrence.endDate {
             return t("subscriptions__expires_date", variables: ["date": endsAt.formatted(.dateTime.month(.wide).day())])
