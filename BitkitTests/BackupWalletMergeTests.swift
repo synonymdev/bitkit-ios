@@ -350,6 +350,8 @@ final class BackupWalletMergeTests: XCTestCase {
             "version": 1, "createdAt": 2, "tagMetadata": [],
             "pubkySession": ["secret": "theirs"],
             "pubkyContactProfileOverrides": ["pubkycontact": ["name": "Theirs"]],
+            "pubkyContactEdits": ["pubkyme": ["pubkycontact": ["profile": ["name": "Theirs"], "updatedAt": 1]]],
+            "pubkyRingContacts": ["pubkyme": [["publicKey": "pubkycontact", "name": "Theirs"]]],
         ])
         let merged = try vssMergeJson(category: "METADATA", local: local, stored: stored)
         XCTAssertNotNil(try (JSONSerialization.jsonObject(with: merged) as? [String: Any])?["pubkySession"])
@@ -359,6 +361,9 @@ final class BackupWalletMergeTests: XCTestCase {
         let written = try XCTUnwrap(JSONSerialization.jsonObject(with: upload) as? [String: Any])
         XCTAssertNil(written["pubkySession"])
         XCTAssertNil(written["pubkyContactProfileOverrides"])
+        // Merged into this phone's own beforehand, less what was deleted here.
+        XCTAssertNil(written["pubkyContactEdits"])
+        XCTAssertNil(written["pubkyRingContacts"])
     }
 
     func testAnotherPhonesSparkExitInProgressTravelsButIsNotAppliedHere() throws {
