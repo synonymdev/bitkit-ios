@@ -1132,7 +1132,11 @@ final class PaykitShopConnectionTests: XCTestCase {
     func testAnEarlierApprovalFinishesNoSetupOfAnAccountThatMayNotHaveArrived() async throws {
         let manager = makeManager()
         var isOnline = true
-        var shop = FakeShopApproval(manager: manager) { _ in if !isOnline { throw URLError(.timedOut) } }
+        var shop = FakeShopApproval(manager: manager) { _ in
+            if !isOnline {
+                throw URLError(.timedOut)
+            }
+        }
         try await shop.connect(shopTestAuthUrl())
         let used = try XCTUnwrap(manager.accounts.first?.id)
         shop.outcome = .success(.pending)
