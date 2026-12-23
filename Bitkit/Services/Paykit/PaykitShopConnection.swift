@@ -79,6 +79,29 @@ struct PaykitShopConnection {
         guard let shop = request.shop else { throw PubkyAuthRequestError.unsupportedAppRequest }
         let signer = try await approval.open(link: request.rawUrl, shownPublicKey: shownPublicKey)
         let seller = try Seller(secretKeyHex: signer.secretKeyHex)
+        let isApprovedByRing = try ring.outcome(of: request.rawUrl, pubky: seller.pubky) != nil
+        // Until the account is shared and the approval's call has ended, so a resume that ends an earlier approval of the shop
+        // comes before or after all of it.
+        return try await signer.wallet.takeTurn {
+            // After a lock the sheet starts again while its first call goes on, and that one can use up what Ring approved.
+            guard try !isApprovedByRing || ring.outcome(of: request.rawUrl, pubky: seller.pubky) != nil else {
+                return signer.wallet.progress.outcome(of: request.rawUrl, appId: shop.appId)
+            }
+            return try await connect(
+                request, of: shop, as: seller, signer: signer, choice: choice, usdtAddress: usdtAddress, isUsdtEnabled: isUsdtEnabled
+            )
+        }
+    }
+
+    private func connect(
+        _ request: PubkyAuthRequest,
+        of shop: PaykitShopRequest,
+        as seller: Seller,
+        signer: PaykitAppSigner,
+        choice: Choice?,
+        usdtAddress: () async throws -> String,
+        isUsdtEnabled: () -> Bool
+    ) async throws -> AppApprovalOutcome? {
         // Before anything is shared, so a link Paykit refuses gets nothing.
         let approver = try await approver(of: request.rawUrl, shop: shop, seller: seller, signer: signer)
         let owner = seller.shop(appId: shop.appId)
@@ -190,9 +213,14 @@ struct PaykitShopConnection {
     ) async throws -> AppApprovalOutcome? {
         try await signer.wallet.run { _ in records.setName(request.clientID, of: shop.appId, identity: signer.wallet.publicKey) }
         defer { NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil) }
-        return switch approver {
-        case let .bitkit(app): try await approval.approve(app, of: shop, signer: signer)
-        case let .ring(outcome): outcome
+        switch approver {
+        case let .bitkit(app):
+            return try await approval.approve(app, of: shop, link: request.rawUrl, signer: signer)
+        case let .ring(outcome):
+            if let outcome {
+                signer.wallet.progress.endApproval(shop.appId, link: request.rawUrl, outcome)
+            }
+            return outcome
         }
     }
 
