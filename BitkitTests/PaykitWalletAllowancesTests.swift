@@ -785,12 +785,52 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(try file.load().manualRequests.count, 1)
     }
 
+    func testWhatAContactAsksForWhileTheAcceptanceIsSentIsntLeftToTheUser() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet] in wallet }, state: stateFile,
+            automaticPayments: PaykitAutomaticPayments(
+                wallet: { [wallet = wallet!] in await wallet.calls.isEmpty ? nil : OneTimeWallet() }, file: file,
+                journal: PaykitMethodJournal(store: journalStore)
+            ),
+            tell: { _ in }, storeChanged: {}
+        )
+
+        try await host.accept(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false))))
+
+        XCTAssertEqual(try file.load().manualRequests, [])
+    }
+
+    func testAnAllowanceStartsAnewOnceItIsResumed() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let resumed = try OneTimeWallet(views: [view(1), view(2)], payee: counterparty().bytes)
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
+        try file.mutate { $0.startedAtMs = [Data([1]).hex: 1, Data([2]).hex: 1] }
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet] in wallet }, state: stateFile,
+            automaticPayments: PaykitAutomaticPayments(wallet: { resumed }, file: file, journal: PaykitMethodJournal(store: journalStore)),
+            tell: { _ in }, storeChanged: {}
+        )
+        try await wallet.set(views: [view(1, confirmationNeeded: true), view(2)])
+        await wallet.set(resumes: [Data([1]): resumeOffer(1)])
+
+        let before = Date().paykitMs
+        try await host.resumeAutomaticPayments(after: .needsConfirmation)
+
+        let startedAtMs = try file.load().startedAtMs
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(startedAtMs[Data([1]).hex]), before)
+        XCTAssertEqual(startedAtMs[Data([2]).hex], 1, "This one wasn't paused")
+    }
+
     func testARequestUnderAnAllowanceThatPaysNothingAnyMoreOpensLikeAnyOther() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         let paying = try OneTimeWallet(views: [view(1)], payee: counterparty().bytes)
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
-        try file.mutate { $0.payingAllowances = [Data([1]).hex] }
+        try file.mutate { $0.startedAtMs = [Data([1]).hex: 1] }
         let automaticPayments = PaykitAutomaticPayments(wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore))
         let host = PaykitWalletAllowances(
             wallet: { [wallet] in wallet }, state: stateFile, automaticPayments: automaticPayments, tell: { _ in }, storeChanged: {}

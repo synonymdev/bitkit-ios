@@ -330,14 +330,12 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     func accept(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
         if allowance.isAllower {
+            await automaticPayments.leaveOpenRequests()
             _ = try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true)
         } else {
             _ = try await wallet.acceptAllowance(record: allowance.record)
         }
         storeChanged()
-        if allowance.isAllower {
-            await automaticPayments.leaveOlderRequests()
-        }
         notifyChanged()
     }
 
@@ -392,7 +390,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     func resumeAutomaticPayments(after pause: PaykitAllowancePause?) async throws {
         let wallet = try await openWallet()
         var failure: Error?
-        for allowance in try await wallet.allowances().entries where Self.isPaused(allowance) {
+        let paused = try await wallet.allowances().entries.filter(Self.isPaused)
+        for allowance in paused {
             do {
                 try await resume(allowance, after: pause, wallet: wallet)
                 automaticPayments.clearNotResumed(allowance.record)
@@ -402,7 +401,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             }
         }
         storeChanged()
-        await automaticPayments.leaveOlderRequests()
+        await automaticPayments.resumed(paused.map(\.record))
         notifyChanged()
         if let failure {
             throw failure

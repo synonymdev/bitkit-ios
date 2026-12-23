@@ -5194,6 +5194,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let payee = try key(5).bytes
         var covered = oneTime(payee: payee)
         covered.manualOnly = false
+        covered.createdAtMs = Date().addingTimeInterval(60).paykitMs
         var paid = oneTime(payee: payee, status: .paid)
         paid.id = RequestId(payee: payee, requestHash: Data(repeating: 8, count: 32))
         paid.allowance = Data([1])

@@ -243,13 +243,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         amount: Amount = PaykitBitcoin.amount(sats: 1500),
         status: OneTimeRequestStatus = .open,
         held: PaymentRefusal? = nil,
-        manualOnly: Bool = false
+        manualOnly: Bool = false,
+        madeAt: UInt64? = nil
     ) throws -> OneTimeRequest {
         try OneTimeRequest(
             id: RequestId(payee: peer(seed).bytes, requestHash: Data(repeating: hash, count: 32)), record: Data([hash]), amount: amount,
-            paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: status, held: held, manualOnly: manualOnly,
-            divergent: false, receipt: nil
+            paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, createdAtMs: madeAt ?? nowMs, status: status, held: held,
+            manualOnly: manualOnly, divergent: false, receipt: nil
         )
+    }
+
+    private var nowMs: UInt64 {
+        date.withLock { $0.paykitMs }
+    }
+
+    private func pass(minutes: Double) {
+        date.withLock { $0 += minutes * 60 }
     }
 
     // MARK: What is paid
@@ -299,21 +308,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         var accepted = try allowance()
         accepted.acceptanceCreatedAtMs = acceptedAtMs
         await wallet.set(allowances: [accepted])
-        var (older, tolerated, newer, farAhead) = try (request(1), request(2), request(3), request(4))
-        older.createdAtMs = acceptedAtMs - 30001
-        tolerated.createdAtMs = acceptedAtMs - 30000
-        newer.createdAtMs = acceptedAtMs + 1
-        farAhead.createdAtMs = .max
-        let paid = [tolerated.id, newer.id, farAhead.id]
-        await wallet.set(requests: [older, tolerated, newer, farAhead])
+        let older = try request(1, madeAt: acceptedAtMs - 1)
+        let (atOnce, newer, farAhead) = try (
+            request(2, madeAt: acceptedAtMs), request(3, madeAt: acceptedAtMs + 1), request(4, madeAt: .max)
+        )
+        let paid = [atOnce.id, newer.id, farAhead.id]
+        await wallet.set(requests: [older, atOnce, newer, farAhead])
+        pass(minutes: 60)
         let service = service()
 
-        let covered = await service.covered(among: [older, tolerated, newer, farAhead])
+        let covered = await service.covered(among: [older, atOnce, newer, farAhead])
         XCTAssertEqual(covered, .init(waiting: Set(paid)), "None opens before the first pass")
         await service.afterReceive(wallet, isReconciled: true).value
         await self.service().afterReceive(wallet, isReconciled: true).value
 
-        XCTAssertEqual(payer.payments.map(\.request), paid, "As in 3.2, with 30 seconds between the clocks")
+        XCTAssertEqual(payer.payments.map(\.request), paid, "As in 3.2: the contact's own clock tells which came first")
     }
 
     func testARequestIsPaidOnceItsAllowanceCanBeReadAgain() async throws {
@@ -423,10 +432,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testARequestThatWaitedWhenTheUserAcceptedStaysTheirs() async throws {
-        let waiting = try request(1)
+        // By its contact's clock it was made after the acceptance.
+        let waiting = try request(1, madeAt: nowMs + 60000)
         await wallet.set(requests: [waiting])
-        try await wallet.set(allowances: [allowance()])
-        await service().leaveOlderRequests()
+        try await wallet.set(allowances: [allowance(status: .proposed)])
+        await service().leaveOpenRequests()
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        await wallet.set(allowances: [accepted])
 
         let newer = try request(2)
         await read([waiting, newer], by: service())
@@ -438,13 +451,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let acceptedAtMs: UInt64 = 1_800_000_000_000
         var accepted = try allowance()
         accepted.acceptanceCreatedAtMs = acceptedAtMs
-        var (older, newer) = try (request(1), request(2))
-        older.createdAtMs = acceptedAtMs - 60000
-        newer.createdAtMs = acceptedAtMs + 1
-        await wallet.set(allowances: [accepted])
+        let (older, newer) = try (request(1, madeAt: acceptedAtMs - 60000), request(2, madeAt: acceptedAtMs + 1))
+        try await wallet.set(allowances: [allowance(status: .proposed)])
         await wallet.leaveOut(requests: 1)
         let service = service()
-        await service.leaveOlderRequests()
+        await service.leaveOpenRequests()
+        await wallet.set(allowances: [accepted])
         await read([newer], by: service)
         XCTAssertEqual(payer.payments.map(\.request), [newer.id])
 
@@ -463,11 +475,120 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await read([paused], by: service)
 
         try await wallet.set(allowances: [allowance()])
-        await service.leaveOlderRequests()
+        await service.resumed([Data([1])])
         let newer = try request(2)
         await read([paused, newer], by: service)
 
         XCTAssertEqual(payer.payments.map(\.request), [newer.id])
+    }
+
+    func testWhatWasAskedForDuringAPauseStaysTheUsersAlsoWhenItArrivesAfterTheResume() async throws {
+        // Left out of the list at the resume, or not there yet. Once the resume itself couldn't be noted right away.
+        for (leftOut, failsToRead) in [(1, false), (0, false), (0, true)] as [(UInt64, Bool)] {
+            var (running, paused) = try (allowance(), allowance(confirmationNeeded: true))
+            (running.acceptanceCreatedAtMs, paused.acceptanceCreatedAtMs) = (nowMs, nowMs)
+            let service = await service(paying: [running])
+            await wallet.set(allowances: [paused])
+            await read([], by: service)
+            pass(minutes: 1)
+            let during = try request(1)
+            pass(minutes: 1)
+
+            await wallet.set(allowances: [running])
+            await wallet.leaveOut(requests: leftOut)
+            if failsToRead {
+                await wallet.failNextRead()
+            }
+            await service.resumed([running.record])
+            await read([], by: service)
+            pass(minutes: 1)
+            let after = try request(2)
+            await wallet.leaveOut()
+            await read([during, after], by: service)
+            await read([during, after], by: self.service())
+
+            XCTAssertEqual(payer.payments.map(\.request), [after.id], "left out: \(leftOut), not read at the resume: \(failsToRead)")
+            let covered = await service.covered(among: [during])
+            XCTAssertEqual(covered, .init(), "It opens like any other")
+            startOver()
+        }
+    }
+
+    func testAPauseNoReadSawEndsWithTheResumeToo() async throws {
+        let service = try await service(paying: [allowance()])
+        pass(minutes: 1)
+        let during = try request(1)
+        pass(minutes: 1)
+
+        await service.resumed([Data([1])])
+        let after = try request(2)
+        await read([during, after], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [after.id])
+    }
+
+    func testWhatWasAskedForBeforeTheAcceptanceStaysTheUsersAlsoWhenItArrivesLater() async throws {
+        for isAcceptedHere in [true, false] {
+            let older = try request(1)
+            pass(minutes: 1)
+            let service = service()
+            if isAcceptedHere {
+                try await wallet.set(allowances: [allowance(status: .proposed)])
+                await service.leaveOpenRequests()
+            }
+            var accepted = try allowance()
+            accepted.acceptanceCreatedAtMs = nowMs
+            await wallet.set(allowances: [accepted])
+            let rightAfter = try request(2)
+            pass(minutes: 1)
+            await read([rightAfter], by: service)
+            await read([older, rightAfter], by: service)
+            await read([older, rightAfter], by: self.service())
+
+            XCTAssertEqual(payer.payments.map(\.request), [rightAfter.id], "accepted on this phone: \(isAcceptedHere)")
+            let covered = await service.covered(among: [older])
+            XCTAssertEqual(covered, .init(), "It opens like any other")
+            startOver()
+        }
+    }
+
+    func testAnAllowanceKeepsItsStartWhileItsAcceptanceIsCheckedAgain() async throws {
+        var (paused, accepted, checked) = try (
+            allowance(confirmationNeeded: true), allowance(), allowance(status: .awaitingConflictCheck)
+        )
+        (paused.acceptanceCreatedAtMs, accepted.acceptanceCreatedAtMs, checked.acceptanceCreatedAtMs) = (nowMs, nowMs, nowMs)
+        let service = await service(paying: [paused])
+        pass(minutes: 1)
+        let during = try request(1)
+        pass(minutes: 1)
+        await wallet.set(allowances: [accepted])
+        await read([], by: service)
+
+        await wallet.set(allowances: [checked])
+        await read([], by: service)
+        await wallet.set(allowances: [accepted])
+        let after = try request(2)
+        await read([during, after], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [after.id])
+    }
+
+    func testWhatWasAskedForWhileAllowancesWereOffStaysTheUsersAlsoWhenItArrivesLater() async throws {
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        let service = await service(paying: [accepted])
+        isEnabled.withLock { $0 = false }
+        await read([], by: service)
+        pass(minutes: 1)
+        let during = try request(1)
+        pass(minutes: 1)
+
+        isEnabled.withLock { $0 = true }
+        await read([], by: service)
+        let after = try request(2)
+        await read([during, after], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [after.id])
     }
 
     func testOnlyOpenBitcoinRequestsAnActiveAllowanceCoversArePaid() async throws {
