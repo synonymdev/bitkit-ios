@@ -156,6 +156,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private let told = OSAllocatedUnfairLock(initialState: [PaykitAllowanceEvent]())
     private let canPay = OSAllocatedUnfairLock(initialState: true)
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
+    private let isAppActive = OSAllocatedUnfairLock(initialState: true)
     private let date = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
 
     override func setUp() {
@@ -167,6 +168,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         told.withLock { $0 = [] }
         canPay.withLock { $0 = true }
         isEnabled.withLock { $0 = true }
+        isAppActive.withLock { $0 = true }
     }
 
     override func tearDown() {
@@ -176,12 +178,13 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     /// A new one on the same files is the app after a restart.
     private func service(canPay ready: (@Sendable (UInt64) async -> Bool)? = nil) -> PaykitAutomaticPayments {
-        let (wallet, payer, told, canPay, isEnabled, date) = (wallet!, payer!, told, canPay, isEnabled, date)
+        let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
         return PaykitAutomaticPayments(
             wallet: { wallet },
             file: file,
             journal: PaykitMethodJournal(store: store),
             isEnabled: { isEnabled.withLock { $0 } },
+            isAppActive: { isAppActive.withLock { $0 } },
             canPay: ready ?? { _ in canPay.withLock { $0 } },
             pay: { try await payer.pay($0, $1, $2) },
             tell: { event in told.withLock { $0.append(event) } },
@@ -465,6 +468,82 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await pass.value
 
         XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    // MARK: App in the background
+
+    func testAPaymentStartsOnlyWhileTheAppIsInFrontAndOnceItIsAgain() async throws {
+        let service = try await service(paying: [allowance()])
+        isAppActive.withLock { $0 = false }
+        try await read([request()], by: service)
+        let covered = try await service.covered(among: [request()])
+        XCTAssertEqual(payer.payments, [], "iOS could stop the app in the middle of it")
+        XCTAssertEqual(covered, try .init(waiting: [request().id]))
+
+        isAppActive.withLock { $0 = true }
+        await service.appBecameActive()?.value
+
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    func testAnAppThatLeavesDuringAPaymentStartsNoFurtherOneUntilItIsBack() async throws {
+        let service = try await service(paying: [allowance()])
+        payer.holdNext()
+        try await wallet.set(requests: [request(1), request(2)])
+        let pass = service.afterReceive(wallet)
+        while payer.payments.isEmpty {
+            await Task.yield()
+        }
+
+        isAppActive.withLock { $0 = false }
+        await payer.release()
+        await pass.value
+        XCTAssertEqual(payer.payments.count, 1)
+
+        isAppActive.withLock { $0 = true }
+        await service.appBecameActive()?.value
+        XCTAssertEqual(payer.payments.count, 2)
+    }
+
+    func testTheAppKeepsRunningUntilAPaymentHasEnded() async throws {
+        let running = OSAllocatedUnfairLock(initialState: (next: 1, names: [UIBackgroundTaskIdentifier: String]()))
+        let (begin, end) = (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask)
+        defer {
+            Bitkit.BackgroundTime.beginTask = begin
+            Bitkit.BackgroundTime.endTask = end
+        }
+        Bitkit.BackgroundTime.beginTask = { name, _ in
+            running.withLock {
+                let identifier = UIBackgroundTaskIdentifier(rawValue: $0.next)
+                $0.next += 1
+                $0.names[identifier] = name
+                return identifier
+            }
+        }
+        Bitkit.BackgroundTime.endTask = { identifier in running.withLock { $0.names[identifier] = nil } }
+        let isHeld = { running.withLock { $0.names.values.contains("paykit automatic payment") } }
+        let service = try await service(paying: [allowance()])
+        payer.holdNext()
+        try await wallet.set(requests: [request()])
+        let pass = service.afterReceive(wallet)
+        while payer.payments.isEmpty {
+            await Task.yield()
+        }
+
+        XCTAssertTrue(isHeld())
+        await payer.release()
+        await pass.value
+        XCTAssertFalse(isHeld())
+    }
+
+    func testAWalletWhoseFirstReadIsNotDonePaysNothingYetWhenTheAppComesInFront() async throws {
+        try await wallet.set(allowances: [allowance()])
+        try await wallet.set(requests: [request()])
+
+        let pass = await service().appBecameActive()
+
+        XCTAssertNil(pass)
+        XCTAssertEqual(payer.payments, [])
     }
 
     // MARK: Limits

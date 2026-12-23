@@ -349,6 +349,7 @@ struct AppScene: View {
                 showPendingProfileUpdateToast()
                 if phase == .active {
                     presentIfReady()
+                    Task { await PaykitAutomaticPayments.shared.appBecameActive() }
                 }
             }
             .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
