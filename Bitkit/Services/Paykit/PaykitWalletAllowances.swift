@@ -370,6 +370,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                     // Read again each time: a feed read in between can end it or set another hold.
                     guard let current = try await wallet.allowances().first(where: { $0.record == allowance.record }), Self.isPaused(current)
                     else { return }
+                    try automaticPayments.notePaused(current.record)
                     try await resume(current, after: pause, wallet: wallet)
                 }
                 automaticPayments.clearNotResumed(allowance.record)

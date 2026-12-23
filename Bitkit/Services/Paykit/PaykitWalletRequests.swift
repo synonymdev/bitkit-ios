@@ -1083,7 +1083,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Whether the last read left more of the feed, which can cancel a request that is still open here.
-    func isBehind(_ wallet: PaykitRequestsWallet) -> Bool {
+    func isBehind(_ wallet: Any) -> Bool {
         lock.withLock {
             guard let lastRead, lastRead.wallet === wallet as AnyObject else { return false }
             return lastRead.end == .more || lastRead.end == .stopped

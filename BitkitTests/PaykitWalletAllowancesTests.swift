@@ -239,9 +239,13 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
     private func host() -> PaykitWalletAllowances {
         let (wallet, told, isEnabled) = (wallet, told, isEnabled)
+        let automaticFile = PaykitStateFile<PaykitAutomaticPaymentState>(
+            url: stateFile.url.deletingLastPathComponent().appendingPathComponent("automatic.json")
+        )
         return PaykitWalletAllowances(
             wallet: { wallet }, state: stateFile,
-            automaticPayments: PaykitAutomaticPayments(wallet: { nil }), isEnabled: { isEnabled.withLock { $0 } },
+            automaticPayments: PaykitAutomaticPayments(wallet: { nil }, file: automaticFile),
+            isEnabled: { isEnabled.withLock { $0 } },
             tell: { event in told.withLock { $0.append(event) } }
         )
     }

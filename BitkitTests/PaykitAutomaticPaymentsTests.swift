@@ -172,6 +172,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private let canPay = OSAllocatedUnfairLock(initialState: true)
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
     private let isAppActive = OSAllocatedUnfairLock(initialState: true)
+    private let isBehind = OSAllocatedUnfairLock(initialState: false)
     private let date = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
 
     override func setUp() {
@@ -184,6 +185,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         canPay.withLock { $0 = true }
         isEnabled.withLock { $0 = true }
         isAppActive.withLock { $0 = true }
+        isBehind.withLock { $0 = false }
     }
 
     override func tearDown() {
@@ -197,6 +199,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in }
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
+        let isBehind = isBehind
         return PaykitAutomaticPayments(
             wallet: { wallet },
             file: file,
@@ -204,6 +207,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             isEnabled: { isEnabled.withLock { $0 } },
             isAppActive: { isAppActive.withLock { $0 } },
             canPay: ready ?? { _ in canPay.withLock { $0 } },
+            isBehind: { _ in isBehind.withLock { $0 } },
             pay: { try await payer.pay($0, $1, $2) },
             tell: { event in told.withLock { $0.append(event) } },
             now: { date.withLock { $0 } },
@@ -294,6 +298,33 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [newer.id])
     }
 
+    func testAnAllowanceStartsOnlyFromAReadThatReachedTheEndOfTheFeed() async throws {
+        for (first, name) in [(UInt8(1), "no read since"), (3, "more waits"), (5, "more waits after the read")] {
+            try? FileManager.default.removeItem(at: file.url)
+            await wallet.set(allowances: [])
+            await wallet.set(requests: [])
+            let service = service()
+            await service.afterReceive(wallet).value
+            let paidBefore = payer.payments.count
+
+            try await wallet.set(allowances: [allowance()])
+            isBehind.withLock { $0 = name != "no read since" }
+            if name == "more waits after the read" {
+                await service.afterReceive(wallet).value
+            } else {
+                await service.appBecameActive()?.value
+            }
+            isBehind.withLock { $0 = false }
+            // It was made before the Allowance, further on in the feed.
+            let older = try request(first)
+            await read([older], by: service)
+            let newer = try request(first + 1)
+            await read([older, newer], by: service)
+
+            XCTAssertEqual(payer.payments.dropFirst(paidBefore).map(\.request), [newer.id], name)
+        }
+    }
+
     func testRequestsThatCameWhileTheAppWasClosedArePaidAlsoAfterAReadThatFailed() async throws {
         _ = try await service(paying: [allowance()])
         let request = try request()
@@ -364,13 +395,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testARequestThatWaitedWhenTheUserAcceptedStaysTheirs() async throws {
-        let waiting = try request(1)
+        let acceptedAtMs: UInt64 = 1_800_000_000_000
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = acceptedAtMs
+        // By its contact's clock it is newer.
+        var (waiting, unread, newer) = try (request(1), request(2), request(3))
+        waiting.createdAtMs = acceptedAtMs + 1
+        unread.createdAtMs = acceptedAtMs - 30001
+        newer.createdAtMs = acceptedAtMs + 2
         await wallet.set(requests: [waiting])
-        try await wallet.set(allowances: [allowance()])
+        await wallet.set(allowances: [accepted])
         await service().leaveOlderRequests()
 
-        let newer = try request(2)
-        await read([waiting, newer], by: service())
+        await read([waiting, unread, newer], by: service())
 
         XCTAssertEqual(payer.payments.map(\.request), [newer.id])
     }
@@ -383,10 +420,39 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         try await wallet.set(allowances: [allowance()])
         await service.leaveOlderRequests()
+        await read([paused], by: service)
         let newer = try request(2)
         await read([paused, newer], by: service)
 
         XCTAssertEqual(payer.payments.map(\.request), [newer.id])
+    }
+
+    func testWhatWasNotReadYetWhenAutomaticPaymentsResumedStaysTheUsers() async throws {
+        for (first, isPauseRead) in [(UInt8(1), true), (3, false)] {
+            try? FileManager.default.removeItem(at: file.url)
+            await wallet.set(requests: [])
+            // Its contact made every request after the acceptance.
+            var (accepted, held) = try (allowance(), allowance(confirmationNeeded: true))
+            accepted.acceptanceCreatedAtMs = 1
+            held.acceptanceCreatedAtMs = 1
+            let service = await service(paying: [accepted])
+            let paidBefore = payer.payments.count
+            await wallet.set(allowances: [held])
+            if isPauseRead {
+                await read([], by: service)
+            }
+
+            try service.notePaused(held.record)
+            await wallet.set(allowances: [accepted])
+            await service.leaveOlderRequests()
+            let unread = try request(first)
+            await read([unread], by: service)
+            let newer = try request(first + 1)
+            await read([unread, newer], by: service)
+
+            let paid = payer.payments.dropFirst(paidBefore).map(\.request)
+            XCTAssertEqual(paid, [newer.id], "pause read: \(isPauseRead)")
+        }
     }
 
     func testOnlyOpenBitcoinRequestsAnActiveAllowanceCoversArePaid() async throws {

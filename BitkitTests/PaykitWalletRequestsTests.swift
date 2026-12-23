@@ -3930,7 +3930,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (wallet, host) = (wallet, payingHost ?? host())
         return PaykitAutomaticPayments(
             wallet: { wallet }, file: PaykitStateFile(url: url), journal: PaykitMethodJournal(store: journalStore),
-            isAppActive: { true }, canPay: { _ in canPay },
+            isAppActive: { true }, canPay: { _ in canPay }, isBehind: { host.isBehind($0) },
             pay: { try await host.payAutomatically($0, allowance: $1, sats: $2) }, tell: { _ in },
             now: now, sleep: { _ in }
         )

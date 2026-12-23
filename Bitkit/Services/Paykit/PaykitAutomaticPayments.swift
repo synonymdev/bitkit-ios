@@ -17,8 +17,12 @@ extension NativeWallet: PaykitAutomaticPaymentsWallet {}
 
 /// What this device keeps about paying under Allowances, beside the payment journal.
 struct PaykitAutomaticPaymentState: PaykitStoredState {
-    /// The Allowances this wallet paid under at the last read, by record in hex: only what comes after that is paid.
+    /// The Allowances this wallet paid under at the last read that reached the end, by record in hex: only what comes
+    /// after that is paid.
     var payingAllowances: Set<String> = []
+    /// Those it took up but doesn't pay under, as while they are paused or turned off. Once it does again they start
+    /// anew: what came until a read reaches the end stays the user's.
+    var pausedAllowances: Set<String> = []
     /// Requests that are the user's to pay for good, by `RequestId.key`: older than the Allowance, above its limits, or with
     /// an automatic payment that failed or found the contact's payment details changed.
     var manualRequests: Set<String> = []
@@ -82,6 +86,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isEnabled: @Sendable () -> Bool
     private let isAppActive: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
+    private let isBehind: @Sendable (PaykitAutomaticPaymentsWallet) -> Bool
     private let pay: Pay
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     private let now: @Sendable () -> Date
@@ -99,6 +104,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var deferred: [String: Date] = [:]
     private var pass: Task<Void, Never>?
     private var isAnotherPassDue = false
+    /// The feed was read to its end since the last pass began, so an Allowance that isn't paid under yet can start.
+    private var isReadNew = false
     /// The wallet that has settled what a restore or a loss of the service's data left open.
     private weak var reconciled: AnyObject?
 
@@ -109,6 +116,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
         isAppActive: @escaping @Sendable () async -> Bool = { @MainActor in UIApplication.shared.applicationState == .active },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
+        isBehind: @escaping @Sendable (PaykitAutomaticPaymentsWallet) -> Bool = {
+            PaykitWalletRequests.shared.isBehind($0)
+        },
         pay: @escaping Pay = { try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2) },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
         now: @escaping @Sendable () -> Date = { Date() },
@@ -120,6 +130,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isEnabled = isEnabled
         self.isAppActive = isAppActive
         self.canPay = canPay
+        self.isBehind = isBehind
         self.pay = pay
         self.tell = tell
         self.now = now
@@ -128,9 +139,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     // MARK: Feed
 
-    /// After each `receive`. It runs beside the feed, which a payment that takes long would hold up. One pass at a time.
+    /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
+    /// would hold up. One pass at a time.
     @discardableResult
     func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet) -> Task<Void, Never> {
+        lock.withLock { isReadNew = true }
+        return startPass(wallet)
+    }
+
+    private func startPass(_ wallet: PaykitAutomaticPaymentsWallet) -> Task<Void, Never> {
         lock.withLock {
             if let pass {
                 isAnotherPassDue = true
@@ -147,7 +164,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     @discardableResult
     func appBecameActive() async -> Task<Void, Never>? {
         guard let wallet = await wallet(), lock.withLock({ reconciled === wallet as AnyObject }) else { return nil }
-        return afterReceive(wallet)
+        return startPass(wallet)
     }
 
     /// The wallet closes: no further payment starts. One under way goes on, and the close waits for it.
@@ -156,6 +173,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             pass?.cancel()
             pass = nil
             isAnotherPassDue = false
+            isReadNew = false
         }
     }
 
@@ -208,14 +226,19 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private func payRequests(_ wallet: PaykitAutomaticPaymentsWallet) async throws {
         let isReconciled = await finishReconciliation(wallet)
-        let allowances = try await payingAllowances(wallet)
+        let isAtEnd = lock.withLock {
+            defer { isReadNew = false }
+            return isReadNew
+        }
+        let (taken, paying) = try await allowances(wallet)
         let requests = try await wallet.requests()
         guard !Task.isCancelled else { return }
-        try leaveOlderRequests(requests, allowances: allowances, isNow: false)
+        // The feed goes on beside a pass, and its next read can have left more.
+        try leaveOlderRequests(requests, taken: taken, paying: paying, starts: isAtEnd && !isBehind(wallet))
         // Without the user in front of it, iOS could stop the app in the middle of a payment.
         let isAppActive = await isAppActive()
         var payable: [Candidate] = []
-        for candidate in try candidates(requests, allowances: allowances) {
+        for candidate in try candidates(requests, allowances: paying) {
             if candidate.allowances.isEmpty {
                 // Above what one payment may ever be, the user is asked at once rather than when the node is ready.
                 reachLimit(candidate)
@@ -365,7 +388,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     func covered(among requests: [OneTimeRequest]) async -> Covered {
         guard requests.contains(where: { $0.status == .open }), let wallet = await wallet() else { return Covered() }
         do {
-            let candidates = try await Set(candidates(requests, allowances: payingAllowances(wallet)).map(\.request.id))
+            let paying = try await allowances(wallet).paying
+            let candidates = try Set(candidates(requests, allowances: paying).map(\.request.id))
             let (dueKeys, deferredSince) = lock.withLock { (due, deferred) }
             let date = now()
             let hidden = candidates.filter { deferredSince[$0.key] != nil }.union(requests.map(\.id).filter { dueKeys.contains($0.key) })
@@ -377,41 +401,67 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// Right after the user accepted an Allowance or resumed automatic payments: what is open by then stays theirs to pay,
-    /// while the next request is paid.
+    /// Before the user resumes the payments under the Allowance `record`, so it starts anew also if nothing noted its
+    /// pause.
+    func notePaused(_ record: Data) throws {
+        try mutateState {
+            $0.payingAllowances.remove(record.hex)
+            $0.pausedAllowances.insert(record.hex)
+        }
+    }
+
+    /// Right after the user accepted an Allowance or resumed automatic payments: what is open by then stays theirs to
+    /// pay. It starts with the next read that reaches the end, as what came before may not have been read yet.
     func leaveOlderRequests() async {
         guard let wallet = await wallet() else { return }
         do {
-            try await leaveOlderRequests(wallet.requests(), allowances: payingAllowances(wallet), isNow: true)
+            lock.withLock { isReadNew = false }
+            let (taken, paying) = try await allowances(wallet)
+            try await leaveOlderRequests(wallet.requests(), taken: taken, paying: paying, starts: false, isNow: true)
         } catch {
             Logger.warn("Requests before an Allowance not noted: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
     /// A request that came before the Allowance, or while it was paused, may have been shown to the user for a decision, so
-    /// it stays theirs. When an Allowance takes effect just now, that is every open one of its contact.
-    private func leaveOlderRequests(_ requests: [OneTimeRequest], allowances paying: [AllowanceView], isNow: Bool) throws {
+    /// it stays theirs. When an Allowance takes effect just now, that is every open one of its contact. `starts` when
+    /// the feed was read to its end, so none from before can still turn up.
+    private func leaveOlderRequests(
+        _ requests: [OneTimeRequest], taken: Set<String>, paying: [AllowanceView], starts: Bool, isNow: Bool = false
+    ) throws {
         try mutateState { state in
-            let paid = state.payingAllowances
+            let before = state
             // Those of a blocked contact are open again once it is unblocked.
             let uncovered = requests.filter { request in
                 [.open, .blocked].contains(request.status)
-                    && !paying.contains { Self.covers($0, request, paid: paid, isNewCovered: !isNow) }
+                    && !paying.contains { Self.covers($0, request, in: before, isNewCovered: !isNow) }
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
             state.manualRequests.formIntersection(requests.map(\.id.key))
-            state.payingAllowances = Set(paying.map(\.record.hex))
+            let records = Set(paying.map(\.record.hex))
+            state.payingAllowances = starts ? records : before.payingAllowances.intersection(records)
+            state.pausedAllowances = taken.subtracting(records)
+                .union(before.pausedAllowances.intersection(records).subtracting(state.payingAllowances))
         }
     }
 
     /// Whether `request` came after `allowance`: it is new since this wallet pays under it or, where `isNewCovered`, its
-    /// contact made it after the acceptance, as in 3.2. Both can arrive in one read, after the app was closed.
-    private static func covers(_ allowance: AllowanceView, _ request: OneTimeRequest, paid: Set<String>, isNewCovered: Bool = true) -> Bool {
+    /// contact made it after the acceptance, as in 3.2. Both can arrive in one read, after the app was closed. After a
+    /// pause only the first counts.
+    private static func covers(
+        _ allowance: AllowanceView,
+        _ request: OneTimeRequest,
+        in state: PaykitAutomaticPaymentState,
+        isNewCovered: Bool = true
+    ) -> Bool {
+        let record = allowance.record.hex
         guard allowance.counterparty == request.id.payee else { return false }
-        if paid.contains(allowance.record.hex) {
+        if state.payingAllowances.contains(record) {
             return true
         }
-        guard isNewCovered, let acceptedAtMs = allowance.acceptanceCreatedAtMs else { return false }
+        guard isNewCovered, !state.pausedAllowances.contains(record),
+              let acceptedAtMs = allowance.acceptanceCreatedAtMs
+        else { return false }
         return request.createdAtMs >= acceptedAtMs - min(acceptedAtMs, acceptanceClockToleranceMs)
     }
 
@@ -422,7 +472,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         // One a payment was ever started for isn't tried again, whatever became of it.
         let attempted = try Set(journal.attempts().compactMap(\.paysFor))
         return requests.compactMap { request in
-            let covering = allowances.filter { Self.covers($0, request, paid: state.payingAllowances) }
+            let covering = allowances.filter { Self.covers($0, request, in: state) }
             guard !covering.isEmpty, request.status == .open, request.held == nil, !request.manualOnly,
                   !state.manualRequests.contains(request.id.key), handedBackKeys[request.id.key] != records,
                   !attempted.contains(PaykitIncomingRequest.ID(request: request.id).journalKey),
@@ -434,23 +484,27 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// The Allowances this wallet pays under, without those of a contact the user deleted or blocked, those another app of the
-    /// identity pays under and those whose payments can't resume. None while they are off.
-    private func payingAllowances(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> [AllowanceView] {
-        guard isEnabled() else { return [] }
-        let appId = try await wallet.appId()
+    /// The Allowances this wallet took up, by record in hex, and those among them it pays under: without those of a
+    /// contact the user deleted or blocked, those another app of the identity pays under and those whose payments can't
+    /// resume. None while they are off.
+    private func allowances(
+        _ wallet: PaykitAutomaticPaymentsWallet
+    ) async throws -> (taken: Set<String>, paying: [AllowanceView]) {
+        let taken = try await wallet.allowances().filter(\.isPayable)
         var paying: [AllowanceView] = []
-        for allowance in try await wallet.allowances() where Self.pays(allowance) && !isNotResumed(allowance.record) {
-            if allowance.isExecuted(by: appId), try await wallet.admits(peer: allowance.counterparty) {
-                paying.append(allowance)
+        if isEnabled() {
+            let appId = try await wallet.appId()
+            for allowance in taken where Self.pays(allowance) && !isNotResumed(allowance.record) {
+                if allowance.isExecuted(by: appId), try await wallet.admits(peer: allowance.counterparty) {
+                    paying.append(allowance)
+                }
             }
         }
-        return paying
+        return (Set(taken.map(\.record.hex)), paying)
     }
 
-    /// Active, on Bitkit's own terms, and not paused.
     private static func pays(_ allowance: AllowanceView) -> Bool {
-        allowance.isPayable && allowance.blocked != true && !allowance.confirmationNeeded && !allowance.resumeNeeded
+        allowance.blocked != true && !allowance.confirmationNeeded && !allowance.resumeNeeded
     }
 
     /// Whether a payment sent now can go out: a channel that reconnected, or Spark once it is connected, covers it. A stopped
