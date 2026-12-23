@@ -780,8 +780,22 @@ extension AppViewModel {
         if error is CancellationError || error.isHwUserCancellation() {
             return
         }
-        guard !showHardwareSendScanError(error) else { return }
+        guard !showHardwareSendScanError(error), !showWalletPaused(error) else { return }
         toast(type: .error, title: t("common__error"), description: Self.toastDescription(for: error))
+    }
+
+    /// Says that another phone took over the Paykit wallet when that is why it refused, and returns whether it was.
+    func showWalletPaused(_ error: Error) -> Bool {
+        guard PaykitWalletPause.isRefusal((error as? AppError)?.underlyingError ?? error) else { return false }
+        toastWalletPaused()
+        return true
+    }
+
+    func toastWalletPaused() {
+        toast(
+            type: .error, title: t("subscriptions__phone_paused_title"), description: t("subscriptions__phone_paused_description"),
+            accessibilityIdentifier: "WalletPausedToast"
+        )
     }
 
     func showHardwareSendScanError(_ error: Error) -> Bool {
@@ -805,6 +819,9 @@ extension AppViewModel {
             Logger.error("Paykit error shown as toast: \(PaykitWalletService.describe(underlyingError))", context: "AppViewModel")
             if case WalletError.UpdateRequired = underlyingError {
                 return t("profile__update_required")
+            }
+            if PaykitWalletPause.isRefusal(underlyingError) {
+                return t("subscriptions__phone_paused_description")
             }
             return t("other__try_again")
         }

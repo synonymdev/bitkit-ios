@@ -219,6 +219,7 @@ enum PaymentRequestDisplay {
         case "identity_unconfirmed": "wallet__payment_request_identity_unconfirmed"
         case "deadline_passed": "wallet__payment_request_expired"
         case "client_not_now", "value_awaits_key": "wallet__payment_request_waiting_for_details"
+        case "paused": "subscriptions__phone_paused_description"
         default: otherwise
         }
     }
@@ -281,6 +282,8 @@ enum PaymentRequestObstacle {
     case expired
     case unavailable
     case waitingForDetails
+    /// Another phone took over the Paykit wallet.
+    case walletPaused
 
     /// What Paykit's refusal to say where a request can be paid means to the user.
     init(refusal code: String?) {
@@ -314,6 +317,8 @@ enum PaymentRequestObstacle {
                 type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_waiting_for_details"),
                 accessibilityIdentifier: "PaymentRequestWaitingForDetailsToast"
             )
+        case .walletPaused:
+            app.toastWalletPaused()
         }
     }
 }

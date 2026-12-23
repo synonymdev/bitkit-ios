@@ -120,7 +120,8 @@ final class PaymentRequestsModel {
     /// Why the request can't be opened to pay now, nil when it can. The caller tells the user, so an expiry named here isn't
     /// told a second time. `opensByItself` when the user didn't ask for it.
     func obstacle(toPaying id: PaykitIncomingRequest.ID, opensByItself: Bool = false) -> PaymentRequestObstacle? {
-        guard !isWalletPaused(), let request = incoming.first(where: { $0.id == id })?.shown(beingPaid: host.requestsBeingPaid, at: now()) else {
+        guard !isWalletPaused() else { return .walletPaused }
+        guard let request = incoming.first(where: { $0.id == id })?.shown(beingPaid: host.requestsBeingPaid, at: now()) else {
             return .unavailable
         }
         if needsCheck(request) || opensByItself && !isCheckedRead {

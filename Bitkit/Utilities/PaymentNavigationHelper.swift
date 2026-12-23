@@ -360,7 +360,7 @@ struct PaymentNavigationHelper {
                 "Failed to pay contact \(PubkyPublicKeyFormat.redacted(publicKey)): \(error)",
                 context: "PaymentNavigationHelper"
             )
-            if let description = contactPaymentErrorDescription(error) {
+            if !app.showWalletPaused(error), let description = contactPaymentErrorDescription(error) {
                 app.toast(type: .error, title: t("slashtags__error_pay_title"), description: description)
             }
         }

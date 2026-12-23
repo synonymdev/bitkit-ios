@@ -270,7 +270,7 @@ struct AddContactView: View {
             // Signed out there is no wallet to save into; the localized title says enough.
             if pubkyProfile.publicKey == nil {
                 app.toast(type: .error, title: t("contacts__edit_error"))
-            } else {
+            } else if !app.showWalletPaused(error) {
                 app.toast(type: .error, title: t("contacts__add_error"), description: AppViewModel.toastDescription(for: error))
             }
         }

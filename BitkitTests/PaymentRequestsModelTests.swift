@@ -136,7 +136,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.active.map(\.id), [.incoming(received(1).id)])
         XCTAssertEqual(model.pending.map(\.id), [])
         XCTAssertNil(model.active.first.flatMap(model.actionable))
-        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .unavailable)
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .walletPaused)
 
         isWalletPaused = false
         XCTAssertEqual(model.pending.map(\.id), [.incoming(received(1).id)])
