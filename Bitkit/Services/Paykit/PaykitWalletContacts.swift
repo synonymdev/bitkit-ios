@@ -39,7 +39,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             .map { try PaykitContactEntry(publicKey: Self.publicKey($0.pubky), hasReplyGrant: $0.reply != nil) }
     }
 
-    func saveContact(publicKey: String) async throws {
+    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
         try await turns.run {
@@ -49,6 +49,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 denyListRead(Set(denied).subtracting([peer]), wallet as AnyObject)
             }
             try await wallet.keepPeer(peer: peer)
+            await onSaved()
         }
     }
 

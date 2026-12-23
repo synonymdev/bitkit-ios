@@ -107,8 +107,8 @@ final class LegacyPaykitImport {
         return backup.legacyContactNames(of: identity).filter { !$0.value.isEmpty }
     }
 
-    /// The user is adding `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
-    /// block. Called before it is saved.
+    /// The user added `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
+    /// block. Called once it is saved, before a run can block anyone else.
     func forget(_ contact: String, of publicKey: String) {
         guard let publicKey = PubkyPublicKeyFormat.normalized(publicKey), let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
         addedHere[publicKey, default: []].insert(contact)
