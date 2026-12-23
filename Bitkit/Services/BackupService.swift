@@ -2062,14 +2062,17 @@ class BackupService {
 
     /// The Paykit v0.1 fields every wallet backup carries on, taken from the stored backup the first time. Throws while a wallet
     /// restore still has to finish.
-    func legacyPaykitWalletBackup() async throws -> LegacyPaykitWalletBackup {
+    func legacyPaykitWalletBackup(storage: LegacyPaykitWalletBackup.Storage = .keychain) async throws -> LegacyPaykitWalletBackup {
         try walletRestoreGate.requireReplacementBackupAllowed()
         let wipeGeneration = try captureWipeGeneration()
-        return try await LegacyPaykitWalletBackup.retained {
-            let stored = try await self.fetchBackup(BackupCategory.wallet.rawValue)
-            // A wiped wallet's fields are never kept for the next one.
-            try self.requireWipeGeneration(wipeGeneration)
-            return stored
+        return try await LegacyPaykitWalletBackup.retained(storage: storage, whileCurrent: { write in
+            // Written together with the check, so nothing of a wiped wallet is kept for the next one.
+            try self.stateQueue.sync {
+                guard !self.isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+                try write()
+            }
+        }) {
+            try await self.fetchBackup(BackupCategory.wallet.rawValue)
         }
     }
 
