@@ -288,6 +288,17 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once
+    /// The key that signs for a pubky made in Bitkit; nil for one Pubky Ring signs for. Throws when it can't be read now, and
+    /// when a sign-out took it away meanwhile: neither says that there is no signer.
+    static func signerKeyHex(
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        storedKey: () throws -> String? = { try Keychain.loadString(key: .pubkySecretKey) }
+    ) throws -> String? {
+        guard adopted == nil else { return nil }
+        guard let key = try storedKey(), !key.isEmpty else { throw CancellationError() }
+        return key
+    }
+
     /// another installation signs for it. A pubky made in Bitkit shares none.
     static func sharingSignerId<Wallet>(
         _ signerIds: PaykitSignerIdStore, attempt: PaykitOpenAttempt,
@@ -401,8 +412,7 @@ final class PaykitWalletService: Sendable {
         _ flow: PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps>, attempt: PaykitOpenAttempt
     ) -> @Sendable () async -> Void {
         {
-            // Ring signs for a pubky it shares.
-            var identitySecret = AdoptedPubkyReference.current == nil ? heldSecretKeyHex()?.hexaData : nil
+            var identitySecret: Data?
             defer {
                 if let count = identitySecret?.count {
                     identitySecret?.resetBytes(in: 0 ..< count)
@@ -410,6 +420,7 @@ final class PaykitWalletService: Sendable {
             }
             do {
                 try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
+                identitySecret = try signerKeyHex()?.hexaData
             } catch {
                 Logger.warn("The signer of a restored Paykit wallet isn't back: \(describe(error))", context: context)
             }

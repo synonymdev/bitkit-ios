@@ -1761,6 +1761,16 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(key(adopted: ring, stored: "key"), "Ring no longer shares it")
     }
 
+    func testAKeyThatCannotBeReadNowLeavesTheSignerToALaterOpening() throws {
+        struct Locked: Error {}
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: "pubkyA")
+
+        XCTAssertEqual(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { "key" }), "key")
+        XCTAssertNil(try PaykitWalletService.signerKeyHex(adopted: ring, storedKey: { throw Locked() }), "Ring signs for it")
+        XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { throw Locked() }))
+        XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { nil }), "A sign-out removed it")
+    }
+
     func testAfterAnUpgradeFrom32TheWalletOpensForAnIdentityLinkedFromRing() {
         snapshotAppDefaults("adoptedPubkySourceApp", "adoptedPubkyPubky")
         // As 3.2 stores the link.
