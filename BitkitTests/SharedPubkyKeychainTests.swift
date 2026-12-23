@@ -122,6 +122,26 @@ final class SharedPubkyKeychainTests: XCTestCase {
         XCTAssertEqual(SharedSignerId.shared(for: key), ours.hex)
     }
 
+    /// Ring may read the entry at any moment, so a new ID replaces the one before without a moment with none.
+    func testANewSignerIdIsWrittenIntoTheEntryThatIsThere() {
+        SharedSignerId.removeAll()
+        defer { SharedSignerId.removeAll() }
+        let key = String(repeating: "y", count: 52)
+        func entry() -> Data? {
+            var item: AnyObject?
+            let query = signerIdQuery(SharedPubkyKeychain.ownSourceApp, key).merging([kSecReturnPersistentRef as String: true]) { $1 }
+            return SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess ? item as? Data : nil
+        }
+        SharedSignerId.share(Data(repeating: 0xAB, count: 16), for: key)
+        let first = entry()
+
+        SharedSignerId.share(Data(repeating: 0xCD, count: 16), for: key)
+
+        XCTAssertEqual(SharedSignerId.shared(for: key), String(repeating: "cd", count: 16))
+        XCTAssertNotNil(first)
+        XCTAssertEqual(entry(), first)
+    }
+
     private func signerIdQuery(_ sourceApp: String, _ key: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword, kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
