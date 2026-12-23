@@ -186,6 +186,8 @@ struct PubkyAuthApprovalSheet: View {
     @State private var shareUsdt: Bool
     @State private var existingAccounts: [WatchOnlyAccountRecord] = []
     @State private var selectedAccountId: UUID?
+    /// Whether this sheet asked what to share. One that opened with an answer already made didn't.
+    @State private var hasChosen = false
 
     private var createsIdentity: Bool {
         Self.requiresIdentityCreation(for: config.request, profile: pubkyProfile)
@@ -230,8 +232,12 @@ struct PubkyAuthApprovalSheet: View {
         self.config = config
         let answer = PaykitShopConnection().answer(for: config.request)
         _answer = State(initialValue: answer)
-        _state = State(initialValue: Self.initialState(for: config.request, answer: answer))
-        _shareUsdt = State(initialValue: config.request.bitkitClaim?.sharesUsdt == true && Env.isUsdtEnabled && UsdtPreference.isEnabled())
+        let state = Self.initialState(for: config.request, answer: answer)
+        _state = State(initialValue: state)
+        _shareUsdt = State(
+            initialValue: state == .watchOnlyConsent && config.request.bitkitClaim?.sharesUsdt == true && Env.isUsdtEnabled
+                && UsdtPreference.isEnabled()
+        )
     }
 
     static func initialState(for request: PubkyAuthRequest, answer: PaykitShopAnswer? = nil) -> ApprovalState {
@@ -290,11 +296,6 @@ struct PubkyAuthApprovalSheet: View {
         }
         .task {
             loadAccounts()
-            // Only the account this shop already has is preselected: every server's request has the same default name, so
-            // sharing another shop's account needs a pick.
-            if offersAccountChoice, let owner = shopOwner {
-                selectedAccountId = WatchOnlyAccountManager.shared.reusableAccount(of: owner)?.id
-            }
         }
         .onReceive(PaykitAppApproval.ended) { approval in
             guard state == .finishing, approval.appId == config.request.shop?.appId else { return }
@@ -363,7 +364,9 @@ struct PubkyAuthApprovalSheet: View {
                 CustomButton(title: t("pubky_auth__watch_only_intro_approve"), isDisabled: receivingDetailsUnavailable,
                              titleKerning: 0, titleLineHeight: 20)
                 {
-                    _ = state.approveWatchOnlyConsent(offersAccountChoice: offersAccountChoice)
+                    if state.approveWatchOnlyConsent(offersAccountChoice: offersAccountChoice) {
+                        hasChosen = true
+                    }
                 }
                 .accessibilityIdentifier("PubkyAuthWatchOnlyApprove")
             }
@@ -883,11 +886,11 @@ struct PubkyAuthApprovalSheet: View {
     /// Approves the shop, whether or not the user stays to see how it ends.
     @MainActor
     private func authorizeShop(_ tap: AuthorizeTap) async {
-        let choice = PaykitShopConnection.Choice(
+        let choice = hasChosen ? PaykitShopConnection.Choice(
             accountName: watchOnlyAccountName,
-            accountId: offersAccountChoice ? selectedAccountId : nil,
+            accountId: selectedAccountId,
             usdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil
-        )
+        ) : nil
         do {
             try await PubkyAuthShopAuthorization(
                 approve: { [request = config.request, shownPublicKey = tap.publicKey, usdt, settings] in
@@ -906,14 +909,23 @@ struct PubkyAuthApprovalSheet: View {
             ).run()
         } catch {
             loadAnswer()
+            guard !(error is CancellationError) else {
+                state = startOver
+                return
+            }
             Logger.error("Failed to approve a shop: \(PaykitWalletService.describe(error))", context: "PubkyAuthApprovalSheet")
             app.toastShopApprovalFailure(error)
             if pubkyAuthEndsShopLink(error) {
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop link is used up")
             } else {
-                state = .authorize
+                state = startOver
             }
         }
+    }
+
+    /// Where the user can try again. A sheet that hasn't asked what to share does so first when no answer is left.
+    private var startOver: ApprovalState {
+        hasChosen ? .authorize : Self.initialState(for: config.request, answer: answer)
     }
 
     private func loadAnswer() {
@@ -930,6 +942,11 @@ struct PubkyAuthApprovalSheet: View {
             return
         }
         existingAccounts = WatchOnlyAccountManager.shared.reusableAccounts
+        // Only the account this shop already has is preselected: every server's request has the same default name, so sharing
+        // another shop's account needs a pick.
+        if !hasChosen {
+            selectedAccountId = WatchOnlyAccountManager.shared.reusableAccount(of: owner)?.id
+        }
     }
 
     private var shopOwner: WatchOnlyAccountShop? {

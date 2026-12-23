@@ -54,10 +54,12 @@ struct PaykitShopConnection {
         return answer
     }
 
+    /// - Parameter choice: Nil when the user wasn't asked again because of an answer already made. Once that answer is gone,
+    ///   nothing is shared until they are.
     func connect(
         _ request: PubkyAuthRequest,
         shownPublicKey: String?,
-        choice: Choice,
+        choice: Choice?,
         usdtAddress: () async throws -> String,
         isUsdtEnabled: () -> Bool
     ) async throws -> AppApprovalOutcome {
@@ -71,6 +73,7 @@ struct PaykitShopConnection {
         let seller = try Seller(secretKeyHex: signer.secretKeyHex)
         let owner = seller.shop(appId: shop.appId)
         let made = answer(for: request, in: signer.wallet)
+        guard let choice = choice ?? made.map({ Choice(accountName: "", accountId: $0.accountId) }) else { throw CancellationError() }
 
         var sharedAddress: String?
         if made == nil, claim.sharesUsdt, isUsdtEnabled(), let approvedAddress = choice.usdtAddress {
@@ -137,7 +140,10 @@ struct PaykitShopConnection {
     private func account(
         for request: PubkyAuthRequest, owner: WatchOnlyAccountShop, made: PaykitShopAnswer?, choice: Choice
     ) async throws -> WatchOnlyAccountRecord {
-        if let made, let account = accountManager.currentAccount(id: made.accountId) {
+        if let made {
+            guard let account = accountManager.currentAccount(id: made.accountId) else {
+                throw WatchOnlyAccountError.authorizationAccountMissing
+            }
             return account
         }
         if let unfinished = accountManager.unfinishedAccount(authUrl: request.rawUrl, shop: owner) {
