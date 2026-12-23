@@ -92,7 +92,7 @@ final class PaykitRingWalletTests: XCTestCase {
         }
     }
 
-    func testTheApprovedStoreReplacesTheOldOneOnce() throws {
+    func testOnlyAnApprovedStoreReplacesTheOldOne() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
         defer { try? fileManager.removeItem(at: root) }
@@ -104,12 +104,61 @@ final class PaykitRingWalletTests: XCTestCase {
 
         let lists = PaykitContactListFile(url: root.appendingPathComponent("contact-lists.json"))
         var removals = 0
-        for _ in 0 ..< 2 {
-            try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 })
-            XCTAssertEqual(removals, 1, "What was paid from the old store no longer holds back the new one's requests")
-            XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
-            XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
+        try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 })
+        XCTAssertEqual(removals, 1, "What was paid from the old store no longer holds back the new one's requests")
+        XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
+        XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
+
+        XCTAssertThrowsError(
+            try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 }),
+            "There is no store to install"
+        )
+        XCTAssertEqual(removals, 1)
+        XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
+    }
+
+    func testASignInIsInstalledOnceItsStoreIsTheWallets() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (pending, storage) = (root.appendingPathComponent("pending"), root.appendingPathComponent("paykit"))
+        let state = PaykitRingSignInState(
+            pubky: Self.pubky, reference: Data([1]), appId: Data([2]), returnNonce: "n", openedAt: Date(), capabilities: "",
+            clientKey: Data(), clientSecretKey: "", authSecret: Data(), link: ""
+        )
+        func isInstalled(appId: Data = Data([2]), session: String = "session") -> Bool {
+            let marker = PaykitEnrollmentState(
+                reference: Data([1]), clientKey: Data(), authSecret: Data(), appId: appId, identity: Self.pubky,
+                scopes: PaykitSdkEnrollmentSteps.scopes.recordKey, ringSession: session
+            )
+            return PaykitRingWallet.isInstalled(state, session: "session", marker: marker, pending: pending, storage: storage)
         }
+
+        XCTAssertFalse(isInstalled(), "No store")
+        try fileManager.createDirectory(at: storage, withIntermediateDirectories: true)
+        try Data().write(to: PaykitWalletStore.databaseUrl(in: storage))
+        XCTAssertTrue(isInstalled())
+        XCTAssertFalse(isInstalled(appId: Data([3])))
+        XCTAssertFalse(isInstalled(session: "other"))
+        try fileManager.createDirectory(at: pending, withIntermediateDirectories: true)
+        XCTAssertFalse(isInstalled(), "The marker is saved, but the store is still the old one")
+    }
+
+    func testAWipeFailsWhileTheStoreOfASignInIsLeft() async throws {
+        let fileManager = FileManager.default
+        let pending = PaykitRingWallet.pendingStorage
+        try fileManager.createDirectory(at: pending, withIntermediateDirectories: true)
+        try Data().write(to: pending.appendingPathComponent("file"))
+        try fileManager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: pending.path)
+
+        do {
+            try await PaykitWalletService.shared.wipe()
+            XCTFail("A store that can't be deleted must fail the wipe")
+        } catch {}
+
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pending.path)
+        try await PaykitWalletService.shared.wipe()
+        XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
     }
 
     func testTheApprovedStoreStartsWithoutTheOldOnesPaymentLists() throws {

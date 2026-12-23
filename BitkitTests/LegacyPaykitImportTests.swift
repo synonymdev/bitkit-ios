@@ -119,8 +119,10 @@ final class LegacyPaykitImportTests: XCTestCase {
     override func setUpWithError() throws {
         try super.setUpWithError()
         defaults = try makeIsolatedDefaults()
-        snapshotAppDefaults(Self.overridesKey)
-        UserDefaults.standard.removeObject(forKey: Self.overridesKey)
+        for key in [Self.overridesKey, RememberedContacts.key] {
+            snapshotAppDefaults(key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     /// What 3.2 had uploaded, and what it had on the homeserver after the user deleted Robin and renamed Alex.

@@ -550,6 +550,8 @@ struct AppScene: View {
             app.retainDeepLink(url, whileLocked: isLockedForDeepLinks)
             return
         }
+        // A wipe ends the sign-in, and nothing may show over its gate.
+        guard !wipeCoordinator.isGateUp else { return }
         Task {
             if await PaykitWalletService.shared.ringSignIn.receive(url) {
                 await resumeRingSignIn()
@@ -569,9 +571,16 @@ struct AppScene: View {
     }
 
     private func resumeRingSignIn() async {
+        let wasSignedIn = pubkyProfile.publicKey != nil
         do {
             guard try await pubkyProfile.resumeRingSignIn() else { return }
             continueRingShopApproval(PaykitRingShopApproval.shared.signedIn())
+            // A retry of a pubky that was signed in already leaves the user where they are.
+            guard !wasSignedIn else { return }
+            await PubkyChoiceView.leaveAfterResumedSignIn(
+                navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager,
+                hasSeenProfileIntro: app.hasSeenProfileIntro, hasSeenContactsIntro: app.hasSeenContactsIntro
+            )
         } catch is CancellationError {
             return
         } catch {

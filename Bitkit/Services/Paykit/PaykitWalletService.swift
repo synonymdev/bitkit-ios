@@ -324,9 +324,9 @@ final class PaykitWalletService: Sendable {
         },
         removeStore: {
             try PaykitWalletService.removeStore()
-            if FileManager.default.fileExists(atPath: PaykitRingRemoval.endedStorage.path) {
-                try FileManager.default.removeItem(at: PaykitRingRemoval.endedStorage)
-            }
+            try PaykitWalletService.remove(PaykitRingRemoval.endedStorage)
+            // A sign-in through Pubky Ring removes its own as it ends, but can't say that it failed.
+            try PaykitWalletService.remove(PaykitRingWallet.pendingStorage)
         },
         openForTeardown: { await PaykitWalletService.openForWithdrawal() },
         opened: {
@@ -398,9 +398,7 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func removeStore() throws {
-        if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
-            try FileManager.default.removeItem(at: Env.paykitStorage)
-        }
+        try remove(Env.paykitStorage)
         storeRemoved()
         PaykitContactListFile.live.removed()
     }
@@ -410,6 +408,12 @@ final class PaykitWalletService: Sendable {
         PaykitWalletRequests.shared.storeRemoved()
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
+    }
+
+    private static func remove(_ directory: URL) throws {
+        if FileManager.default.fileExists(atPath: directory.path) {
+            try FileManager.default.removeItem(at: directory)
+        }
     }
 
     /// What opening must clear before it enrolls anew.
