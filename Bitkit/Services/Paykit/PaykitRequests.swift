@@ -203,6 +203,31 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     }
 }
 
+extension PaykitSentRequest {
+    /// What a request that a connected service sent for this identity, such as a shop's, asks for and where, as this wallet
+    /// keeps its own. `sats` is 0 when it takes no bitcoin.
+    init?(service record: PayeeRequest) {
+        guard let requestHash = record.requestHash, let payer = try? PaykitWalletContacts.publicKey(record.payer),
+              case let .endpoints(endpoints) = record.destination
+        else { return nil }
+        self.init(
+            id: UUID(), payer: payer, sats: Self.sats(of: record) ?? 0, note: "",
+            createdAt: Date(timeIntervalSince1970: TimeInterval(record.createdAtMs ?? 0) / 1000), expiresAt: nil,
+            invoice: endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload,
+            address: endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload, requestHash: requestHash
+        )
+    }
+
+    /// Its bitcoin price, or its price at its own fixed rate, rounded up as the payer's wallet does.
+    private static func sats(of record: PayeeRequest) -> UInt64? {
+        guard let amount = record.amount, amount.asset != PaykitBitcoin.asset else { return record.amount.flatMap(PaykitBitcoin.satsRoundedUp) }
+        guard case let .fixed(rates) = record.conversion, let rate = rates.first(where: { $0.asset == PaykitBitcoin.asset }),
+              let asset = PaykitAsset(rawValue: amount.asset)
+        else { return nil }
+        return try? PaykitAmount(asset: asset, value: amount.value).quoted(to: .btc, multiplier: rate.value).atomic
+    }
+}
+
 /// The wallet calls that show where a payment would go before the user approves it, and that pay a contact without a
 /// request.
 protocol PaykitDestinationWallet: Sendable {

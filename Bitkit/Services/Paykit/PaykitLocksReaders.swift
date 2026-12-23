@@ -1,0 +1,195 @@
+import Combine
+import Foundation
+import Paykit
+
+/// Saves the readers who paid for the user's locked posts as private contacts. A connected Locks service sends the requests,
+/// and the service's receipt or this wallet's own payments tell which ones were paid. Each reader is looked at once for good,
+/// whether or not they were saved, so one the user deletes or unblocks never comes back with an old or a later purchase.
+final class PaykitLocksReaders: @unchecked Sendable {
+    static let shared = PaykitLocksReaders()
+
+    /// Posted when readers were saved, so the contacts are read again.
+    static let savedNotification = Notification.Name("PaykitLocksReadersSaved")
+
+    static var savedPublisher: AnyPublisher<Void, Never> {
+        NotificationCenter.default.publisher(for: savedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+    }
+
+    /// What a Locks service's Payment References start with; a shop's never do.
+    static let referencePrefix = "locks-"
+    /// How long a reader whose profile couldn't be read waits for the next try.
+    static let retryPause: TimeInterval = 10 * 60
+    /// How long after its deadline, in milliseconds, a request's payment is still looked for each time.
+    private static let lateBlocks: Double = 24 * 60 * 60 * 1000
+
+    private static let context = "PaykitLocksReaders"
+
+    private let contacts: PaykitContactsHost
+    private let received: PaykitReceivedPayments
+    private let backup: PaykitWalletBackupStore
+    private let deleted: DeletedContacts
+    private let readDeletions: @Sendable () async throws -> Void
+    private let profile: @Sendable (String) async throws -> PubkyProfile?
+    /// Until the wallet backup is restored, nothing tells which readers were handled.
+    private let isRestorePending: @Sendable () -> Bool
+    private let whileOpen: @Sendable (PaykitIdentityWallet, () async throws -> Void) async throws -> Void
+    private let now: @Sendable () -> Date
+
+    private let lock = NSLock()
+    /// Whose people from Bitkit 3.2 are in, those the user deleted there blocked. Nobody is saved for another.
+    private var allowedSeller: String?
+    private var running: Task<Void, Never>?
+    private var next: (records: [PayeeRequest], wallet: PaykitIdentityWallet)?
+    /// Requests that were still unpaid long after their deadline, by request hash.
+    private var overAndChecked: Set<Data> = []
+    /// When a reader's profile couldn't be read.
+    private var failedAt: [Data: Date] = [:]
+
+    init(
+        contacts: PaykitContactsHost = PaykitWalletContacts.shared,
+        received: PaykitReceivedPayments = .live,
+        backup: PaykitWalletBackupStore = .keychain,
+        deleted: DeletedContacts = DeletedContacts(),
+        readDeletions: @escaping @Sendable () async throws -> Void = { try await BackupService.shared.mergeStoredDeletedContacts() },
+        profile: @escaping @Sendable (String) async throws -> PubkyProfile? = { try await ContactsManager.remoteContactProfile(publicKey: $0) },
+        isRestorePending: @escaping @Sendable () -> Bool = { BackupService.shared.hasPendingWalletRestore() },
+        whileOpen: @escaping @Sendable (PaykitIdentityWallet, () async throws -> Void) async throws -> Void = {
+            try await PaykitWalletRequests.shared.whileOpen($0, $1)
+        },
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.contacts = contacts
+        self.received = received
+        self.backup = backup
+        self.deleted = deleted
+        self.readDeletions = readDeletions
+        self.profile = profile
+        self.isRestorePending = isRestorePending
+        self.whileOpen = whileOpen
+        self.now = now
+    }
+
+    /// The people that Bitkit 3.2 left `seller` are in, so readers may become contacts too. Returns whether that is new.
+    func allowSaving(for seller: String) -> Bool {
+        lock.withLock {
+            guard !PubkyPublicKeyFormat.matches(seller, allowedSeller) else { return false }
+            allowedSeller = seller
+            return true
+        }
+    }
+
+    /// Looks for new paying readers in what the connected services sold, and returns at once. Without a Locks request it does
+    /// nothing. A check asked for while one runs follows it, with the newest records.
+    @discardableResult
+    func check(_ records: [PayeeRequest], wallet: PaykitIdentityWallet) -> Task<Void, Never>? {
+        let requests = records.filter { record in
+            record.label != nil && !record.recurring && record.paymentReference?.hasPrefix(Self.referencePrefix) == true
+        }
+        return lock.withLock {
+            guard !requests.isEmpty else { return running }
+            next = (requests, wallet)
+            running = running ?? Task { await runChecks() }
+            return running
+        }
+    }
+
+    private func runChecks() async {
+        while let (requests, wallet) = nextCheck() {
+            do {
+                try await saveNewReaders(requests, wallet)
+            } catch {
+                Logger.warn("Locks readers not checked: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+        }
+    }
+
+    private func nextCheck() -> (records: [PayeeRequest], wallet: PaykitIdentityWallet)? {
+        lock.withLock {
+            defer { next = nil }
+            if next == nil {
+                running = nil
+            }
+            return next
+        }
+    }
+
+    private func saveNewReaders(_ requests: [PayeeRequest], _ wallet: PaykitIdentityWallet) async throws {
+        guard !isRestorePending() else { return }
+        let seller = try await wallet.identity()
+        let owner = try PaykitWalletContacts.publicKey(seller)
+        guard PubkyPublicKeyFormat.matches(owner, lock.withLock { allowedSeller }) else { return }
+        let handled = try backup.current().locksReaders(of: seller)
+        let waiting = lock.withLock { failedAt.filter { (0 ..< Self.retryPause).contains(now().timeIntervalSince($0.value)) } }
+        let requests = requests.filter { !handled.contains($0.payer) && waiting[$0.payer] == nil }
+        var paid: [Data] = []
+        for (reader, requests) in Dictionary(grouping: requests, by: \.payer) where await hasPaid(requests) {
+            paid.append(reader)
+        }
+        var hasSaved = false
+        defer {
+            if hasSaved {
+                NotificationCenter.default.post(name: Self.savedNotification, object: nil)
+            }
+        }
+        for reader in paid {
+            let publicKey = try PaykitWalletContacts.publicKey(reader)
+            let isDeleted: @Sendable () -> Bool = { [deleted] in deleted.contains(publicKey, of: owner) }
+            var hasProfile = false
+            if reader != seller, !isDeleted(), try await isNew(reader, publicKey, wallet) {
+                do {
+                    hasProfile = try await profile(publicKey) != nil
+                } catch {
+                    lock.withLock { failedAt[reader] = now() }
+                    Logger.warn("A Locks reader's profile not read: \(error)", context: Self.context)
+                    continue
+                }
+            }
+            if hasProfile {
+                // Right before each save: the user can delete someone on another phone while the profiles are read.
+                try await readDeletions()
+            }
+            try await whileOpen(wallet) {
+                if hasProfile, try await contacts.saveContactUnlessBlocked(publicKey: publicKey, isDeleted: isDeleted, isStillCurrent: { true }) {
+                    hasSaved = true
+                }
+                try backup.update { $0.addLocksReader(reader, of: seller) }
+            }
+        }
+    }
+
+    /// Neither blocked nor a contact already.
+    private func isNew(_ reader: Data, _ publicKey: String, _ wallet: PaykitIdentityWallet) async throws -> Bool {
+        if try await wallet.blockedCounterparties().contains(reader) {
+            return false
+        }
+        return try await !contacts.contacts().contains { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }
+    }
+
+    /// Whether one of `requests` was paid in full and in time: its service sent the receipt, which it does for nothing less and
+    /// whatever it was paid with, or this wallet received the amount at its own address, in a block no later than its payment
+    /// deadline.
+    private func hasPaid(_ requests: [PayeeRequest]) async -> Bool {
+        if requests.contains(where: { $0.status == .receipted }) {
+            return true
+        }
+        for record in requests {
+            guard let request = PaykitSentRequest(service: record), let hash = request.requestHash,
+                  !lock.withLock({ overAndChecked.contains(hash) })
+            else { continue }
+            let deadline = record.paymentDeadlineMs ?? .max
+            do {
+                if let payment = try await received.payment(request), payment.paidAtMs <= deadline {
+                    return true
+                }
+            } catch {
+                // The wallet can't say now; the next receive asks again.
+                continue
+            }
+            // The wallet can learn of a block some time after it was mined.
+            if now().timeIntervalSince1970 * 1000 > Double(deadline) + Self.lateBlocks {
+                lock.withLock { _ = overAndChecked.insert(hash) }
+            }
+        }
+        return false
+    }
+}
