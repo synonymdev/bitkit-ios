@@ -138,6 +138,31 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], "An empty type nobody holds an address of goes")
     }
 
+    func testATypeTheOtherPhoneGaveAnAddressOfIsWatchedAndRevealedOnceItsBackupJoins() async throws {
+        let revealed = expectation(description: "The node moved to the Taproot address the other phone gave")
+        let reservations = ReceiveAddressReservationStore(defaults: .standard, operations: .init(
+            resolve: { _, index in "\(index)" },
+            reveal: { addressType, index, _ in
+                if addressType == .taproot, index == 4 {
+                    revealed.fulfill()
+                }
+            }
+        ))
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        var additions = BackupMerge.WalletAdditions()
+        additions.reservedReceiveIndexCeilings = ["nativeSegwit": 2]
+        additions.givenAddresses = ["contact": [PaykitGivenAddress(addressType: "taproot", receiveIndex: 4)]]
+
+        try await BackupService.applyMergedWallet(additions, reservations: reservations)
+
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+        await fulfillment(of: [revealed], timeout: 5)
+
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        try await BackupService.applyMergedWallet(additions, reservations: reservations)
+        XCTAssertEqual(settings.addressTypesToMonitor, [.nativeSegwit], "A type the user turned off stays off until it is given out again")
+    }
+
     // MARK: - Required refund address type
 
     func testNativeSegwitIsAlwaysRequiredForRefundMonitoring() {

@@ -150,13 +150,7 @@ actor ReceiveAddressReservationStore {
         }
         let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
         let addresses = currentAddresses.union(legacyPublicAddresses)
-        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
-        // Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may
-        // still mean the other device reserved an index below it, which the shown address may be. Indexes start at zero,
-        // so a type with no restored ceiling takes the other device's, zero included.
-        let raised = Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses).filter { entry in
-            highest[entry.key].map { entry.value > $0 } ?? true
-        }
+        let raised = raisedCeilings(by: highestReservedReceiveIndexByAddressType, givenAddresses: givenAddresses)
         guard addresses != currentAddresses || !raised.isEmpty else { return }
         // As after a restore: the cached receive address may be one the other device reserved or exposed. Removed before
         // the addresses and ceilings are saved, so a stop between the two never leaves it cached.
@@ -176,6 +170,22 @@ actor ReceiveAddressReservationStore {
             persist()
         }
         Self.walletBackupDataChangedSubject.send()
+    }
+
+    /// The address types another device's backup reserves addresses of that no backup merged or restored here did.
+    func newlyReservedAddressTypes(
+        in highestReservedReceiveIndexByAddressType: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]]
+    ) -> Set<LDKNode.AddressType> {
+        let raised = raisedCeilings(by: highestReservedReceiveIndexByAddressType, givenAddresses: givenAddresses)
+        return Set(raised.keys.compactMap(LDKNode.AddressType.from(string:)))
+    }
+
+    /// Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may still
+    /// mean the other device reserved an index below it, which the shown address may be. Indexes start at zero, so a type
+    /// with no restored ceiling takes the other device's, zero included.
+    private func raisedCeilings(by ceilings: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]]) -> [String: UInt32] {
+        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
+        return Self.ceilings(ceilings, reaching: givenAddresses).filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
     }
 
     /// An address a contact got is reserved also when the ceilings kept beside the record don't reach it.

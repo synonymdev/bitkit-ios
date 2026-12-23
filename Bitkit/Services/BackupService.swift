@@ -966,13 +966,21 @@ class BackupService {
             }
             try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
         }
+        let addressTypes = await reservations.newlyReservedAddressTypes(
+            in: additions.reservedReceiveIndexCeilings, givenAddresses: additions.givenAddresses
+        )
+        // Before the reservations are saved, so a stop in between can't leave a type unwatched for good.
+        await SettingsViewModel.shared.ensureMonitoring(addressTypes)
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
             givenAddresses: additions.givenAddresses,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
         // On its own, so a node that is busy or not running never holds up the backup.
-        Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet(reservations) }
+        Task.detached {
+            await SettingsViewModel.shared.monitorOnRunningNode(addressTypes)
+            await ReceiveAddressReservationStore.revealReservedForWallet(reservations)
+        }
         try paykitWallet.update { $0.add(additions.paykitWallet) }
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
             try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, to: legacyPaykit)
