@@ -411,9 +411,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         unread.createdAtMs = acceptedAtMs - 30001
         newer.createdAtMs = acceptedAtMs + 2
         await wallet.set(requests: [waiting])
+        try await service().leaveOpenRequests(under: accepted.record)
         await wallet.set(allowances: [accepted])
-        await service().leaveOlderRequests()
 
+        // The app ended right after Paykit heard the yes.
         await read([waiting, unread, newer], by: service())
 
         XCTAssertEqual(payer.payments.map(\.request), [newer.id])
@@ -425,8 +426,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await wallet.set(allowances: [allowance(confirmationNeeded: true)])
         await read([paused], by: service)
 
+        try await service.leaveOpenRequests(under: allowance().record, isResumed: true)
         try await wallet.set(allowances: [allowance()])
-        await service.leaveOlderRequests()
         await read([paused], by: service)
         let newer = try request(2)
         await read([paused, newer], by: service)
@@ -449,9 +450,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 await read([], by: service)
             }
 
-            try service.notePaused(held.record)
+            try await service.leaveOpenRequests(under: held.record, isResumed: true)
             await wallet.set(allowances: [accepted])
-            await service.leaveOlderRequests()
             let unread = try request(first)
             await read([unread], by: service)
             let newer = try request(first + 1)

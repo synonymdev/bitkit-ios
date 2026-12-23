@@ -690,13 +690,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         )
 
         try await host.accept(XCTUnwrap(PaykitAllowance(view(1, role: .allowee, status: .proposed, proposedHere: false))))
-        XCTAssertEqual(try file.load().manualRequests, [], "Nothing is paid under an offer")
-        try await host.accept(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false))))
-        XCTAssertEqual(try file.load().manualRequests.count, 1)
+        XCTAssertEqual(try file.load().olderRequests, [:], "Nothing is paid under an offer")
+        try await host.accept(XCTUnwrap(PaykitAllowance(view(2, status: .proposed, proposedHere: false))))
+        let held = try view(3, confirmationNeeded: true)
+        await wallet.set(views: [held])
+        try await resume(host)
+        let open = try await Set(other.requests().map(\.id.key))
+        XCTAssertEqual(try file.load().olderRequests, [Data([2]).hex: open, held.record.hex: open])
+        XCTAssertEqual(try file.load().pausedAllowances, [held.record.hex])
 
-        try FileManager.default.removeItem(at: url)
-        try await host.resumeAutomaticPayments(PaykitPausedPayments(pause: .needsConfirmation))
-        XCTAssertEqual(try file.load().manualRequests.count, 1)
+        try Data("not a state".utf8).write(to: url)
+        let heard = await wallet.calls
+        let proposal = try XCTUnwrap(PaykitAllowance(view(2, status: .proposed, proposedHere: false)))
+        let answers: [() async throws -> Void] = [
+            { try await host.accept(proposal) }, { try await self.resume(host) },
+        ]
+        for answer in answers {
+            do {
+                try await answer()
+                XCTFail("A yes whose open requests can't be kept is no yes")
+            } catch {}
+        }
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, heard)
     }
 
     func testWhatWaitsIsPaidOnceAnAllowanceChanged() async throws {

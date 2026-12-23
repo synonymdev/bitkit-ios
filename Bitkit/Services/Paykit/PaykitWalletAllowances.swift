@@ -312,6 +312,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// Accepting as the payer grants this wallet's executor, on the user's yes.
     func accept(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
+        if allowance.isAllower {
+            try await automaticPayments.leaveOpenRequests(under: allowance.record)
+        }
         _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
             if allowance.isAllower {
                 try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true)
@@ -320,7 +323,6 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             }
         }
         if allowance.isAllower {
-            await automaticPayments.leaveOlderRequests()
             await automaticPayments.payWaiting()
         }
         notifyChanged()
@@ -392,7 +394,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         var failure: Error?
         for (record, offer) in paused.offers {
             do {
-                try automaticPayments.notePaused(record)
+                try await automaticPayments.leaveOpenRequests(under: record, isResumed: true)
                 let isResumed = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
                     // A feed read in between can end it.
                     let isPaused = try await wallet.allowances().contains { $0.record == record && Self.isPaused($0) }
@@ -409,7 +411,6 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 failure = failure ?? error
             }
         }
-        await automaticPayments.leaveOlderRequests()
         await automaticPayments.payWaiting()
         notifyChanged()
         if let failure {
