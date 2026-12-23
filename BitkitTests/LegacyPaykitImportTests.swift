@@ -712,6 +712,23 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(manager.contacts.first { $0.displayName == "Robin" }?.profile.bio, "Bio")
     }
 
+    func testTheShopsSellersWaitUntilTheNamesAreSaved() async throws {
+        state = .success(current)
+        deletionsError = Dropped()
+        let legacyImport = start()
+        await assertRunFails(legacyImport)
+        await assertLists(saved: [], blocked: [Self.robin, Self.blocked])
+
+        var isIn = try await run(legacyImport)
+        XCTAssertFalse(isIn, "A seller saved now would lose the name from 3.2")
+
+        deletionsError = nil
+        now += 61
+        isIn = try await run(legacyImport)
+        XCTAssertTrue(isIn)
+        XCTAssertEqual(try names, [Self.alex: "Alex work"])
+    }
+
     func testTheShopsSellersWaitForTheBlocks() async throws {
         var pages = 0
         let shop = ShopContactImporter(
