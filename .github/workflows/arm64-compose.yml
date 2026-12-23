@@ -70,9 +70,10 @@ jobs:
           CFLAGS_aarch64_apple_darwin="-Wno-error=gnu-folding-constant -Wno-error=double-promotion" \
             uv run --no-sync make -C core build_unix_frozen TREZOR_MODEL=T2T1 PYOPT=0
           cp core/build/artifacts/latest/firmware-emu ../native/
-      - run: |
-          lipo -verify_arch arm64 native/firmware-emu
-          lipo -verify_arch arm64 native/trezord
+      - name: Verify ARM64 binaries and package native Trezor
+        run: |
+          lipo native/firmware-emu -verify_arch arm64
+          lipo native/trezord -verify_arch arm64
           tar -cf native.tar -C native . -C "$GITHUB_WORKSPACE/.github/native-trezor" launcher device.py
       - uses: actions/upload-artifact@v7
         with:
