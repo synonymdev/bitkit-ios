@@ -40,6 +40,12 @@ struct SendConfirmationView: View {
     /// Set when Confirm picks a request's source itself, so that switch isn't routed twice.
     @State private var skipNextSourceReroute = false
     @State private var refusedRouteSource: WalletType?
+    /// The source no way to pay was found from yet, while the wallet still starts. The swipe loads meanwhile.
+    @State private var awaitingRouteSource: WalletType?
+    /// What the wallet could pay from when the router was asked last.
+    @State private var routedWallet: PaykitRouteWallet?
+    @State private var isRouteWaitOver = false
+    @State private var hasSwitchedSource = false
     @State private var hasShownAmountReview = false
     @State private var showingBiometricError = false
     @State private var biometricErrorMessage = ""
@@ -497,7 +503,8 @@ struct SendConfirmationView: View {
                     feeRateLoadFailed: wallet.feeRateLoadFailed,
                     isPreparingRequest: preparingRequest != nil,
                     isSetupPending: isRequestSetupPending,
-                    isSubmittingPayment: isSubmittingPayment
+                    isSubmittingPayment: isSubmittingPayment,
+                    isAwaitingRoute: isAwaitingRoute
                 ),
                 swipeProgress: $swipeProgress,
                 resetCount: swipeLock.idleReturns
@@ -571,6 +578,18 @@ struct SendConfirmationView: View {
                     Task { await routeContactPaymentOnConfirm(sourceChanged: true) }
                 }
             }
+            .onChange(of: walletToRouteAgain) { _, wallet in
+                guard let wallet, wallet != routedWallet else { return }
+                Task { await routeAgain() }
+            }
+            .task(id: isAwaitingRoute) {
+                guard isAwaitingRoute else { return }
+                try? await Task.sleep(for: .seconds(SendSheet.syncTimeoutSeconds))
+                guard !Task.isCancelled else { return }
+                isRouteWaitOver = true
+                // Not in this task, which ends with the wait.
+                Task { await routeAgain() }
+            }
             .onChange(of: navigationPath) { previous, path in
                 guard preparingRequest == nil, previous.last == .amount, path.isEmpty, requiresAmountReview, !amountIsRoot else { return }
                 _ = returnToAmountReviewIfNeeded()
@@ -581,6 +600,24 @@ struct SendConfirmationView: View {
         ensureSendAmountFromScannedInvoicesIfNeeded()
         await previewContactAmount()
         await routeContactPaymentOnConfirm()
+        await prepareRoutedPayment()
+    }
+
+    /// Asks the router again once the wallet can pay from something else than when it found no way.
+    private func routeAgain() async {
+        guard isAwaitingRoute || isRouteRefused else { return }
+        guard isTopScreen else {
+            // Asked once this screen shows again.
+            routedWallet = nil
+            return
+        }
+        await routeContactPaymentOnConfirm(isAgain: true)
+        guard !isRouteRefused else { return }
+        await prepareRoutedPayment()
+    }
+
+    private func prepareRoutedPayment() async {
+        guard !isAwaitingRoute else { return }
         if prepareRequestCoinsIfNeeded() {
             return
         }
@@ -1071,7 +1108,7 @@ struct SendConfirmationView: View {
         let reviewedRetainedTx = retainedOrdinarySignedTx
         let reviewedDestination = app.paykitDestination
         guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,
-              refusedRouteSource != app.selectedWalletToPayFrom,
+              !isRouteRefused, !isAwaitingRoute,
               !prepareRequestCoinsIfNeeded(), !isPreparingOnchainSend else { throw CancellationError() }
         try await Self.requireManualCoinSelection(
             walletType: app.selectedWalletToPayFrom,
@@ -1333,9 +1370,10 @@ struct SendConfirmationView: View {
         feeRateLoadFailed: Bool,
         isPreparingRequest: Bool = false,
         isSetupPending: Bool = false,
-        isSubmittingPayment: Bool = false
+        isSubmittingPayment: Bool = false,
+        isAwaitingRoute: Bool = false
     ) -> Bool {
-        isSubmittingPayment || isPreparingRequest || isSetupPending || (isFeeRateMissing && !feeRateLoadFailed)
+        isSubmittingPayment || isPreparingRequest || isSetupPending || isAwaitingRoute || (isFeeRateMissing && !feeRateLoadFailed)
     }
 
     private func openManualCoinSelection() async throws {
@@ -1416,10 +1454,11 @@ struct SendConfirmationView: View {
         isPreparingOnchainSend: Bool = false,
         isRouteRefused: Bool = false,
         isAwaitingSavingsSync: Bool = false,
-        isPreviewingContact: Bool = false
+        isPreviewingContact: Bool = false,
+        isAwaitingRoute: Bool = false
     ) -> Bool {
         isAwaitingSavingsSync || isAmountReviewRequired || isPreparingRequest || isSetupPending || isPreparingWallet || isPreparingOnchainSend ||
-            isRouteRefused || isPreviewingContact
+            isRouteRefused || isPreviewingContact || isAwaitingRoute
             || isHardwareConfirmationUnavailable
             || isFeeRateMissing(walletType: walletType, isHardwarePayment: isHardwarePayment, feeRate: feeRate)
     }
@@ -1443,7 +1482,7 @@ struct SendConfirmationView: View {
             isPreparingWallet: walletSwitchContext != nil,
             isAmountReviewRequired: requiresAmountReview,
             isPreparingOnchainSend: isPreparingOnchainSend,
-            isRouteRefused: refusedRouteSource == app.selectedWalletToPayFrom,
+            isRouteRefused: isRouteRefused,
             isAwaitingSavingsSync: app.selectedWalletToPayFrom == .onchain
                 && Self.awaitsSavingsSync(
                     isHardwarePayment: hwSend.isActive,
@@ -1451,7 +1490,38 @@ struct SendConfirmationView: View {
                     hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
                     transactionFee: transactionFee
                 ),
-            isPreviewingContact: isPreviewingContact
+            isPreviewingContact: isPreviewingContact,
+            isAwaitingRoute: isAwaitingRoute
+        )
+    }
+
+    private var isAwaitingRoute: Bool {
+        awaitingRouteSource == app.selectedWalletToPayFrom && !hwSend.isActive
+    }
+
+    private var isRouteRefused: Bool {
+        refusedRouteSource == app.selectedWalletToPayFrom
+    }
+
+    private var isTopScreen: Bool {
+        navigationPath.last == nil || navigationPath.last == .confirm
+    }
+
+    /// The wallet as the router would see it now, while the payment on screen has no way to be paid yet.
+    private var walletToRouteAgain: PaykitRouteWallet? {
+        isTopScreen && (isAwaitingRoute || isRouteRefused) ? routeWallet : nil
+    }
+
+    private var routeWallet: PaykitRouteWallet {
+        let spark = SparkManager.shared
+        return PaykitRouteWallet(
+            isNodeRunning: wallet.nodeLifecycleState == .running,
+            hasChannels: wallet.channels?.isEmpty == false || wallet.channelCount > 0,
+            hasUsableChannels: wallet.hasUsableChannels,
+            hasSyncedSavings: wallet.hasSyncedOnchainSinceStart,
+            isSparkStarting: spark.isSupported && !spark.isReady && !spark.hasStartFailed,
+            maxSendLightningSats: wallet.maxSendLightningSats,
+            spendableOnchainSats: wallet.spendableOnchainBalanceSats
         )
     }
 
@@ -1574,16 +1644,24 @@ struct SendConfirmationView: View {
     /// A request's Confirm opens with fixed terms and no amount screen, so the router is asked here: Direct switches the
     /// send to the endpoint it picks, and a Spark leg pays an on-chain request from Spending. A source switch on Confirm
     /// asks it again for any contact payment, so a leg never pays a send the payer moved to Savings.
-    private func routeContactPaymentOnConfirm(sourceChanged: Bool = false) async {
+    /// `isAgain` asks for a payment without a way so far.
+    private func routeContactPaymentOnConfirm(sourceChanged: Bool = false, isAgain: Bool = false) async {
         // A swap route pays its own quote, so the router never adds a Spark leg beside it.
         guard let context = app.contactPaymentContext, app.paykitSwapRoute == nil, !app.paykitUsesUsdt, !hwSend.isActive,
               !isSubmittingPayment else { return }
         let request = context.incomingPaymentRequest
-        if !sourceChanged {
+        if sourceChanged {
+            hasSwitchedSource = true
+            isRouteWaitOver = false
+        } else if !isAgain {
             guard let request, routedIncomingRequestId != request.id else { return }
         }
-        guard let route = app.paykitRoute ?? PaykitRouteService.routeUi(for: context, canRouteThroughSpark: PaykitRouteService.canRouteThroughSpark)
-        else { return }
+        let offered = PaykitRouteService.routeUi(for: context, canRouteThroughSpark: PaykitRouteService.canRouteThroughSpark)
+        guard var route = app.paykitRoute ?? offered else { return }
+        // Spark can be ready only since the router was asked last.
+        if isAgain, offered?.offersSparkLeg == true {
+            route.offersSparkLeg = true
+        }
         let amountSats: UInt64
         if let request {
             guard let sats = (app.paykitPaymentTerms ?? app.paykitDestination)?.units ?? request.sats else { return }
@@ -1596,7 +1674,7 @@ struct SendConfirmationView: View {
             routedIncomingRequestId = request.id
             // A request has no amount screen to pick its source, so pick it as that screen would: Savings when it covers
             // the amount and fee, otherwise Spending, where the Spark leg can carry it.
-            if !sourceChanged, app.selectedWalletToPayFrom == .onchain, app.scannedLightningInvoice == nil, app.lnurlPayData == nil,
+            if !hasSwitchedSource, app.selectedWalletToPayFrom == .onchain, app.scannedLightningInvoice == nil, app.lnurlPayData == nil,
                await Self.requestStartsOnSpending(
                    savingsSendableSats: savingsSendableSats(),
                    amountSats: amountSats,
@@ -1609,16 +1687,33 @@ struct SendConfirmationView: View {
         }
         let walletType = app.selectedWalletToPayFrom
         let source: PaykitRouteService.Source = walletType == .lightning ? .spending : .savings
-        let outcome = await app.routeContactPayment(
+        let outcome = await app.routeContactPaymentOnScreen(
             route,
             amountSats: amountSats,
             source: source,
-            lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: source, maxSendLightningSats: wallet.maxSendLightningSats),
-            onchainSpendableSats: source == .savings ? UInt64(max(0, wallet.spendableOnchainBalanceSats)) : 0,
-            request: request
+            request: request,
+            wallet: {
+                let now = routeWallet
+                routedWallet = now
+                return now
+            },
+            refreshBalances: {
+                // Nothing can be swiped meanwhile, whether or not it turns out payable.
+                if refusedRouteSource != walletType {
+                    awaitingRouteSource = walletType
+                }
+                await wallet.refreshAndSyncState()
+            },
+            isWaitOver: isRouteWaitOver,
+            wasRefused: isAgain && refusedRouteSource == walletType
         )
         // The first call when Confirm opens keeps a refusal too, so a request with no route offers no swipe.
         refusedRouteSource = Self.refusedRouteSource(after: outcome, on: walletType, previous: refusedRouteSource)
+        awaitingRouteSource = Self.awaitingRouteSource(after: outcome, on: walletType, previous: awaitingRouteSource)
+        if outcome == .stale {
+            // A dropped answer settles nothing, so the wallet it was asked with is asked again when its source is back.
+            routedWallet = nil
+        }
         if Self.settlesContactRoute(hasRequest: request != nil, outcome: outcome) {
             onContactRouteSettled(walletType)
         }
@@ -1642,7 +1737,15 @@ struct SendConfirmationView: View {
     /// for the first sync. A refusal stays on Confirm, whose state keeps the swipe off, and a contact payment without a
     /// request had its source chosen on Amount.
     static func settlesContactRoute(hasRequest: Bool, outcome: PaykitRouteOutcome) -> Bool {
-        hasRequest && outcome != .refused && outcome != .stale
+        hasRequest && outcome != .refused && outcome != .waiting && outcome != .stale
+    }
+
+    static func awaitingRouteSource(after outcome: PaykitRouteOutcome, on walletType: WalletType, previous: WalletType?) -> WalletType? {
+        switch outcome {
+        case .waiting: walletType
+        case .stale: previous
+        case .direct, .leg, .refused, .swapFallback: nil
+        }
     }
 
     /// A source the router refused on Confirm keeps the swipe off while it's selected, so nothing consumes the contact's

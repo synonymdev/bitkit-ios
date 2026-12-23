@@ -175,9 +175,16 @@ final class PaykitRouteTests: XCTestCase {
         let offered = try XCTUnwrap(PaykitRouteService.routeUi(for: context, canRouteThroughSpark: true))
         let direct = try XCTUnwrap(PaykitRouteService.routeUi(for: context, canRouteThroughSpark: false))
 
-        XCTAssertFalse(SendSheet.rejectsUnfundedOnchainRequest(route: offered), "Confirm routes it from Spending through Spark")
-        XCTAssertTrue(SendSheet.rejectsUnfundedOnchainRequest(route: direct))
-        XCTAssertTrue(SendSheet.rejectsUnfundedOnchainRequest(route: nil))
+        XCTAssertFalse(
+            SendSheet.rejectsUnfundedOnchainRequest(route: offered, hasSyncedSavings: true),
+            "Confirm routes it from Spending through Spark"
+        )
+        XCTAssertTrue(SendSheet.rejectsUnfundedOnchainRequest(route: direct, hasSyncedSavings: true))
+        XCTAssertTrue(SendSheet.rejectsUnfundedOnchainRequest(route: nil, hasSyncedSavings: true))
+        XCTAssertFalse(
+            SendSheet.rejectsUnfundedOnchainRequest(route: nil, hasSyncedSavings: false),
+            "Savings may hold more once this start's sync is in"
+        )
     }
 
     @MainActor
