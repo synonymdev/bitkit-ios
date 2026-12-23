@@ -175,8 +175,8 @@ enum PubkyService {
     }
 
     /// Sign in with an existing secret key and make it the active session. Returns the session secret.
-    static func signIn(secretKeyHex: String) async throws -> String {
-        try await PubkySessionService.shared.signIn(secretKeyHex: secretKeyHex).sessionSecret
+    static func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true) async throws -> String {
+        try await PubkySessionService.shared.signIn(secretKeyHex: secretKeyHex, startsPaykitWallet: startsPaykitWallet).sessionSecret
     }
 
     /// Signs in again with the stored key, to gain a scope an older session lacks, only while `expectedIdentity` is signed in
@@ -516,9 +516,11 @@ actor PubkySessionService {
         }
     }
 
-    func signIn(secretKeyHex: String) async throws -> PubkyGrantSession {
+    func signIn(secretKeyHex: String, startsPaykitWallet: Bool = true) async throws -> PubkyGrantSession {
         let epoch = try admit()
-        return try await oneAtATime { try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch) }
+        return try await oneAtATime {
+            try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: startsPaykitWallet)
+        }
     }
 
     func reauthenticate(
