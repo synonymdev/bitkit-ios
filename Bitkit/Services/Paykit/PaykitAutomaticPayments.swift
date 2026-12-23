@@ -10,6 +10,7 @@ protocol PaykitAutomaticPaymentsWallet: Sendable {
     func admits(peer: Data) async throws -> Bool
     func finishReconciliation() async throws -> ReconciliationFinish
     func appId() async throws -> Data
+    func flush() async throws
 }
 
 extension NativeWallet: PaykitAutomaticPaymentsWallet {}
@@ -37,7 +38,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// The covered requests that nothing has paid yet.
     struct Covered: Equatable {
-        /// Left out of the user's requests while they are being paid or, for `hiddenWait`, wait for the contact's payment list.
+        /// Left out of the user's requests while they are being paid or, for `hiddenWait`, wait for a read of the feed.
         var hidden: Set<RequestId> = []
         /// Shown, but not opening on their own, as they may still be paid.
         var waiting: Set<RequestId> = []
@@ -52,7 +53,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private static let context = "PaykitAutomaticPayments"
 
-    /// Refusals the next read can lift: the contact's private list, or a record, hasn't arrived yet.
+    /// Refusals the next read can lift: the contact's private list, a record or more of the feed hasn't arrived yet.
     private static let waitingCodes: Set<String> = ["waiting_for_list", "record_read_owed", "read_again"]
     /// How long a request that waits for that stays out of the user's requests.
     static let hiddenWait: TimeInterval = 60
@@ -84,6 +85,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let pay: Pay
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     private let now: @Sendable () -> Date
+    private let sleep: @Sendable (Duration) async -> Void
     private let lock = NSLock()
     /// Requests handed to the user, by `RequestId.key`, each with every Allowance this wallet paid under then: once these
     /// change or the app starts again, one that isn't the user's for good is tried once more.
@@ -109,7 +111,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         pay: @escaping Pay = { try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2) },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.wallet = wallet
         self.file = file
@@ -120,6 +123,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.pay = pay
         self.tell = tell
         self.now = now
+        self.sleep = sleep
     }
 
     // MARK: Feed
@@ -138,8 +142,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// The app is in front again: what waited for that is paid without another read of the feed. A wallet whose first read
-    /// isn't done yet pays after it.
+    /// The app is in front again: what waited for that is paid without waiting for the feed's next read. A wallet whose
+    /// first read isn't done yet pays after it.
     @discardableResult
     func appBecameActive() async -> Task<Void, Never>? {
         guard let wallet = await wallet(), lock.withLock({ reconciled === wallet as AnyObject }) else { return nil }
@@ -221,17 +225,44 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 Logger.info("A covered request waits until this wallet can pay it", context: Self.context)
             }
         }
+        guard await payInTurn(payable), !Task.isCancelled else { return }
+        do {
+            // So the proofs don't wait for the feed's next read, which tries again what this can't send.
+            try await wallet.flush()
+        } catch {
+            let reason = PaykitWalletService.describe(error)
+            Logger.warn("Automatic payment proofs not sent: \(reason)", context: Self.context)
+        }
+    }
+
+    /// Whether Paykit took on any of the payments, whatever came of it.
+    private func payInTurn(_ payable: [Candidate]) async -> Bool {
+        var hasBegun = false
         startPaying(payable)
         defer { stopPaying() }
         for candidate in payable {
             // A payment can take a while, and Allowances can be turned off or the app left meanwhile.
-            guard !Task.isCancelled, isEnabled(), await self.isAppActive() else { return }
+            guard !Task.isCancelled, isEnabled(), await isAppActive() else { break }
             let key = candidate.request.id.key
-            let isDeferred = await payCandidate(candidate)
-            lock.withLock {
+            let end = await payCandidate(candidate)
+            hasBegun = hasBegun || end == .begun
+            let beganToWait = lock.withLock {
                 due.remove(key)
-                deferred[key] = isDeferred ? deferred[key] ?? now() : nil
+                defer { deferred[key] = end == .deferred ? deferred[key] ?? now() : nil }
+                return end == .deferred && deferred[key] == nil
             }
+            Self.notifyRequestsChanged()
+            if beganToWait {
+                notifyAfterHiddenWait()
+            }
+        }
+        return hasBegun
+    }
+
+    /// Nothing else tells the lists that a request has waited long enough to show, as while no read goes through.
+    private func notifyAfterHiddenWait() {
+        Task { [sleep] in
+            await sleep(.seconds(Self.hiddenWait))
             Self.notifyRequestsChanged()
         }
     }
@@ -275,8 +306,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// Whether it waits for the next read.
-    private func payCandidate(_ candidate: Candidate) async -> Bool {
+    private enum CandidateEnd {
+        /// Paykit took the payment on.
+        case begun
+        /// It waits for the next read.
+        case deferred
+        case notPaid
+    }
+
+    private func payCandidate(_ candidate: Candidate) async -> CandidateEnd {
         let (request, sats) = (candidate.request, candidate.sats)
         for allowance in candidate.usable {
             do {
@@ -288,25 +326,30 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 case .refused(code: "allowance_limit"):
                     continue
                 case let .refused(code) where Self.waitingCodes.contains(code):
-                    return true
-                case let .outcome(outcome) where PaykitOutcomeRank(outcome) == .failed:
-                    handBack(candidate, forGood: true)
+                    return .deferred
+                case let .outcome(outcome):
+                    if PaykitOutcomeRank(outcome) == .failed {
+                        handBack(candidate, forGood: true)
+                    }
+                    return .begun
+                case .unknown:
+                    return .begun
                 case .refused(code: "destination"), .refused(code: "destination_changed"):
                     handBack(candidate, forGood: true)
                 case .refused, nil:
                     handBack(candidate, forGood: false)
-                case .outcome, .mayBePaid, .unknown:
+                case .mayBePaid:
                     break
                 }
             } catch {
-                guard !Task.isCancelled else { return false }
+                guard !Task.isCancelled else { return .notPaid }
                 Logger.warn("A covered request stays the user's to pay: \(PaykitWalletService.describe(error))", context: Self.context)
                 handBack(candidate, forGood: false)
             }
-            return false
+            return .notPaid
         }
         reachLimit(candidate)
-        return false
+        return .notPaid
     }
 
     private func reachLimit(_ candidate: Candidate) {

@@ -7,13 +7,6 @@ import Paykit
 import UserNotifications
 import XCTest
 
-private extension PaykitWalletRequests {
-    /// After a receive that just read the feed to its end.
-    func afterReceive(_ wallet: PaykitRequestsWallet) async {
-        await afterReceive(wallet, end: .complete, returnedAt: Date())
-    }
-}
-
 final class PaykitWalletRequestsTests: XCTestCase {
     /// An invoice for 20 sats.
     private static let invoice = ChannelFreeRailTests.invoice
@@ -228,6 +221,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func finishReconciliation() async throws -> ReconciliationFinish {
             .done(report: nil)
         }
+
+        func flush() async throws {}
 
         private var cancelError: WalletError?
 
@@ -1601,14 +1596,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testAPaymentReadsTheFeedFirstUnlessItWasJustRead() async throws {
-        let now = Date(timeIntervalSince1970: 1000)
-        let host = host(now: { now })
+        let now = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1000))
+        let host = host(now: { now.withLock { $0 } })
         let wallet = try XCTUnwrap(wallet)
         let cases: [(age: TimeInterval?, reads: Bool)] = [(nil, true), (0, false), (4, false), (5, true), (-1, true)]
         for (age, reads) in cases {
             if let age {
-                // What runs after the receive can take a while, which its age counts too.
-                await host.afterReceive(wallet, end: .complete, returnedAt: now.addingTimeInterval(-age))
+                host.noteRead(wallet, end: .complete)
+                now.withLock { $0 += age }
             }
             let before = await wallet.calls.count
 
@@ -1621,9 +1616,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAFeedNotReadToItsEndIsReadBeforeAPayment() async throws {
         let wallet = try XCTUnwrap(wallet)
-        for end in [PaykitFeedReadEnd.incomplete, .more] {
+        for end in [PaykitFeedReadEnd.incomplete, .more, .stopped] {
             let host = host()
-            await host.afterReceive(wallet, end: end, returnedAt: Date())
+            host.noteRead(wallet, end: .complete)
+            host.noteRead(wallet, end: end)
             let before = await wallet.calls.count
 
             _ = try await host.pay(requestId, plan: lightningPlan)
@@ -2632,15 +2628,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         XCTAssertEqual(end(), .complete)
         XCTAssertEqual(end(more: true), .more)
-        XCTAssertEqual(end(stopped: true, more: true), .incomplete)
+        XCTAssertEqual(end(stopped: true, more: true), .stopped)
+        XCTAssertEqual(end(stopped: true), .stopped)
         XCTAssertEqual(end(unlisted: "listing"), .incomplete)
         XCTAssertEqual(end(events: [waiting]), .incomplete, "A request this wallet kept may still go out")
         XCTAssertEqual(end(refused: PaykitFakeRefusal(.notFound)), .incomplete)
+        XCTAssertEqual(end(more: true, refused: PaykitFakeRefusal(.notFound)), .stopped)
         XCTAssertEqual(end(scopeKeysAwaited: true), .incomplete, "Records wait for the keys")
         XCTAssertEqual(end(scopeKeysAwaited: true, keyEpochsAwaited: [2]), .incomplete)
         XCTAssertEqual(end(more: true, scopeKeysAwaited: true, keyEpochsAwaited: [2]), .more, "The keys may come with the next read")
         XCTAssertEqual(end(accountGone: true), .incomplete, "Nothing more is read there")
-        XCTAssertEqual(end(more: true, accountGone: true), .incomplete)
+        XCTAssertEqual(end(more: true, accountGone: true), .stopped)
     }
 
     func testARequestToAKeyThatDoesntReadIsNeverSent() async {
@@ -3922,13 +3920,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
-    private func automaticPayments(canPay: Bool = true) -> PaykitAutomaticPayments {
+    private func automaticPayments(
+        canPay: Bool = true,
+        by payingHost: PaykitWalletRequests? = nil,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) -> PaykitAutomaticPayments {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        let (wallet, host) = (wallet, host())
+        let (wallet, host) = (wallet, payingHost ?? host())
         return PaykitAutomaticPayments(
-            wallet: { wallet }, file: PaykitStateFile(url: url), journal: PaykitMethodJournal(store: journalStore), canPay: { _ in canPay },
-            pay: { try await host.payAutomatically($0, allowance: $1, sats: $2) }, tell: { _ in }
+            wallet: { wallet }, file: PaykitStateFile(url: url), journal: PaykitMethodJournal(store: journalStore),
+            isAppActive: { true }, canPay: { _ in canPay },
+            pay: { try await host.payAutomatically($0, allowance: $1, sats: $2) }, tell: { _ in },
+            now: now, sleep: { _ in }
         )
     }
 
@@ -3957,6 +3961,126 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(byHand.isEmpty)
         let all = await wallet.calls
         XCTAssertEqual(all, ["receive", "pay"], "The feed is read first, as before a payment by hand")
+    }
+
+    func testNothingIsPaidAutomaticallyWhileTheLastReadLeftMoreOfTheFeed() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let request = try oneTime(payee: key(5).bytes)
+        await wallet.set(requests: [request])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        // Where the feed's read ended, if there was one, and the payment's own; that one fails where it is nil.
+        let cases: [(feed: PaykitFeedReadEnd?, own: PaykitFeedReadEnd?, isPaid: Bool)] = [
+            (nil, .complete, true), (nil, .incomplete, true), (nil, nil, true),
+            (nil, .more, false), (nil, .stopped, false),
+            (.more, .complete, true), (.more, .more, false), (.more, nil, false),
+            (.stopped, .complete, true), (.stopped, .stopped, false), (.stopped, nil, false), (.incomplete, nil, true),
+        ]
+        for (feed, own, isPaid) in cases {
+            let name = "feed: \(String(describing: feed)), own: \(String(describing: own))"
+            let host = host(destinations: destinations)
+            if let feed {
+                host.noteRead(wallet, end: feed)
+            }
+            await wallet.set(catchUpError: own == nil ? URLError(.timedOut) : nil)
+            await wallet.set(readEnds: [own ?? .complete])
+            let before = await wallet.calls.count
+
+            let result = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500)
+
+            XCTAssertEqual(result, isPaid ? .outcome(.pending(attemptId: "a1")) : .refused(code: "read_again"), name)
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), isPaid ? ["receive", "pay"] : ["receive"], name)
+            if !isPaid {
+                let byHand = try await host.pay(request.id, plan: lightningPlan).result
+                XCTAssertEqual(byHand, .outcome(.pending(attemptId: "a1")), "\(name): the user can still pay it")
+            }
+        }
+    }
+
+    func testARequestFoundWhenTheAppIsBackInFrontIsPaidOnlyOnceTheFeedIsReadToItsEnd() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        await wallet.set(allowances: [allowance(from: payee)])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        for (isCancelled, payments) in [(true, 0), (false, 1)] {
+            var request = oneTime(payee: payee)
+            request.manualOnly = false
+            await wallet.set(requests: [])
+            let host = host(destinations: destinations)
+            let automatic = automaticPayments(by: host)
+            await automatic.afterReceive(wallet).value
+
+            // The read right before the payment brings no more than the request.
+            await wallet.set(requests: [request])
+            await wallet.set(readEnds: [.more])
+            await automatic.appBecameActive()?.value
+            let early = await wallet.allowancePayCalls.count
+            XCTAssertEqual(early, 0, "Its cancellation may be further on")
+            let covered = await automatic.covered(among: [request])
+            XCTAssertEqual(covered, .init(hidden: [request.id]))
+
+            if isCancelled {
+                request.status = .cancelled
+                await wallet.set(requests: [request])
+            }
+            host.noteRead(wallet, end: .complete)
+            await automatic.afterReceive(wallet).value
+            let calls = await wallet.allowancePayCalls.count
+            XCTAssertEqual(calls, payments, "cancelled: \(isCancelled)")
+        }
+    }
+
+    func testARequestInAReadThatLeftMoreIsListedToPayByHandThoughNoPassRan() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        var request = try oneTime(payee: key(5).bytes)
+        request.manualOnly = false
+        var allowance = allowance(from: request.id.payee)
+        allowance.acceptanceCreatedAtMs = request.createdAtMs - 1
+        await wallet.set(allowances: [allowance])
+        await wallet.set(requests: [request])
+        for end in [PaykitFeedReadEnd.more, .stopped] {
+            let host = host(automaticPayments: automaticPayments())
+            host.noteRead(wallet, end: end)
+            await host.afterReceive(wallet)
+
+            let listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.payable], "\(end)")
+            XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [true], "\(end): an Allowance may still pay it")
+            let paid = try await host.pay(request.id, plan: lightningPlan).result
+            XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")), "\(end)")
+        }
+        let automatic = await wallet.allowancePayCalls.count
+        XCTAssertEqual(automatic, 0)
+    }
+
+    func testARequestShowsAfterAMinuteWhileTheFeedStaysStoppedAndIsPaidOnceItIsReadOn() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let now = OSAllocatedUnfairLock(initialState: Date())
+        var request = try oneTime(payee: key(5).bytes)
+        request.manualOnly = false
+        await wallet.set(allowances: [allowance(from: request.id.payee)])
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let host = host(destinations: destinations, now: { now.withLock { $0 } })
+        let automatic = automaticPayments(by: host, now: { now.withLock { $0 } })
+        await automatic.afterReceive(wallet).value
+        await wallet.set(requests: [request])
+        await wallet.set(readEnds: [.stopped])
+
+        await automatic.appBecameActive()?.value
+        let atFirst = await automatic.covered(among: [request])
+        XCTAssertEqual(atFirst, .init(hidden: [request.id]))
+
+        now.withLock { $0 += PaykitAutomaticPayments.hiddenWait }
+        await automatic.appBecameActive()?.value
+        let afterwards = await automatic.covered(among: [request])
+        XCTAssertEqual(afterwards, .init(waiting: [request.id]), "The user can pay it")
+        let early = await wallet.allowancePayCalls.count
+        XCTAssertEqual(early, 0)
+
+        host.noteRead(wallet, end: .complete)
+        await automatic.afterReceive(wallet).value
+        let calls = await wallet.allowancePayCalls.count
+        XCTAssertEqual(calls, 1)
     }
 
     func testAnAutomaticPaymentWithoutALightningDestinationPaysNothing() async throws {
