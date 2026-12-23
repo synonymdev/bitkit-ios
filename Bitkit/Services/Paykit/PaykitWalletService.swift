@@ -73,16 +73,16 @@ final class PaykitWalletService: Sendable {
     /// Posted when a start opens the wallet, so screens that needed it load again.
     static let walletOpenedNotification = Notification.Name("PaykitWalletOpened")
 
-    static var walletOpenedPublisher: AnyPublisher<Void, Never> {
-        NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
-    }
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let walletOpenedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: walletOpenedNotification)
+        .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
     /// Posted after each feed read the open wallet handled to the end, with nothing more waiting to be read at once.
     static let feedReadNotification = Notification.Name("PaykitFeedRead")
 
-    static var feedReadPublisher: AnyPublisher<Void, Never> {
-        NotificationCenter.default.publisher(for: feedReadNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
-    }
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let feedReadPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: feedReadNotification)
+        .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     private static let feedReads = PaykitFeedReads()

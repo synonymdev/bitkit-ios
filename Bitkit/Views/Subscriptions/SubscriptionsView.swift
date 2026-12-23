@@ -169,7 +169,7 @@ struct SubscriptionsView: View {
             await model.load()
             await allowances.load()
         }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await model.load() }
         }
         .onReceive(PaykitWalletAllowances.changedPublisher) {
@@ -550,7 +550,7 @@ struct SubscriptionDetailView: View {
         .onReceive(PaykitWalletService.walletOpenedPublisher) {
             Task { await model.load() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await model.load() }
         }
         .task(id: nextTransitionDate) {
@@ -775,7 +775,7 @@ struct SubscriptionSheet: View {
             }
             now = Date()
         }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await closeEndedReview() }
         }
         .interactiveDismissDisabled(isCanceling || isProposing || isAccepting || allowances.isWorking)
