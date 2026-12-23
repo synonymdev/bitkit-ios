@@ -277,16 +277,87 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
 
     func testAnAddressIsTheContactsAloneUntilTheOtherPhonesReservationsReachIt() async throws {
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
-        let first = try await store.newAddress(for: bob, addressType: .nativeSegwit)
-        let second = try await store.newAddress(for: bob, addressType: .nativeSegwit)
-        let third = try await store.newAddress(for: bob, addressType: .nativeSegwit)
-        var held = await [store.isHeld(first, onlyBy: bob), store.isHeld(second, onlyBy: bob), store.isHeld(first, onlyBy: carol)]
-        XCTAssertEqual(held, [true, true, false])
+        let addresses = try await giveThree(to: bob, by: store)
+        var held = await areHeld(addresses, by: bob, in: store, isBackedUp: false)
+        XCTAssertEqual(held, [true, true, true])
+        held = await areHeld(addresses, by: carol, in: store, isBackedUp: false)
+        XCTAssertEqual(held, [false, false, false])
 
-        await store.mergeBackup(["nativeSegwit": 0], legacyPublicAddresses: [third])
+        await store.mergeBackup(["nativeSegwit": 0], legacyPublicAddresses: [addresses[2]])
 
-        held = await [store.isHeld(first, onlyBy: bob), store.isHeld(second, onlyBy: bob), store.isHeld(third, onlyBy: bob)]
+        held = await areHeld(addresses, by: bob, in: store, isBackedUp: false)
         XCTAssertEqual(held, [false, true, false])
+    }
+
+    func testABackedUpAddressIsTheContactsAloneUntilTheOtherPhoneGaveItToAnother() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        let addresses = try await giveThree(to: bob, by: store)
+        // The other phone counts the addresses it joined among its own.
+        await store.mergeBackup(["nativeSegwit": 2], legacyPublicAddresses: [])
+        var held = await areHeld(addresses, by: bob, in: store, isBackedUp: true)
+        XCTAssertEqual(held, [true, true, true])
+
+        // Its type and index alone tell that it is the same address.
+        let carols = PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 1)
+        await store.mergeBackup(["nativeSegwit": 2], givenAddresses: [carol: [carols]], legacyPublicAddresses: [addresses[2]])
+
+        held = await areHeld(addresses, by: bob, in: store, isBackedUp: true)
+        XCTAssertEqual(held, [true, false, false])
+    }
+
+    func testAnAddressWhoseListNeverWentOutIsOnlyTheOtherPhonesOnceThatReservedItToo() async throws {
+        let defaults = try makeIsolatedDefaults()
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
+        var unsent: [String] = []
+        for _ in 0 ..< 3 {
+            try await unsent.append(store.newAddress(for: bob, addressType: .nativeSegwit, isForList: true))
+        }
+        let sent = try await store.newAddress(for: bob, addressType: .nativeSegwit, isForList: true)
+        let isSending = await store.startSending(sent, to: bob, isBackedUp: false)
+        XCTAssertTrue(isSending)
+        let request = try await store.newAddress(for: bob, addressType: .nativeSegwit)
+        let beyond = try await store.newAddress(for: bob, addressType: .nativeSegwit, isForList: true)
+
+        // As after a relaunch. The other phone took all but the last: the first for Carol, the second for Bob too, the third
+        // for the wallet's own money.
+        let relaunched = ReceiveAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
+        await relaunched.mergeBackup(["nativeSegwit": 4], givenAddresses: [
+            carol: [PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 0, address: unsent[0])],
+            bob: [PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 1, address: unsent[1])],
+        ], legacyPublicAddresses: [])
+
+        var holders: [String?] = []
+        for address in unsent + [sent, request, beyond] {
+            await holders.append(relaunched.contact(forAddresses: [address]))
+        }
+        XCTAssertEqual(holders, [carol, bob, nil, bob, bob, bob])
+        let goesOut = await relaunched.startSending(unsent[2], to: bob, isBackedUp: true)
+        XCTAssertFalse(goesOut)
+        let highest = await relaunched.backupSnapshot()
+        XCTAssertEqual(highest, ["nativeSegwit": 5], "No address becomes free again")
+
+        // The other phone's list with the second may be with Bob, so a copy without it changes nothing.
+        await relaunched.mergeBackup(["nativeSegwit": 4], legacyPublicAddresses: [])
+        let holder = await relaunched.contact(forAddresses: [unsent[1]])
+        XCTAssertEqual(holder, bob)
+    }
+
+    private func giveThree(to contact: String, by store: ReceiveAddressReservationStore) async throws -> [String] {
+        var addresses: [String] = []
+        for _ in 0 ..< 3 {
+            try await addresses.append(store.newAddress(for: contact, addressType: .nativeSegwit))
+        }
+        return addresses
+    }
+
+    private func areHeld(
+        _ addresses: [String], by contact: String, in store: ReceiveAddressReservationStore, isBackedUp: Bool
+    ) async -> [Bool] {
+        var held: [Bool] = []
+        for address in addresses {
+            await held.append(store.isHeld(address, onlyBy: contact, isBackedUp: isBackedUp))
+        }
+        return held
     }
 
     func testAnAddressForAnUnreadableContactIsRefusedBeforeOneIsTaken() async throws {

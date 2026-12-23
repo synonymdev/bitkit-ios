@@ -125,6 +125,7 @@ final class PaykitContactListsTests: XCTestCase {
             var now: UInt64 = 1_800_000_000
             var addresses: [String] = []
             var invoices = 0
+            var duringInvoice: (@Sendable () async -> Void)?
             var backups = 0
             var failsBackup = false
             var duringBackup: (@Sendable () async -> Void)?
@@ -143,7 +144,8 @@ final class PaykitContactListsTests: XCTestCase {
                 isReady: { self.update { $0.isReady } },
                 rails: { self.update { $0.rails } },
                 newInvoice: {
-                    try self.update { state in
+                    await self.update { $0.duringInvoice }?()
+                    return try self.update { state in
                         Result<Invoice?, Error> {
                             if state.failsInvoices {
                                 throw Offline()
@@ -168,7 +170,8 @@ final class PaykitContactListsTests: XCTestCase {
                 usedAddresses: { addresses in self.update { addresses.intersection($0.paid) } },
                 receivedPaymentHashes: { self.update { $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
-                isTheirsAlone: { address, _ in self.update { !$0.taken.contains(address) } },
+                isTheirsAlone: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
+                startSending: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
                 backUp: {
                     await self.update { $0.duringBackup }?()
                     return self.update { state in
@@ -509,21 +512,8 @@ final class PaykitContactListsTests: XCTestCase {
         ]
         for copy in copies {
             try? FileManager.default.removeItem(at: file)
-            let nextIndex = OSAllocatedUnfairLock<UInt32>(initialState: 0)
-            let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: .init(
-                resolve: { _, index in "bcrt1qindex\(index)" },
-                reveal: { _, index, _ in nextIndex.withLock { $0 = max($0, index + 1) } },
-                derive: { _, _ in
-                    let index = nextIndex.withLock { next in
-                        defer { next += 1 }
-                        return next
-                    }
-                    return .init(address: "bcrt1qindex\(index)", index: index)
-                }
-            ))
-            var sources = source.sources
-            sources.newAddress = { try await store.newAddress(for: $0, isCurrent: $1) }
-            sources.isTheirsAlone = { await store.isHeld($0, onlyBy: $1) }
+            let store = try makeReservations()
+            var sources = sources(store)
             sources.backUp = {
                 await store.mergeBackup(copy.ceilings, givenAddresses: copy.given, legacyPublicAddresses: [])
                 return true
@@ -534,7 +524,75 @@ final class PaykitContactListsTests: XCTestCase {
 
             let tries = await wallet.tries
             XCTAssertEqual(tries.map(\.address), ["bcrt1qindex1"], copy.name)
+            let holder = await store.contact(forAddresses: ["bcrt1qindex0"])
+            XCTAssertEqual(holder, copy.given.keys.first, "\(copy.name): a payment shows who got the address, never Alice")
         }
+    }
+
+    func testAnAddressStaysTheContactsOnceItsListStartedToGoOut() async throws {
+        let alice = try key(1)
+        let store = try makeReservations()
+        let wallet = try makeWallet([alice])
+        let sending = expectation(description: "Sending")
+        await wallet.holdNextPublish { sending.fulfill() }
+        let lists = PaykitContactLists(sources: sources(store), file: PaykitContactListFile(url: file))
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [sending], timeout: 5)
+
+        await store.mergeBackup(["nativeSegwit": 0], legacyPublicAddresses: [])
+
+        let holder = await store.contact(forAddresses: ["bcrt1qindex0"])
+        XCTAssertEqual(holder, alice.publicKey)
+        await wallet.releasePublish()
+        await lists.passEnded()
+    }
+
+    func testABackedUpListIsReplacedBeforeItsNextTryOnlyOnceTheOtherPhoneGaveItsAddressToAnother() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let given = PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 0, address: "bcrt1qindex0")
+        let copies: [(name: String, given: [String: [PaykitGivenAddress]], secondTry: String)] = [
+            ("Bob's", [bob.publicKey: [given]], "bcrt1qindex1"),
+            ("this phone's own, joined by the other", [alice.publicKey: [given]], "bcrt1qindex0"),
+        ]
+        for copy in copies {
+            try? FileManager.default.removeItem(at: file)
+            let store = try makeReservations()
+            let lists = PaykitContactLists(sources: sources(store), file: PaykitContactListFile(url: file))
+            let wallet = try makeWallet([alice])
+            await wallet.failNextPublishes([Offline()])
+            await receive(lists, wallet)
+
+            await store.mergeBackup(["nativeSegwit": 0], givenAddresses: copy.given, legacyPublicAddresses: [])
+            source.update { $0.now += 60 }
+            await receive(lists, wallet)
+
+            let tries = await wallet.tries
+            XCTAssertEqual(tries.map(\.address), ["bcrt1qindex0", copy.secondTry], copy.name)
+        }
+    }
+
+    /// The app's own reservations, over a node that gives one address after the other.
+    private func makeReservations() throws -> ReceiveAddressReservationStore {
+        let nextIndex = OSAllocatedUnfairLock<UInt32>(initialState: 0)
+        return try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: .init(
+            resolve: { _, index in "bcrt1qindex\(index)" },
+            reveal: { _, index, _ in nextIndex.withLock { $0 = max($0, index + 1) } },
+            derive: { _, _ in
+                let index = nextIndex.withLock { next in
+                    defer { next += 1 }
+                    return next
+                }
+                return .init(address: "bcrt1qindex\(index)", index: index)
+            }
+        ))
+    }
+
+    private func sources(_ store: ReceiveAddressReservationStore) -> PaykitContactLists.Sources {
+        var sources = source.sources
+        sources.newAddress = { try await store.newAddress(for: $0, isForList: true, isCurrent: $1) }
+        sources.isTheirsAlone = { await store.isHeld($0, onlyBy: $1, isBackedUp: $2) }
+        sources.startSending = { await store.startSending($0, to: $1, isBackedUp: $2) }
+        return sources
     }
 
     private func makeIsolatedDefaults() throws -> UserDefaults {
@@ -785,6 +843,41 @@ final class PaykitContactListsTests: XCTestCase {
 
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAContactRemovedHereAndAddedInAnotherAppBeforeTheNextReadGetsANewList() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        try await PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+            .removeContact(publicKey: alice.publicKey)
+        // In another app, before this one read the contacts again.
+        try await wallet.keepPeer(peer: alice.bytes)
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAPassThatReadTheContactsBeforeARemovalEndedGivesTheRemovedOneNoList() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([bob, alice])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+        source.update {
+            $0.duringInvoice = { [source] in
+                source.update { $0.duringInvoice = nil }
+                try? await contacts.removeContact(publicKey: alice.publicKey)
+            }
+        }
+
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+
+        let (tries, withdrawn) = await (wallet.tries, wallet.withdrawn)
+        XCTAssertEqual(withdrawn, [alice.bytes])
+        XCTAssertEqual(tries.map(\.recipient), [bob.bytes])
     }
 
     func testAContactRemovedInOneWalletGetsAListFromTheNext() async throws {

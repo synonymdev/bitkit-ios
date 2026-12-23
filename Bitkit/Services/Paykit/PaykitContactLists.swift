@@ -164,7 +164,9 @@ actor PaykitContactLists {
         var receivedPaymentHashes: @Sendable () async -> Set<String>
         var isWatched: @Sendable (_ address: String) -> Bool
         /// Whether no other phone on this wallet may have given out the address `contact` got here.
-        var isTheirsAlone: @Sendable (_ address: String, _ contact: String) async -> Bool
+        var isTheirsAlone: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
+        /// Asked right before a list goes out, with the same answer; from then on the address stays theirs.
+        var startSending: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
         /// True when a backup was completed, false while the server can't be reached.
         var backUp: @Sendable () async -> Bool
         var now: @Sendable () -> UInt64
@@ -218,8 +220,10 @@ actor PaykitContactLists {
     private var contacts: (keys: [String], readAt: UInt64)?
     /// Moves on when a contact is saved or removed here, so a read that began before counts for nothing.
     private(set) var contactChanges = 0
-    /// Contacts being removed from this wallet, until a read of the contacts no longer lists them.
+    /// Contacts being removed from this wallet, until the first pass after that reads the contacts anew.
     private var removed: Set<String> = []
+    /// Those of them whose removal ended. A pass under way may still go by contacts read before it.
+    private var endedRemovals: Set<String> = []
     private var sending: [String: Task<Void, Error>] = [:]
     private var retries: [String: Retry] = [:]
     /// The last invoice named no way to reach this wallet, so none is made until its rails change.
@@ -288,12 +292,19 @@ actor PaykitContactLists {
     func contactRemoved(_ publicKey: String, wallet: PaykitContactsWallet) async {
         let contact = Self.key(publicKey)
         removed.insert(contact)
+        endedRemovals.remove(contact)
         contactsChanged()
         _ = await sending[contact]?.result
         retries[contact] = nil
         // Before the withdrawal, so a removal cut short leaves a contact without a list, who gets a new one.
         try? file.update { $0.lists[contact] = nil }
         await withdrawList(of: contact, wallet)
+    }
+
+    /// From here on another app of the identity may have added them again, which only a new read of the contacts tells.
+    func removalEnded(_ publicKey: String) {
+        endedRemovals.insert(Self.key(publicKey))
+        contactsChanged()
     }
 
     /// Nothing is given out until a wallet read its feed again. The contacts keep their lists.
@@ -370,10 +381,11 @@ actor PaykitContactLists {
             try file.update { $0 = PaykitContactListRecords(identity: identity) }
             removed = []
         }
+        removed.subtract(endedRemovals)
+        endedRemovals = []
         let contacts = try await readContacts(wallet)
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
-        removed.formIntersection(contacts)
         let outdated = try await renewLists(contacts, waiting: waiting, attempt)
         let now = sources.now()
         let ready = contacts.filter { contact in !outdated.contains(contact) && retries[contact].map { $0.at <= now } ?? true }
@@ -468,33 +480,51 @@ actor PaykitContactLists {
 
     /// Backs the wallet up before the lists that no completed backup holds go out, so a restore still knows whose each address
     /// is. While that fails they go out all the same, and one whose send fails too is backed up before the next try. The
-    /// backup joins what another phone on this wallet reserved: a list with an address that phone may have given out is
-    /// dropped, and the pass that follows makes a new one.
+    /// backup joins what another phone on this wallet reserved, so each address is checked against that before its list
+    /// counts as backed up.
     private func backUpLists(of contacts: [String], _ attempt: PaykitOpenAttempt) async throws {
         let lists = try file.load().lists.filter { contacts.contains($0.key) && !$0.value.isSent && !$0.value.isBackedUp }
         guard !lists.isEmpty else { return }
         let isBackedUp = await sources.backUp()
         try attempt.check()
         for (contact, list) in lists {
-            let isTheirs = await sources.isTheirsAlone(list.address, contact)
+            let isTheirs = await sources.isTheirsAlone(list.address, contact, false)
             try attempt.check()
-            if !isTheirs {
-                Logger.info("Private payment list dropped: another phone reserved its address", context: Self.context)
-                isPassOwed = true
+            guard isTheirs else {
+                try drop(list, of: contact)
+                continue
             }
             try file.update { records in
-                guard records.lists[contact] == list else { return }
-                records.lists[contact]?.isBackedUp = isBackedUp
-                if !isTheirs {
-                    records.lists[contact] = nil
+                if records.lists[contact] == list {
+                    records.lists[contact]?.isBackedUp = isBackedUp
                 }
+            }
+        }
+    }
+
+    /// Another phone on this wallet may have given its address away too. The pass that follows makes a new list.
+    private func drop(_ list: PaykitContactListRecords.List, of contact: String) throws {
+        Logger.info("Private payment list dropped: another phone reserved its address", context: Self.context)
+        isPassOwed = true
+        try file.update { records in
+            if records.lists[contact] == list {
+                records.lists[contact] = nil
             }
         }
     }
 
     private func sendLists(to contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         for contact in contacts {
-            guard let list = try file.load().lists[contact], !list.isSent, !removed.contains(contact) else { continue }
+            guard let list = try file.load().lists[contact], !list.isSent else { continue }
+            // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since.
+            let isTheirs = await sources.startSending(list.address, contact, list.isBackedUp)
+            try attempt.check()
+            guard isTheirs else {
+                try drop(list, of: contact)
+                continue
+            }
+            // Removed meanwhile.
+            guard try file.load().lists[contact] == list, !removed.contains(contact) else { continue }
             let send = Task { try await wallet.publishListTo(recipient: PaykitWalletContacts.peer(contact), endpoints: list.endpoints) }
             sending[contact] = send
             let result = await send.result
@@ -569,7 +599,7 @@ extension PaykitContactLists.Sources {
         isReady: { await PaykitContactLists.isWalletReady() },
         rails: { await PaykitContactLists.Rails.live() },
         newInvoice: { try await PaykitContactLists.newInvoice() },
-        newAddress: { try await ReceiveAddressReservationStore.shared.newAddress(for: $0, isCurrent: $1) },
+        newAddress: { try await ReceiveAddressReservationStore.shared.newAddress(for: $0, isForList: true, isCurrent: $1) },
         usdtAddress: {
             Env.isUsdtEnabled && UsdtPreference.isEnabled() ? try await PaykitUsdtLiveRail.shared.ownAddress() : nil
         },
@@ -579,7 +609,8 @@ extension PaykitContactLists.Sources {
             let types = LightningService.addressTypeStateFromUserDefaults()
             return ([types.selectedType] + types.monitoredTypes).contains { $0.matchesAddressFormat(address, network: Env.network) }
         },
-        isTheirsAlone: { await ReceiveAddressReservationStore.shared.isHeld($0, onlyBy: $1) },
+        isTheirsAlone: { await ReceiveAddressReservationStore.shared.isHeld($0, onlyBy: $1, isBackedUp: $2) },
+        startSending: { await ReceiveAddressReservationStore.shared.startSending($0, to: $1, isBackedUp: $2) },
         backUp: { await BackupService.shared.backUpWalletBeforeSending() },
         now: { UInt64(Date().timeIntervalSince1970) }
     )

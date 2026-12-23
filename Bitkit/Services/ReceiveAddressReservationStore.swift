@@ -142,14 +142,16 @@ actor ReceiveAddressReservationStore {
     }
 
     /// Raises the reserved index ceilings and adds the legacy public addresses and the addresses given to contacts that
-    /// another device on this wallet backed up, keeping this device's own reservations and assignments.
+    /// another device on this wallet backed up, keeping this device's own reservations and assignments, except for an address
+    /// that device reserved too and whose list never went out here.
     func mergeBackup(
         _ highestReservedReceiveIndexByAddressType: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]] = [:],
         legacyPublicAddresses: [String]
     ) {
-        let given = Self.joined(ledger.contactAssignmentHistory, givenAddresses)
-        if given != ledger.contactAssignmentHistory {
-            ledger.contactAssignmentHistory = given
+        let (known, unsent) = (ledger.contactAssignmentHistory, ledger.unsentAddresses)
+        giveUpUnsentAddresses(reservedIn: Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses))
+        ledger.contactAssignmentHistory = Self.joined(ledger.contactAssignmentHistory, givenAddresses)
+        if ledger.contactAssignmentHistory != known || ledger.unsentAddresses != unsent {
             persist()
             Self.walletBackupDataChangedSubject.send()
         }
@@ -175,6 +177,17 @@ actor ReceiveAddressReservationStore {
             persist()
         }
         Self.walletBackupDataChangedSubject.send()
+    }
+
+    /// Whose such an address is only the other device's record says from then on, as no contact here ever learns of it.
+    private func giveUpUnsentAddresses(reservedIn ceilings: [String: UInt32]) {
+        guard let unsent = ledger.unsentAddresses, !unsent.isEmpty else { return }
+        let isGivenUp = { (entry: PaykitGivenAddress) in
+            entry.address.map(unsent.contains) == true && ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
+        }
+        let history = ledger.contactAssignmentHistory
+        ledger.unsentAddresses = unsent.subtracting(history.values.joined().filter(isGivenUp).compactMap(\.address))
+        ledger.contactAssignmentHistory = history.mapValues { $0.filter { !isGivenUp($0) } }.filter { !$0.value.isEmpty }
     }
 
     /// The address types another device's backup reserves addresses of that no backup merged or restored here did.
@@ -354,9 +367,10 @@ actor ReceiveAddressReservationStore {
 
     /// An address for `contact`'s next payment list or for a request to them, reserved for good and recorded as theirs before
     /// the caller can send it: they keep it, paid or not, so neither Receive nor another list or request ever offers it
-    /// again, also after a restore.
+    /// again, also after a restore. One `isForList` is told to nobody before `startSending`.
     func newAddress(
-        for contact: String, addressType: LDKNode.AddressType? = nil, isCurrent: @escaping @Sendable () -> Bool = { true }
+        for contact: String, addressType: LDKNode.AddressType? = nil, isForList: Bool = false,
+        isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws -> String {
         guard let contact = PubkyPublicKeyFormat.normalized(contact) else {
             throw AppError(message: "Unable to reserve an address for an unknown contact", debugMessage: nil)
@@ -367,19 +381,37 @@ actor ReceiveAddressReservationStore {
         ledger.contactAssignmentHistory[contact, default: []].append(
             PaykitGivenAddress(addressType: addressType.stringValue, receiveIndex: info.index, address: info.address)
         )
+        if isForList {
+            ledger.unsentAddresses = (ledger.unsentAddresses ?? []).union([info.address])
+        }
         persist()
         Self.walletBackupDataChangedSubject.send()
         return info.address
     }
 
-    /// Whether no other phone on this wallet may have given out `address`, which `contact` was given here: false once another
-    /// phone's reservations that reach it joined, as every address given here lay past those known until then.
-    func isHeld(_ address: String, onlyBy contact: String) -> Bool {
+    /// Whether no other phone on this wallet may have given out `address`, which `contact` was given here. Every address given
+    /// here lies past those known until then, so another phone's reservations that reach it later say it may have. Once a
+    /// backup holds it, that phone counts it among its own, and only a contact who got it there too tells.
+    func isHeld(_ address: String, onlyBy contact: String, isBackedUp: Bool) -> Bool {
         guard let contact = PubkyPublicKeyFormat.normalized(contact),
               let given = ledger.contactAssignmentHistory[contact]?.last(where: { $0.address == address }),
               legacyPublicAddressesSnapshot()?.contains(address) != true
         else { return false }
-        return ledger.restoredReservedReceiveIndexCeilingsByAddressType[given.addressType].map { given.receiveIndex > $0 } ?? true
+        let isAnothersToo = ledger.contactAssignmentHistory.contains { holder, addresses in
+            holder != contact && addresses.contains { $0.isSameAddress(as: given) }
+        }
+        guard !isAnothersToo else { return false }
+        return isBackedUp || ledger.restoredReservedReceiveIndexCeilingsByAddressType[given.addressType].map { given.receiveIndex > $0 } ?? true
+    }
+
+    /// Whether the list with `address` may go to `contact`, see `isHeld`. From then on the address counts as theirs for good,
+    /// as they may have got it whatever becomes of the send.
+    func startSending(_ address: String, to contact: String, isBackedUp: Bool) -> Bool {
+        guard isHeld(address, onlyBy: contact, isBackedUp: isBackedUp) else { return false }
+        if ledger.unsentAddresses?.remove(address) != nil {
+            persist()
+        }
+        return true
     }
 
     /// The contact who got these addresses, all paid by one transaction, in a list or a request. Nil when none did, and when
@@ -602,6 +634,8 @@ actor ReceiveAddressReservationStore {
         var contactAssignmentHistory: [String: [PaykitGivenAddress]]
         var restoredReservedReceiveIndexCeilingsByAddressType: [String: UInt32]
         var publicAssignments: [String: StoredAssignment]?
+        /// Those in the history whose payment list never started to go out, so no contact knows them. On this device only.
+        var unsentAddresses: Set<String>?
 
         func keepingCurrentAssignmentsAsGiven() -> Ledger {
             var ledger = self
