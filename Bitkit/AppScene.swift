@@ -353,7 +353,7 @@ struct AppScene: View {
             }
             .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
             .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
-            .onReceive(PaykitWalletAllowances.eventPublisher.receive(on: DispatchQueue.main)) { event in
+            .onReceive(PaykitWalletAllowances.eventPublisher) { event in
                 handlePaykitAllowanceEvent(event)
             }
             // A subscription's payment falls due without a feed read.

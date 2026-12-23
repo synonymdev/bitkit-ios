@@ -44,12 +44,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     static let shared = PaykitAutomaticPayments()
 
-    private static let handBacks = PassthroughSubject<Void, Never>()
+    static let handBacks = PassthroughSubject<Void, Never>()
 
-    /// A request became the user's to pay, so it may open now.
-    static var handBackPublisher: AnyPublisher<Void, Never> {
-        handBacks.receive(on: DispatchQueue.main).eraseToAnyPublisher()
-    }
+    /// A request became the user's to pay, so it may open now. One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let handBackPublisher: AnyPublisher<Void, Never> = handBacks.receive(on: DispatchQueue.main).eraseToAnyPublisher()
 
     private static let context = "PaykitAutomaticPayments"
 

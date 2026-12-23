@@ -198,6 +198,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// Posted when an Allowance changed, so screens that show them reload.
     static let changedNotification = Notification.Name("PaykitAllowancesChanged")
+    static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
+        .map { _ in }.receive(on: DispatchQueue.main).eraseToAnyPublisher()
 
     /// Bitkit's terms: a per-payment range up to a maximum and a limit per anchored UTC calendar month.
     static let monthAnchor = "2025-01-01T00:00:00Z"
@@ -205,9 +207,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private static let context = "PaykitWalletAllowances"
 
     private static let events = PassthroughSubject<PaykitAllowanceEvent, Never>()
-    static var eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> {
-        events.eraseToAnyPublisher()
-    }
+    /// Received on the main thread. One publisher for all: a view that names a new one each time it updates subscribes anew,
+    /// and loses the event that is on its way to the main thread just then.
+    static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main).eraseToAnyPublisher()
 
     private let wallet: @Sendable () async -> PaykitAllowancesWallet?
     private let state: PaykitStateFile<PaykitAllowanceState>
