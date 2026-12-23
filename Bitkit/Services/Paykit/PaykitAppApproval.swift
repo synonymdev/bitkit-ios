@@ -21,11 +21,15 @@ protocol PaykitAppApprovalHost: Sendable {
 
 extension WalletHost: PaykitAppApprovalHost {}
 
-/// One opening of the Paykit wallet, for the calls its identity's key signs. From its close on none starts, and the close waits
-/// for those that run, so the key signs nothing after a sign-out or a wipe.
+/// One opening of the Paykit wallet, for the calls its identity's key signs. From its close on none starts. The close waits a
+/// little for those that run and then takes the store from them, so the key signs nothing new after a sign-out or a wipe.
 final class PaykitSigningWallet: Sendable {
+    /// Without a connection a call can take minutes.
+    private static let closeLimit: Duration = .seconds(3)
+
     private struct State {
-        var isOpen = true
+        /// Until when the close waits for the calls that run; nil while the wallet is open.
+        var closesAt: ContinuousClock.Instant?
         var running = 0
         var waiting: [CheckedContinuation<Void, Never>] = []
     }
@@ -33,31 +37,46 @@ final class PaykitSigningWallet: Sendable {
     /// The identity the wallet opened with.
     let publicKey: String
     private let host: PaykitAppApprovalHost
+    private let revokeStore: @Sendable () -> Void
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(host: PaykitAppApprovalHost, publicKey: String) {
+    /// - Parameter revokeStore: Takes the wallet's store from the calls that still run.
+    init(host: PaykitAppApprovalHost, publicKey: String, revokeStore: @escaping @Sendable () -> Void) {
         self.host = host
         self.publicKey = publicKey
+        self.revokeStore = revokeStore
     }
 
     /// Throws once the wallet closes, without making the call.
     func run<T>(_ call: (PaykitAppApprovalHost) async throws -> T) async throws -> T {
         let isOpen = state.withLock {
-            $0.running += $0.isOpen ? 1 : 0
-            return $0.isOpen
+            guard $0.closesAt == nil else { return false }
+            $0.running += 1
+            return true
         }
         guard isOpen else { throw PaykitAppApprovalError.walletUnavailable }
         defer { callEnded() }
         return try await call(host)
     }
 
-    /// Lets no call start anymore.
-    func close() {
-        state.withLock { $0.isOpen = false }
+    /// Lets no call start anymore, and answers until when the close waits for those that run.
+    @discardableResult
+    func close() -> ContinuousClock.Instant {
+        state.withLock {
+            let closesAt = $0.closesAt ?? .now.advanced(by: Self.closeLimit)
+            $0.closesAt = closesAt
+            return closesAt
+        }
     }
 
-    /// Returns once no call runs.
+    /// Closes the wallet and returns once no call runs, or a few seconds after its close. A call that runs on has lost the
+    /// store by then: Paykit sends nothing it couldn't save, and gives the call no key once a save was refused.
     func callsEnded() async {
+        _ = await withDeadline(close()) { await self.waitForCalls() }
+        revokeStore()
+    }
+
+    private func waitForCalls() async {
         await withCheckedContinuation { continuation in
             let isIdle = state.withLock {
                 guard $0.running > 0 else { return true }
