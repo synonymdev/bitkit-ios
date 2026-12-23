@@ -657,16 +657,7 @@ struct SubscriptionDetailView: View {
     }
 
     private var nextTransitionDate: Date? {
-        guard let subscription else { return nil }
-        return [
-            subscription.recurrence.startDate,
-            subscription.recurrence.endDate,
-            subscription.isActive(at: now) ? subscription.recurrence.nextPeriod(after: now)?.startDate : nil,
-            subscription.canceledPaidThroughDate(at: now),
-        ]
-        .compactMap { $0 }
-        .filter { $0 > now }
-        .min()
+        subscription.flatMap { subscriptionNextTransitionDate(subscriptions: [$0], now: now) }
     }
 
     private static let dateFormatter: DateFormatter = {
