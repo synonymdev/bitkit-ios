@@ -189,7 +189,7 @@ final class LegacyPaykitImport {
         }
         let backup = await walletBackup()
         try check()
-        usdtContacts.restore(Self.usdtContacts(in: backup?.paykitPaymentState ?? [:], of: publicKey))
+        usdtContacts.restore([identity.hex: Self.usdtContacts(in: backup?.paykitPaymentState ?? [:], of: publicKey)])
         let old = try await read(publicKey, backup: backup)
         try check()
 

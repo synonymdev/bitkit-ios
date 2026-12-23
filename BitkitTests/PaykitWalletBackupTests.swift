@@ -110,15 +110,17 @@ final class PaykitWalletBackupTests: XCTestCase {
         let suite = "PaykitWalletBackupTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let contacts = PaykitUsdtContacts(defaults: defaults)
-        contacts.set("here", forTransfer: "1")
-        let stored = try wallet(#"{"usdtContacts":{"1":"theirs","2":"theirs"},"receipts":["hash"]}"#)
+        let contacts = PaykitUsdtContacts(defaults: defaults, identity: { [identity] in identity })
+        try contacts.set("here", forTransfer: "1")
+        let stored = try wallet(
+            #"{"usdtContacts":{"\#(identity.hex)":{"1":"theirs","2":"theirs"},"\#(other.hex)":{"3":"theirs"}},"receipts":["hash"]}"#
+        )
         let local = try wallet("{}")
 
         let additions = try BackupMerge.walletAdditions(merged: stored, local: local, stored: stored)
         try await BackupService.applyMergedWallet(additions, paykitWallet: store, defaults: defaults)
 
-        XCTAssertEqual(contacts.all(), ["1": "here", "2": "theirs"])
+        XCTAssertEqual(contacts.all(), [identity.hex: ["1": "here", "2": "theirs"], other.hex: ["3": "theirs"]])
         XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), ["hash"])
     }
 
@@ -151,10 +153,12 @@ final class PaykitWalletBackupTests: XCTestCase {
     }
 
     func testAnotherPhonesRecordsAreAddedOneByOneAndOnlyWhenMissing() throws {
-        let own = #"{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"#
+        let own = #"{"usdtContacts":{"me":{"shared":"mine"}},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"#
         let stored =
-            #"{"usdtContacts":{"shared":"theirs","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"#
-        let both = #"{"usdtContacts":{"shared":"mine","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}"#
+            #"{"usdtContacts":{"me":{"shared":"theirs","b":"2"},"other":{"c":"3"}},"receipts":["a","b"],"#
+                + #""sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"#
+        let both = #"{"usdtContacts":{"me":{"shared":"mine","b":"2"},"other":{"c":"3"}},"receipts":["a","b"],"#
+            + #""sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}"#
         func backup(_ json: String) throws -> PaykitWalletBackup {
             try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(json.utf8))
         }

@@ -76,9 +76,13 @@ struct PaykitBackedUpRecords {
     var saved: PaykitWalletBackupStore = .keychain
     var usdtContacts: PaykitUsdtContacts = .live
     var receipts = PaykitRestoredReceipts()
-    /// Whose requests this device holds: they belong to the identity enrolled here, not to the one signed in.
-    var identity: () throws -> Data? = { try KeychainPaykitEnrollmentStateStore().load()?.identity.map(PaykitWalletContacts.peer) }
+    var identity: () throws -> Data? = PaykitBackedUpRecords.enrolledIdentity
     var restoreRequests: ([PaykitSentRequest]) throws -> Void = { try PaykitWalletRequests.shared.restore($0) }
+
+    /// Whose requests and USDT contacts this device writes: they belong to the identity enrolled here, not to the one signed in.
+    static func enrolledIdentity() throws -> Data? {
+        try KeychainPaykitEnrollmentStateStore().load()?.identity.map(PaykitWalletContacts.peer)
+    }
 
     /// What the next wallet backup carries: the records as they are now, with what an earlier or another device's backup has
     /// beyond them. Throws when they can't be read now, so an upload never takes that for none.
