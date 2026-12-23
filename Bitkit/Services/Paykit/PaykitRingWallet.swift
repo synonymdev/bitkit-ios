@@ -1,0 +1,119 @@
+import BitkitCore
+import Foundation
+import Paykit
+import UIKit
+
+/// The wallet of a pubky Pubky Ring manages. Bitkit opens it only with what Ring approved, and never enrolls it itself.
+enum PaykitRingWallet {
+    /// Where a sign-in enrolls. The wallet's own store stays as it is until Ring's approval is in, so a sign-in the user
+    /// cancels loses nothing.
+    static var pendingStorage: URL {
+        Env.paykitStorage.deletingLastPathComponent().appendingPathComponent("paykit-ring")
+    }
+
+    /// The enrollment to open for `pubky`, or nil when Ring didn't approve this installation for it.
+    static func enrollment(
+        of pubky: String,
+        marker: PaykitEnrollmentState?,
+        databaseExists: Bool,
+        scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey
+    ) -> (appId: Data, session: String)? {
+        guard let marker, databaseExists, PubkyPublicKeyFormat.matches(marker.identity, pubky), marker.scopes == scopes,
+              let appId = marker.appId, let session = marker.ringSession
+        else { return nil }
+        return (appId, session)
+    }
+
+    static func open(pubky: String, attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
+        let database = PaykitWalletStore.databaseUrl(in: Env.paykitStorage)
+        guard let enrollment = try enrollment(
+            of: pubky,
+            marker: KeychainPaykitEnrollmentStateStore().load(),
+            databaseExists: FileManager.default.fileExists(atPath: database.path)
+        ) else { return nil }
+        try await PubkySessionService.shared.configureClient()
+        try attempt.check()
+        return try await host(pubky: pubky, session: enrollment.session, storage: Env.paykitStorage).load(appId: enrollment.appId)
+    }
+
+    /// Its homeserver session is the one Ring granted, and only for its own pubky.
+    fileprivate static func host(pubky: String, session: String, storage: URL) throws -> WalletHost {
+        try PaykitWalletService.walletHost(
+            store: PaykitWalletStore(directory: storage),
+            homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, pubky) ? session : nil })
+        )
+    }
+
+    /// Whether a sign-in with `pubky` may replace the wallet's store: only that of the same identity, or of none.
+    static func mayTakeWallet(
+        for pubky: String,
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        hasStoredIdentity: () throws -> Bool = { try PubkyProfileManager.hasStoredIdentity() }
+    ) throws -> Bool {
+        if let adopted {
+            return PubkyPublicKeyFormat.matches(adopted.pubky, pubky)
+        }
+        return try !hasStoredIdentity()
+    }
+
+    /// Replaces the wallet's store with the one at `pending`. Nothing is left to do once that one is gone.
+    static func adoptStore(from pending: URL, to storage: URL, fileManager: FileManager = .default) throws {
+        guard fileManager.fileExists(atPath: pending.path) else { return }
+        if fileManager.fileExists(atPath: storage.path) {
+            try fileManager.removeItem(at: storage)
+        }
+        try fileManager.moveItem(at: pending, to: storage)
+    }
+}
+
+extension PaykitRingSignInCalls {
+    static func live(closeWallet: @escaping (_ then: @escaping @Sendable () throws -> Void) async throws -> Void) -> Self {
+        func enrollment() throws -> WalletEnrollment {
+            try WalletEnrollment(store: PaykitWalletStore(directory: PaykitRingWallet.pendingStorage))
+        }
+        return Self(
+            begin: { reference in
+                guard Env.paykitDispatchOrigin != nil else { throw WalletError.InvalidInput(field: "dispatch origin") }
+                let info = try await enrollment().beginEnrollment(reference: reference)
+                return (info.appId, info.appRecordPath)
+            },
+            prepare: { reference, grant in
+                try await enrollment().prepareEnrollment(
+                    reference: reference, clientId: grant.clientId, clientKey: grant.clientKey, capabilities: grant.capabilities,
+                    authSecret: grant.authSecret, scopes: PaykitSdkEnrollmentSteps.scopes
+                ).signedRequest
+            },
+            accept: { reference, pubky, claim in
+                try await enrollment().acceptApproval(reference: reference, identity: pubkyPublicKeyToBytes(value: pubky), claim: claim)
+            },
+            mayTakeWallet: { try PaykitRingWallet.mayTakeWallet(for: $0) },
+            install: { state, session in
+                let pending = PaykitRingWallet.pendingStorage
+                guard FileManager.default.fileExists(atPath: pending.path) else { return }
+                let wallet = try await PaykitRingWallet.host(pubky: state.pubky, session: session, storage: pending)
+                    .completeEnrollment(reference: state.reference)
+                try await wallet.shutdown()
+            },
+            closeWallet: closeWallet,
+            adoptStore: { try PaykitRingWallet.adoptStore(from: PaykitRingWallet.pendingStorage, to: Env.paykitStorage) },
+            discardStore: { try? FileManager.default.removeItem(at: PaykitRingWallet.pendingStorage) },
+            startGrant: { capabilities, clientSecretKey, authSecret in
+                try await PubkySessionService.shared.configureClient()
+                return try await pubkyStartGrantAuth(
+                    capabilities: capabilities, clientId: PubkySessionService.clientID, clientSecretKey: clientSecretKey, authSecret: authSecret
+                )
+            },
+            awaitGrant: { try await pubkyAwaitGrantAuth(requestId: $0, timeoutSecs: $1) },
+            cancelGrant: { _ = await pubkyCancelGrantAuth(requestId: $0) },
+            revoke: { try await pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
+            link: { try dispatchAuthUrl(grantUrl: $0, signedRequest: $1, dispatchOrigin: Env.paykitDispatchOrigin) },
+            awaitApproval: { try await dispatchAwaitApproval(authUrl: $0, timeoutSecs: $1) },
+            acknowledge: { try await dispatchAckApproval(authUrl: $0, receipt: $1) },
+            openRing: { url in await UIApplication.shared.open(url) },
+            loadState: { try Keychain.load(key: .paykitRingSignIn).map { try JSONDecoder().decode(PaykitRingSignInState.self, from: $0) } },
+            saveState: { try Keychain.upsert(key: .paykitRingSignIn, data: JSONEncoder().encode($0)) },
+            deleteState: { try Keychain.delete(key: .paykitRingSignIn) },
+            saveEnrollment: { try KeychainPaykitEnrollmentStateStore().save($0) }
+        )
+    }
+}

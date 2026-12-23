@@ -706,6 +706,34 @@ class PubkyProfileManager: ObservableObject {
         return try await completeRingAdoption(publicKey: adoptedPublicKey, fetchProfile: fetchProfile)
     }
 
+    /// Goes on with a sign-in through Pubky Ring that is still open, at launch and at Ring's return, and signs in with its
+    /// pubky once Ring approved Bitkit. Throws when it failed; one the user closed ends without a word.
+    func resumeRingSignIn(
+        resume: () async -> (pubky: String, ending: PaykitRingSignIn.Ending)? = { await PaykitWalletService.shared.ringSignIn.resume() },
+        adopt: ((String) async throws -> Void)? = nil
+    ) async throws {
+        guard isInitialized else { return }
+        let revision = Self.sessionRevision
+        guard let (pubky, ending) = await resume() else { return }
+        switch ending {
+        case .signedIn:
+            // A sign-out, a wipe or another identity the user set up meanwhile stands.
+            guard publicKey == nil, revision == Self.sessionRevision, Self.sessionMutationCount == 0,
+                  WipeCoordinator.shared.allowsWalletWork
+            else { return }
+            if let adopt {
+                try await adopt(pubky)
+            } else {
+                _ = try await adoptRingIdentity(pubky: pubky)
+            }
+        case .cancelled: return
+        case .failed:
+            // The user has gone on with another identity.
+            guard publicKey == nil else { return }
+            throw PaykitRingSignIn.Failed()
+        }
+    }
+
     private func completeRingAdoption(
         publicKey adoptedPublicKey: String,
         fetchProfile: (@Sendable (String) async -> PubkyProfile?)? = nil

@@ -55,9 +55,15 @@ final class PaykitWalletService: Sendable {
     private static let feedWaitSeconds: UInt32 = 60
     private static let retryDelay: Duration = .seconds(30)
 
-    private let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
+    private let lifecycle: PaykitWalletLifecycle<NativeWallet>
+    /// The sign-in through Pubky Ring, which enrolls the wallet of a pubky Ring signs for.
+    let ringSignIn: PaykitRingSignIn
 
-    private init() {}
+    private init() {
+        let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
+        self.lifecycle = lifecycle
+        ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { try await lifecycle.shutdown(then: $0) }))
+    }
 
     /// The open wallet, for hosts that call it directly (paykit-wake).
     var nativeWallet: NativeWallet? {
@@ -135,14 +141,24 @@ final class PaykitWalletService: Sendable {
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
+    /// A sign-in through Pubky Ring that still waits ends too.
     func shutdown() async {
-        await lifecycle.shutdown()
+        await Self.shutDown(ringSignIn, lifecycle)
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
+    /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
+    /// of the identity signed in next.
+    static func shutDown(_ ringSignIn: PaykitRingSignIn, _ lifecycle: PaykitWalletLifecycle<some Sendable>) async {
+        async let ended: Void = ringSignIn.stop()
+        await lifecycle.shutdown()
+        await ended
+    }
+
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
+        await ringSignIn.stop()
         try await lifecycle.wipe()
     }
 
@@ -228,12 +244,30 @@ final class PaykitWalletService: Sendable {
         return key
     }
 
+    /// The host of the app's wallet: it pays with the app's own payment method.
+    static func walletHost(store: PaykitWalletStore, homeserver: PaykitHomeserver) throws -> WalletHost {
+        try WalletHost(
+            store: store,
+            homeserver: homeserver,
+            method: PaykitWalletPaymentMethod(
+                rails: PaykitLivePaymentRails.shared,
+                onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) }
+            ),
+            declaration: PaykitWalletPaymentMethod.declaration,
+            endpoints: PaykitWalletPaymentMethod.endpoints
+        )
+    }
+
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
-        guard await allowsOpen(),
-              PaykitFeatureFlags.isUIEnabled,
-              let dispatchOrigin = Env.paykitDispatchOrigin,
-              let secretKeyHex = heldSecretKeyHex()
-        else { return nil }
+        guard await allowsOpen(), PaykitFeatureFlags.isUIEnabled, let dispatchOrigin = Env.paykitDispatchOrigin else { return nil }
+        if let adopted = AdoptedPubkyReference.current {
+            guard let identity = PubkyPublicKeyFormat.normalized(adopted.pubky),
+                  let wallet = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
+            else { return nil }
+            feedReads.opened(identity: identity)
+            return wallet
+        }
+        guard let secretKeyHex = heldSecretKeyHex() else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
         let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
         let fileManager = FileManager.default
@@ -258,16 +292,7 @@ final class PaykitWalletService: Sendable {
         try attempt.check()
 
         let store = try PaykitWalletStore(directory: Env.paykitStorage)
-        let host = try WalletHost(
-            store: store,
-            homeserver: PaykitHomeserver.app(),
-            method: PaykitWalletPaymentMethod(
-                rails: PaykitLivePaymentRails.shared,
-                onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) }
-            ),
-            declaration: PaykitWalletPaymentMethod.declaration,
-            endpoints: PaykitWalletPaymentMethod.endpoints
-        )
+        let host = try walletHost(store: store, homeserver: PaykitHomeserver.app())
         var identitySecret = secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         let flow = try PaykitEnrollmentFlow(

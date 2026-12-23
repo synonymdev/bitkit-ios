@@ -22,7 +22,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close, wipe
+        case open(PaykitOpenAttempt), close(then: @Sendable () throws -> Void)
     }
 
     private let operations: Operations
@@ -48,14 +48,18 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// Ends the feed and releases the store's writer, so another handle can open it.
     func shutdown() async {
-        endAttempt()
-        try? await run(.close)
+        try? await shutdown {}
     }
 
-    /// Shuts down, then deletes the store once nothing uses it; throws when the store could not be deleted.
-    func wipe() async throws {
+    /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it.
+    func shutdown(then body: @escaping @Sendable () throws -> Void) async throws {
         endAttempt()
-        try await run(.wipe)
+        try await run(.close(then: body))
+    }
+
+    /// Shuts down, then deletes the store; throws when it could not be deleted.
+    func wipe() async throws {
+        try await shutdown(then: operations.removeStore)
     }
 
     /// Runs `body` in turn with start, shutdown and wipe while no wallet is open, so each waits for it rather than finding
@@ -96,11 +100,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             await open(attempt)
-        case .close:
+        case let .close(body):
             await close()
-        case .wipe:
-            await close()
-            try operations.removeStore()
+            try body()
         }
     }
 

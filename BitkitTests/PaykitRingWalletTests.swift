@@ -1,0 +1,105 @@
+@testable import Bitkit
+import Paykit
+import XCTest
+
+final class PaykitRingWalletTests: XCTestCase {
+    private static let pubky = "pubky" + String(repeating: "y", count: 52)
+    private static let otherPubky = "pubky" + String(repeating: "b", count: 52)
+
+    func testOnlyAnEnrollmentRingApprovedForThePubkyOpens() {
+        let approved = PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: Self.pubky, scopes: "pay",
+            ringSession: "session"
+        )
+        func opens(_ marker: PaykitEnrollmentState?, databaseExists: Bool = true) -> Bool {
+            PaykitRingWallet.enrollment(of: Self.pubky, marker: marker, databaseExists: databaseExists, scopes: "pay") != nil
+        }
+        func changed(_ change: (inout PaykitEnrollmentState) -> Void) -> PaykitEnrollmentState {
+            var marker = approved
+            change(&marker)
+            return marker
+        }
+
+        XCTAssertTrue(opens(approved))
+        XCTAssertFalse(opens(nil))
+        XCTAssertFalse(opens(approved, databaseExists: false))
+        XCTAssertFalse(opens(changed { $0.identity = Self.otherPubky }))
+        XCTAssertFalse(opens(changed { $0.scopes = "other" }))
+        XCTAssertFalse(opens(changed { $0.appId = nil }))
+        XCTAssertFalse(opens(changed { $0.ringSession = nil }), "An enrollment Bitkit approved itself")
+    }
+
+    func testOnlyTheWalletOfNoIdentityOrTheSameOneIsReplaced() throws {
+        struct Unreadable: Error {}
+        let bare = String(Self.pubky.dropFirst(5))
+        func mayTake(adopted: String?, hasStoredIdentity: Bool) throws -> Bool {
+            try PaykitRingWallet.mayTakeWallet(
+                for: Self.pubky, adopted: adopted.map { (SharedPubkyKeychain.ringSourceApp, $0) }, hasStoredIdentity: { hasStoredIdentity }
+            )
+        }
+
+        XCTAssertTrue(try mayTake(adopted: nil, hasStoredIdentity: false))
+        XCTAssertTrue(try mayTake(adopted: bare, hasStoredIdentity: true))
+        XCTAssertFalse(try mayTake(adopted: nil, hasStoredIdentity: true), "An identity made in Bitkit")
+        XCTAssertFalse(try mayTake(adopted: Self.otherPubky, hasStoredIdentity: true))
+        XCTAssertThrowsError(try PaykitRingWallet.mayTakeWallet(for: Self.pubky, adopted: nil, hasStoredIdentity: { throw Unreadable() }))
+    }
+
+    /// The real calls up to the link Ring opens with, which need no network. An enrollment asks for the app's own record alone:
+    /// Paykit refuses every other path.
+    func testPaykitMakesTheLinkRingOpensWith() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let enrollment = try WalletEnrollment(store: PaykitWalletStore(directory: directory))
+        let (reference, secret) = (Data(repeating: 1, count: 16), Data(repeating: 2, count: 32))
+        let clientKey = try XCTUnwrap(Data(base64Encoded: "UI2W2HTLVkgUMdGM+13Lkvv14DPnjLzDPsmkglnAJOE="))
+        let ownRecord = try await enrollment.beginEnrollment(reference: reference).appRecordPath + ":rw"
+        func prepare(_ capabilities: String) async throws -> Data {
+            try await enrollment.prepareEnrollment(
+                reference: reference, clientId: PubkySessionService.clientID, clientKey: clientKey, capabilities: capabilities,
+                authSecret: secret, scopes: PaykitSdkEnrollmentSteps.scopes
+            ).signedRequest
+        }
+
+        for path in ["/pub/paykit/:rw", "/pub/pubky.app/profile.json:rw"] {
+            do {
+                _ = try await prepare("\(ownRecord),\(path)")
+                XCTFail("\(path) was accepted")
+            } catch let WalletError.InvalidInput(field) {
+                XCTAssertEqual(field, "capabilities")
+            }
+        }
+        var grant = URLComponents()
+        grant.scheme = "pubkyauth"
+        grant.host = "signin_grant"
+        grant.queryItems = [
+            .init(name: "caps", value: ownRecord), .init(name: "relay", value: "https://httprelay.pubky.app/inbox"),
+            .init(name: "cid", value: PubkySessionService.clientID), .init(
+                name: "cpk",
+                value: "kng3psdw3pmrofbt4ggxszqm1m79mabuh6gm3o363g1ersqyruoo"
+            ),
+            .init(name: "secret", value: secret.base64EncodedString().replacingOccurrences(of: "=", with: "")),
+        ]
+        let link = try await dispatchAuthUrl(grantUrl: XCTUnwrap(grant.string), signedRequest: prepare(ownRecord), dispatchOrigin: nil)
+
+        let url = try XCTUnwrap(PaykitRingLink.request(authUrl: link, pubky: Self.pubky, nonce: "n"))
+        XCTAssertTrue(url.absoluteString.hasPrefix("pubkyring://pubkyauth://signin_grant?"))
+    }
+
+    func testTheApprovedStoreReplacesTheOldOneOnce() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (pending, storage) = (root.appendingPathComponent("pending"), root.appendingPathComponent("paykit"))
+        for (directory, content) in [(pending, "new"), (storage, "old")] {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(content.utf8).write(to: directory.appendingPathComponent("file"))
+        }
+
+        for _ in 0 ..< 2 {
+            try PaykitRingWallet.adoptStore(from: pending, to: storage)
+            XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
+            XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
+        }
+    }
+}
