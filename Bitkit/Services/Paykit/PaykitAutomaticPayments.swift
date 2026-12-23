@@ -23,6 +23,9 @@ struct PaykitAutomaticPaymentState: PaykitStoredState {
     /// Those it took up but doesn't pay under, as while they are paused or turned off. Once it does again they start
     /// anew: what came until a read reaches the end stays the user's.
     var pausedAllowances: Set<String> = []
+    /// By an Allowance's record in hex, the open requests it doesn't pay, by `RequestId.key`: they came before it.
+    /// Another Allowance with the contact may still pay them.
+    var olderRequests: [String: Set<String>] = [:]
     /// Requests that are the user's to pay for good, by `RequestId.key`: older than the Allowance, above its limits,
     /// once paid by hand, or with an automatic payment that failed or found the contact's payment details changed.
     var manualRequests: Set<String> = []
@@ -467,15 +470,21 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     ) throws {
         try mutateState { state in
             let before = state
+            let keys = Set(requests.map(\.id.key))
             // Those of a blocked contact are open again once it is unblocked.
-            let uncovered = requests.filter { request in
-                [.open, .blocked].contains(request.status)
-                    && !paying.contains { Self.covers($0, request, in: before, isNewCovered: !isNow) }
+            let open = requests.filter { [.open, .blocked].contains($0.status) }
+            for allowance in paying {
+                let older = open.filter { !Self.covers(allowance, $0, in: before, isNewCovered: !isNow) }
+                state.olderRequests[allowance.record.hex, default: []].formUnion(older.map(\.id.key))
+            }
+            state.olderRequests = state.olderRequests.mapValues { $0.intersection(keys) }.filter { !$0.value.isEmpty }
+            let uncovered = open.filter { request in
+                !paying.contains { Self.covers($0, request, in: before, isNewCovered: !isNow) }
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
             // Also those that couldn't be written down before.
             state.manualRequests.formUnion(leftForGood)
-            state.manualRequests.formIntersection(requests.map(\.id.key))
+            state.manualRequests.formIntersection(keys)
             let records = Set(paying.map(\.record.hex))
             state.payingAllowances = starts ? records : before.payingAllowances.intersection(records)
             state.pausedAllowances = taken.subtracting(records)
@@ -493,7 +502,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isNewCovered: Bool = true
     ) -> Bool {
         let record = allowance.record.hex
-        guard allowance.counterparty == request.id.payee else { return false }
+        guard allowance.counterparty == request.id.payee,
+              state.olderRequests[record]?.contains(request.id.key) != true
+        else { return false }
         if state.payingAllowances.contains(record) {
             return true
         }

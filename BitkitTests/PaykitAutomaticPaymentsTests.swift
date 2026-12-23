@@ -673,6 +673,34 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: peer().publicKey, sats: 1500)])
     }
 
+    func testARequestIsPaidOnlyUnderAnAllowanceItCameAfter() async throws {
+        for (index, isWithinLimits) in [false, true].enumerated() {
+            try? FileManager.default.removeItem(at: file.url)
+            await wallet.set(requests: [])
+            told.withLock { $0 = [] }
+            let paidBefore = payer.payments.count
+            let first = try allowance(1, perPayment: isWithinLimits ? 5000 : 100)
+            let service = await service(paying: [first])
+            let request = try request(UInt8(index + 1))
+            if isWithinLimits {
+                // It waits under the first one, whose month then turns out to be used up.
+                canPay.withLock { $0 = false }
+                await read([request], by: service)
+                payer.answer(.success(.refused(code: "allowance_limit")))
+            }
+
+            try await wallet.set(allowances: [first, allowance(2)])
+            await read([request], by: service)
+            canPay.withLock { $0 = true }
+            await read([request], by: service)
+
+            let paid = payer.payments.dropFirst(paidBefore).map(\.allowance)
+            XCTAssertEqual(paid, isWithinLimits ? [1] : [], "within limits: \(isWithinLimits)")
+            let limit = try PaykitAllowanceEvent.limitReached(counterparty: peer().publicKey, sats: 1500)
+            XCTAssertEqual(told.withLock { $0 }, [limit], "within limits: \(isWithinLimits)")
+        }
+    }
+
     func testNoLimitIsToldOfARequestThatIsOverOrTheUsersByThen() async throws {
         let changes: [(name: String, change: (PaykitAutomaticPayments, OneTimeRequest) async -> Void)] = [
             ("cancelled", { _, request in
