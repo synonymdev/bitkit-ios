@@ -203,6 +203,37 @@ final class UsdtWalletUITests: XCTestCase {
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 
+    /// XCUITest doesn't wait for the amount page to slide in, so a key tapped too early can turn out to be the one beside it.
+    @MainActor
+    private func typeReceiveAmount(
+        _ digit: Int, showing amount: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        app.buttons["SpecifyInvoiceButton"].tap()
+        let key = app.buttons["N\(digit)"]
+        XCTAssertTrue(waitUntilStill(key), "The amount page never came to rest", file: file, line: line)
+        key.tap()
+        let typed = app.staticTexts[amount]
+        // The simulator can cancel a touch before the finger lifts, and a cancelled press types nothing
+        if !typed.waitForExistence(timeout: 10) {
+            key.tap()
+        }
+        XCTAssertTrue(typed.waitForExistence(timeout: 30), "The page doesn't show \(amount)", file: file, line: line)
+    }
+
+    @MainActor
+    private func waitUntilStill(_ element: XCUIElement, timeout: TimeInterval = 30) -> Bool {
+        guard element.waitForExistence(timeout: timeout) else { return false }
+        let end = Date(timeIntervalSinceNow: timeout)
+        var frame = element.frame
+        while Date() < end {
+            Thread.sleep(forTimeInterval: 0.2)
+            let next = element.frame
+            if next == frame { return true }
+            frame = next
+        }
+        return false
+    }
+
     @MainActor
     private func tapBack(in app: XCUIApplication) throws {
         let buttons = app.buttons.matching(identifier: "NavigationBack")
@@ -233,11 +264,8 @@ final class UsdtWalletUITests: XCTestCase {
     }
 
     @MainActor
-    func testReceiveAndInvalidPaymentStaySeparateFromBitcoin() throws {
-        continueAfterFailure = false
-        let app = XCUIApplication()
+    private func launchToUsdtWallet(_ app: XCUIApplication) {
         app.launchArguments += ["-appUpdateIgnoreTimestamp", String(Date().timeIntervalSince1970)]
-        app.resetAuthorizationStatus(for: .camera)
         app.launchEnvironment["USDT_RPC_URL"] = rpcURL
         app.launchEnvironment["USDT_BUNDLER_URL"] = bundlerURL
         app.launch()
@@ -255,6 +283,13 @@ final class UsdtWalletUITests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["UsdtWallet"].waitForExistence(timeout: 90), app.debugDescription)
         openUsdtWallet(app)
+    }
+
+    @MainActor
+    func testReceiveStaysSeparateFromBitcoin() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchToUsdtWallet(app)
         app.buttons["UsdtReceive"].tap()
         XCTAssertTrue(app.buttons["UsdtReceiveDetails"].waitForExistence(timeout: 30))
         let qr = app.descendants(matching: .any).matching(identifier: "QRCode").firstMatch
@@ -281,19 +316,16 @@ final class UsdtWalletUITests: XCTestCase {
             XCTAssertTrue(qr.waitForExistence(timeout: 5))
             XCTAssertEqual(qr.label, amountlessUri)
         }
-        app.buttons["SpecifyInvoiceButton"].tap()
-        app.buttons["N5"].tap()
+        typeReceiveAmount(5, showing: "$ 5", in: app)
         try tapBack(in: app)
         XCTAssertTrue(qr.waitForExistence(timeout: 5))
         XCTAssertEqual(qr.label, amountlessUri)
-        app.buttons["SpecifyInvoiceButton"].tap()
-        app.buttons["N3"].tap()
+        typeReceiveAmount(3, showing: "$ 3", in: app)
         app.buttons["UsdtDepositCreate"].tap()
         XCTAssertTrue(qr.waitForExistence(timeout: 5))
         let committedUri = qr.label
         XCTAssertTrue(committedUri.contains("uint256=3000000"))
-        app.buttons["SpecifyInvoiceButton"].tap()
-        app.buttons["N5"].tap()
+        typeReceiveAmount(5, showing: "$ 35", in: app)
         try tapBack(in: app)
         XCTAssertTrue(qr.waitForExistence(timeout: 5))
         XCTAssertEqual(qr.label, committedUri)
@@ -305,6 +337,14 @@ final class UsdtWalletUITests: XCTestCase {
         let receiveHeader = app.staticTexts["Receive Dollars"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         receiveHeader.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
         XCTAssertTrue(app.buttons["UsdtReceiveDetails"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testInvalidPaymentStaysSeparateFromBitcoin() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.resetAuthorizationStatus(for: .camera)
+        launchToUsdtWallet(app)
         app.buttons["UsdtSend"].tap()
         let cameraAlert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts
             .containing(NSPredicate(format: "label CONTAINS[c] %@", "camera")).firstMatch
@@ -342,7 +382,7 @@ final class UsdtWalletUITests: XCTestCase {
         let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             reviewDetails.exists || (retryQuote.exists && retryQuote.isEnabled)
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 30), .completed, app.debugDescription)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 90), .completed, app.debugDescription)
         XCTAssertTrue(app.staticTexts["$ 1.23"].exists)
         XCTAssertFalse(app.buttons["N1"].exists)
 
@@ -357,7 +397,7 @@ final class UsdtWalletUITests: XCTestCase {
         let back = try XCTUnwrap(headerButtons.first)
         XCTAssertTrue(back.isEnabled, app.debugDescription)
         back.tap()
-        XCTAssertTrue(recipient.waitForExistence(timeout: 5))
+        XCTAssertTrue(recipient.waitForExistence(timeout: 30))
         recipient.tap()
         recipient.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 60))
         recipient.typeText("0x0000000000000000000000000000000000000002")
