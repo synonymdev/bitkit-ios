@@ -22,7 +22,7 @@ final class PaykitAppApprovalTests: XCTestCase {
     private func wallet(
         _ host: FakeAppHost, publicKey: String = FakeAppHost.publicKey, revokeStore: @escaping @Sendable () -> Void = {}
     ) -> PaykitSigningWallet {
-        PaykitSigningWallet(host: host, publicKey: publicKey, revokeStore: revokeStore)
+        PaykitSigningWallet(host: host, publicKey: publicKey, sign: host.sign, revokeStore: revokeStore)
     }
 
     private func approval(_ host: FakeAppHost, opensWith: Bool = true, isOpen: Bool = true) -> PaykitAppApproval {
@@ -656,7 +656,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         secretKeyHex.flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
     }
 
-    /// The open wallet of the last approval made here.
+    /// The wallet of the approvals made here, until it signs out or another pubky approves.
     private(set) var wallet: PaykitSigningWallet?
     var isOpen = true
     var opensWith = true
@@ -677,6 +677,7 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var onReview: () -> Void = {}
     var onApps: () -> Void = {}
     var onRevoke: () -> Void = {}
+    var sign: PaykitSigningWallet.Sign = { _, _ in throw WalletError.Closed }
     /// The reviews that were approved, by number.
     private(set) var approvedReviews: [Int] = []
     private var reviews = 0
@@ -685,10 +686,21 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
         calls.append(call)
     }
 
+    /// The next approval opens the wallet anew.
+    func signOut() {
+        wallet?.close()
+        wallet = nil
+    }
+
     func approval(secretKeyHex: String?) -> PaykitAppApproval {
         var approval = PaykitAppApproval()
         approval.secretKeyHex = { secretKeyHex }
-        let wallet = PaykitSigningWallet(host: self, publicKey: Self.publicKey(secretKeyHex) ?? "") {}
+        let publicKey = Self.publicKey(secretKeyHex) ?? ""
+        let wallet = if let open = self.wallet, open.publicKey == publicKey {
+            open
+        } else {
+            PaykitSigningWallet(host: self, publicKey: publicKey, sign: { try await self.sign($0, $1) }, revokeStore: {})
+        }
         self.wallet = wallet
         approval.wallet = { self.isOpen ? wallet : nil }
         approval.openWallet = {
