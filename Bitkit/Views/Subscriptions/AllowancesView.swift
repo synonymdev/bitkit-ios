@@ -1,0 +1,954 @@
+import Paykit
+import SwiftUI
+
+/// The identity's Allowances, read through `PaykitWalletAllowances` and reloaded when they change.
+@Observable @MainActor
+final class PaykitAllowancesModel {
+    private(set) var entries: [PaykitAllowance] = []
+    private(set) var hasLoaded = false
+    /// The automatic payments that are paused, or nil while they run.
+    private(set) var paused: PaykitPausedPayments?
+    /// An action the user started, which its sheet waits for.
+    private(set) var isWorking = false
+
+    private let host: PaykitWalletAllowances
+    /// The latest load; an older one that ends later keeps its result to itself.
+    private var loads = 0
+
+    init(host: PaykitWalletAllowances = .shared) {
+        self.host = host
+    }
+
+    func load() async {
+        loads += 1
+        let load = loads
+        do {
+            let entries = try await host.allowances()
+            guard load == loads else { return }
+            self.entries = entries
+            let paused = try await host.pausedPayments()
+            guard load == loads else { return }
+            self.paused = paused
+        } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
+            guard load == loads else { return }
+            entries = []
+            paused = nil
+        } catch {
+            // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
+            guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
+            Logger.warn("Allowances not loaded: \(PaykitWalletService.describe(error))", context: "PaykitAllowancesModel")
+        }
+        guard load == loads else { return }
+        hasLoaded = true
+    }
+
+    func entry(id: Data) -> PaykitAllowance? {
+        entries.first { $0.id == id }
+    }
+
+    func propose(to publicKey: String, limits: PaykitAllowanceLimits) async throws {
+        try await working { try await self.host.propose(to: publicKey, limits: limits) }
+    }
+
+    func accept(_ allowance: PaykitAllowance) async throws {
+        try await working { try await self.host.accept(allowance) }
+    }
+
+    func reject(_ allowance: PaykitAllowance) async throws {
+        try await working { try await self.host.reject(allowance) }
+    }
+
+    func end(_ allowance: PaykitAllowance) async throws {
+        try await working { try await self.host.end(allowance) }
+    }
+
+    /// The user's yes to what they saw as `paused`.
+    func resumeAutomaticPayments(_ paused: PaykitPausedPayments) async throws {
+        try await working { try await self.host.resumeAutomaticPayments(paused) }
+    }
+
+    func markProposalPresented(_ allowance: PaykitAllowance) {
+        host.markProposalPresented(allowance)
+    }
+
+    private func working(_ operation: () async throws -> Void) async throws {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await operation()
+        } catch {
+            // Part of it may have gone through, such as one Allowance of several resumed.
+            await load()
+            throw error
+        }
+        await load()
+    }
+}
+
+// MARK: - Allowances tab
+
+struct AllowancesTab: View {
+    let model: PaykitAllowancesModel
+    let onSelect: (PaykitAllowance) -> Void
+
+    var body: some View {
+        if model.hasLoaded, model.entries.isEmpty {
+            emptyState
+        } else {
+            list
+        }
+    }
+
+    private var list: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { context in
+            LazyVStack(spacing: 12) {
+                pausedNotice
+                ForEach(model.entries) { entry in
+                    // A Button would flatten the row into one element, hiding its status line from the journeys.
+                    AllowanceRow(entry: entry, now: context.date)
+                        .onTapGesture { onSelect(entry) }
+                        .accessibilityAddTraits(.isButton)
+                }
+            }
+            .padding(.top, 32)
+            .padding(.bottom, ScreenLayout.floatingFooterClearance)
+        }
+    }
+
+    @ViewBuilder
+    private var pausedNotice: some View {
+        if let paused = model.paused {
+            AllowancesPausedNotice(model: model, paused: paused)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            pausedNotice
+                .padding(.top, 32)
+
+            Spacer()
+
+            Image("group")
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 256, height: 256)
+                .frame(maxWidth: .infinity)
+                .accessibilityHidden(true)
+
+            Spacer().frame(height: 32)
+
+            DisplayText(t("subscriptions__allowances_empty_headline"), accentColor: .purpleAccent)
+            Spacer().frame(height: 8)
+            BodyMText(t("subscriptions__allowances_empty_description"), textColor: .white64)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, ScreenLayout.floatingFooterClearance)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("AllowancesEmpty")
+    }
+}
+
+private struct AllowancesPausedNotice: View {
+    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var settings: SettingsViewModel
+    @State private var authorization = PaymentAuthorization(pinMessage: t("security__pin_allowance"))
+
+    let model: PaykitAllowancesModel
+    let paused: PaykitPausedPayments
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            BodyMSBText(t("subscriptions__allowances_paused_title"))
+            BodySText(description, textColor: .white64)
+                .padding(.top, 4)
+            if paused.pause == .walletRestored(mayHaveEnded: true) {
+                BodySText(t("subscriptions__allowances_paused_ended_description"), textColor: .white64)
+                    .padding(.top, 4)
+            }
+            if paused.pause.canResume {
+                CustomButton(
+                    title: t("subscriptions__allowances_paused_resume"),
+                    variant: .secondary,
+                    size: .small,
+                    isLoading: model.isWorking
+                ) {
+                    await resume()
+                }
+                .accessibilityIdentifier("AllowancesResume")
+                .padding(.top, 16)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color.gray6)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("AllowancesPaused")
+        .paymentAuthorization(authorization)
+    }
+
+    private var description: String {
+        switch paused.pause {
+        case .walletRestored: t("subscriptions__allowances_paused_restore_description")
+        case .needsConfirmation: t("subscriptions__allowances_paused_description")
+        case .unavailable: t("subscriptions__allowance_error_unavailable")
+        }
+    }
+
+    /// Resuming turns automatic payments back on, so it asks like the payer's other allowance actions.
+    private func resume() async {
+        let identity = PaykitWalletService.openWalletIdentity
+        guard await authorization.authorize(settings: settings), PaykitWalletService.openWalletIdentity == identity else { return }
+        do {
+            try await model.resumeAutomaticPayments(paused)
+        } catch {
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
+            app.toast(error)
+        }
+    }
+}
+
+struct AllowanceRow: View {
+    @EnvironmentObject private var currency: CurrencyViewModel
+
+    let entry: PaykitAllowance
+    let now: Date
+
+    var body: some View {
+        HStack(spacing: 16) {
+            AllowanceCounterpartyAvatar(counterparty: entry.counterparty, size: 40)
+
+            VStack(alignment: .leading, spacing: 0) {
+                AllowanceCounterpartyName(counterparty: entry.counterparty)
+                CaptionBText(subtitle, textColor: .white64)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("AllowanceRowStatus")
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 0) {
+                AllowanceMoney(usd: entry.limits?.monthlyUsd, sats: entry.monthlyLimitSats)
+                CaptionBText(t("subscriptions__allowance_monthly_limit"), textColor: .white64)
+                    .lineLimit(1)
+            }
+        }
+        .padding(16)
+        .background(Color.gray6)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .opacity(isInactive ? 0.64 : 1)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("AllowanceRow-\(entry.record.hex)")
+    }
+
+    private var isInactive: Bool {
+        switch entry.status(at: now) {
+        case .ended, .declined, .expired, .conflicted: true
+        case .active, .notYetActive, .awaitingAnswer, .awaitingMyAnswer: false
+        }
+    }
+
+    private var subtitle: String {
+        switch entry.status(at: now) {
+        case .active:
+            [t("subscriptions__allowance_status_active"), AllowanceAmountText.perPayment(entry, currency: currency)]
+                .compactMap { $0 }.joined(separator: " · ")
+        case .ended where (entry.autoPaidSats ?? 0) > 0:
+            t("subscriptions__allowance_status_ended") + " · " + t(
+                "subscriptions__allowance_paid_automatically",
+                variables: ["amount": AllowanceAmountText.fiat(sats: entry.autoPaidSats, currency: currency)]
+            )
+        default:
+            AllowanceAmountText.statusText(entry, at: now)
+        }
+    }
+}
+
+// MARK: - Shared pieces
+
+struct AllowanceCounterpartyAvatar: View {
+    @EnvironmentObject private var contactsManager: ContactsManager
+
+    let counterparty: String
+    let size: CGFloat
+
+    var body: some View {
+        if let contact = contactsManager.contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, counterparty) }) {
+            PubkyContactAvatar(contact: contact, size: size)
+        } else {
+            ContactAvatarLetter(source: counterparty, size: size)
+        }
+    }
+}
+
+struct AllowanceCounterpartyName: View {
+    @EnvironmentObject private var contactsManager: ContactsManager
+
+    let counterparty: String
+
+    var body: some View {
+        BodyMSBText(name)
+            .lineLimit(1)
+    }
+
+    private var name: String {
+        contactsManager.shownName(counterparty)
+    }
+}
+
+/// A limit shown in dollars: the one the user picked when there is one, otherwise the BTC terms at today's rate.
+struct AllowanceMoney: View {
+    @EnvironmentObject private var currency: CurrencyViewModel
+
+    let usd: Decimal?
+    let sats: UInt64?
+
+    var body: some View {
+        if let value = AllowanceAmountText.limitValue(usd: usd, sats: sats, currency: currency) {
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                BodyMSBText("$", textColor: .white64)
+                BodyMSBText(value, textColor: .textPrimary)
+            }
+        } else {
+            BodyMSBText("—", textColor: .textPrimary)
+        }
+    }
+}
+
+enum AllowanceAmountText {
+    static func formatted(_ usd: Decimal) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        formatter.locale = Locale(identifier: "en_US")
+        return formatter.string(from: usd as NSDecimalNumber) ?? "\(usd)"
+    }
+
+    static func short(_ usd: Decimal) -> String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.maximumFractionDigits = 2
+        formatter.locale = Locale(identifier: "en_US")
+        return "$" + (formatter.string(from: usd as NSDecimalNumber) ?? "\(usd)")
+    }
+
+    @MainActor
+    static func fiat(sats: UInt64?, currency: CurrencyViewModel) -> String {
+        sats.flatMap { currency.convert(sats: $0, to: "USD") }.map { "$" + formatted($0.value) } ?? "—"
+    }
+
+    /// A limit in dollars, as picked when `usd` is known. One set in whole dollars on the other wallet is shown back from its
+    /// BTC terms at today's rate: rounded to the dollar so a small rate move does not turn $5 into $4.99. Nil without a rate.
+    @MainActor
+    static func limitValue(usd: Decimal?, sats: UInt64?, currency: CurrencyViewModel) -> String? {
+        if let usd {
+            return formatted(usd)
+        }
+        guard let converted = sats.flatMap({ currency.convert(sats: $0, to: "USD") }) else { return nil }
+        guard converted.value >= 1 else { return formatted(converted.value) }
+        var rounded = Decimal()
+        var value = converted.value
+        NSDecimalRound(&rounded, &value, 0, .plain)
+        return formatted(rounded)
+    }
+
+    @MainActor
+    static func perPayment(_ entry: PaykitAllowance, currency: CurrencyViewModel) -> String? {
+        let amount = entry.limits.map { short($0.perPaymentUsd) }
+            ?? limitValue(usd: nil, sats: entry.perPaymentMaxSats, currency: currency).map { "$" + $0 }
+        return amount.map { t("subscriptions__allowance_per_payment_short", variables: ["amount": $0]) }
+    }
+
+    static func statusText(_ entry: PaykitAllowance, at now: Date) -> String {
+        switch entry.status(at: now) {
+        case .active: t("subscriptions__allowance_status_active")
+        case .notYetActive: t("subscriptions__allowance_status_scheduled")
+        case .expired: t("subscriptions__allowance_status_expired")
+        case .awaitingAnswer: t("subscriptions__allowance_status_waiting")
+        case .awaitingMyAnswer:
+            entry.isOfferFromAllower ? t("subscriptions__allowance_status_setting_up") : t("subscriptions__allowance_status_needs_answer")
+        case .declined: t("subscriptions__allowance_status_declined")
+        case .ended: t("subscriptions__allowance_status_ended")
+        case .conflicted: t("subscriptions__allowance_status_conflicted")
+        }
+    }
+}
+
+private struct AllowanceLimitsGrid: View {
+    @EnvironmentObject private var currency: CurrencyViewModel
+
+    let entry: PaykitAllowance
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            cell(
+                title: t("subscriptions__allowance_per_payment"),
+                usd: entry.limits?.perPaymentUsd,
+                sats: entry.perPaymentMaxSats,
+                identifier: "AllowancePerPaymentValue"
+            )
+            cell(
+                title: t("subscriptions__allowance_each_month"),
+                usd: entry.limits?.monthlyUsd,
+                sats: entry.monthlyLimitSats,
+                identifier: "AllowanceMonthlyValue"
+            )
+        }
+    }
+
+    private func cell(title: String, usd: Decimal?, sats: UInt64?, identifier: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CaptionMText(title.localizedUppercase, textColor: .white64)
+            Group {
+                if let value = AllowanceAmountText.limitValue(usd: usd, sats: sats, currency: currency) {
+                    BodySSBText(t("subscriptions__allowance_up_to", variables: ["amount": "$" + value]))
+                } else {
+                    BodySSBText("—")
+                }
+            }
+            .accessibilityIdentifier(identifier)
+            if let sats {
+                CaptionText("₿ " + sats.formattedWithSpaces, textColor: .white64)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct AllowanceCounterpartyCard: View {
+    let counterparty: String
+
+    var body: some View {
+        HStack(spacing: 16) {
+            AllowanceCounterpartyAvatar(counterparty: counterparty, size: 48)
+            VStack(alignment: .leading, spacing: 0) {
+                CaptionMText(PubkyPublicKeyFormat.displayTruncated(counterparty).localizedUppercase, textColor: .white64)
+                AllowanceCounterpartyName(counterparty: counterparty)
+            }
+            Spacer()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("AllowanceCounterparty")
+    }
+}
+
+extension UInt64 {
+    var formattedWithSpaces: String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.groupingSeparator = " "
+        formatter.usesGroupingSeparator = true
+        return formatter.string(from: NSNumber(value: self)) ?? "\(self)"
+    }
+}
+
+// MARK: - Choose a contact
+
+struct AllowanceContactView: View {
+    @EnvironmentObject private var contactsManager: ContactsManager
+
+    let onSelect: (PubkyContact) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SheetHeader(title: t("subscriptions__allowance_choose_contact"))
+
+            if contactsManager.isAwaitingFirstLoad {
+                Spacer()
+                ActivityIndicator(size: 32)
+                    .frame(maxWidth: .infinity)
+                Spacer()
+            } else if contactsManager.contacts.isEmpty {
+                BodyMText(t("subscriptions__allowance_no_contacts"), textColor: .white64)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 16)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(contactsManager.contacts) { contact in
+                            Button {
+                                onSelect(contact)
+                            } label: {
+                                HStack(spacing: 16) {
+                                    PubkyContactAvatar(contact: contact, size: 48)
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        CaptionMText(contact.profile.truncatedPublicKey.localizedUppercase, textColor: .white64)
+                                        BodyMSBText(contact.displayName)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("AllowanceContact-\(contact.displayName)")
+                            CustomDivider()
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
+// MARK: - Set Allowance
+
+struct SetAllowanceView: View {
+    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var currency: CurrencyViewModel
+    @EnvironmentObject private var settings: SettingsViewModel
+    @State private var authorization = PaymentAuthorization(pinMessage: t("security__pin_allowance"))
+
+    let model: PaykitAllowancesModel
+    let contact: PubkyContact
+    let onBack: () -> Void
+    let onSaved: () -> Void
+
+    @State private var perPaymentIndex = 1
+    @State private var monthlyIndex = 2
+    @State private var isSaving = false
+    @State private var isShown = false
+
+    private var perPaymentUsd: Decimal {
+        PaykitAllowanceLimits.perPaymentStopsUsd[perPaymentIndex]
+    }
+
+    private var monthlyUsd: Decimal {
+        PaykitAllowanceLimits.monthlyStopsUsd[monthlyIndex]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: t("subscriptions__allowance_set_title"), showBackButton: !isSaving, onBack: onBack)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    AllowanceCounterpartyCard(counterparty: contact.publicKey)
+
+                    BodyMText(t("subscriptions__allowance_set_explanation", variables: ["name": contact.displayName]), textColor: .white64)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        CaptionMText(t("subscriptions__allowance_payment_limit").localizedUppercase, textColor: .white64)
+                            .padding(.vertical, 16)
+                        AllowanceStepSlider(
+                            stops: PaykitAllowanceLimits.perPaymentStopsUsd,
+                            selectedIndex: $perPaymentIndex,
+                            identifier: "AllowancePerPayment"
+                        )
+                        .disabled(isSaving)
+                    }
+
+                    CustomDivider()
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        CaptionMText(t("subscriptions__allowance_monthly_allowance").localizedUppercase, textColor: .white64)
+                            .padding(.vertical, 16)
+                        AllowanceStepSlider(
+                            stops: PaykitAllowanceLimits.monthlyStopsUsd,
+                            selectedIndex: $monthlyIndex,
+                            identifier: "AllowanceMonthly"
+                        )
+                        .disabled(isSaving)
+                    }
+
+                    CustomDivider()
+
+                    BodySText(
+                        t(
+                            "subscriptions__allowance_set_summary",
+                            variables: ["perPayment": AllowanceAmountText.short(perPaymentUsd), "monthly": AllowanceAmountText.short(monthlyUsd)]
+                        ),
+                        textColor: .white64
+                    )
+                    .accessibilityIdentifier("AllowanceSummary")
+                }
+                .padding(.bottom, 16)
+            }
+
+            CustomButton(title: t("subscriptions__allowance_save"), isLoading: isSaving) {
+                await save()
+            }
+            .accessibilityIdentifier("AllowanceSave")
+            .padding(.bottom, 16)
+        }
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("SetAllowance")
+        .paymentAuthorization(authorization)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
+    }
+
+    private func save() async {
+        guard !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
+        guard let perPaymentSats = currency.convert(fiatAmount: NSDecimalNumber(decimal: perPaymentUsd).doubleValue, from: "USD"),
+              let monthlySats = currency.convert(fiatAmount: NSDecimalNumber(decimal: monthlyUsd).doubleValue, from: "USD")
+        else {
+            app.toast(PaykitAllowanceError.unavailable)
+            return
+        }
+        let limits = PaykitAllowanceLimits(
+            perPaymentUsd: perPaymentUsd,
+            monthlyUsd: monthlyUsd,
+            perPaymentSats: perPaymentSats,
+            monthlySats: monthlySats
+        )
+        let identity = PaykitWalletService.openWalletIdentity
+        guard await authorization.authorize(settings: settings) else { return }
+        // The button's task outlives the sheet: one closed, or a wallet that changed, during Face ID or the PIN saves nothing.
+        guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
+        do {
+            try await model.propose(to: contact.publicKey, limits: limits)
+            onSaved()
+        } catch {
+            // A wipe or sign-out ended it: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
+            app.toast(error)
+        }
+    }
+}
+
+/// A slider that snaps to fixed stops, drawn like the Figma allowance limits: a track, a tick per stop, and a knob.
+struct AllowanceStepSlider: View {
+    let stops: [Decimal]
+    @Binding var selectedIndex: Int
+    let identifier: String
+
+    private let knobSize: CGFloat = 32
+    private let trackHeight: CGFloat = 8
+
+    var body: some View {
+        VStack(spacing: 8) {
+            GeometryReader { geometry in
+                let width = geometry.size.width
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.purpleAccent.opacity(0.32))
+                        .frame(height: trackHeight)
+                    Capsule()
+                        .fill(Color.purpleAccent)
+                        .frame(width: position(for: selectedIndex, width: width), height: trackHeight)
+                    ForEach(stops.indices, id: \.self) { index in
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color.white)
+                            .frame(width: 4, height: 16)
+                            .offset(x: min(max(position(for: index, width: width) - 2, 0), width - 4))
+                    }
+                    Circle()
+                        .fill(Color.purpleAccent)
+                        .frame(width: knobSize, height: knobSize)
+                        .overlay(Circle().fill(Color.white).frame(width: 16, height: 16))
+                        .offset(x: min(max(position(for: selectedIndex, width: width) - knobSize / 2, 0), max(width - knobSize, 0)))
+                }
+                .frame(height: knobSize)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            select(nearestIndex(to: value.location.x, width: width))
+                        }
+                )
+            }
+            .frame(height: knobSize)
+
+            GeometryReader { geometry in
+                ZStack(alignment: .topLeading) {
+                    ForEach(stops.indices, id: \.self) { index in
+                        Button {
+                            select(index)
+                        } label: {
+                            CaptionMText(AllowanceAmountText.short(stops[index]), textColor: .textPrimary)
+                                .frame(width: labelWidth, alignment: alignment(for: index))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: labelOffset(for: index, width: geometry.size.width))
+                        .accessibilityIdentifier("\(identifier)Stop-\(index)")
+                    }
+                }
+            }
+            .frame(height: 18)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+        .accessibilityValue(AllowanceAmountText.short(stops[selectedIndex]))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: select(selectedIndex + 1)
+            case .decrement: select(selectedIndex - 1)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func select(_ index: Int) {
+        let clamped = min(max(index, 0), stops.count - 1)
+        guard clamped != selectedIndex else { return }
+        selectedIndex = clamped
+        Haptics.play(.light)
+    }
+
+    private func position(for index: Int, width: CGFloat) -> CGFloat {
+        guard stops.count > 1 else { return width / 2 }
+        return width * CGFloat(index) / CGFloat(stops.count - 1)
+    }
+
+    private func nearestIndex(to x: CGFloat, width: CGFloat) -> Int {
+        guard stops.count > 1, width > 0 else { return 0 }
+        return Int((x / width * CGFloat(stops.count - 1)).rounded())
+    }
+
+    private let labelWidth: CGFloat = 56
+
+    private func labelOffset(for index: Int, width: CGFloat) -> CGFloat {
+        if index == 0 {
+            return 0
+        }
+        if index == stops.count - 1 {
+            return width - labelWidth
+        }
+        return position(for: index, width: width) - labelWidth / 2
+    }
+
+    private func alignment(for index: Int) -> Alignment {
+        if index == 0 {
+            return .leading
+        }
+        if index == stops.count - 1 {
+            return .trailing
+        }
+        return .center
+    }
+}
+
+// MARK: - Review (the side that answers a proposal)
+
+struct AllowanceReviewView: View {
+    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var sheets: SheetViewModel
+    @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var settings: SettingsViewModel
+    @State private var authorization = PaymentAuthorization(pinMessage: t("security__pin_allowance"))
+
+    let model: PaykitAllowancesModel
+    let entry: PaykitAllowance
+
+    private enum Answer {
+        case accept, decline
+    }
+
+    @State private var answering: Answer?
+    @State private var isShown = false
+
+    private var counterpartyName: String {
+        contactsManager.nameInText(entry.counterparty)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: t("subscriptions__allowance_title"))
+
+            // Scrolls on small screens and large text, with the buttons kept at the bottom.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    DisplayText(
+                        entry.isAllower
+                            ? t("subscriptions__allowance_request_headline", variables: ["name": counterpartyName])
+                            : t("subscriptions__allowance_offer_headline", variables: ["name": counterpartyName]),
+                        accentColor: .purpleAccent
+                    )
+                    .padding(.top, 16)
+                    .padding(.bottom, 16)
+
+                    AllowanceCounterpartyCard(counterparty: entry.counterparty)
+                        .padding(16)
+                        .background(Color.gray6)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                    AllowanceLimitsGrid(entry: entry)
+                        .padding(.top, 24)
+
+                    BodyMText(explanation, textColor: .white64)
+                        .padding(.top, 24)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 16) {
+                CustomButton(
+                    title: t("subscriptions__allowance_decline"),
+                    variant: .secondary,
+                    isDisabled: answering != nil,
+                    isLoading: answering == .decline
+                ) {
+                    await respond(.decline)
+                }
+                .accessibilityIdentifier("AllowanceDecline")
+                CustomButton(
+                    title: t("subscriptions__allowance_accept"),
+                    isDisabled: answering != nil,
+                    isLoading: answering == .accept
+                ) {
+                    await respond(.accept)
+                }
+                .accessibilityIdentifier("AllowanceAccept")
+            }
+            .padding(.vertical, 16)
+        }
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("AllowanceReview")
+        .paymentAuthorization(authorization)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
+        .task {
+            // Another sheet's dismissal can close this one right after it opens; only a sheet the user saw counts.
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            model.markProposalPresented(entry)
+        }
+    }
+
+    private var explanation: String {
+        entry.isAllower
+            ? t("subscriptions__allowance_request_explanation", variables: ["name": counterpartyName])
+            : t("subscriptions__allowance_offer_explanation", variables: ["name": counterpartyName])
+    }
+
+    private func respond(_ answer: Answer) async {
+        guard answering == nil else { return }
+        answering = answer
+        defer { answering = nil }
+        // Accepting as the payer grants spending power, like a payment.
+        if answer == .accept, entry.isAllower {
+            let identity = PaykitWalletService.openWalletIdentity
+            guard await authorization.authorize(settings: settings) else { return }
+            // A sheet closed, or a wallet that changed, during Face ID or the PIN grants nothing.
+            guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
+        }
+        do {
+            switch answer {
+            case .accept:
+                try await model.accept(entry)
+                PushNotificationManager.shared.requestPermissionIfUndecided()
+            case .decline:
+                try await model.reject(entry)
+            }
+            sheets.hideSheetIfActive(.subscription, reason: answer == .accept ? "Allowance accepted" : "Allowance declined")
+        } catch {
+            // A wipe or sign-out ended it: nothing to report.
+            guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
+            app.toast(error)
+        }
+    }
+}
+
+// MARK: - Detail
+
+struct AllowanceDetailView: View {
+    @EnvironmentObject private var app: AppViewModel
+    @EnvironmentObject private var currency: CurrencyViewModel
+    @EnvironmentObject private var sheets: SheetViewModel
+    @EnvironmentObject private var settings: SettingsViewModel
+    @State private var authorization = PaymentAuthorization(pinMessage: t("security__pin_allowance"))
+
+    let model: PaykitAllowancesModel
+    let entry: PaykitAllowance
+
+    @State private var isEnding = false
+    @State private var isShown = false
+
+    private var current: PaykitAllowance {
+        model.entry(id: entry.id) ?? entry
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: t("subscriptions__allowance_title"))
+
+            // Scrolls on small screens and large text, with the swipe control kept at the bottom.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    AllowanceCounterpartyCard(counterparty: current.counterparty)
+                        .padding(16)
+                        .background(Color.gray6)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                    AllowanceLimitsGrid(entry: current)
+                        .padding(.top, 24)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        CaptionMText(t("subscriptions__allowance_paid_so_far").localizedUppercase, textColor: .white64)
+                        BodySSBText(AllowanceAmountText.fiat(sats: current.autoPaidSats, currency: currency))
+                            .accessibilityIdentifier("AllowancePaidSoFar")
+                    }
+                    .padding(.top, 24)
+
+                    BodyMText(explanation, textColor: .white64)
+                        .padding(.top, 24)
+                        .accessibilityIdentifier("AllowanceDetailStatus")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if current.canEnd {
+                SwipeButton(
+                    title: current.isAwaitingAnswer ? t("subscriptions__allowance_swipe_withdraw") : t("subscriptions__allowance_swipe_end"),
+                    accentColor: .purpleAccent,
+                    isLoading: isEnding
+                ) {
+                    try await end()
+                }
+                .padding(.vertical, 16)
+            }
+        }
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("AllowanceDetail")
+        .paymentAuthorization(authorization)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
+    }
+
+    private func end() async throws {
+        guard !isEnding else { throw CancellationError() }
+        isEnding = true
+        defer { isEnding = false }
+        // What the user reviewed, not a reload that landed during the PIN check.
+        let reviewed = current
+        if reviewed.isAllower {
+            let identity = PaykitWalletService.openWalletIdentity
+            guard await authorization.authorize(settings: settings) else { throw CancellationError() }
+            // A sheet closed, or a wallet that changed, during Face ID or the PIN ends nothing.
+            guard isShown, PaykitWalletService.openWalletIdentity == identity else { throw CancellationError() }
+        }
+        do {
+            try await model.end(reviewed)
+            sheets.hideSheetIfActive(.subscription, reason: "Allowance ended")
+        } catch {
+            if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
+                app.toast(error)
+            }
+            throw error
+        }
+    }
+
+    private var explanation: String {
+        let now = Date()
+        return switch current.status(at: now) {
+        case .active:
+            current.isAllower ? t("subscriptions__allowance_detail_active_allower") : t("subscriptions__allowance_detail_active_allowee")
+        case .ended:
+            t("subscriptions__allowance_detail_ended")
+        default:
+            AllowanceAmountText.statusText(current, at: now)
+        }
+    }
+}

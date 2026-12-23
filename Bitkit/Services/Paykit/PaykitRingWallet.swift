@@ -67,7 +67,7 @@ enum PaykitRingWallet {
     /// published. Nothing is left to do once that one is gone.
     static func adoptStore(
         from pending: URL, to storage: URL, lists: PaykitContactListFile = .live, fileManager: FileManager = .default,
-        storeRemoved: () -> Void = { PaykitWalletRequests.shared.storeRemoved() }
+        storeRemoved: () -> Void = PaykitWalletService.storeRemoved
     ) throws {
         guard fileManager.fileExists(atPath: pending.path) else { return }
         if fileManager.fileExists(atPath: storage.path) {

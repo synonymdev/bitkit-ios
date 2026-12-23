@@ -12,6 +12,10 @@ struct SubscriptionSheetItem: SheetItem {
         case success
         case details(PaykitSubscription)
         case cancel(PaykitSubscription)
+        case allowanceContact
+        case allowanceSet(PubkyContact)
+        case allowanceReview(PaykitAllowance)
+        case allowanceDetail(PaykitAllowance)
     }
 
     let route: Route
@@ -77,11 +81,13 @@ final class SubscriptionsModel {
 struct SubscriptionsView: View {
     private enum Tab: String, CustomStringConvertible {
         case overview
+        case allowances
         case payments
 
         var description: String {
             switch self {
             case .overview: t("subscriptions__overview")
+            case .allowances: t("subscriptions__allowances")
             case .payments: t("subscriptions__payments")
             }
         }
@@ -91,10 +97,13 @@ struct SubscriptionsView: View {
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @Environment(PaymentRequestsModel.self) private var paymentRequests
+    @AppStorage("showDevSettings") private var showDevSettings = Env.isDebug
+    @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
 
     @State private var selectedTab = Tab.overview
     @State private var now = Date()
     @State private var model = SubscriptionsModel()
+    @State private var allowances = PaykitAllowancesModel()
     private let showPayments: Bool
 
     init(showPayments: Bool = false) {
@@ -142,6 +151,11 @@ struct SubscriptionsView: View {
         .onChange(of: showPayments) { _, showPayments in
             selectedTab = showPayments ? .payments : .overview
         }
+        .onChange(of: areAllowancesEnabled) { _, enabled in
+            if !enabled, selectedTab == .allowances {
+                selectedTab = .overview
+            }
+        }
         .task(id: nextTransitionDate) {
             guard let nextTransitionDate else { return }
             do {
@@ -151,13 +165,22 @@ struct SubscriptionsView: View {
             }
             now = Date()
         }
-        .task { await model.load() }
+        .task {
+            await model.load()
+            await allowances.load()
+        }
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
             Task { await model.load() }
         }
+        .onReceive(PaykitWalletAllowances.changedPublisher) {
+            Task { await allowances.load() }
+        }
         // Opened before the wallet, the screen loads again once it opens.
         .onReceive(PaykitWalletService.walletOpenedPublisher) {
-            Task { await model.load() }
+            Task {
+                await model.load()
+                await allowances.load()
+            }
         }
     }
 
@@ -166,6 +189,13 @@ struct SubscriptionsView: View {
         if selectedTab == .payments {
             PaymentRequestsView()
                 .padding(.bottom, ScreenLayout.floatingFooterClearance)
+        } else if selectedTab == .allowances {
+            AllowancesTab(model: allowances) { entry in
+                // An allower's offer is accepted in the background, so only an ask opens the review sheet.
+                let needsDecision = entry.isAnswerable && !entry.isOfferFromAllower
+                let route: SubscriptionSheetItem.Route = needsDecision ? .allowanceReview(entry) : .allowanceDetail(entry)
+                sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
+            }
         } else if hasVisibleSubscriptions {
             overview
         } else if model.hasLoaded {
@@ -177,6 +207,10 @@ struct SubscriptionsView: View {
         subscriptionNextTransitionDate(subscriptions: model.subscriptions, now: now)
     }
 
+    private var areAllowancesEnabled: Bool {
+        PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled: showDevSettings, override: allowancesOverride)
+    }
+
     private var header: some View {
         VStack(spacing: 0) {
             NavigationBar(title: t("subscriptions__title"))
@@ -184,8 +218,9 @@ struct SubscriptionsView: View {
                 selectedTab: $selectedTab,
                 tabItems: [
                     TabItem(Tab.overview),
+                    TabItem(Tab.allowances),
                     TabItem(Tab.payments, badge: paymentRequests.pending.isEmpty ? nil : paymentRequests.pending.count),
-                ],
+                ].filter { areAllowancesEnabled || $0.tab != .allowances },
                 inactiveColor: .white.opacity(0.5)
             )
         }
@@ -214,6 +249,11 @@ struct SubscriptionsView: View {
                     sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .create))
                 }
                 .accessibilityIdentifier("SubscriptionCreate")
+            } else if selectedTab == .allowances {
+                CustomButton(title: t("subscriptions__allowance_add")) {
+                    sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceContact))
+                }
+                .accessibilityIdentifier("AllowanceAdd")
             } else {
                 PaymentRequestsFooterButton()
             }
@@ -648,6 +688,7 @@ struct SubscriptionSheet: View {
     @State private var route: SubscriptionSheetItem.Route
     @State private var previousRoute: SubscriptionSheetItem.Route?
     @State private var model = SubscriptionsModel()
+    @State private var allowances = PaykitAllowancesModel()
     @State private var now = Date()
     @State private var isCanceling = false
     @State private var isAccepting = false
@@ -702,6 +743,19 @@ struct SubscriptionSheet: View {
                 moreInfo(subscription)
             case let .cancel(subscription):
                 cancel(subscription)
+            case .allowanceContact:
+                AllowanceContactView { route = .allowanceSet($0) }
+            case let .allowanceSet(contact):
+                SetAllowanceView(
+                    model: allowances,
+                    contact: contact,
+                    onBack: { route = .allowanceContact },
+                    onSaved: { sheets.hideSheetIfActive(.subscription, reason: "Allowance proposed") }
+                )
+            case let .allowanceReview(entry):
+                AllowanceReviewView(model: allowances, entry: entry)
+            case let .allowanceDetail(entry):
+                AllowanceDetailView(model: allowances, entry: entry)
             }
         }
         .task(id: route) {
@@ -724,7 +778,10 @@ struct SubscriptionSheet: View {
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
             Task { await closeEndedReview() }
         }
-        .interactiveDismissDisabled(isCanceling || isProposing || isAccepting)
+        .interactiveDismissDisabled(isCanceling || isProposing || isAccepting || allowances.isWorking)
+        .onReceive(PaykitWalletAllowances.changedPublisher) {
+            Task { await allowances.load() }
+        }
     }
 
     private func review(_ subscription: PaykitSubscription) -> some View {

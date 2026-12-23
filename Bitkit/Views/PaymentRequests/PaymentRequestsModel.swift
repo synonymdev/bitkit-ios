@@ -46,6 +46,11 @@ final class PaymentRequestsModel {
             + legacy.map { .legacy($0) }
     }
 
+    /// Without those an Allowance is paying.
+    private var listed: [PaymentRequestEntry] {
+        entries.filter { !$0.isBeingPaidAutomatically }
+    }
+
     private func needsCheck(_ request: PaykitIncomingRequest) -> Bool {
         checked.contains { $0.isFor(request) }
     }
@@ -57,12 +62,12 @@ final class PaymentRequestsModel {
 
     /// The requests that wait on someone, newest first. One whose date isn't known comes first, so it isn't missed.
     var active: [PaymentRequestEntry] {
-        Self.newestFirst(entries.filter(\.isActive))
+        Self.newestFirst(listed.filter(\.isActive))
     }
 
     /// The ended requests, newest first and those without a date last.
     var history: [PaymentRequestEntry] {
-        Self.newestFirst(entries.filter { !$0.isActive }, undated: .distantPast)
+        Self.newestFirst(listed.filter { !$0.isActive }, undated: .distantPast)
     }
 
     func entry(_ id: PaymentRequestEntry.ID) -> PaymentRequestEntry? {

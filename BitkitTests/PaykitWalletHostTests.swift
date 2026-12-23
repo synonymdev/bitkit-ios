@@ -1768,6 +1768,61 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// What waits behind the event could cancel a request.
+    func testAFeedReadShowsItsRequestsWhileAnAllowanceStillResumes() async {
+        let wallet = FeedWallet(allowance: AllowanceView(
+            record: Data([1]), counterparty: Data(repeating: 1, count: 32), role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .accepted, consented: false
+        ))
+        let attempt = PaykitOpenAttempt()
+        let read = expectation(forNotification: PaykitWalletService.feedReadNotification, object: nil)
+
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+        await fulfillment(of: [read, wallet.allowanceResumes], timeout: 5)
+
+        attempt.end()
+        feed.cancel()
+        wallet.release()
+        await feed.value
+    }
+
+    func testAutomaticPaymentsStartOnlyAfterAReadThatReachedTheEndOfTheFeed() async throws {
+        for (isStopped, passes) in [(false, 1), (true, 0)] {
+            let wallet = FeedWallet(isStopped: isStopped, hasMore: isStopped)
+            let attempt = PaykitOpenAttempt()
+            // Also when it stopped, so what it brought is listed.
+            let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [told, wallet.noticesRead], timeout: 5)
+            // A pass runs beside the feed, so give one the time to start.
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(wallet.passCount, passes, "stopped: \(isStopped)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
+    }
+
+    func testTheFeedNotesWhetherAReadLeftMore() async {
+        for (isStopped, hasMore, isBehind) in [(false, false, false), (true, false, true), (false, true, true)] {
+            let wallet = FeedWallet(isStopped: isStopped, hasMore: hasMore)
+            let attempt = PaykitOpenAttempt()
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+
+            let noted = PaykitWalletRequests.shared.isBehind(wallet)
+            XCTAssertEqual(noted, isBehind, "stopped: \(isStopped), more: \(hasMore)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
+    }
+
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
         let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .renewalSeen))
         let alsoHandled = WalletEvent(id: Data([2]), owners: [], data: .other)
@@ -2099,16 +2154,30 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return expectation
     }()
 
+    let allowanceResumes = XCTestExpectation(description: "The Allowance resumes, which ends only with the release")
+
     private let released = AsyncStream<Void>.makeStream()
     private let flushes = OSAllocatedUnfairLock(initialState: 0)
+    private let passes = OSAllocatedUnfairLock(initialState: 0)
+    private let isStopped: Bool
+    private let hasMore: Bool
     private let flushError: Error?
+    private let allowance: AllowanceView?
 
     var flushCount: Int {
         flushes.withLock { $0 }
     }
 
-    init(flushError: Error? = nil) {
+    /// The passes of automatic payments, each of which first settles what a restore left open, as the feed does once itself.
+    var passCount: Int {
+        passes.withLock { $0 - 1 }
+    }
+
+    init(isStopped: Bool = false, hasMore: Bool = false, flushError: Error? = nil, allowance: AllowanceView? = nil) {
+        self.isStopped = isStopped
+        self.hasMore = hasMore
         self.flushError = flushError
+        self.allowance = allowance
         super.init(noPointer: NoPointer())
     }
 
@@ -2122,7 +2191,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func receive() async throws -> WalletReceiveReport {
         WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil, events: [], applied: [],
+            generation: 1, sequence: 1, stopped: isStopped, more: hasMore, heldCursor: nil, events: [], applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
             accountGone: false, divergent: [], appRecordOwed: nil
@@ -2131,9 +2200,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func notices() async throws -> [WalletNotice] {
         noticesRead.fulfill()
-        // Like a Paykit call, this ignores cancellation.
-        await Task { [released] in for await _ in released.stream {} }.value
+        await waitForRelease()
         return []
+    }
+
+    /// Like a Paykit call, this ignores cancellation.
+    private func waitForRelease() async {
+        await Task { [released] in for await _ in released.stream {} }.value
     }
 
     override func unacknowledgedEvents() async throws -> [WalletEvent] {
@@ -2172,8 +2245,26 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         []
     }
 
+    override func appId() async throws -> Data {
+        Data(repeating: 7, count: 16)
+    }
+
+    override func allowances() async throws -> [AllowanceView] {
+        allowance.map { [$0] } ?? []
+    }
+
+    override func resumeAllowanceExecutor(record _: Data) async throws {
+        allowanceResumes.fulfill()
+        await waitForRelease()
+    }
+
+    override func ledgerAlarm() async throws -> DispatchAlarm? {
+        nil
+    }
+
     override func finishReconciliation() async throws -> ReconciliationFinish {
-        .done(report: nil)
+        passes.withLock { $0 += 1 }
+        return .done(report: nil)
     }
 
     override func flush() async throws {

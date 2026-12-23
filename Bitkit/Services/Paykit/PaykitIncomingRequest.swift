@@ -56,6 +56,12 @@ struct PaykitIncomingRequest: Identifiable {
     let manualOnly: Bool
     /// The Billing Period of a subscription it pays, always by hand; nil for a one-time request.
     let period: BillingPeriod?
+    /// An Allowance may still pay it, so it doesn't open on its own.
+    var awaitsAutomaticPayment = false
+    /// An Allowance is paying it, so no list shows it, while a screen that was already open says so.
+    private(set) var isBeingPaidAutomatically = false
+    /// It was paid under an Allowance, as the proof its record holds says, so also after a restore.
+    let isAutoPaid: Bool
 
     /// When the payee made the request, by its own clock; when a Billing Period started.
     let createdAt: Date
@@ -113,6 +119,16 @@ struct PaykitIncomingRequest: Identifiable {
         expiresAt.map { $0 <= date } ?? false
     }
 
+    /// The request as shown while an Allowance is paying it.
+    func shownBeingPaidAutomatically() -> PaykitIncomingRequest {
+        var request = self
+        request.isBeingPaidAutomatically = true
+        if isPayable {
+            request.status = .beingPaid
+        }
+        return request
+    }
+
     /// The request as shown once the user dismissed it here: Paykit reads it like one its payee cancelled.
     func shownDismissed() -> PaykitIncomingRequest {
         guard status == .cancelled else { return self }
@@ -144,6 +160,7 @@ struct PaykitIncomingRequest: Identifiable {
         createdAt = Date(paykitMs: request.createdAtMs)
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
+        isAutoPaid = request.allowance != nil
         status = Self.status(request.status, receipted: request.receipt != nil)
     }
 
@@ -161,6 +178,7 @@ struct PaykitIncomingRequest: Identifiable {
         createdAt = period.startDate
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
+        isAutoPaid = request.periods.first { $0.billingPeriod == period }?.allowance != nil
         self.status = status
     }
 

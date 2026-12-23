@@ -31,9 +31,9 @@ final class PaymentRequestPresenter {
     }
 
     /// The requests nothing has paid yet that weren't shown before. A request that may already be paid waits in the list,
-    /// where the user opens it on purpose.
+    /// where the user opens it on purpose, as does one an Allowance may still pay.
     static func unshown(_ requests: [PaykitIncomingRequest], shown: Set<PaykitIncomingRequest.ID>) -> [PaykitIncomingRequest] {
-        requests.filter { $0.status == .payable && !shown.contains($0.id) }
+        requests.filter { $0.status == .payable && !$0.awaitsAutomaticPayment && !shown.contains($0.id) }
     }
 
     /// A subscription a contact proposed that wasn't shown to `identity` before.

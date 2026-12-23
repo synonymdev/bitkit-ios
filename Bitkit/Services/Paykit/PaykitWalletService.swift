@@ -207,10 +207,12 @@ final class PaykitWalletService: Sendable {
         await Self.forgetIdentityState()
     }
 
-    /// The identity's reminders go with it; the requests screens and the header's count reload, and show none once the wallet
-    /// is gone.
+    /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
+    /// count and the allowances reload, and show none once the wallet is gone.
     private static func forgetIdentityState() async {
         await forgetReminders()
+        PaykitWalletAllowances.shared.reset()
+        PaykitAutomaticPayments.shared.reset()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -261,6 +263,7 @@ final class PaykitWalletService: Sendable {
                 return open
             }
             signingWallet?.close()
+            PaykitAutomaticPayments.shared.stop()
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
             await PaykitContactLists.shared.walletClosed()
@@ -305,6 +308,7 @@ final class PaykitWalletService: Sendable {
             await PaykitContactLists.shared.passEnded()
             await PaykitWalletRequests.shared.outcomesHandled()
             await PaykitWalletRequests.shared.ordersSettled()
+            await PaykitAutomaticPayments.shared.ended()
             PaykitPaymentWaits.setClosing(false)
         }
     )
@@ -364,8 +368,15 @@ final class PaykitWalletService: Sendable {
         if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
             try FileManager.default.removeItem(at: Env.paykitStorage)
         }
-        PaykitWalletRequests.shared.storeRemoved()
+        storeRemoved()
         PaykitContactListFile.live.removed()
+    }
+
+    /// What the app keeps in memory of a removed store's requests and Allowances goes with it.
+    static func storeRemoved() {
+        PaykitWalletRequests.shared.storeRemoved()
+        PaykitWalletAllowances.shared.reset()
+        PaykitAutomaticPayments.shared.reset()
     }
 
     /// What opening must clear before it enrolls anew.
@@ -641,6 +652,8 @@ final class PaykitWalletService: Sendable {
             Logger.warn("The backed up Paykit records not restored: \(describe(error))", context: context)
         }
         await PaykitPublicEndpoints.shared.resume(attempt)
+        guard !Task.isCancelled else { return }
+        await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
         var hasReconciled = false
         var hasResumedPayments = false
         var listingPauses = ListingPauses()
@@ -648,7 +661,7 @@ final class PaykitWalletService: Sendable {
             do {
                 let report = try await wallet.readFeed()
                 guard !Task.isCancelled else { return }
-                let returnedAt = Date()
+                PaykitWalletRequests.shared.noteRead(wallet, end: PaykitFeedReadEnd(report))
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
                 }
@@ -672,11 +685,17 @@ final class PaykitWalletService: Sendable {
                         hasResumedPayments = await resumePayments(wallet) && isNodeRunning
                         guard !Task.isCancelled else { return }
                     }
-                    await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
+                    await PaykitWalletRequests.shared.afterReceive(wallet)
                     guard !Task.isCancelled else { return }
                     // Before the steps that can wait for the network, so the requests this read brought show at once.
                     feedReads.read()
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
+                    await PaykitWalletAllowances.shared.afterReceive(wallet)
+                    guard !Task.isCancelled else { return }
+                    // Not while more waits behind an event the feed stopped at: it could cancel a request.
+                    if step == .waitForMore {
+                        PaykitAutomaticPayments.shared.afterReceive(wallet)
+                    }
                     await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
                     guard !Task.isCancelled else { return }
                 }
@@ -684,6 +703,9 @@ final class PaykitWalletService: Sendable {
                     await PaykitContactLists.shared.afterReceive(wallet)
                     guard !Task.isCancelled else { return }
                 }
+                // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
+                await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
+                guard !Task.isCancelled else { return }
                 var flushError: Error?
                 do { try await wallet.flush() } catch { flushError = error }
                 guard !Task.isCancelled else { return }

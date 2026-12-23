@@ -176,6 +176,8 @@ struct BitkitApp: App {
             #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("-contact-import-ui-test") {
                     ContactImportUITestFixture()
+                } else if ProcessInfo.processInfo.arguments.contains("-allowances-ui-test") {
+                    AllowancesUITestFixture()
                 } else if ProcessInfo.processInfo.arguments.contains("-profile-recovery-ui-test") {
                     ProfileRecoveryUITestFixture()
                 } else {

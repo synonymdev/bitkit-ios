@@ -380,6 +380,7 @@ struct AppScene: View {
                 showPendingSubscriptionsEndedToast(isActive: phase == .active)
                 if phase == .active {
                     presentIfReady()
+                    Task { await PaykitAutomaticPayments.shared.payWaiting() }
                 }
             }
             .onChange(of: showRecoveryScreen, initial: true) { _, isShown in PaykitWalletService.isRecoveryModeShown = isShown }
@@ -389,6 +390,10 @@ struct AppScene: View {
                 }
             }
             .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
+            .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
+            .onReceive(PaykitWalletAllowances.eventPublisher) { event in
+                handlePaykitAllowanceEvent(event)
+            }
             // A subscription's payment falls due without a feed read.
             .onChange(of: paymentRequests.pending.map(\.id)) { before, now in
                 if !Set(now).isSubset(of: before) {
@@ -1285,6 +1290,7 @@ struct AppScene: View {
                 // The node can now take the public invoice and address a stopped node left out.
                 await PaykitPublicEndpoints.shared.markStale()
                 await PaykitWalletService.shared.nodeStarted()
+                await PaykitAutomaticPayments.shared.payWaiting()
             }
             Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
         } else {
@@ -1496,7 +1502,7 @@ struct AppScene: View {
             return
         }
         Task {
-            guard await !presentSubscriptionProposal() else { return }
+            guard await !presentSubscriptionProposal(), await !presentAllowanceProposal() else { return }
             paymentRequestPresenter.presentIfReady(PaymentRequestPresenter.Live(
                 session: { pubkyProfile.automaticPaykitSession },
                 identity: { $0.publicKey },
@@ -1519,6 +1525,18 @@ struct AppScene: View {
         return true
     }
 
+    /// An Allowance a contact asks this wallet to pay under opens its review by itself, before the next payment request and
+    /// under the same conditions. Whether it did.
+    private func presentAllowanceProposal() async -> Bool {
+        guard canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession,
+              PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, session.publicKey),
+              let proposal = try? await PaykitWalletAllowances.shared.proposalForPresentation(),
+              canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
+        else { return false }
+        sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceReview(proposal)))
+        return true
+    }
+
     /// A tapped subscription reminder opens the payment it was for before any other request opens on its own, once a payment
     /// request may be shown. One paid or ended meanwhile opens nothing.
     private func openDueSubscriptionPayment() async {
@@ -1530,6 +1548,56 @@ struct AppScene: View {
         tap.due = nil
         guard let request = requests.first(where: { due.isFor($0) && $0.isPayable }) else { return presentIfReady() }
         openPaymentRequest(request)
+    }
+
+    private func handlePaykitAllowanceEvent(_ event: PaykitAllowanceEvent) {
+        switch event {
+        case let .offersAccepted(counterparties):
+            announceAcceptedAllowanceOffers(from: counterparties)
+        case let .paidAutomatically(counterparty, sats):
+            let title = t("subscriptions__allowance_executed_title")
+            let description = t(
+                "subscriptions__allowance_executed_description",
+                variables: [
+                    "amount": AllowanceAmountText.fiat(sats: sats, currency: currency),
+                    "name": contactsManager.nameInText(counterparty),
+                ]
+            )
+            PaykitAllowanceNotifier.post(title: title, body: description) {
+                app.toast(type: .lightning, title: title, description: description, accessibilityIdentifier: "AllowancePaidToast")
+            }
+        case let .limitReached(counterparty, sats):
+            let title = t("subscriptions__allowance_limit_title")
+            let description = t(
+                "subscriptions__allowance_limit_description",
+                variables: [
+                    "amount": AllowanceAmountText.fiat(sats: sats, currency: currency),
+                    "name": contactsManager.nameInText(counterparty),
+                ]
+            )
+            // The same request opens in Send while the app is in the foreground and unlocked; behind the PIN screen it waits,
+            // so the notification is posted.
+            PaykitAllowanceNotifier.post(title: title, body: description, skipsWhileActive: !isLockedForDeepLinks) {
+                app.toast(type: .warning, title: title, description: description, accessibilityIdentifier: "AllowanceLimitToast")
+            }
+        }
+    }
+
+    /// One announcement for all offers accepted after a feed read, since each fallback toast would replace the one before it.
+    private func announceAcceptedAllowanceOffers(from publicKeys: [String]) {
+        var counterparties: [String] = []
+        for publicKey in publicKeys where !counterparties.contains(where: { PubkyPublicKeyFormat.matches($0, publicKey) }) {
+            counterparties.append(publicKey)
+        }
+        let names = counterparties.map(contactsManager.nameInText)
+        guard let first = names.first else { return }
+        let title = t("subscriptions__allowance_offer_accepted_title")
+        let description = names.count == 1
+            ? t("subscriptions__allowance_offer_accepted_description", variables: ["name": first])
+            : t("subscriptions__allowance_offers_accepted_description", variables: ["names": ListFormatter.localizedString(byJoining: names)])
+        PaykitAllowanceNotifier.post(title: title, body: description, fallback: {
+            app.toast(type: .success, title: title, description: description, accessibilityIdentifier: "AllowanceOfferAcceptedToast")
+        })
     }
 
     /// Shows the request in Send at once, which turns into its review once the ways to pay it are known. Only one the user
