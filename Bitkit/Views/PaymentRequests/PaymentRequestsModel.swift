@@ -24,12 +24,16 @@ final class PaymentRequestsModel {
 
     private let host: PaykitRequestsHost
     private let checks: PaykitPaymentChecks
+    /// How long, in seconds, to wait before the list is read again for a payment that fell due while it couldn't be.
+    private let retryDelay: TimeInterval
     private let now: () -> Date
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
     @ObservationIgnored private var latestLoad: Task<Bool, Never>?
     /// The subscriptions as they were last read, which say when the next payment falls due.
     @ObservationIgnored private var subscriptions: [PaykitSubscription] = []
+    /// When the last load that worked began. A payment that fell due since isn't listed yet.
+    @ObservationIgnored private var listedAt = Date.distantPast
     @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
     @ObservationIgnored private var nextExpiration: Task<Void, Never>?
     @ObservationIgnored private var nextRenewal: Task<Void, Never>?
@@ -37,10 +41,12 @@ final class PaymentRequestsModel {
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
         checks: PaykitPaymentChecks = .live,
+        retryDelay: TimeInterval = 30,
         now: @escaping () -> Date = { Date() }
     ) {
         self.host = host
         self.checks = checks
+        self.retryDelay = retryDelay
         self.now = now
     }
 
@@ -207,6 +213,7 @@ final class PaymentRequestsModel {
             self.legacy = legacy
             self.checked = checked
             self.subscriptions = subscriptions ?? self.subscriptions
+            listedAt = started
             isRead = true
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
@@ -223,7 +230,7 @@ final class PaymentRequestsModel {
         }
         hasLoaded = true
         scheduleNextExpiration()
-        scheduleNextRenewal(after: started)
+        scheduleNextRenewal(afterFailure: !isRead)
         return isRead
     }
 
@@ -263,12 +270,14 @@ final class PaymentRequestsModel {
     }
 
     /// A Billing Period falls due as it starts, which changes nothing Paykit would tell of, so the requests load again then.
-    private func scheduleNextRenewal(after date: Date) {
+    /// When that load fails, they load again after `retryDelay` until one works.
+    private func scheduleNextRenewal(afterFailure: Bool) {
         nextRenewal?.cancel()
         nextRenewal = nil
-        let periods = subscriptions.filter { $0.isPayer && $0.isActive(at: date) }.compactMap { $0.recurrence.nextPeriod(after: date) }
+        let periods = subscriptions.filter { $0.isPayer && $0.isActive(at: listedAt) }.compactMap { $0.recurrence.nextPeriod(after: listedAt) }
         guard let next = periods.map(\.startDate).min() else { return }
-        let delay = max(0, next.timeIntervalSince(now()))
+        let wait = next.timeIntervalSince(now())
+        let delay = wait > 0 ? wait : afterFailure ? retryDelay : 0
         nextRenewal = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
