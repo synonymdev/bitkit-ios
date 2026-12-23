@@ -1,0 +1,18 @@
+<journey name="contact photo restore">
+  <description>
+    A photo picked for a contact stays private: it is a file on the phone and an encrypted entry of
+    its own in the wallet backup, so a restored wallet shows it again. Requires a disposable regtest
+    wallet without funds, signed in to a pubky created in Bitkit with one saved contact, its recovery
+    phrase, and two pictures in the simulator's photo library.
+  </description>
+  <actions>
+    <action>Open Contacts, open the contact and tap Edit (id "ContactEdit")</action>
+    <action>Tap the picture (id "EditContactAvatar") and pick a photo</action>
+    <action>Scroll to the end and verify nothing follows Delete Contact: no note about public files</action>
+    <action>Tap Save (id "ProfileEditSave") and verify the toast (id "ContactUpdatedToast") and the picked photo on the contact's page</action>
+    <action>Wait until Settings, Security, Data backups shows the Tags backup as done after the change</action>
+    <action>Reset the wallet in Settings, Security, and restore it with its recovery phrase</action>
+    <action>Open Contacts and verify the contact has the picked photo in the list, on its page and in Edit Contact</action>
+    <action>Pick another photo in Edit Contact, save, and verify it replaces the first one on the contact's page and in the list</action>
+  </actions>
+</journey>
