@@ -1,5 +1,6 @@
 import BitkitCore
 import Foundation
+import Paykit
 
 /// A Bitkit claim an app asks for with its Pubky auth request. Paykit v0.1's Paykit access and USDT address claims are
 /// not supported: Paykit v0.2 has no identity-wide Paykit key, and its endpoints come back with their flow.
@@ -73,6 +74,8 @@ enum PubkyAuthRequestError: Error, Equatable {
     case unsupportedBitkitClaim(String)
     case invalidBitkitClaimCapabilities
     case signerMismatch(expectedSigner: String)
+    /// A Pubky Dispatch app request that can't be read, or that isn't a shop's.
+    case unsupportedAppRequest
 }
 
 // MARK: - PubkyAuth Permission
@@ -104,6 +107,7 @@ struct PubkyAuthRequest {
     /// `/setup` is Paykit setup and must carry a Bitkit claim; `/signin` is a plain grant sign-in.
     private static let bitkitSetupPath = "/setup"
     private static let bitkitSigninPath = "/signin"
+    private static let appRequestParameterPrefix = "x-pubky-dispatch"
 
     let rawUrl: String
     let kind: PubkyAuthKind
@@ -118,6 +122,8 @@ struct PubkyAuthRequest {
     let authorizationUrl: String?
     /// The only pubky that may approve this request (`spk`), as bare z-base-32. Nil when the request names none.
     let expectedSigner: String?
+    /// The shop asking to join this identity with the sign-in; nil for an ordinary sign-in.
+    let shop: PaykitShopRequest?
 
     var isSignup: Bool {
         Self.isSignupURL(rawUrl)
@@ -247,7 +253,10 @@ struct PubkyAuthRequest {
         return "pubkyauth://signin_grant?\(trimmedValue[queryStart...])"
     }
 
-    static func parse(url: String) throws -> PubkyAuthRequest {
+    static func parse(
+        url: String,
+        readRequest: (String) throws -> AppRequestView = readAppRequest(link:)
+    ) throws -> PubkyAuthRequest {
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let requiresBitkitClaim = bitkitHandoffPath(trimmedURL) == bitkitSetupPath
         let normalizedURL = normalizedProtocolURL(trimmedURL)
@@ -258,6 +267,7 @@ struct PubkyAuthRequest {
                 .first { $0.name == "caps" }?.value ?? ""
             _ = try parseBitkitClaim(url: normalizedURL, capabilities: capabilities, requiresBitkitClaim: true)
         }
+        let shop = try parseShop(url: normalizedURL, readRequest: readRequest)
 
         if let components = URLComponents(string: normalizedURL), isSignupURL(components),
            components.host?.lowercased() != "signup_grant"
@@ -282,8 +292,20 @@ struct PubkyAuthRequest {
             homeserverPublicKey: details.homeserver,
             signupToken: signupToken,
             authorizationUrl: normalizedURL,
-            requiresBitkitClaim: requiresBitkitClaim
+            requiresBitkitClaim: requiresBitkitClaim,
+            shop: shop
         )
+    }
+
+    /// Reads the app request of a sign-in link that carries one. Any of its parameters makes the link one, so a request Paykit
+    /// can't read is refused instead of approved as an ordinary sign-in.
+    private static func parseShop(url: String, readRequest: (String) throws -> AppRequestView) throws -> PaykitShopRequest? {
+        guard let components = URLComponents(string: url) else { throw PubkyAuthRequestError.invalidUrl }
+        guard components.queryItems?.contains(where: { $0.name.hasPrefix(appRequestParameterPrefix) }) == true else { return nil }
+        guard let request = try? readRequest(url), let shop = PaykitShopRequest(request) else {
+            throw PubkyAuthRequestError.unsupportedAppRequest
+        }
+        return shop
     }
 
     static func isSignupURL(_ value: String) -> Bool {
@@ -350,7 +372,8 @@ struct PubkyAuthRequest {
         homeserverPublicKey: String?,
         signupToken: String?,
         authorizationUrl: String?,
-        requiresBitkitClaim: Bool = false
+        requiresBitkitClaim: Bool = false,
+        shop: PaykitShopRequest? = nil
     ) throws -> PubkyAuthRequest {
         let permissions = parseCapabilities(capabilities)
         var seenServiceNames = Set<String>()
@@ -374,7 +397,8 @@ struct PubkyAuthRequest {
             homeserverPublicKey: homeserverPublicKey,
             signupToken: signupToken,
             authorizationUrl: authorizationUrl,
-            expectedSigner: expectedSigner
+            expectedSigner: expectedSigner,
+            shop: shop
         )
     }
 

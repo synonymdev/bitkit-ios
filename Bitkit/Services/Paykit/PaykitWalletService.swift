@@ -1,6 +1,7 @@
 import BitkitCore
 import Combine
 import Foundation
+import os
 import Paykit
 
 /// How many starts are opening the Paykit wallet; while any is, its contacts are not read yet.
@@ -68,6 +69,13 @@ final class PaykitWalletService: Sendable {
     /// The open wallet, for hosts that call it directly (paykit-wake).
     var nativeWallet: NativeWallet? {
         get async { await lifecycle.wallet }
+    }
+
+    private static let openSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)
+
+    /// The open wallet for the calls signed with the identity's key; nil while no wallet is open.
+    var signingWallet: PaykitSigningWallet? {
+        get async { await lifecycle.wallet == nil ? nil : Self.openSigningWallet.withLock { $0 } }
     }
 
     /// Posted when a start opens the wallet, so screens that needed it load again.
@@ -186,6 +194,11 @@ final class PaykitWalletService: Sendable {
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in
+            let signingWallet = openSigningWallet.withLock { open in
+                defer { open = nil }
+                return open
+            }
+            signingWallet?.close()
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
             do {
@@ -193,6 +206,7 @@ final class PaykitWalletService: Sendable {
             } catch {
                 Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
             }
+            await signingWallet?.callsEnded()
         },
         feed: { await PaykitWalletService.runFeed($0) },
         removeStore: { try PaykitWalletService.removeStore() },
@@ -329,10 +343,13 @@ final class PaykitWalletService: Sendable {
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
         guard await allowsOpen(), PaykitFeatureFlags.isUIEnabled, let dispatchOrigin = Env.paykitDispatchOrigin else { return nil }
         if let identity = AdoptedPubkyReference.current.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
-           let wallet = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
+           let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
         {
+            openSigningWallet.withLock {
+                $0 = PaykitSigningWallet(host: opened.host, publicKey: identity) { opened.store.revoke() }
+            }
             feedReads.opened(identity: identity)
-            return wallet
+            return opened.wallet
         }
         guard let secretKeyHex = heldSecretKeyHex() else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
@@ -374,6 +391,7 @@ final class PaykitWalletService: Sendable {
         let wallet = try await sharingSignerId(signerIds, attempt: attempt) {
             try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
+        openSigningWallet.withLock { $0 = PaykitSigningWallet(host: host, publicKey: identity) { store.revoke() } }
         feedReads.opened(identity: identity)
         return wallet
     }

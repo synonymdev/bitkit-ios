@@ -947,6 +947,16 @@
 "pubky_auth__signup_description" = "Erstelle eine neue Pubky-Identität auf diesem Homeserver. Fahre nur fort, wenn du ihm vertraust.";
 "pubky_auth__approval_failed" = "Autorisierung fehlgeschlagen";
 "pubky_auth__identity_unavailable_desc" = "Überprüfe deine Verbindung und versuche es erneut.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> bittet um die Berechtigung, Zahlungen für dich anzufordern. Dein Guthaben kann damit nicht ausgegeben werden.";
+"pubky_auth__service_permission_request" = "Zahlungen anfordern";
+"pubky_auth__service_permission_contacts" = "Deine Kontakte lesen";
+"pubky_auth__service_permission_received" = "Erhaltene Zahlungen erfassen";
+"pubky_auth__service_success" = "Du hast dich mit dem pubky <accent>{pubky}</accent> autorisiert und <accent>{clientId}</accent> die Berechtigung erteilt, Zahlungen für dich anzufordern.";
+"pubky_auth__service_finishing" = "Das dauert etwas länger. Bitkit schließt es von selbst ab.";
+"pubky_auth__service_unconfirmed_title" = "Autorisierung nicht bestätigt";
+"pubky_auth__service_unconfirmed" = "Prüfe den Dienst. Falls du nicht verbunden bist, melde dich von dort erneut an.";
+"pubky_auth__service_sign_in_again" = "Bitte melde dich vom Dienst aus erneut an.";
+"pubky_auth__service_other_signer" = "Eine andere App oder ein anderes Gerät verwaltet diesen pubky. Genehmige die Anfrage dort.";
 "profile__auth_error_signup_code_rejected" = "Der Homeserver hat diesen Registrierungscode nicht akzeptiert. Versuche es erneut oder verwende einen anderen Registrierungslink.";
 "wallet__onchain_abandon" = "Abgelaufene Zahlung stornieren";
 "wallet__onchain_abandon_note" = "Die Zahlungsanforderung ist nicht mehr aktiv. Bitkit prüft zuerst das Netzwerk und schickt die Coins der Zahlung dann zurück in deine Wallet, damit die ursprüngliche Zahlung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.";

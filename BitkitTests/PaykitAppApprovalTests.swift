@@ -1,0 +1,703 @@
+@testable import Bitkit
+import BitkitCore
+import os
+import Paykit
+import XCTest
+
+final class PaykitAppApprovalTests: XCTestCase {
+    private let secretKeyHex = String(repeating: "11", count: 32)
+    private let clientPublicKey = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
+    private let capabilities = "/pub/pubky-dispatch/v1/apps/yyyyyyyyyyyyyyyyyyyyyyyyyy.json:rw"
+    private let shop = PaykitShopRequest(AppRequestView(
+        appId: Data(repeating: 7, count: 16), clientId: "shop.test", scopes: [.requestLabel(label: "shop-1"), .settlements, .contacts],
+        expectedSigner: nil, requestHash: Data(repeating: 9, count: 32)
+    ))!
+
+    private func link(relay: String = "https://httprelay.pubky.app/inbox/", _ extraQuery: String = "") -> String {
+        "pubkyauth://signin_grant?caps=\(capabilities)&relay=\(relay)&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s" +
+            "&cid=shop.test&cpk=\(clientPublicKey)" +
+            "&x-pubky-dispatch-claim=pubky-dispatch.v1.approval&x-pubky-dispatch-request=e30\(extraQuery)"
+    }
+
+    private func wallet(
+        _ host: FakeAppHost, publicKey: String = FakeAppHost.publicKey, revokeStore: @escaping @Sendable () -> Void = {}
+    ) -> PaykitSigningWallet {
+        PaykitSigningWallet(host: host, publicKey: publicKey, revokeStore: revokeStore)
+    }
+
+    private func approval(_ host: FakeAppHost, opensWith: Bool = true, isOpen: Bool = true) -> PaykitAppApproval {
+        host.isOpen = isOpen
+        var approval = PaykitAppApproval()
+        approval.secretKeyHex = { [secretKeyHex] in secretKeyHex }
+        approval.wallet = { [wallet = wallet(host)] in host.isOpen ? wallet : nil }
+        approval.openWallet = {
+            host.record("open")
+            host.isOpen = opensWith
+            return host.openFailure
+        }
+        approval.prepareGrants = { _ in host.record("prepare") }
+        approval.approveReviewed = { app, identitySecret, _ in try host.approve(app, identitySecret: identitySecret) }
+        approval.approveGrant = { _, _, _, _ in host.record("grant") }
+        approval.progress = PaykitAppApprovalProgress()
+        return approval
+    }
+
+    // MARK: - approve
+
+    func testApprovalReviewsThenApprovesOnceWithTheIdentitysKey() async throws {
+        let host = FakeAppHost()
+
+        let outcome = try await approval(host).approve(shop, link: link())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.calls, ["review", "prepare", "approve"])
+        XCTAssertEqual(host.identitySecrets, [secretKeyHex.hexaData, secretKeyHex.hexaData])
+        let parameters = try XCTUnwrap(URLComponents(string: XCTUnwrap(host.links.first))?.queryItems)
+        XCTAssertEqual(parameters.first { $0.name == "x-pubky-dispatch-request" }?.value, "e30")
+    }
+
+    func testFirstShopOpensThePaykitWalletWithoutAsking() async throws {
+        let host = FakeAppHost()
+
+        _ = try await approval(host, isOpen: false).approve(shop, link: link())
+
+        XCTAssertEqual(host.calls, ["open", "review", "prepare", "approve"])
+    }
+
+    func testNothingIsApprovedWhileThePaykitWalletIsClosed() async {
+        let host = FakeAppHost()
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) {
+            try await self.approval(host, opensWith: false, isOpen: false).approve(self.shop, link: self.link())
+        }
+        XCTAssertFalse(host.calls.contains("approve"))
+    }
+
+    func testNothingIsApprovedWithoutAKeyBitkitHolds() async {
+        let host = FakeAppHost()
+        var approval = approval(host)
+        approval.secretKeyHex = { nil }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { [approval] in try await approval.approve(self.shop, link: self.link()) }
+        XCTAssertEqual(host.calls, [])
+    }
+
+    func testShopNamingAnotherPubkyIsNotReviewed() async {
+        let host = FakeAppHost()
+
+        do {
+            _ = try await approval(host).approve(shop, link: link("&spk=\(clientPublicKey)"))
+            XCTFail("Expected the request to be refused")
+        } catch {
+            XCTAssertEqual(error as? PubkyAuthRequestError, .signerMismatch(expectedSigner: clientPublicKey))
+        }
+        XCTAssertEqual(host.calls, [])
+    }
+
+    func testEachOutcomeIsAnsweredAsPaykitGivesIt() async throws {
+        for outcome in [AppApprovalOutcome.completed, .pending, .unconfirmed, .dropped] {
+            let host = FakeAppHost()
+            host.answers = [.success(outcome)]
+
+            let answered = try await approval(host).approve(shop, link: link())
+
+            XCTAssertEqual(answered, outcome)
+            XCTAssertEqual(host.calls.filter { $0 == "approve" }.count, 1)
+        }
+    }
+
+    func testReviewWaitsForTheSignerWithoutAskingAgain() async throws {
+        let host = FakeAppHost()
+        let busy = WalletError.Storage(failure: .InUse)
+        host.reviewErrors = [busy, busy]
+
+        let outcome = try await approval(host).approve(shop, link: link())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.calls, Array(repeating: "review", count: 3) + ["prepare", "approve"])
+    }
+
+    func testResumeTellsHowAnApprovalWithAStorageErrorEnded() async throws {
+        for error in [WalletError.Storage(failure: .InUse), .Storage(failure: .Full)] {
+            for outcome in [AppApprovalOutcome.completed, .pending, .unconfirmed, .dropped] {
+                let host = FakeAppHost()
+                host.answers = [.failure(error)]
+                host.resumeErrors = [WalletError.Storage(failure: .InUse)]
+                host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: outcome)]
+
+                let answered = try await approval(host).approve(shop, link: link())
+
+                XCTAssertEqual(answered, outcome)
+                XCTAssertEqual(host.calls, ["review", "prepare", "approve", "resume", "resume"])
+            }
+        }
+    }
+
+    func testAnotherAppsApprovalThatEndsMeanwhileIsToldToo() async throws {
+        let host = FakeAppHost()
+        let other = Data(repeating: 8, count: 16)
+        host.answers = [.failure(WalletError.Storage(failure: .Full))]
+        host.resumed = [
+            ResumedAppApproval(appId: other, outcome: .dropped), ResumedAppApproval(appId: shop.appId, outcome: .completed),
+        ]
+        var ended: [Data] = []
+        let subscription = PaykitAppApproval.ended.sink { ended.append($0.appId) }
+        defer { subscription.cancel() }
+
+        let outcome = try await approval(host).approve(shop, link: link())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(ended, [other])
+    }
+
+    func testRetryAfterAnErrorIsANewReview() async throws {
+        for error in [WalletError.Storage(failure: .Full), .Closed, .InvalidInput(field: "app id")] {
+            let host = FakeAppHost()
+            host.answers = [.failure(error), .success(.completed)]
+            let approval = approval(host)
+
+            do {
+                _ = try await approval.approve(shop, link: link())
+                XCTFail("Expected \(error)")
+            } catch let thrown {
+                XCTAssertEqual("\(thrown)", "\(error)")
+            }
+            XCTAssertEqual(host.calls.filter { $0 == "approve" }.count, 1, "The app never taps for the user")
+
+            let outcome = try await approval.approve(shop, link: link())
+
+            XCTAssertEqual(outcome, .completed)
+            XCTAssertEqual(host.calls.filter { $0 == "review" }.count, 2)
+            XCTAssertEqual(host.approvedReviews, [1, 2])
+        }
+    }
+
+    @MainActor
+    func testScreenLeftAndOpenedAgainApprovesNothingByItself() async throws {
+        let host = FakeAppHost()
+        host.answers = [.success(.pending), .success(.completed)]
+        let approval = approval(host)
+        let request = try PubkyAuthRequest.parse(url: link()) { _ in
+            AppRequestView(
+                appId: self.shop.appId, clientId: "shop.test", scopes: [.requestLabel(label: "shop-1"), .contacts, .settlements],
+                expectedSigner: nil, requestHash: Data(repeating: 9, count: 32)
+            )
+        }
+        _ = try await approval.approve(shop, link: link())
+
+        XCTAssertEqual(PubkyAuthApprovalSheet.initialState(for: request), .authorize)
+        XCTAssertEqual(host.approvedReviews, [1])
+
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+        let resumed = await approval.resume()
+        XCTAssertEqual(resumed.map(\.outcome), [.completed])
+        XCTAssertEqual(host.approvedReviews, [1])
+
+        _ = try await approval.approve(shop, link: link())
+        XCTAssertEqual(host.approvedReviews, [1, 2])
+    }
+
+    func testDroppedApprovalIsReviewedAgainOnlyAtTheNextTap() async throws {
+        let host = FakeAppHost()
+        host.answers = [.success(.dropped), .success(.completed)]
+        let approval = approval(host)
+
+        let dropped = try await approval.approve(shop, link: link())
+        await approval.resume()
+
+        XCTAssertEqual(dropped, .dropped)
+        XCTAssertEqual(host.calls, ["review", "prepare", "approve", "prepare", "resume"])
+
+        let outcome = try await approval.approve(shop, link: link())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.approvedReviews, [1, 2])
+    }
+
+    func testLinkPaykitRefusesIsNotApproved() async {
+        let host = FakeAppHost()
+        host.reviewErrors = [WalletError.InvalidInput(field: "sign-in link relay")]
+
+        do {
+            _ = try await approval(host).approve(shop, link: link(relay: "https://relay.test:8443/inbox/"))
+            XCTFail("Expected the link to be refused")
+        } catch WalletError.InvalidInput(field: "sign-in link relay") {
+            XCTAssertEqual(host.calls, ["review"])
+        } catch {
+            XCTFail("Unexpected error \(error)")
+        }
+    }
+
+    func testAWalletThatClosesEndsTheWaitForTheSigner() async {
+        let host = FakeAppHost()
+        host.reviewErrors = [WalletError.Storage(failure: .InUse)]
+        let wallet = wallet(host)
+        host.onReview = { wallet.close() }
+        var approval = approval(host)
+        approval.wallet = { wallet }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { [approval] in try await approval.approve(self.shop, link: self.link()) }
+        XCTAssertEqual(host.calls, ["review"])
+    }
+
+    // MARK: - One identity in one open wallet
+
+    func testOnlyThePubkyOnTheScreenAndInTheOpenWalletIsSignedFor() async {
+        let host = FakeAppHost()
+        var approval = approval(host)
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { [approval] in
+            try await approval.approve(self.shop, link: self.link(), shownPublicKey: "pubky\(clientPublicKey)")
+        }
+        approval.wallet = { [wallet = wallet(host, publicKey: "pubky\(clientPublicKey)")] in wallet }
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { [approval] in
+            try await approval.approve(self.shop, link: self.link(), shownPublicKey: FakeAppHost.publicKey)
+        }
+        await approval.resume()
+
+        XCTAssertEqual(host.calls.filter { $0 != "open" }, [])
+    }
+
+    func testAWalletOpenedMeanwhileDoesntGoOnWithTheApproval() async {
+        let (host, next) = (FakeAppHost(), FakeAppHost())
+        let wallets = OSAllocatedUnfairLock(initialState: wallet(host))
+        let nextWallet = wallet(next)
+        var approval = approval(host)
+        approval.wallet = { wallets.withLock { $0 } }
+        approval.prepareGrants = { _ in
+            wallets.withLock {
+                $0.close()
+                $0 = nextWallet
+            }
+        }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { [approval] in try await approval.approve(self.shop, link: self.link()) }
+
+        XCTAssertEqual(host.calls, ["review"])
+        XCTAssertEqual(next.calls, [])
+    }
+
+    /// A sign-out or wipe closes the wallet and then takes the key away.
+    func testAClosingWalletWaitsForTheApprovalAndMakesNoGrantAnymore() async throws {
+        let host = FakeAppHost()
+        let wallet = wallet(host)
+        var approval = approval(host)
+        approval.wallet = { wallet }
+        let (approving, started) = AsyncStream<Void>.makeStream()
+        let (closing, closed) = AsyncStream<Void>.makeStream()
+        let order = OSAllocatedUnfairLock(initialState: [String]())
+        approval.approveReviewed = { _, _, grants in
+            started.finish()
+            for await _ in closing {}
+            do {
+                try await grants.approveGrant(link: "link", clientId: "shop.test", capabilities: "/pub/a/:rw")
+            } catch GrantError.NotSent {
+                order.withLock { $0.append("no grant") }
+            }
+            return .pending
+        }
+
+        let (running, shopLink) = (approval, link())
+        async let outcome = running.approve(shop, link: shopLink)
+        for await _ in approving {}
+        wallet.close()
+        let ended = Task {
+            await wallet.callsEnded()
+            order.withLock { $0.append("closed") }
+        }
+        for _ in 0 ..< 100 {
+            await Task.yield()
+        }
+        closed.finish()
+
+        let answered = try await outcome
+        await ended.value
+        XCTAssertEqual(answered, .pending)
+        XCTAssertEqual(order.withLock { $0 }, ["no grant", "closed"])
+        XCTAssertFalse(host.calls.contains("grant"))
+    }
+
+    /// Without a connection a call can take minutes, and a sign-out or wipe waits only so long.
+    func testAClosingWalletWaitsOnlySecondsForACallAndThenTakesTheStoreFromIt() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-signing-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try store.acquire(namespace: "signer", owner: Data([1])))
+        let wallet = wallet(FakeAppHost()) { store.revoke() }
+        let (calling, started) = AsyncStream<Void>.makeStream()
+        let (answering, answered) = AsyncStream<Void>.makeStream()
+        let call = Task {
+            try await wallet.run { _ in
+                started.finish()
+                for await _ in answering {}
+            }
+        }
+        for await _ in calling {}
+
+        wallet.close()
+        let closed: Void? = await withDeadline(.seconds(5)) { await wallet.callsEnded() }
+
+        XCTAssertNotNil(closed)
+        let isSaved = try store.commitIf(namespace: "signer", owner: Data([1]), writes: [.put(key: Data([1]), value: Data([1]))])
+        XCTAssertFalse(isSaved)
+        answered.finish()
+        _ = await call.result
+    }
+
+    // MARK: - resume
+
+    func testResumeGoesOnOnceTheSignerIsFree() async {
+        let host = FakeAppHost()
+        host.resumeErrors = [WalletError.Storage(failure: .InUse)]
+
+        await approval(host).resume()
+
+        XCTAssertEqual(host.calls, ["prepare", "resume", "resume"])
+    }
+
+    func testResumeLeavesAFailureToTheNextTime() async {
+        for error in [WalletError.Storage(failure: .Unavailable), WalletError.Closed] {
+            let host = FakeAppHost()
+            host.resumeErrors = [error]
+            let approval = approval(host)
+
+            await approval.resume()
+            XCTAssertEqual(host.calls, ["prepare", "resume"])
+            await approval.resume()
+            XCTAssertEqual(host.calls, ["prepare", "resume", "prepare", "resume"])
+        }
+    }
+
+    func testResumesAreAnHourApart() async {
+        for error in [WalletError.NotSigner, nil] {
+            let host = FakeAppHost()
+            host.resumeErrors = [error].compactMap { $0 }
+            var approval = approval(host)
+            let start = Date()
+
+            for (minutes, resumes) in [(0, 1), (59, 1), (60, 2), (61, 2)] {
+                approval.now = { start + TimeInterval(minutes * 60) }
+                await approval.resume()
+                XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, resumes, "after \(minutes) minutes")
+            }
+        }
+    }
+
+    func testAnApprovalLeftOpenIsResumedAtTheNextReturn() async throws {
+        let host = FakeAppHost()
+        let approval = approval(host)
+        await approval.resume()
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 1)
+
+        host.answers = [.success(.pending)]
+        _ = try await approval.approve(shop, link: link())
+        await approval.resume()
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 2)
+
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+        await approval.resume()
+        await approval.resume()
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 3)
+
+        // Paykit can have kept an approval that failed, and nothing tells yet.
+        host.answers = [.failure(WalletError.Storage(failure: .Full))]
+        host.resumeErrors = [WalletError.Storage(failure: .Full)]
+        _ = try? await approval.approve(shop, link: link())
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 4)
+        await approval.resume()
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 5)
+        XCTAssertEqual(host.calls.filter { $0 == "approve" }.count, 2)
+    }
+
+    /// The sheet says that Bitkit finishes it by itself, and nobody has to leave the app for that.
+    func testAPendingApprovalIsResumedEachMinuteWhileTheAppStaysOpen() async throws {
+        let host = FakeAppHost()
+        var approval = approval(host)
+        let start = Date()
+        func resumes(after seconds: TimeInterval) async -> Int {
+            approval.now = { start + seconds }
+            await approval.resume(onlyPending: true)
+            return host.calls.filter { $0 == "resume" }.count
+        }
+        var count = await resumes(after: 0)
+        XCTAssertEqual(count, 0, "nothing is pending")
+
+        host.answers = [.success(.pending)]
+        _ = try await approval.approve(shop, link: link())
+        count = await resumes(after: 1)
+        XCTAssertEqual(count, 1)
+        count = await resumes(after: 60)
+        XCTAssertEqual(count, 1, "a minute isn't over")
+        host.resumeErrors = [WalletError.Storage(failure: .Unavailable)]
+        count = await resumes(after: 61)
+        XCTAssertEqual(count, 2)
+        count = await resumes(after: 62)
+        XCTAssertEqual(count, 2, "a failure waits as well")
+
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+        count = await resumes(after: 121)
+        XCTAssertEqual(count, 3)
+        count = await resumes(after: 3600)
+        XCTAssertEqual(count, 3, "it has ended")
+    }
+
+    /// Paykit names an unconfirmed approval again at every resume, for an hour.
+    func testResumeAnswersAnOutcomeOnce() async throws {
+        let host = FakeAppHost()
+        var approval = approval(host)
+        host.answers = [.success(.pending)]
+        _ = try await approval.approve(shop, link: link())
+        host.resumed = [
+            ResumedAppApproval(appId: shop.appId, outcome: .unconfirmed),
+            ResumedAppApproval(appId: Data(repeating: 8, count: 16), outcome: .dropped),
+        ]
+
+        let first = await approval.resume()
+        approval.now = { Date() + 60 * 60 }
+        let second = await approval.resume()
+
+        XCTAssertEqual(first.map(\.outcome), [.unconfirmed, .dropped])
+        XCTAssertEqual(second.map(\.outcome), [])
+        XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 2)
+    }
+
+    func testResumeDoesNotOpenThePaykitWallet() async {
+        let host = FakeAppHost()
+
+        await approval(host, isOpen: false).resume()
+
+        XCTAssertEqual(host.calls, [])
+    }
+
+    // MARK: - A pubky linked from Pubky Ring
+
+    /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
+    private func ringApproval(_ host: FakeAppHost, isOpen: Bool = true, sharedKey: @escaping @Sendable () -> String?) -> PaykitAppApproval {
+        var approval = approval(host, opensWith: false, isOpen: isOpen)
+        approval.secretKeyHex = {
+            PaykitWalletService.heldSecretKeyHex(
+                adopted: (SharedPubkyKeychain.ringSourceApp, "pubky"), storedKey: { String(repeating: "22", count: 32) },
+                sharedKey: { _, _ in sharedKey() }
+            )
+        }
+        return approval
+    }
+
+    func testAPubkyFromRingIsApprovedAndResumedWithTheKeyRingShares() async throws {
+        let host = FakeAppHost()
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let approval = ringApproval(host) { [secretKeyHex] in
+            reads.withLock { $0 += 1 }
+            return secretKeyHex
+        }
+
+        let outcome = try await approval.approve(shop, link: link())
+        await approval.resume()
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.calls, ["review", "prepare", "approve", "prepare", "resume"])
+        XCTAssertEqual(host.identitySecrets, Array(repeating: secretKeyHex.hexaData, count: 3))
+        XCTAssertEqual(reads.withLock { $0 }, 2, "Read again for each use")
+    }
+
+    func testAPubkyRingManagesIsNotApprovedHere() async {
+        let openWallet = FakeAppHost()
+        openWallet.reviewErrors = [WalletError.NotSigner]
+        openWallet.resumeErrors = [WalletError.NotSigner]
+        await assertRefusedAsOtherSigner(openWallet, isOpen: true)
+        let resumed = await ringApproval(openWallet) { [secretKeyHex] in secretKeyHex }.resume()
+        XCTAssertTrue(resumed.isEmpty)
+        XCTAssertEqual(openWallet.calls, ["review", "prepare", "resume"])
+
+        for failure in [WalletError.NotSigner, .SignerRestoreRequired] {
+            let closedWallet = FakeAppHost()
+            closedWallet.openFailure = failure
+            await assertRefusedAsOtherSigner(closedWallet, isOpen: false)
+            XCTAssertEqual(closedWallet.calls, ["open"])
+        }
+    }
+
+    func testAWalletThatStaysClosedAfterItsSignerRestoreIsNotTakenForOneRingManages() async {
+        let host = FakeAppHost()
+        host.openFailure = PaykitSignerRestoreUsed()
+        let approval = ringApproval(host, isOpen: false) { [secretKeyHex] in secretKeyHex }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await approval.approve(self.shop, link: self.link()) }
+
+        XCTAssertEqual(host.calls, ["open"])
+    }
+
+    private func assertRefusedAsOtherSigner(_ host: FakeAppHost, isOpen: Bool, line: UInt = #line) async {
+        do {
+            _ = try await ringApproval(host, isOpen: isOpen) { [secretKeyHex] in secretKeyHex }.approve(shop, link: link())
+            XCTFail("Expected a refusal", line: line)
+        } catch {
+            guard case WalletError.NotSigner = error else { return XCTFail("Unexpected error \(error)", line: line) }
+        }
+    }
+
+    func testNothingIsSentOnceRingSharesTheKeyNoMore() async {
+        let host = FakeAppHost()
+        let approval = ringApproval(host) { nil }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await approval.approve(self.shop, link: self.link()) }
+        await approval.resume()
+
+        XCTAssertEqual(host.calls, [])
+    }
+
+    // MARK: - Grants
+
+    func testGrantIsMadeForExactlyWhatPaykitAsksFor() async throws {
+        let grants = PaykitGrantApprover(secretKeyHex: "secret") { link, capabilities, clientId, secretKeyHex in
+            XCTAssertEqual([link, capabilities, clientId, secretKeyHex], ["link", "/pub/a/:rw", "shop.test", "secret"])
+        }
+
+        try await grants.approveGrant(link: "link", clientId: "shop.test", capabilities: "/pub/a/:rw")
+    }
+
+    func testOnlyAFailureBeforeSendingLetsPaykitAskForTheGrantAgain() async {
+        let beforeSending: [Error] = [
+            PubkyError.InvalidInput(reason: ""), PubkyError.Refused(reason: ""), PubkyError.InvalidCapabilities(reason: ""),
+            PubkyError.AuthFailed(reason: ""), PubkyError.KeyError(reason: ""),
+        ]
+        let unknown: [Error] = [
+            PubkyError.Transport(reason: ""), PubkyError.Identity(reason: ""), PubkyError.WriteFailed(reason: ""),
+            PubkyError.ConcurrentUpdate(reason: ""), CancellationError(), URLError(.timedOut),
+        ]
+        for (errors, expected) in [(beforeSending, GrantError.NotSent), (unknown, GrantError.Unknown)] {
+            for error in errors {
+                let grants = PaykitGrantApprover(secretKeyHex: "secret") { _, _, _, _ in throw error }
+                do {
+                    try await grants.approveGrant(link: "link", clientId: "shop.test", capabilities: "/pub/a/:rw")
+                    XCTFail("Expected \(expected) for \(error)")
+                } catch let answered {
+                    XCTAssertEqual(answered as? GrantError, expected, "\(error)")
+                }
+            }
+        }
+    }
+
+    func testAGrantThatTakesTooLongHasAnUnknownOutcomeAndGoesOn() async {
+        let release = AsyncStream<Void>.makeStream()
+        let finished = expectation(description: "The grant went on to its end")
+        let grants = PaykitGrantApprover(secretKeyHex: "secret", timeLimit: .milliseconds(20)) { _, _, _, _ in
+            for await _ in release.stream {}
+            XCTAssertFalse(Task.isCancelled)
+            finished.fulfill()
+        }
+
+        do {
+            try await grants.approveGrant(link: "link", clientId: "shop.test", capabilities: "/pub/a/:rw")
+            XCTFail("Expected no answer")
+        } catch {
+            XCTAssertEqual(error as? GrantError, .Unknown)
+        }
+        release.continuation.finish()
+        await fulfillment(of: [finished], timeout: 5)
+    }
+
+    /// bitkit-core checks the link before it sends anything, so a relay that can't be reached is the first thing that may fail.
+    func testCoreTakesALinkWithAnAppRequest() async throws {
+        try await PubkyService.configureClient()
+        do {
+            try await PaykitGrantApprover.approveWithCore(link(relay: "http://127.0.0.1:9/inbox/"), capabilities, "shop.test", secretKeyHex)
+            XCTFail("Nothing listens on this relay")
+        } catch PubkyError.Transport {
+            // The link itself was taken.
+        } catch {
+            XCTFail("bitkit-core refused the link: \(error)")
+        }
+    }
+
+    private func assertThrows(
+        _ expected: PaykitAppApprovalError,
+        _ body: () async throws -> AppApprovalOutcome,
+        line: UInt = #line
+    ) async {
+        do {
+            let outcome = try await body()
+            XCTFail("Expected \(expected), got \(outcome)", line: line)
+        } catch {
+            XCTAssertEqual(error as? PaykitAppApprovalError, expected, line: line)
+        }
+    }
+}
+
+private extension PaykitAppApproval {
+    func approve(_ shop: PaykitShopRequest, link: String) async throws -> AppApprovalOutcome {
+        try await approve(shop, link: link, shownPublicKey: FakeAppHost.publicKey)
+    }
+}
+
+private final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
+    /// Of the key the tests sign with.
+    static let publicKey = (try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "11", count: 32))) ?? ""
+
+    var isOpen = true
+    var openFailure: Error?
+    var reviewErrors: [Error] = []
+    var resumeErrors: [Error] = []
+    var resumed: [ResumedAppApproval] = []
+    private(set) var calls: [String] = []
+    private(set) var links: [String] = []
+    private(set) var identitySecrets: [Data] = []
+    /// What the approvals answer, one after the other.
+    var answers: [Result<AppApprovalOutcome, Error>] = [.success(.completed)]
+    var onReview: () -> Void = {}
+    /// The reviews that were approved, by number.
+    private(set) var approvedReviews: [Int] = []
+    private var reviews = 0
+
+    func record(_ call: String) {
+        calls.append(call)
+    }
+
+    func reviewApp(identitySecret: Data, link: String) async throws -> ReviewedApp {
+        record("review")
+        links.append(link)
+        onReview()
+        if !reviewErrors.isEmpty {
+            throw reviewErrors.removeFirst()
+        }
+        identitySecrets.append(identitySecret)
+        reviews += 1
+        return FakeReviewedApp(number: reviews)
+    }
+
+    /// Paykit approves a review once and refuses it after that.
+    func approve(_ app: ReviewedApp, identitySecret: Data) throws -> AppApprovalOutcome {
+        record("approve")
+        let number = try XCTUnwrap(app as? FakeReviewedApp).number
+        guard !approvedReviews.contains(number) else {
+            XCTFail("A review is approved only once")
+            throw WalletError.InvalidInput(field: "review")
+        }
+        approvedReviews.append(number)
+        identitySecrets.append(identitySecret)
+        return try answers.removeFirst().get()
+    }
+
+    func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals {
+        record("resume")
+        identitySecrets.append(identitySecret)
+        if !resumeErrors.isEmpty {
+            throw resumeErrors.removeFirst()
+        }
+        return ResumedAppApprovals(approvals: resumed, periodicWorkError: nil)
+    }
+}
+
+/// A reviewed app with no Rust object behind it; the host above answers for it.
+private final class FakeReviewedApp: ReviewedApp, @unchecked Sendable {
+    let number: Int
+
+    init(number: Int) {
+        self.number = number
+        super.init(noPointer: NoPointer())
+    }
+
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
+    }
+}

@@ -931,6 +931,16 @@
 "pubky_auth__signup_description" = "Crea una nuova identità Pubky su questo homeserver. Continua solo se ti fidi.";
 "pubky_auth__approval_failed" = "Autorizzazione Non Riuscita";
 "pubky_auth__identity_unavailable_desc" = "Controlla la connessione e riprova.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> richiede l'autorizzazione a richiedere pagamenti per te. Non può spendere i tuoi fondi.";
+"pubky_auth__service_permission_request" = "Richiedere pagamenti";
+"pubky_auth__service_permission_contacts" = "Leggere i tuoi contatti";
+"pubky_auth__service_permission_received" = "Registrare i pagamenti ricevuti";
+"pubky_auth__service_success" = "Hai autorizzato con il pubky <accent>{pubky}</accent> e concesso a <accent>{clientId}</accent> l'autorizzazione a richiedere pagamenti per te.";
+"pubky_auth__service_finishing" = "Ci vuole un po' più di tempo. Bitkit completerà da solo.";
+"pubky_auth__service_unconfirmed_title" = "Autorizzazione Non Confermata";
+"pubky_auth__service_unconfirmed" = "Controlla il servizio. Se non sei connesso, accedi di nuovo da lì.";
+"pubky_auth__service_sign_in_again" = "Accedi di nuovo dal servizio.";
+"pubky_auth__service_other_signer" = "Un'altra app o un altro dispositivo gestisce questo pubky. Approva la richiesta da lì.";
 "profile__auth_error_signup_code_rejected" = "L'homeserver non ha accettato questo codice di registrazione. Riprova o usa un altro link di registrazione.";
 "wallet__onchain_abandon" = "Annulla il pagamento scaduto";
 "wallet__onchain_abandon_note" = "La richiesta di questo pagamento non è più attiva. Bitkit controlla prima la rete, poi rimanda le monete del pagamento al tuo wallet, così il pagamento originale non potrà mai essere confermato. L'operazione comporta una commissione di rete.";

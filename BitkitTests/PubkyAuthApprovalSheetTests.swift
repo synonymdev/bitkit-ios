@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import LDKNode
+import Paykit
 import XCTest
 
 private let approvalTestXpub =
@@ -864,6 +865,126 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertEqual(manager.accounts.first?.setupState, .pendingDelivery)
         XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, false)
         XCTAssertEqual(node.trackingChanges, [true, false])
+    }
+
+    // MARK: - Shops
+
+    @MainActor
+    func testShopApprovalShowsHowItEnded() async throws {
+        let shown: [(AppApprovalOutcome, PubkyAuthApprovalSheet.ApprovalState)] = [
+            (.completed, .success), (.pending, .finishing),
+        ]
+        for (outcome, state) in shown {
+            var states: [PubkyAuthApprovalSheet.ApprovalState] = []
+
+            try await PubkyAuthShopAuthorization(approve: { outcome }, show: { states.append($0) }).run()
+
+            XCTAssertEqual(states, [state])
+            XCTAssertTrue(state.canDismiss)
+        }
+    }
+
+    @MainActor
+    func testSlowShopApprovalLetsTheUserLeaveAndStillShowsItsEnd() async throws {
+        var states: [PubkyAuthApprovalSheet.ApprovalState] = []
+        let (finishing, finishingShown) = AsyncStream<Void>.makeStream()
+
+        try await PubkyAuthShopAuthorization(
+            patience: .zero,
+            approve: {
+                for await _ in finishing {}
+                return .completed
+            },
+            show: {
+                states.append($0)
+                finishingShown.finish()
+            }
+        ).run()
+
+        XCTAssertEqual(states, [.finishing, .success])
+    }
+
+    @MainActor
+    func testShopApprovalWithoutAConfirmedEndClosesTheSheet() async {
+        let ended: [(AppApprovalOutcome, String)] = [
+            (.dropped, "pubky_auth__service_sign_in_again"), (.unconfirmed, "pubky_auth__service_unconfirmed"),
+        ]
+        for (outcome, description) in ended {
+            do {
+                try await PubkyAuthShopAuthorization(approve: { outcome }, show: { XCTFail("Unexpected state \($0)") }).run()
+                XCTFail("Expected \(outcome) to end the approval")
+            } catch {
+                XCTAssertTrue(pubkyAuthEndsShopLink(error))
+                XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t(description))
+            }
+        }
+    }
+
+    func testShopApprovalFailuresSayWhatToDo() {
+        XCTAssertTrue(pubkyAuthEndsShopLink(WalletError.ApprovalRefused))
+        XCTAssertEqual(pubkyAuthApprovalFailureDescription(WalletError.ApprovalRefused), t("pubky_auth__service_sign_in_again"))
+        XCTAssertEqual(pubkyAuthApprovalFailureDescription(WalletError.NotSigner), t("pubky_auth__service_other_signer"))
+        for error: Error in [
+            WalletError.Closed, WalletError.Storage(failure: .Unavailable), WalletError.InvalidInput(field: "app id"),
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped")), PaykitAppApprovalError.walletUnavailable,
+        ] {
+            XCTAssertFalse(pubkyAuthEndsShopLink(error))
+            XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("pubky_auth__identity_unavailable_desc"))
+        }
+    }
+
+    /// Paykit refuses a relay that isn't public HTTPS on port 443, which bitkit-core takes.
+    @MainActor
+    func testLinkWithARelayPaykitNeverContactsIsAnInvalidRequest() {
+        defer { ToastWindowManager.shared.hideToast() }
+        let error = WalletError.InvalidInput(field: "sign-in link relay")
+
+        AppViewModel().toastShopApprovalFailure(error)
+
+        XCTAssertTrue(pubkyAuthEndsShopLink(error))
+        let toast = ToastWindowManager.shared.currentToast
+        XCTAssertEqual(toast?.title, t("pubky_auth__invalid_request"))
+        XCTAssertNil(toast?.description)
+    }
+
+    @MainActor
+    func testApprovalThatEndsLaterSaysHow() throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let toasts: [(AppApprovalOutcome, Bitkit.Toast.ToastType, String, String?)] = [
+            (.completed, .success, "pubky_auth__success_title", nil),
+            (.unconfirmed, .warning, "pubky_auth__service_unconfirmed_title", "pubky_auth__service_unconfirmed"),
+            (.dropped, .error, "pubky_auth__approval_failed", "pubky_auth__service_sign_in_again"),
+        ]
+        for (outcome, type, title, description) in toasts {
+            AppViewModel().toastResumedShopApproval(outcome)
+
+            let toast = try XCTUnwrap(ToastWindowManager.shared.currentToast)
+            XCTAssertEqual(toast.type, type)
+            XCTAssertEqual(toast.title, t(title))
+            XCTAssertEqual(toast.description, description.map { t($0) })
+        }
+    }
+
+    @MainActor
+    func testApprovalThatGoesThroughAfterItsSheetWasClosedIsTold() throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let request = try PubkyAuthRequest.parse(url: approvalTestAuthUrl())
+        for (isClosed, isLockedSince) in [(false, false), (true, false), (false, true)] {
+            ToastWindowManager.shared.hideToast()
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            let sheet = try XCTUnwrap(sheets.pubkyAuthApprovalSheetItem?.presentationID)
+            if isClosed {
+                sheets.hideSheet()
+            }
+
+            app.tellShopApproved(presentationID: sheet, isLockedSince: isLockedSince)
+
+            let isTold = isClosed || isLockedSince
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, isTold ? t("pubky_auth__success_title") : nil)
+            XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem == nil, isTold)
+        }
     }
 
     func testRequestTextLosesAccentMarkupEvenWhenTagsAreNested() {

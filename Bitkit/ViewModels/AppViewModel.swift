@@ -1612,6 +1612,7 @@ extension AppViewModel {
 
         do {
             request = try PubkyAuthRequest.parse(url: authUrl)
+            guard request.shop == nil || PaykitFeatureFlags.isUIEnabled else { throw PubkyAuthRequestError.unsupportedAppRequest }
         } catch {
             Logger.error("Failed to parse pubky auth URL: \(error)", context: "AppViewModel")
             sheetViewModel.hideSheetIfActive(.scanner, reason: "Invalid Pubky auth request")
@@ -1649,7 +1650,8 @@ extension AppViewModel {
             toast(type: .warning, title: t("pubky_auth__no_identity"), description: t("pubky_auth__no_identity_desc"))
             return
         }
-        let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+        // A shop is approved with the key the Paykit wallet opens with.
+        let secretKeyHex = request.shop == nil ? PubkyProfileManager.activeSecretKeyHex() : PaykitWalletService.heldSecretKeyHex()
         let signerPublicKey = secretKeyHex.flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
             ?? AdoptedPubkyReference.current?.pubky
         presentPubkyAuthApproval(request, signerPublicKey: signerPublicKey, hasSecretKey: secretKeyHex != nil)
@@ -1677,6 +1679,14 @@ extension AppViewModel {
         }
 
         showScannedRouteSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+    }
+
+    /// Tells that a shop's approval went through when its sheet can't show it anymore, because the user closed it or the app
+    /// locked: after a lock the sheet would open again at its start.
+    func tellShopApproved(presentationID: UUID, isLockedSince: Bool) {
+        guard sheetViewModel.pubkyAuthApprovalSheetItem?.presentationID != presentationID || isLockedSince else { return }
+        sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approved")
+        toastResumedShopApproval(.completed)
     }
 
     private func handleNodeUri(_ url: String) {

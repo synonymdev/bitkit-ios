@@ -945,6 +945,16 @@
 "pubky_auth__signup_description" = "Создайте новый идентификатор Pubky на этом домашнем сервере. Продолжайте, только если доверяете ему.";
 "pubky_auth__approval_failed" = "Ошибка Авторизации";
 "pubky_auth__identity_unavailable_desc" = "Проверьте подключение и попробуйте снова.";
+"pubky_auth__service_description" = "<accent>{clientId}</accent> запрашивает разрешение запрашивать платежи для вас. Он не может тратить ваши средства.";
+"pubky_auth__service_permission_request" = "Запрашивать платежи";
+"pubky_auth__service_permission_contacts" = "Читать ваши контакты";
+"pubky_auth__service_permission_received" = "Записывать полученные платежи";
+"pubky_auth__service_success" = "Вы авторизовались с pubky <accent>{pubky}</accent> и дали <accent>{clientId}</accent> разрешение запрашивать платежи для вас.";
+"pubky_auth__service_finishing" = "Это занимает немного больше времени. Bitkit завершит всё сам.";
+"pubky_auth__service_unconfirmed_title" = "Авторизация Не Подтверждена";
+"pubky_auth__service_unconfirmed" = "Проверьте сервис. Если вы не подключены, войдите из него снова.";
+"pubky_auth__service_sign_in_again" = "Войдите из сервиса снова.";
+"pubky_auth__service_other_signer" = "Этим pubky управляет другое приложение или устройство. Подтвердите запрос там.";
 "profile__auth_error_signup_code_rejected" = "Домашний сервер не принял этот код регистрации. Попробуйте снова или используйте другую ссылку для регистрации.";
 "wallet__onchain_abandon" = "Отменить просроченный платёж";
 "wallet__onchain_abandon_note" = "Запрос на этот платёж больше не действует. Bitkit сначала проверяет сеть, а затем возвращает монеты этого платежа в ваш кошелёк, чтобы исходный платёж никогда не подтвердился. За это взимается сетевая комиссия.";
