@@ -601,6 +601,31 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(sent, .sent(txid: signed.txid))
     }
 
+    func testASignedTransactionAServerRefusedStaysInDoubtUntilTheChainShowsIt() async throws {
+        let signed = PaykitSignedTransaction.paying([(address, 1500)])
+        let refusals: [Error] = ["mempool min fee not met", "sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent"].map {
+            BroadcastError.ElectrumError(errorDetails: "broadcast failed: \($0)")
+        }
+
+        for refusal in refusals + refusals.map({ Bitkit.AppError(error: $0) as Error }) {
+            defaults.removeObject(forKey: PaykitRailOnchainSends.key)
+            chain.isOut = false
+            XCTAssertTrue(refusal.isHardwareBroadcastRefusal(), "\(refusal)")
+            chain.error = refusal
+            await assertInDoubt { _ = try await self.broadcast(signed) }
+
+            let unknown = try await rails().onchainSend(attemptId: "attempt-1")
+            XCTAssertEqual(unknown, .pending, "Another server may have taken it: \(refusal)")
+            await assertNotSent("transaction of another payment", attemptId: "attempt-2", isRecorded: false) {
+                _ = try await self.broadcast(signed, attemptId: "attempt-2")
+            }
+
+            chain.isOut = true
+            let sent = try await rails().onchainSend(attemptId: "attempt-1")
+            XCTAssertEqual(sent, .sent(txid: signed.txid))
+        }
+    }
+
     func testASignedPaymentStoppedBeforeItsBroadcastReadsAsNeverSent() async throws {
         let signed = PaykitSignedTransaction.paying([(address, 1500)])
         try sends.save("crashed", PaykitRailOnchainSend(route: .signed, address: address, sats: 1500, startedAt: 1))
