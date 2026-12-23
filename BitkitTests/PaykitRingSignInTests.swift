@@ -384,6 +384,7 @@ final class PaykitRingSignInTests: XCTestCase {
             let failed = await signIn.signIn(pubky: Self.pubky)
             XCTAssertEqual(failed, .failed, code)
             XCTAssertNotNil(world.saved, code)
+            XCTAssertTrue(world.cancelledRequests.contains("request-s1"), "\(code): nothing takes the grant while Bitkit doesn't wait")
 
             let url = try XCTUnwrap(world.openedLinks.first)
             world.approve(url)
@@ -517,6 +518,39 @@ final class PaykitRingSignInTests: XCTestCase {
         }
     }
 
+    func testAnUnexpectedFailureEndsTheRequest() async {
+        var calls = world.calls()
+        calls.awaitGrant = { _, _ in throw PubkyError.AuthFailed(reason: "not a grant") }
+
+        let ending = await PaykitRingSignIn(calls: calls).signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .failed)
+        XCTAssertTrue(world.cancelledRequests.contains("request-s1"))
+        XCTAssertNil(world.saved)
+    }
+
+    /// The relay handed the grant out already, so only a new request helps.
+    func testAGrantThatCannotBeSavedIsSignedOutAndTheNextTapAsksRingAnew() async {
+        for isLeaving in [false, true] {
+            let world = World()
+            world.failures[.saveGrant] = Bitkit.KeychainError.failedToSave
+            world.ring = { url in world.approve(url) }
+            let signIn = isLeaving ? leavingAtTheGrant(world) : PaykitRingSignIn(calls: world.calls())
+
+            let failed = await signIn.signIn(pubky: Self.pubky)
+
+            XCTAssertEqual(failed, isLeaving ? .cancelled : .failed)
+            XCTAssertEqual(world.revoked, ["session-s1"])
+            XCTAssertNil(world.saved)
+            XCTAssertFalse(world.hasPendingStore)
+
+            let ending = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky)
+
+            XCTAssertEqual(ending, .signedIn)
+            XCTAssertEqual(world.enrollment?.ringSession, "session-s2")
+        }
+    }
+
     func testASignInWhoseStoreIsGoneFails() async {
         world.installFailures = [WalletError.Storage(failure: .Unavailable)]
         world.ring = { [world] url in world.approve(url) }
@@ -643,6 +677,38 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.openedLinks.first, world.openedLinks.last)
         XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
         XCTAssertEqual(world.installs, 1)
+    }
+
+    /// A sign-in the user leaves in the moment its grant arrives.
+    private func leavingAtTheGrant(_ world: World) -> PaykitRingSignIn {
+        var calls = world.calls()
+        let awaitGrant = calls.awaitGrant
+        var signIn: PaykitRingSignIn?
+        calls.awaitGrant = { id, seconds in
+            let grant = try await awaitGrant(id, seconds)
+            Task { [signIn] in await signIn?.pause() }
+            await world.settle { world.cancelledRequests.contains(id) }
+            return grant
+        }
+        let leaving = PaykitRingSignIn(calls: calls)
+        signIn = leaving
+        return leaving
+    }
+
+    func testAnApprovalInTheMomentOfLeavingIsKeptForRingsReturn() async throws {
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = leavingAtTheGrant(world)
+
+        let left = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(left, .cancelled)
+        XCTAssertEqual(world.revoked, [])
+        XCTAssertEqual(world.saved?.step, .granted(session: "session-s1"))
+        let isOurs = try await signIn.receive(world.returnLink(XCTUnwrap(world.openedLinks.first), "x-success"))
+        XCTAssertTrue(isOurs)
+        let resumed = await signIn.resume()
+        XCTAssertEqual(resumed?.ending, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 1)
     }
 
     func testLeavingBeforeTheWaitBeginsOpensNothingAndKeepsTheSavedRequest() async {

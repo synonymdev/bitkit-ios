@@ -162,13 +162,16 @@ actor PaykitRingSignIn {
         return (state.pubky, ending)
     }
 
-    /// Takes note of a return from Ring, and reports whether it is the waiting sign-in's.
+    /// Takes note of a return from Ring, and reports whether it is the open sign-in's.
     @discardableResult
     func receive(_ url: URL) -> Bool {
-        guard let state = loadState(), case .waiting = state.step,
-              let returned = PaykitRingReturn(url, nonce: state.returnNonce)
-        else { return false }
-        self.returned = returned
+        guard let state = loadState(), let returned = PaykitRingReturn(url, nonce: state.returnNonce) else { return false }
+        switch state.step {
+        case .waiting: self.returned = returned
+        // Ring's answer is in already, so the sign-in goes on whatever the link says.
+        case .granted, .accepted: break
+        case .acknowledging: return false
+        }
         return true
     }
 
@@ -248,7 +251,7 @@ actor PaykitRingSignIn {
                 guard let state = try await state(attempt) else { return Ending.failed }
                 return try await finish(state, attempt: attempt)
             } catch {
-                return fail(error, attempt: attempt)
+                return await fail(error, attempt: attempt)
             }
         }
         run = task
@@ -314,20 +317,21 @@ actor PaykitRingSignIn {
         if case .waiting = state.step {
             switch try await waitForGrant(state, attempt: attempt) {
             case let .granted(session):
-                guard PubkyPublicKeyFormat.matches(session.publicKey, state.pubky), session.capabilities == state.capabilities,
-                      session.clientId == PubkySessionService.clientID, attempt.isCurrent
-                else {
+                let isExpected = PubkyPublicKeyFormat.matches(session.publicKey, state.pubky)
+                    && session.capabilities == state.capabilities && session.clientId == PubkySessionService.clientID
+                state.step = .granted(session: session.sessionSecret)
+                guard saveGrant(state, isExpected: isExpected) else {
                     await Self.revoke(session.sessionSecret, calls)
                     try attempt.check()
                     throw Refused()
                 }
-                state.step = .granted(session: session.sessionSecret)
-                try save(state, attempt)
+                try attempt.check()
             case let .ended(ending, canStillSucceed):
                 if !canStillSucceed {
-                    endRequest()
                     discard(attempt)
                 }
+                await endRequest()
+                try attempt.check()
                 return ending
             }
         }
@@ -351,6 +355,24 @@ actor PaykitRingSignIn {
             acknowledge(state, receipt, attempt: attempt)
         }
         return .signedIn
+    }
+
+    /// Saves the grant also when the user just left, so Ring's return or the next tap goes on with it. The relay hands it out
+    /// once: when it can't be saved or isn't the expected one, the request goes too, and the next tap asks Ring anew.
+    private func saveGrant(_ state: PaykitRingSignInState, isExpected: Bool) -> Bool {
+        // Gone after a sign-out, a wipe or a sign-in for another pubky.
+        guard let saved = loadState(), saved.reference == state.reference, case .waiting = saved.step else { return false }
+        if isExpected {
+            do {
+                try calls.saveState(state)
+                return true
+            } catch {
+                Logger.warn("Grant not saved: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+        }
+        deleteState()
+        calls.discardStore()
+        return false
     }
 
     /// Enrolls the wallet with `session`, then saves `state`, the step after it.
@@ -381,7 +403,7 @@ actor PaykitRingSignIn {
     }
 
     /// Keeps a sign-in that failed on something that may pass, for the next `resume`, and ends any other.
-    private func fail(_ error: Error, attempt: PaykitOpenAttempt) -> Ending {
+    private func fail(_ error: Error, attempt: PaykitOpenAttempt) async -> Ending {
         guard attempt.isCurrent, !(error is CancellationError) else { return .cancelled }
         Logger.warn("Sign-in through Pubky Ring failed: \(PaykitWalletService.describe(error))", context: Self.context)
         if !Self.mayPass(error) {
@@ -391,7 +413,8 @@ actor PaykitRingSignIn {
                 Task { await Self.revoke(session, calls) }
             }
         }
-        return .failed
+        await endRequest()
+        return attempt.isCurrent ? .failed : .cancelled
     }
 
     private static func mayPass(_ error: Error) -> Bool {
@@ -411,12 +434,13 @@ actor PaykitRingSignIn {
         calls.discardStore()
     }
 
-    /// Core ends a request only once a delivery under way is through, which nobody waits for.
-    private func endRequest() {
+    /// Core would go on listening and take a grant nobody waits for. It ends a request only once a delivery under way is
+    /// through, so not longer than `signOutDeadline`.
+    private func endRequest() async {
         guard let requestId else { return }
         self.requestId = nil
         let calls = calls
-        Task { await calls.cancelGrant(requestId) }
+        _ = await withDeadline(PubkySessionService.signOutDeadline()) { await calls.cancelGrant(requestId) }
     }
 
     /// The session nothing uses once the sign-in ends. An installed wallet goes on with its own, also when only the save after
