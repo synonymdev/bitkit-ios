@@ -189,8 +189,7 @@ final class PaykitWalletService: Sendable {
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
-        await ringSignIn.stop()
-        await PaykitRingShopApproval.shared.end()
+        await Self.shutDown(ringSignIn, .shared, lifecycle)
         try await lifecycle.wipe()
     }
 

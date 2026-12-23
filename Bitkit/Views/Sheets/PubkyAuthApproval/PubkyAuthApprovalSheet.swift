@@ -995,6 +995,8 @@ struct PubkyAuthApprovalSheet: View {
         guard let pubky = tap.publicKey, ring.isLinked(pubky) else { return nil }
         return { [ring, pubkyProfile, link = config.request.rawUrl] in
             guard let choice = tap.choice else { throw CancellationError() }
+            // Nothing is kept for a shop whose sheet has closed by now.
+            try visit.check()
             try await ring.signIn(link: link, pubky: pubky, choice: choice, isLockedSince: { !tap.isStillUnlocked() }) {
                 try await pubkyProfile.retryPaykitWallet(visit: visit)
             }
