@@ -45,7 +45,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// The covered requests that nothing has paid yet.
     struct Covered: Equatable {
-        /// Left out of the user's requests while they are being paid or, for `hiddenWait`, wait for a read of the feed.
+        /// Left out of the user's lists while they are being paid or, for `hiddenWait`, wait for a read of the feed.
         var hidden: Set<RequestId> = []
         /// Shown, but not opening on their own, as they may still be paid.
         var waiting: Set<RequestId> = []
@@ -62,7 +62,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// Refusals the next read can lift: the contact's private list, a record or more of the feed hasn't arrived yet.
     private static let waitingCodes: Set<String> = ["waiting_for_list", "record_read_owed", "read_again"]
-    /// How long a request that waits for that stays out of the user's requests.
+    /// How long a request that waits for that stays out of the user's lists.
     static let hiddenWait: TimeInterval = 60
     /// How far the clocks of a request's sender and of who accepted the Allowance may be apart, as in 3.2.
     private static let acceptanceClockToleranceMs: UInt64 = 30000

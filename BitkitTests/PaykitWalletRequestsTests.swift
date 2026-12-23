@@ -4064,6 +4064,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testARequestAnAllowanceIsPayingSaysSo() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        var request = oneTime(payee: payee)
+        request.manualOnly = false
+        await wallet.set(allowances: [allowance(from: payee)])
+        let (host, automatic) = app()
+        await automatic.afterReceive(wallet).value
+        await wallet.set(requests: [request])
+        let during = OSAllocatedUnfairLock(initialState: [PaykitIncomingRequest]())
+        await wallet.set(beforePaying: {
+            let requests = try? await host.incomingRequests()
+            during.withLock { $0 = requests ?? [] }
+        })
+
+        await automatic.afterReceive(wallet).value
+
+        XCTAssertEqual(during.withLock { $0 }.map(\.status), [.beingPaid])
+        XCTAssertEqual(during.withLock { $0 }.map(\.isBeingPaidAutomatically), [true])
+        let afterwards = try await host.incomingRequests()
+        XCTAssertEqual(afterwards.map(\.isBeingPaidAutomatically), [false], "It is listed once Paykit has answered")
+    }
+
     func testAnAutomaticPaymentPaysTheLightningDestinationItLookedUp() async throws {
         let request = try oneTime(payee: key(5).bytes)
         await wallet.set(requests: [request])

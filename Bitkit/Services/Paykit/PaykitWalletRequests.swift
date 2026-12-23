@@ -291,15 +291,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let covered = await automaticPayments().covered(among: requests)
         let oneTime: [PaykitIncomingRequest] = requests.compactMap { request in
             // Paykit marks a blocked payee's open request from its own last read of the deny list.
-            guard request.status != .blocked, !covered.hidden.contains(request.id),
-                  let payee = try? PaykitWalletContacts.publicKey(request.id.payee)
+            guard request.status != .blocked, let payee = try? PaykitWalletContacts.publicKey(request.id.payee)
             else { return nil }
             var shown = PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
             if dismissed.contains(request.id.key) {
                 shown = shown.shownDismissed()
             }
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
-            return shown
+            return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
         }
         let periods = try await periods(wallet).map { $0.shown(beingPaid: beingPaid) }
         // As on Bitkit 3.2, nothing of a blocked contact stays in the history.
