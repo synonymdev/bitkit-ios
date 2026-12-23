@@ -105,12 +105,15 @@ actor PaykitRingSignIn {
     private let calls: PaykitRingSignInCalls
     private var attempt: PaykitOpenAttempt?
     private var run: Task<Ending, Never>?
+    /// The run `pause` left, until it is known to be over: it may still save a grant, which the relay hands out once.
+    private var left: Task<Ending, Never>?
     private var acknowledging: Task<Void, Never>?
     private var requestId: String?
     /// Counts the sign-ins started, so an end that waited leaves the store of a later one alone.
     private var starts = 0
-    /// Counts the calls of `stop`, so a sign-in still waiting for an earlier one to end isn't started after a sign-out.
-    private var stops = 0
+    /// Counts the calls of `signIn` and `stop`, so a sign-in still waiting for an earlier one to end neither starts after a
+    /// sign-out nor ends a later one.
+    private var turns = 0
     /// The last return from Ring no look has followed yet.
     private var returned: PaykitRingReturn?
 
@@ -130,29 +133,31 @@ actor PaykitRingSignIn {
         guard PubkyPublicKeyFormat.normalized(pubky) != nil else {
             return .failed
         }
-        let stopsBefore = stops
+        guard visit.isCurrent else { return .cancelled }
+        turns += 1
+        let turn = turns
         repeat {
             await pause()
+            guard visit.isCurrent, turns == turn else { return .cancelled }
         } while run != nil
-        guard visit.isCurrent, stops == stopsBefore else {
-            return .cancelled
-        }
         if let state = openState(for: pubky) {
+            guard !mayStillGetGrant(state) else { return .failed }
             return await start { attempt in try await self.reopen(state, attempt: attempt) }
         }
         repeat {
             await end()
+            guard visit.isCurrent, turns == turn else { return .cancelled }
         } while run != nil
-        guard visit.isCurrent, stops == stopsBefore else {
-            return .cancelled
-        }
         return await start { attempt in try await self.request(pubky: pubky, attempt: attempt) }
     }
 
     /// Goes on with a sign-in an earlier launch, a wait the user left or a failure Ring may still turn around left open. Nil
     /// when there is none, when it is running already, or when this phone has another identity by now, which ends it.
     func resume() async -> (pubky: String, ending: Ending)? {
-        guard run == nil, let state = loadState() else { return nil }
+        guard run == nil else { return nil }
+        let turn = turns
+        await waitForLeft()
+        guard run == nil, turns == turn, let state = loadState(), !mayStillGetGrant(state) else { return nil }
         if case let .acknowledging(receipt) = state.step {
             acknowledge(state, receipt, attempt: currentAttempt())
             return nil
@@ -180,28 +185,46 @@ actor PaykitRingSignIn {
 
     /// Ends the wait, as when the user leaves the screen, and keeps what the sign-in saved, so it can go on later.
     func pause() async {
-        guard let run else { return }
+        guard let run else {
+            await waitForLeft()
+            return
+        }
         endAttempt()
         let requestId = requestId
         self.run = nil
         self.requestId = nil
-        let calls = calls
-        _ = await withDeadline(PubkySessionService.signOutDeadline()) {
-            if let requestId {
-                await calls.cancelGrant(requestId)
-            }
-            _ = await run.value
-        }
+        left = run
+        await waitForLeft(cancelling: requestId)
     }
 
     /// Ends the sign-in for good, as for a sign-out or a wipe: nothing it does from now on is saved, and a session it holds but
     /// doesn't use is signed out, for at most `signOutDeadline`.
     func stop() async {
-        stops += 1
+        turns += 1
         await end()
     }
 
     // MARK: - Run
+
+    private func waitForLeft(cancelling requestId: String? = nil) async {
+        guard let left else { return }
+        let calls = calls
+        let ending = await withDeadline(PubkySessionService.signOutDeadline()) {
+            if let requestId {
+                await calls.cancelGrant(requestId)
+            }
+            return await left.value
+        }
+        if ending != nil, self.left == left {
+            self.left = nil
+        }
+    }
+
+    /// Whether the run the user left is still taking the grant `state` waits for. Another one would look for it in vain, and
+    /// end the sign-in the grant is saved in.
+    private func mayStillGetGrant(_ state: PaykitRingSignInState) -> Bool {
+        left != nil && state.step == .waiting
+    }
 
     /// What `stop` does, also for a new sign-in.
     private func end() async {
@@ -209,6 +232,8 @@ actor PaykitRingSignIn {
         let starts = starts
         let (run, acknowledging, requestId, state) = (run, acknowledging, requestId, loadState())
         self.run = nil
+        // Without the saved sign-in it can't save its grant any more.
+        left = nil
         self.acknowledging = nil
         self.requestId = nil
         acknowledging?.cancel()
