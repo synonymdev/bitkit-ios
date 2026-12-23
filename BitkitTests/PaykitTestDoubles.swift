@@ -135,6 +135,9 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
         lock.withLock { requests }
     }
 
+    /// Each state saved, in order.
+    private(set) var saves: [[PaykitSentRequest]] = []
+
     /// What `save` throws from now on instead of saving.
     private var saveError: Error?
 
@@ -164,6 +167,7 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
                 throw saveError
             }
             self.requests = requests
+            saves.append(requests)
         }
     }
 }
@@ -303,14 +307,14 @@ extension OneTimeRequest {
     /// A request with none of the terms this wallet only shows.
     init(
         id: RequestId, record: Data, amount: Amount, paymentReference: String, label: String?, proposalExpiresAtMs: UInt64?,
-        createdAtMs: UInt64 = 1_700_000_000_000, paymentDeadlineMs: UInt64? = nil, status: OneTimeRequestStatus, stopReason: String? = nil,
-        held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
+        createdAtMs: UInt64 = 1_700_000_000_000, paymentDeadlineMs: UInt64? = nil, metadataJson: Data? = nil,
+        status: OneTimeRequestStatus, stopReason: String? = nil, held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
     ) {
         self.init(
             id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
             proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: createdAtMs, paymentDeadlineMs: paymentDeadlineMs,
-            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: nil, status: status, stopReason: stopReason, held: held,
-            manualOnly: manualOnly, divergent: divergent, receipt: receipt
+            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: metadataJson, status: status, stopReason: stopReason, held: held,
+            manualOnly: manualOnly, divergent: divergent, receipt: receipt, allowance: nil
         )
     }
 }
@@ -332,13 +336,40 @@ extension PayeeRequest {
     }
 }
 
+/// The payer and the payee of Paykit's USDT proof fixtures.
+enum PaykitTestIdentity {
+    static let payerId = "6frao8w9ss5cn544qd64hynikrbr97ae1s5941c7ma5e1epifhgy"
+    static let payeeId = "7p4fn44qoshcwgfndz5grt7fyyz1eycqyduxdqe8o58of1byzodo"
+    static let payer = (try? pubkyPublicKeyToBytes(value: payerId)) ?? Data()
+    static let payee = (try? pubkyPublicKeyToBytes(value: payeeId)) ?? Data()
+}
+
 extension MethodPayment {
     /// A payment the user started.
     init(endpoint: String, payload: String, amount: Amount, attemptId: String, paymentReference: String?) {
         self.init(
-            endpoint: endpoint, payload: payload, amount: amount, attemptId: attemptId, paymentReference: paymentReference,
-            userStarted: true, allowanceRecordKey: nil
+            payer: PaykitTestIdentity.payer, payee: PaykitTestIdentity.payee, endpoint: endpoint, payload: payload, amount: amount,
+            attemptId: attemptId, paymentReference: paymentReference, userStarted: true, allowanceRecordKey: nil
         )
+    }
+}
+
+extension MethodProof {
+    /// A proof of a payment for a request.
+    init(endpoint: String, payload: String?, amount: Amount, attemptId: String, proofJson: Data) {
+        self.init(
+            payer: PaykitTestIdentity.payer, payee: PaykitTestIdentity.payee, endpoint: endpoint, payload: payload, amount: amount,
+            paidFor: .request, attemptId: attemptId, proofJson: proofJson
+        )
+    }
+}
+
+extension PaykitUsdt.Proof {
+    /// A well-formed proof of the transfer `hash` names, 64 hex digits; its signature signs nothing.
+    static func fake(hash: String) -> PaykitUsdt.Proof {
+        PaykitUsdt.Proof(UsdtPaymentProof(
+            chainId: PaykitUsdt.chainId, transactionHash: "0x" + hash, receiptLogIndex: "3", signature: "0x" + String(repeating: "1c", count: 65)
+        ))
     }
 }
 
@@ -360,15 +391,24 @@ extension PaykitLnurlPay {
     }
 }
 
-extension PaykitReviewedRequest {
-    /// A request that expires right after a payment first checked it, as while its send waits in a queue.
-    static func expiringAfterOneCheck() -> PaykitReviewedRequest {
+/// What ends a payment right after it was first checked, as while its send waits in a queue.
+enum PaykitPaymentEnd: CaseIterable {
+    case requestExpires, walletCloses
+
+    func afterOneCheck<T>(_ pay: () async throws -> T) async rethrows -> T {
         let checks = OSAllocatedUnfairLock(initialState: 0)
-        return PaykitReviewedRequest(expiresAtMs: 2000, now: {
+        let isFirst: @Sendable () -> Bool = {
             checks.withLock {
                 $0 += 1
-                return $0 == 1 ? 2000 : 2001
+                return $0 == 1
             }
-        })
+        }
+        switch self {
+        case .requestExpires:
+            let request = PaykitReviewedRequest(expiresAtMs: 2000, now: { isFirst() ? 2000 : 2001 })
+            return try await PaykitRailCancellation.$request.withValue(request, operation: pay)
+        case .walletCloses:
+            return try await PaykitRailCancellation.$isWalletOpen.withValue(isFirst, operation: pay)
+        }
     }
 }

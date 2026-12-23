@@ -53,8 +53,11 @@ struct PubkyChoiceView: View {
         _ pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
         pubkyProfile: PubkyProfileManager,
+        shops: PaykitRingShopApproval? = nil,
         reloadRows: () -> Void
     ) async throws -> PubkyProfile? {
+        // A shop that waits for an earlier sign-in doesn't come back with this one.
+        (shops ?? .shared).signInEnded()
         pubkyProfile.cancelRingIdentityLookups(except: pubky)
         do {
             return try await pubkyProfile.signInWithRingIdentity(pubky: pubky, visit: visit)
@@ -159,7 +162,7 @@ struct PubkyChoiceView: View {
         .onDisappear {
             visit.end()
             // Back ends the wait for Ring. Its request stays open, for the next tap on the row or Ring's return.
-            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }

@@ -131,7 +131,7 @@ extension LightningService: OnchainReleasing {
             spendable: listSpendableOutputs(), original: original, confirmedTxids: confirmedTxids
         )
         guard let originalCount = inputSets.first?.count else { throw OnchainSendAttemptError.retryUnavailable }
-        let address = try await newAddress()
+        let address = try await ReceiveAddressReservationStore.shared.nextSavingsAddress { try await newAddress() }
         var lastError: Error = OnchainSendAttemptError.retryConstruction
         for utxos in inputSets {
             var feeRate = max(recovery.satsPerVbyte, recovery.candidateFeeRates?.values.max() ?? 0) + 2
@@ -595,6 +595,7 @@ actor OnchainSendAttemptService {
     private let localFollowup: any OnchainSendLocalFollowupHandling
     private let winningFee: (OnchainSendAttempt) async throws -> UInt64?
     private let store: any OnchainSendAttemptStoring
+    private let legacyPaykit: LegacyPaykitWalletBackup.Storage
     private var knownAttempt: OnchainSendAttempt?
     private var heldCandidate: HeldCandidate?
     private weak var stoppingNode: AnyObject?
@@ -606,8 +607,10 @@ actor OnchainSendAttemptService {
     init(
         store: any OnchainSendAttemptStoring = OnchainSendAttemptStore(),
         localFollowup: any OnchainSendLocalFollowupHandling = OnchainSendLocalFollowup(),
-        winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64? = OnchainSendLocalFollowup.observedFee
+        winningFee: @escaping (OnchainSendAttempt) async throws -> UInt64? = OnchainSendLocalFollowup.observedFee,
+        legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain
     ) {
+        self.legacyPaykit = legacyPaykit
         self.localFollowup = localFollowup
         self.winningFee = winningFee
         self.store = store
@@ -1163,6 +1166,8 @@ actor OnchainSendAttemptService {
         guard var attempt = try currentAttempt(), attempt.status == .accepted,
               attempt.txid?.caseInsensitiveCompare(txid) == .orderedSame
         else { return }
+        // Before the backup drops the attempt, whose proof would no longer go up without it.
+        try LegacyPaykitWalletBackup.settleProof(of: attempt, in: legacyPaykit)
         attempt.localFollowupComplete = true
         try store.save([attempt])
         knownAttempt = attempt

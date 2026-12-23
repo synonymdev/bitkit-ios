@@ -77,8 +77,10 @@ enum PaykitPaymentRequestService {
 
 extension ContactsManager {
     /// The contacts a payment or subscription can be requested from: those checked, without the ones that use no Paykit app.
+    /// None until the wallet told who is a contact.
     var paymentRequestTargets: [PaykitPaymentRequestTarget] {
-        contacts.filter { [.reachable, .unknown].contains(paymentRequestReach[$0.publicKey]) }
+        guard hasLoaded else { return [] }
+        return contacts.filter { [.reachable, .unknown].contains(paymentRequestReach[$0.publicKey]) }
             .map { PaykitPaymentRequestTarget(publicKey: $0.publicKey) }
     }
 
@@ -86,7 +88,7 @@ extension ContactsManager {
         if hasLoaded {
             return contacts.allSatisfy { paymentRequestReach[$0.publicKey] != nil } ? .loaded : .loading
         }
-        return loadErrorMessage == nil || isAwaitingFirstLoad ? .loading : .failed
+        return listLoadError == nil ? .loading : .failed
     }
 
     func paymentRequestTarget(publicKey: String) -> PaykitPaymentRequestTarget? {

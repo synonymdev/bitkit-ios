@@ -32,4 +32,20 @@ final class AppRootContentTests: XCTestCase {
         XCTAssertEqual(resolve(update: true), .criticalUpdate)
         XCTAssertEqual(resolve(), .wallet)
     }
+
+    func testAWalletShowsItsMainViewOnlyOnceNothingElseIsUp() {
+        func resolve(
+            editing: Bool = false, initializing: Bool = false, restoring: Bool = false, locked: Bool = false
+        ) -> ExistingWalletContent {
+            ExistingWalletContent.resolve(
+                isEditingConnection: editing, isInitializing: initializing, isRestoringWallet: restoring, isLocked: locked
+            )
+        }
+
+        XCTAssertEqual(resolve(editing: true, initializing: true, restoring: true, locked: true), .connectionRecovery)
+        XCTAssertEqual(resolve(initializing: true, restoring: true, locked: true), .initializing)
+        XCTAssertEqual(resolve(restoring: true, locked: true), .restoreSuccess)
+        XCTAssertEqual(resolve(locked: true), .pinCheck)
+        XCTAssertEqual(resolve(), .main)
+    }
 }

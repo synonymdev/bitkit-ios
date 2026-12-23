@@ -540,7 +540,7 @@ final class PaykitSendTests: XCTestCase {
             context: context, host: host, sends: sends, attempts: OnchainSendAttemptService(store: journal),
             effects: PaykitAppOutcomeEffects(
                 checks: PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(suite!).json")),
-                linkContact: { _, _ in }, notify: { [notices] notice in notices.withLock { $0.append(notice) } }, swapHoldHash: { _ in nil }
+                linkContact: { _, _ in }, notify: { [notices] notice in notices.withLock { $0.append(notice) } }, onchainSend: { _ in nil }
             )
         )
     }
@@ -648,9 +648,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func decline(_: RequestId) async throws {}
 
-    func sendRequest(to _: String, sats _: UInt64, note _: String, expiresAt _: Date?,
-                     endpoints _: [ListEndpoint]) async throws -> PaykitSentRequest
-    {
+    func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable
     }
 

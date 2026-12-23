@@ -34,7 +34,7 @@ final class ShopContactImporter {
     }
 
     /// Saves the sellers that are neither contacts already, deleted by the user nor blocked, and returns whether it saved any.
-    /// `readDeletions` adds what the user deleted on another device; when it fails nothing is saved.
+    /// `readDeletions` adds what the user deleted on another device, before each seller; when it fails no more are saved.
     nonisolated static func saveContacts(
         to host: any PaykitContactsHost, deleted: DeletedContacts = DeletedContacts(),
         readDeletions: @escaping @Sendable () async throws -> Void = { try await BackupService.shared.mergeStoredDeletedContacts() }
@@ -46,13 +46,14 @@ final class ShopContactImporter {
                 !saved.contains(PubkyPublicKeyFormat.normalized($0) ?? $0) && !deleted.contains($0, of: owner)
             }
             guard !new.isEmpty else { return false }
-            try await readDeletions()
             var changed = false
             for publicKey in new {
                 try Task.checkCancellation()
-                guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
+                try await readDeletions()
                 // Read for each seller: the user can delete one while the page is saved.
-                if try await host.saveContactUnlessBlocked(publicKey: publicKey, isDeleted: { deleted.contains(publicKey, of: owner) }) {
+                if try await host.saveContactUnlessBlocked(
+                    publicKey: publicKey, isDeleted: { deleted.contains(publicKey, of: owner) }, isStillCurrent: isStillCurrent
+                ) {
                     changed = true
                 }
             }

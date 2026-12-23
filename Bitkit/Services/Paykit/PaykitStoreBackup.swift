@@ -1,0 +1,262 @@
+import Combine
+import Foundation
+import Paykit
+
+/// Paykit's own backup of each identity's wallet, as the wallet backup keeps it under a key of its own, in the format both
+/// apps share. A wallet restored from it is the same Paykit app as before, so its Allowances go on. It holds that wallet's
+/// keys: it is never logged, and never saved on this device.
+struct PaykitStoreBackup: Codable, Equatable {
+    static let currentVersion = 1
+    /// The backup server takes 20 MB in one request.
+    static let maxSize = 15_000_000
+
+    /// How far a wallet had read its feed.
+    struct Cursor: Codable, Comparable {
+        let generation: UInt64
+        let sequence: UInt64
+
+        static func < (one: Self, other: Self) -> Bool {
+            (one.generation, one.sequence) < (other.generation, other.sequence)
+        }
+    }
+
+    struct Store: Codable, Equatable {
+        /// In lowercase hex, as Paykit's `restore` needs it beside the bytes.
+        let appId: String
+        let generation: UInt64
+        let sequence: UInt64
+        let data: Data
+
+        init(appId: Data, cursor: Cursor, data: Data) {
+            self.appId = appId.hex
+            generation = cursor.generation
+            sequence = cursor.sequence
+            self.data = data
+        }
+
+        var cursor: Cursor {
+            Cursor(generation: generation, sequence: sequence)
+        }
+    }
+
+    enum Refusal: Error {
+        /// A later version of the app wrote the stored copy.
+        case newerVersion
+        /// The stored copy is of the same Paykit app, further on.
+        case olderStore
+        case tooLarge
+    }
+
+    private(set) var version = Self.currentVersion
+    /// In Unix milliseconds.
+    private(set) var createdAt: UInt64 = 0
+    /// By the identity's public key in lowercase hex.
+    private var stores: [String: Store] = [:]
+
+    init() {}
+
+    /// A stored copy that can't be read counts as an empty one. Throws for one a later version of the app wrote.
+    init(stored: Data) throws {
+        struct Version: Decodable { let version: Int }
+        let decoder = JSONDecoder()
+        if let version = try? decoder.decode(Version.self, from: stored).version, version > Self.currentVersion {
+            throw Refusal.newerVersion
+        }
+        self = (try? decoder.decode(Self.self, from: stored)) ?? Self()
+    }
+
+    func store(of identity: Data) -> Store? {
+        stores[identity.hex]
+    }
+
+    /// Puts `store` in the place of the one `identity` has, and leaves those of other identities.
+    mutating func set(_ store: Store, of identity: Data, at now: Date = Date()) throws {
+        if let stored = self.store(of: identity), stored.appId == store.appId, stored.cursor > store.cursor {
+            throw Refusal.olderStore
+        }
+        stores[identity.hex] = store
+        createdAt = UInt64(now.timeIntervalSince1970 * 1000)
+    }
+
+    func encoded() throws -> Data {
+        let data = try JSONEncoder().encode(self)
+        guard data.count <= Self.maxSize else { throw Refusal.tooLarge }
+        return data
+    }
+}
+
+/// What a backup needs of the open wallet.
+protocol PaykitBackupWallet: AnyObject, Sendable {
+    func appId() async throws -> Data
+    func identity() async throws -> Data
+    func backup() async throws -> Data
+    func unacknowledgedEvents() async throws -> [WalletEvent]
+    func acknowledgeEvents(through: Data) async throws
+}
+
+extension NativeWallet: PaykitBackupWallet {
+    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs.
+    func readFeed() async throws -> WalletReceiveReport {
+        let report = try await receive()
+        PaykitStoreBackups.shared.read(report)
+        return report
+    }
+}
+
+/// Tells when Paykit's store needs a backup, and takes it from the open wallet.
+final class PaykitStoreBackups: @unchecked Sendable {
+    static let shared = PaykitStoreBackups()
+
+    /// Taking the backup failed for now, or has to wait.
+    enum Unavailable: Error {
+        /// A payment would have to wait for it. The payment asks for a backup of its own.
+        case payScreenOpen
+        case notTaken
+    }
+
+    struct Taken {
+        let identity: Data
+        let store: PaykitStoreBackup.Store
+        fileprivate let changes: UInt64
+    }
+
+    private struct Open {
+        let wallet: any PaykitBackupWallet
+        let identity: Data
+        let appId: Data
+        var cursor: PaykitStoreBackup.Cursor
+    }
+
+    /// Which state of which Paykit app the wallet backup holds.
+    private struct Saved: Codable, Equatable {
+        let appId: Data
+        let cursor: PaykitStoreBackup.Cursor
+    }
+
+    private static let context = "PaykitStoreBackups"
+
+    private let savedUrl: URL
+    private let lock = NSLock()
+    private var open: Open?
+    private var changes: UInt64 = 0
+    private var isPaying = false
+    private let changedSubject = PassthroughSubject<Void, Never>()
+
+    /// `directory` is the one of Paykit's store.
+    init(directory: URL = Env.paykitStorage) {
+        savedUrl = PaykitWalletStore.backedUpUrl(in: directory)
+    }
+
+    /// Asks for a backup of the store.
+    var changedPublisher: AnyPublisher<Void, Never> {
+        changedSubject.eraseToAnyPublisher()
+    }
+
+    /// Whether a wallet is open whose feed was read to its end, so its state is one to go back to.
+    var isReady: Bool {
+        lock.withLock { open != nil }
+    }
+
+    /// Whether the open wallet's state isn't the one the wallet backup holds.
+    var needsBackup: Bool {
+        lock.withLock { open.map { saved != Saved(appId: $0.appId, cursor: $0.cursor) } ?? false }
+    }
+
+    var isPayScreenOpen: Bool {
+        get { lock.withLock { isPaying } }
+        set { lock.withLock { isPaying = newValue } }
+    }
+
+    /// The open wallet's feed was read to its end, up to `cursor`.
+    func received(_ wallet: any PaykitBackupWallet, cursor: PaykitStoreBackup.Cursor) async throws {
+        let known = lock.withLock { open }.flatMap { $0.wallet === wallet ? $0 : nil }
+        var current: Open
+        if let known {
+            current = known
+            current.cursor = cursor
+        } else {
+            current = try await Open(wallet: wallet, identity: wallet.identity(), appId: wallet.appId(), cursor: cursor)
+        }
+        lock.withLock { open = current }
+        // Told once: a state still waiting for its backup keeps the time it waits since.
+        if known?.cursor != cursor, needsBackup {
+            changed()
+        }
+    }
+
+    /// Any read of the feed. A backup from before a new receive key opens the restore question, which stops payments, and the
+    /// key changes without moving the cursor.
+    func read(_ report: WalletReceiveReport) {
+        if report.isKeyRotated {
+            changed()
+        }
+    }
+
+    /// This wallet changed something itself, which its feed doesn't always tell.
+    func changed() {
+        lock.withLock {
+            changes &+= 1
+            // Kept across launches: a change whose backup the app was closed before is backed up after the next opening.
+            saved = nil
+        }
+        changedSubject.send()
+    }
+
+    func closed() {
+        lock.withLock {
+            open = nil
+        }
+    }
+
+    /// The open wallet's state now, or nil when Paykit has none to give any more.
+    func take() async throws -> Taken? {
+        guard let (current, changes) = lock.withLock({ open.map { ($0, changes) } }) else { throw CancellationError() }
+        guard !isPayScreenOpen else { throw Unavailable.payScreenOpen }
+        do {
+            let data = try await Self.backup(of: current.wallet)
+            return Taken(
+                identity: current.identity, store: .init(appId: current.appId, cursor: current.cursor, data: data), changes: changes
+            )
+        } catch let error as WalletError {
+            Logger.warn("Paykit's store not backed up: \(PaykitWalletService.describe(error))", context: Self.context)
+            // The app left its identity or stopped: what is backed up stays.
+            if case .Recovery = error {
+                return nil
+            }
+            throw Unavailable.notTaken
+        }
+    }
+
+    /// `taken` needs no further backup, unless something changed since.
+    func settled(_ taken: Taken) {
+        lock.withLock {
+            guard changes == taken.changes, let appId = open?.appId, appId.hex == taken.store.appId else { return }
+            saved = Saved(appId: appId, cursor: taken.store.cursor)
+        }
+    }
+
+    private static func backup(of wallet: any PaykitBackupWallet) async throws -> Data {
+        do {
+            return try await wallet.backup()
+        } catch let WalletError.NotSent(failure) where failure.code() == "duties_too_large" {
+            guard let through = try await PaykitWalletService.lastHandledId(wallet.unacknowledgedEvents()) else {
+                throw WalletError.NotSent(failure: failure)
+            }
+            try await wallet.acknowledgeEvents(through: through)
+            return try await wallet.backup()
+        }
+    }
+
+    /// Read and written under the lock.
+    private var saved: Saved? {
+        get { (try? Data(contentsOf: savedUrl)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } }
+        set {
+            // Without the file the store is backed up again, so a failure to write it does no harm.
+            if let data = newValue.flatMap({ try? JSONEncoder().encode($0) }) {
+                try? data.write(to: savedUrl, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: savedUrl)
+            }
+        }
+    }
+}

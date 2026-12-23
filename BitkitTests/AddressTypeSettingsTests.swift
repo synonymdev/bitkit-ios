@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Combine
 import LDKNode
+import os
 import XCTest
 
 /// Tests for the multi-address-type feature in SettingsViewModel.
@@ -118,6 +119,118 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.nestedSegwit))
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.nativeSegwit))
         XCTAssertTrue(settings.addressTypesToMonitor.contains(.taproot))
+    }
+
+    // MARK: - Types with an address someone else holds
+
+    func testARestoreWatchesATypeAContactHoldsAnAddressOfAndKeepsItWhileEmpty() async throws {
+        let suite = "AddressTypeSettingsTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let reservations = ReceiveAddressReservationStore(defaults: defaults)
+        await reservations.restoreBackup(nil, givenAddresses: ["contact": [PaykitGivenAddress(addressType: "taproot", receiveIndex: 3)]])
+        settings.addressTypesToMonitor = [.nativeSegwit]
+
+        await settings.monitorReservedAddressTypes(reservations: reservations)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+
+        settings.monitorAllAddressTypes()
+        await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) { _ in 0 }
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], "An empty type nobody holds an address of goes")
+    }
+
+    func testATypeAMergeAddsWhileARestoreLooksForEmptyTypesStaysOn() async throws {
+        let before: [(name: String, types: [AddressScriptType])] = [
+            ("off before", [.nativeSegwit, .nestedSegwit, .legacy]),
+            ("already on, as after a restore", AddressScriptType.allAddressTypes),
+        ]
+        for (name, types) in before {
+            let reservations = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(name), operations: .init(
+                resolve: { _, index in "\(index)" }, reveal: { _, _, _ in }
+            ))
+            var additions = BackupMerge.WalletAdditions()
+            additions.reservedReceiveIndexCeilings = ["taproot": 4]
+            settings.addressTypesToMonitor = types
+
+            await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) { [additions] _ in
+                try await BackupService.applyMergedWallet(additions, reservations: reservations, monitorOnNode: { _, _ in })
+                return 0
+            }
+
+            XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], name)
+        }
+    }
+
+    func testATypeAMergeIsAboutToReserveAnAddressOfStaysOn() async throws {
+        let reservations = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults())
+        settings.monitorAllAddressTypes()
+
+        // A merge asks for the type first and saves its reservations after that.
+        await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) { [settings] _ in
+            settings.ensureMonitoring([.taproot])
+            return 0
+        }
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+
+        await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) { _ in 0 }
+        XCTAssertEqual(settings.addressTypesToMonitor, [.nativeSegwit], "An empty type nobody asks for goes")
+    }
+
+    func testATypeTheOtherPhoneGaveAnAddressOfIsWatchedAndRevealedOnceItsBackupJoins() async throws {
+        let revealed = expectation(description: "The node moved to the Taproot address the other phone gave")
+        let reservations = ReceiveAddressReservationStore(defaults: .standard, operations: .init(
+            resolve: { _, index in "\(index)" },
+            reveal: { addressType, index, _ in
+                if addressType == .taproot, index == 4 {
+                    revealed.fulfill()
+                }
+            }
+        ))
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        var additions = BackupMerge.WalletAdditions()
+        additions.reservedReceiveIndexCeilings = ["nativeSegwit": 2]
+        additions.givenAddresses = ["contact": [PaykitGivenAddress(addressType: "taproot", receiveIndex: 4)]]
+
+        try await BackupService.applyMergedWallet(additions, reservations: reservations)
+
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+        await fulfillment(of: [revealed], timeout: 5)
+
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        try await BackupService.applyMergedWallet(additions, reservations: reservations)
+        XCTAssertEqual(settings.addressTypesToMonitor, [.nativeSegwit], "A type the user turned off stays off until it is given out again")
+    }
+
+    func testAWipeEndsWhatAMergeStillDoesOnTheNodeBeforeTheNextWalletRuns() async throws {
+        let reachedNextWallet = expectation(description: "The next wallet's node was touched")
+        reachedNextWallet.isInverted = true
+        reachedNextWallet.assertForOverFulfill = false
+        let wiped = expectation(description: "Wiped while the first type was added")
+        wiped.assertForOverFulfill = false
+        let isWiped = OSAllocatedUnfairLock(initialState: false)
+        let touchNode: @Sendable () -> Void = {
+            if isWiped.withLock({ $0 }) {
+                reachedNextWallet.fulfill()
+            }
+        }
+        let reservations = ReceiveAddressReservationStore(defaults: .standard, operations: .init(
+            resolve: { _, index in "\(index)" },
+            reveal: { _, _, _ in touchNode() }
+        ))
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        var additions = BackupMerge.WalletAdditions()
+        additions.reservedReceiveIndexCeilings = ["taproot": 4, "legacy": 2]
+
+        try await BackupService.applyMergedWallet(additions, reservations: reservations, monitorOnNode: { _, _ in
+            touchNode()
+            await reservations.clear()
+            await reservations.restoreBackup(["nativeSegwit": 3])
+            isWiped.withLock { $0 = true }
+            wiped.fulfill()
+        })
+
+        await fulfillment(of: [wiped], timeout: 5)
+        await fulfillment(of: [reachedNextWallet], timeout: 0.5)
     }
 
     // MARK: - Required refund address type

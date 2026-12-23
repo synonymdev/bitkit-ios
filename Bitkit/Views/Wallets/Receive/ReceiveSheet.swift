@@ -147,8 +147,7 @@ struct ReceiveSheet: View {
             PaymentRequestAmountView(
                 initialDraft: draft,
                 target: target,
-                onContinue: { updatedDraft in navigationPath.append(.paymentRequestDetails(updatedDraft, target)) },
-                allowedAssets: [.btc]
+                onContinue: { updatedDraft in navigationPath.append(.paymentRequestDetails(updatedDraft, target)) }
             )
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("PaymentRequestAmount")

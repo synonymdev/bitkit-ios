@@ -24,7 +24,15 @@ enum AppDataMigrations {
             defaults.set(1, forKey: versionKey)
         }
 
-        // Migrations 2 and 3 moved Paykit v0.1 settings, which Paykit v0.2 does not read.
+        // Migration 2 moved a Paykit v0.1 setting, which Paykit v0.2 does not read.
+
+        // Migration 3: Show Paykit to every wallet once. A stored off came from 2.x wipes or the Dev Settings switch, before
+        // Paykit was public. An off set after 3.2 ran this stays.
+        if current < 3 {
+            defaults.removeObject(forKey: PaykitUISwitch.key)
+            defaults.set(3, forKey: versionKey)
+        }
+
         if current < 4 {
             migration4(defaults: defaults)
             defaults.set(4, forKey: versionKey)
@@ -45,6 +53,10 @@ enum AppDataMigrations {
                 if hasSession {
                     defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
                 }
+            }
+            // 3.2 backed up only the highest index it gave contacts. Who got which address goes up now, not at the next change.
+            if defaults.data(forKey: ReceiveAddressReservationStore.defaultsKey) != nil {
+                BackupService.markWalletBackupRequiredBeforeObservation(defaults: defaults)
             }
             // 3.2.0's own pending removal: migration 6's mark, or a sign-out or wipe, removes the endpoints now.
             defaults.removeObject(forKey: publicPaykitCleanupPendingKey)

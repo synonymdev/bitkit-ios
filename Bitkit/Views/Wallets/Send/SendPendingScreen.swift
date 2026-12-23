@@ -529,18 +529,15 @@ struct SendPendingScreen: View {
         if ordinarySendResolved {
             return t("wallet__onchain_earlier_restored")
         }
-        switch onchainAttempt?.status {
-        case .rejected:
-            return t("wallet__onchain_rejected_pending", variables: ["reason": onchainAttempt?.rejectionReason ?? ""])
-        case .unknown, .pending:
-            return t("wallet__onchain_unknown_pending")
-        case .accepted:
-            if localFollowupUnavailable {
-                return t("wallet__onchain_pending_followup_failed")
-            }
-            return t("wallet__onchain_pending_followup")
-        case .none:
-            return t("wallet__send_pending_note")
+        return Self.pendingMessage(of: onchainAttempt, localFollowupUnavailable: localFollowupUnavailable)
+    }
+
+    static func pendingMessage(of attempt: OnchainSendAttempt?, localFollowupUnavailable: Bool) -> String {
+        switch attempt?.status {
+        case .rejected: t("wallet__onchain_rejected_pending", variables: ["reason": attempt?.rejectionReason ?? ""])
+        case .unknown, .pending: t("wallet__onchain_unknown_pending")
+        case .accepted: t(localFollowupUnavailable ? "wallet__onchain_pending_followup_failed" : "wallet__onchain_pending_followup")
+        case .none: t("wallet__send_pending_note")
         }
     }
 
