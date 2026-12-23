@@ -341,20 +341,26 @@ final class PaykitStoreUploadTests: XCTestCase {
     private final class Server: @unchecked Sendable {
         var stored: Data?
         var error: Error?
+        var readError: Error?
+        var writeError: Error?
         private(set) var writes = 0
-        /// As the server's client does: a copy this process wrote or merged isn't handed over again.
-        private var seen: Data?
+        /// As the server's client does: it hands a copy over once, also when the write after it failed.
+        private var seen: Set<Data> = []
 
         func putMerged(merge: (Data) async throws -> Void, build: () async throws -> Data) async throws -> Bitkit.MergedCopy {
             if let error {
                 throw error
             }
-            if let stored, stored != seen {
+            if let stored, readError == nil, !seen.contains(stored) {
                 try await merge(stored)
+                seen.insert(stored)
             }
             let next = try await build()
+            seen.insert(next)
+            if let writeError {
+                throw writeError
+            }
             stored = next
-            seen = next
             writes += 1
             return Bitkit.MergedCopy(version: Int64(writes), digest: nil)
         }
@@ -385,7 +391,7 @@ final class PaykitStoreUploadTests: XCTestCase {
             return try await server.putMerged(merge: merge, build: build)
         }, fetchBackup: { [server] key in
             XCTAssertEqual(key, "paykit_store")
-            if let error = server.error {
+            if let error = server.error ?? server.readError {
                 throw error
             }
             return server.stored
@@ -424,8 +430,49 @@ final class PaykitStoreUploadTests: XCTestCase {
         XCTAssertEqual(server.writes, 2)
     }
 
+    func testAFailedWriteLosesNoOtherIdentitysStoreAtTheNextUpload() async throws {
+        server.stored = try entry(sequence: 900, of: other)
+        server.writeError = VssMergeError.OutcomeUnknown
+        let stores = try await open()
+        let service = service(stores)
+        let failed = await service.triggerBackup(category: .paykitStore)
+        XCTAssertEqual(failed, .temporarilyUnavailable)
+        XCTAssertTrue(stores.needsBackup)
+
+        server.writeError = nil
+        let second = await service.triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual(second, .completed)
+        let stored = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+        XCTAssertNotNil(stored.store(of: identity))
+        XCTAssertEqual(stored.store(of: other)?.data, Data([9]))
+    }
+
+    func testAnOlderStateIsRefusedAtEveryUpload() async throws {
+        let newer = try entry(sequence: 6, of: identity)
+        server.stored = newer
+        let stores = try await open(sequence: 5)
+        let service = service(stores)
+        for _ in 0 ..< 2 {
+            stores.changed()
+            let outcome = await service.triggerBackup(category: .paykitStore)
+            XCTAssertEqual(outcome, .completed)
+            XCTAssertEqual(server.stored, newer)
+        }
+        XCTAssertEqual(server.writes, 0)
+    }
+
     func testAnUnreadableStoredCopyIsReplaced() async throws {
         server.stored = Data("no json".utf8)
+        let outcome = try await service(open()).triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertNotNil(try PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity))
+    }
+
+    func testAStoredCopyThatDoesNotDecryptIsReplaced() async throws {
+        server.stored = Data([1])
+        server.readError = VssError.GetError(errorDetails: "decrypt")
         let outcome = try await service(open()).triggerBackup(category: .paykitStore)
 
         XCTAssertEqual(outcome, .completed)
