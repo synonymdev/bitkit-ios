@@ -501,6 +501,7 @@ final class PubkySessionServiceTests: XCTestCase {
     @MainActor
     func testAWalletStartBehindAFailedRingSignInKeepsNoCopyOfRingsKey() async throws {
         TeardownSeams.stub()
+        defer { TeardownSeams.restore() }
         let secretKeyHex = String(repeating: "01", count: 32)
         let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
         let ringRecord: [String: Any] = [
@@ -549,7 +550,6 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(AdoptedPubkyReference.current, "The user sees a failed sign-in")
         startSignIn.open()
         _ = try? await start.value
-        TeardownSeams.restore()
 
         XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey), "Ring's key is never kept as Bitkit's own")
         XCTAssertNil(try Keychain.loadString(key: .paykitSession))
