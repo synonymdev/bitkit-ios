@@ -271,6 +271,15 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, .savings)
         order.receipt = PaykitSentReceipt(msgId: "receipt", payments: nil)
         XCTAssertNil(PaymentRequestEntry.sent(order).paymentOption)
+
+        var withoutAddress = PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 20000, note: "", createdAt: start, expiresAt: nil, invoice: ChannelFreeRailTests.invoice,
+            address: nil, status: .paid, usdtUnits: 5_000_000
+        )
+        withoutAddress.receipt = PaykitSentReceipt(msgId: "receipt", payments: ["0xab:7"])
+        XCTAssertEqual(PaymentRequestEntry.sent(withoutAddress).paymentOption, .usdt)
+        withoutAddress.receipt = PaykitSentReceipt(msgId: "receipt", payments: [paymentHash])
+        XCTAssertEqual(PaymentRequestEntry.sent(withoutAddress).paymentOption, .spending)
     }
 
     func testTheRailOfASentRequestShowsOnlyWhenItOfferedOne() {

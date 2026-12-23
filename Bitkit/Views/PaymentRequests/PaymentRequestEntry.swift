@@ -147,8 +147,10 @@ enum PaymentRequestEntry: Identifiable {
             guard offered.count > 1 else { return offered.first }
             // Offered several ways, so the payment Paykit credited says which one the payer took.
             guard let paid = request.receipt?.payments else { return nil }
-            guard let paymentHash = request.paymentHash else { return .savings }
-            return paid.contains { $0.caseInsensitiveCompare(paymentHash) == .orderedSame } ? .spending : .savings
+            if let paymentHash = request.paymentHash, paid.contains(where: { $0.caseInsensitiveCompare(paymentHash) == .orderedSame }) {
+                return .spending
+            }
+            return request.address == nil ? .usdt : .savings
         }
     }
 
