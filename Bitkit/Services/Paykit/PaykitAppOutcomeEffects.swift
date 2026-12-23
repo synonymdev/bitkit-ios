@@ -255,7 +255,7 @@ struct PaykitPaymentChecks: Sendable {
 
     /// The saved checks; none when no file was written yet. A file that can't be read throws, so a write never replaces
     /// the checks it holds.
-    private func stored() throws -> [PaykitPaymentCheck] {
+    func stored() throws -> [PaykitPaymentCheck] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         return try JSONDecoder().decode([PaykitPaymentCheck].self, from: Data(contentsOf: url))
     }

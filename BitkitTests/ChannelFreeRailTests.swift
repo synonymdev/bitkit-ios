@@ -687,12 +687,12 @@ extension ChannelFreeRailTests {
 
     /// What the send screens do with a payment of the invoice: `pending` holds the hashes they show as pending.
     private func payFromASendScreen(
-        _ wallet: WalletViewModel? = nil, timeoutSeconds: TimeInterval = 0.2
+        _ wallet: WalletViewModel? = nil, sats: UInt64? = nil, timeoutSeconds: TimeInterval = 0.2
     ) async -> (pending: [String], result: Result<WalletViewModel.SettledLightningPayment, Error>) {
         var pending: [String] = []
         do {
             let settled = try await (wallet ?? WalletViewModel()).sendWithTimeout(
-                bolt11: Self.invoice, timeoutSeconds: timeoutSeconds, onTimeout: { pending.append($0) }
+                bolt11: Self.invoice, sats: sats, timeoutSeconds: timeoutSeconds, onTimeout: { pending.append($0) }
             )
             return (pending, .success(settled))
         } catch {
@@ -739,6 +739,33 @@ extension ChannelFreeRailTests {
 
         let listed = await payFromASendScreen()
         XCTAssertEqual(listed.pending, [hash])
+    }
+
+    func testPayingAgainWithAnotherAmountDoesNotShowTheEarlierPayment() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        defer { SparkSendAttempts.clear() }
+        try await sendInDoubtAfterALeafFailure()
+        SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: 1000, expiresAt: 2, now: 1)
+        // Spark would return the earlier payment under the same key, so another amount is refused.
+        rail.keyedSends = [hash]
+        rail.refusal = Bitkit.ChannelFreeRailSendRefused(reason: "another amount")
+
+        // The earlier one is still open, or Spark makes it right then.
+        for isMade in [false, true] {
+            rail.onSend = { [rail] in
+                rail?.payments = isMade
+                    ? [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil)] : []
+            }
+            rail.payments = []
+            let other = await payFromASendScreen(sats: 2000)
+            rail.payments = []
+            let same = await payFromASendScreen(sats: 1000, timeoutSeconds: isMade ? 5 : 0.2)
+
+            XCTAssertEqual(other.pending, [], "made: \(isMade)")
+            XCTAssertThrowsError(try other.result.get(), "made: \(isMade)") { XCTAssertFalse($0 is Bitkit.PaymentTimeoutError, "\($0)") }
+            XCTAssertEqual(same.pending, isMade ? [] : [hash], "made: \(isMade)")
+            XCTAssertEqual(try? same.result.get().paymentHash, isMade ? hash : nil, "made: \(isMade)")
+        }
     }
 
     func testAPaymentSparkMadeDespiteItsErrorShowsAsSent() async throws {
@@ -2977,11 +3004,11 @@ extension ChannelFreeRailTests {
         let wait = Task { try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 5) }
         // The event must reach the watcher, so it is emitted only once the watch has started.
         var waited = 0
-        while wallet.watchSendContinuations[hash] == nil, waited < 500 {
+        while wallet.watchSendContinuations.isEmpty, waited < 500 {
             try await Task.sleep(nanoseconds: 10_000_000)
             waited += 1
         }
-        XCTAssertNotNil(wallet.watchSendContinuations[hash], "The send watch never started")
+        XCTAssertFalse(wallet.watchSendContinuations.isEmpty, "The send watch never started")
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .unexpectedError))
         wallet.notifyEventHandlers(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 2000))
         let settled = try await wait.value
@@ -2989,6 +3016,34 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(settled.paymentHash, hash)
         XCTAssertEqual(failures, 0, "No failure may reach the send screen")
         wallet.removeOnEvent(id: "failures")
+    }
+
+    func testTwoWaitsForOnePaymentEndEachOnItsOwn() async {
+        let hash = "c3c3"
+        let wallet = WalletViewModel()
+        let ended = expectation(description: "The first wait ends at its time limit")
+        let settled = expectation(description: "The second one goes on until the payment ends")
+        let first = Task {
+            do {
+                _ = try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 0.3)
+            } catch is Bitkit.PaymentTimeoutError {
+                ended.fulfill()
+            }
+        }
+        let second = Task {
+            if try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 5).feePaidSats == 2 {
+                settled.fulfill()
+            }
+        }
+
+        await fulfillment(of: [ended], timeout: 2)
+        wallet.notifyEventHandlers(.paymentSuccessful(paymentId: "other", paymentHash: "other", paymentPreimage: nil, feePaidMsat: 1000))
+        wallet.notifyEventHandlers(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 2000))
+        await fulfillment(of: [settled], timeout: 2)
+
+        XCTAssertTrue(wallet.watchSendContinuations.isEmpty)
+        first.cancel()
+        second.cancel()
     }
 
     func testChannelFailureDoesNotEndASparkRetryOfTheSameInvoice() async throws {

@@ -10,6 +10,8 @@ final class PaymentRequestsModel {
     private(set) var legacy: [LegacyPaykitPayment] = []
     /// The payments that may already have gone out and need checking, whose requests are never offered again.
     private(set) var checked: [PaykitPaymentCheck] = []
+    /// Whether `checked` could be read. Until it can, no request opens unless the user opens it from the list.
+    private var isCheckedRead = true
     private(set) var hasLoaded = false
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
     private(set) var expired: [PaykitIncomingRequest.ID] = []
@@ -106,12 +108,12 @@ final class PaymentRequestsModel {
     }
 
     /// Why the request can't be opened to pay now, nil when it can. The caller tells the user, so an expiry named here isn't
-    /// told a second time.
-    func obstacle(toPaying id: PaykitIncomingRequest.ID) -> PaymentRequestObstacle? {
+    /// told a second time. `opensByItself` when the user didn't ask for it.
+    func obstacle(toPaying id: PaykitIncomingRequest.ID, opensByItself: Bool = false) -> PaymentRequestObstacle? {
         guard let request = incoming.first(where: { $0.id == id })?.shown(beingPaid: host.requestsBeingPaid, at: now()) else {
             return .unavailable
         }
-        if needsCheck(request) {
+        if needsCheck(request) || opensByItself && !isCheckedRead {
             return .beingPaid
         }
         switch request.status {
@@ -140,9 +142,9 @@ final class PaymentRequestsModel {
     }
 
     /// Opens the payment a tapped subscription reminder was for once the list has it. The tap waits while `canOpen` doesn't
-    /// hold or the wallet can't be read; one paid or ended meanwhile opens nothing.
+    /// hold, or the wallet or the payments to check can't be read; one paid or ended meanwhile opens nothing.
     func openDue(of tap: PaykitSubscriptionReminders.Tap, canOpen: () -> Bool, onEnded: () -> Void) async {
-        guard let due = tap.due, canOpen(), await load(), tap.due == due, canOpen() else { return }
+        guard let due = tap.due, canOpen(), await load(), isCheckedRead, tap.due == due, canOpen() else { return }
         tap.due = nil
         guard let request = incoming.first(where: { due.isFor($0) && $0.isPayable }) else { return onEnded() }
         open(request)
@@ -203,7 +205,7 @@ final class PaymentRequestsModel {
             let subscriptions = try? await host.subscriptions()
             // A file read, so off the main actor, as `PaykitPaymentCheckRefresh` reads it.
             let checks = checks
-            let checked = await Task.detached { checks.all() }.value
+            let checked = await Task.detached { try? checks.stored() }.value
             guard load == loads else { return false }
             // Before the new list replaces the one that still had them payable.
             update()
@@ -213,7 +215,8 @@ final class PaymentRequestsModel {
             self.incoming = incoming.map { $0.shown(beingPaid: beingPaid, at: date) }
             self.sent = sent
             self.legacy = legacy
-            self.checked = checked
+            self.checked = checked ?? []
+            isCheckedRead = checked != nil
             self.subscriptions = subscriptions ?? self.subscriptions
             listedAt = started
             isRead = true

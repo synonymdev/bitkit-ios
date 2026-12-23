@@ -24,10 +24,9 @@ final class PaykitAllowancesModel {
         let load = loads
         do {
             let entries = try await host.allowances()
-            guard load == loads else { return }
-            self.entries = entries
             let paused = try await host.pausedPayments()
             guard load == loads else { return }
+            self.entries = entries
             self.paused = paused
         } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
             // The app was in the background: what was read last stays until the wallet is open again, which loads anew.

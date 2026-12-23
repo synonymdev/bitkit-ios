@@ -810,7 +810,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var attemptId: String?
         let result: PaykitPayResult
         do {
-            result = try await decide(wallet: wallet, isShown: isShown) {
+            result = try await decide(wallet: wallet, isShown: isShown, hasBegun: { attemptId != nil }) {
                 try await plans.during(plan) {
                     defer { attemptId = plans.attemptId }
                     return try await body()
@@ -845,7 +845,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func decide(
-        wallet: PaykitRequestsWallet, isShown: Bool, _ pay: () async throws -> PaymentResult
+        wallet: PaykitRequestsWallet, isShown: Bool, hasBegun: () -> Bool, _ pay: () async throws -> PaymentResult
     ) async throws -> PaykitPayResult {
         let decision: PaymentDecision
         do {
@@ -865,6 +865,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return .outcome(outcome)
         case let .error(error):
+            // The store was taken before the payment method got anything, so nothing went out.
+            if !hasBegun(), Self.isStoreTaken(error) {
+                throw error
+            }
             if Self.leavesPaymentOpen(error) {
                 Logger.warn("Paykit can't tell whether a payment went out: \(PaykitWalletService.describe(error))", context: Self.context)
                 return .unknown
@@ -907,6 +911,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private static func leavesPaymentOpen(_ error: WalletError) -> Bool {
         switch error {
         case .OutcomeUnknown, .Storage, .RestoreQuestionOpen: true
+        default: false
+        }
+    }
+
+    /// Whether the wallet lost its store, as once iOS ended the background time.
+    private static func isStoreTaken(_ error: WalletError) -> Bool {
+        switch error {
+        case .Storage(failure: .Unavailable), .Storage(failure: .NotOwner): true
         default: false
         }
     }
