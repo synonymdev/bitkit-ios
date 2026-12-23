@@ -1866,6 +1866,31 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(paid.map(\.options.expectedPayloadHash), [Data("bcrt1qnew".utf8)])
     }
 
+    func testAContactsLnurlWithoutAnInvoiceIsReviewedAgainOnlyOnceTheContactListsAnotherWay() async throws {
+        let contact = try key(1)
+        let lnurl = destination(PaykitBitcoin.lightningLnurl, payload: "lnurl1old")
+        let destinations = FakeDestinations([lnurl], plans: plans)
+        let host = host(destinations: destinations, canPayWithoutRequest: true, lnurl: .fake(limits: (1000, 9_000_000)))
+        let plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, destination: lnurl)
+
+        do {
+            _ = try await host.payContact(contact.publicKey, plan: plan)
+            XCTFail("Its server gave no invoice")
+        } catch is Bitkit.AppError {}
+        await destinations.set(destinations: [])
+        do {
+            _ = try await host.payContact(contact.publicKey, plan: plan)
+            XCTFail("Where else it goes isn't known")
+        } catch is Bitkit.AppError {}
+
+        await destinations.set(destinations: [destination(PaykitBitcoin.lightningLnurl, payload: "lnurl1new")])
+        let payment = try await host.payContact(contact.publicKey, plan: plan)
+
+        XCTAssertEqual(payment.result, .refused(code: "destination_changed"), "The review then shows the new one")
+        let paid = await destinations.paid
+        XCTAssertEqual(paid.count, 0)
+    }
+
     func testAContactsPaymentPaykitCantTellTheOutcomeOfIsNeverRefused() async throws {
         let contact = try key(1)
         let shown = destination("btc-regtest-p2wpkh")

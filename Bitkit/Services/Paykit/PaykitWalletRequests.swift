@@ -678,10 +678,29 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let payer = try await openContactPay()
             let wallet = try await openWallet()
             guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
-            let plan = try await invoiced(plan, to: destination)
-            return try await paying(plan, for: nil, wallet: wallet) {
+            let invoiced: PaykitPaymentPlan
+            do {
+                invoiced = try await self.invoiced(plan, to: destination)
+            } catch where !(error is PaykitSendRefused || error is CancellationError) {
+                // Its server can be gone because the contact replaced the LNURL, and then the review shows what it lists now.
+                guard await isUnlisted(destination, ofContact: publicKey) else { throw error }
+                return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
+            }
+            return try await paying(invoiced, for: nil, wallet: wallet) {
                 try await payer.payWithoutRequest(payee: payee, amount: destination.amount, options: Self.options(paying: destination))
             }
+        }
+    }
+
+    /// Whether the contact surely no longer lists `destination`, or lists another way to pay beside one that can't be reached.
+    private func isUnlisted(_ destination: PaykitDestination, ofContact publicKey: String) async -> Bool {
+        do {
+            return try await !destinations(
+                ofContact: publicKey, amount: destination.amount, isEntered: true, isPublic: destination.isPublic
+            ).contains { $0.endpoint == destination.endpoint && $0.payload == destination.payload }
+        } catch {
+            Logger.warn("A contact's details not read again: \(PaykitWalletService.describe(error))", context: Self.context)
+            return false
         }
     }
 
