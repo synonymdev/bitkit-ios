@@ -352,6 +352,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return await addingPaidEndpoints(listed, wallet: wallet)
     }
 
+    func listedRequests() async throws -> Set<RequestId> {
+        let wallet = try await openWallet()
+        return try await Set(wallet.requests().map(\.id) + wallet.recurringRequests().map(\.id))
+    }
+
     /// The payments the user's subscriptions ask for, the one due longest first as in 3.2.
     private func periods(_ wallet: PaykitRequestsWallet) async throws -> [PaykitIncomingRequest] {
         let recurring = try await wallet.recurringRequests()

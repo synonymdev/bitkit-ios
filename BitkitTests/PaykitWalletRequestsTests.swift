@@ -746,6 +746,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let sent = try await host.sentRequests()
         XCTAssertEqual(incoming.map(\.payee), [other.publicKey, other.publicKey])
         XCTAssertEqual(sent.map(\.payer), [other.publicKey])
+        let listed = try await host.listedRequests()
+        XCTAssertEqual(listed.filter { $0.payee == blocked.bytes }.count, 1, "Still the wallet's, so it doesn't open again as new")
 
         await wallet.set(requests: [
             oneTime(payee: blocked.bytes), oneTime(payee: blocked.bytes, status: .cancelled), oneTime(payee: other.bytes),
@@ -783,8 +785,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.set(recurring: [recurring(status: status, payee: contact.bytes, acceptedAt: startMs, paidPeriods: [day(0)])])
 
             let subscriptions = try await host().subscriptions()
+            let listed = try await host().listedRequests()
 
             XCTAssertTrue(subscriptions.isEmpty, "\(status)")
+            XCTAssertEqual(listed.map(\.payee), [contact.bytes], "Still the wallet's, so its payments don't open again as new")
         }
     }
 

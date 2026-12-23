@@ -1606,6 +1606,48 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
     }
 
+    func testADeletionIsNotedBeforeTheWalletRemovesTheContactAndNoLongerOnceThatFails() async throws {
+        let deleted = DeletedContacts()
+        // Another phone deleted Carol; this wallet still has her.
+        deleted.add(carolKey, of: ownerKey)
+        let host = FakeContactsHost(saved: [aliceKey, bobKey, carolKey])
+        await host.failRemovals(of: [aliceKey, carolKey])
+        await host.holdRemovals()
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+
+        let removal = Task { try await manager.removeContact(publicKey: aliceKey) }
+        while await host.heldRemovals < 1 {
+            await Task.yield()
+        }
+        XCTAssertTrue(deleted.contains(aliceKey, of: ownerKey))
+        await host.releaseRemovals()
+        let removed = await removal.result
+        XCTAssertThrowsError(try removed.get())
+        XCTAssertEqual(deleted.all, [ownerKey: [carolKey]])
+
+        do {
+            try await manager.deleteAllContacts()
+            XCTFail("Two removals failed")
+        } catch {}
+        XCTAssertEqual(deleted.all, [ownerKey: [bobKey, carolKey].sorted()])
+    }
+
+    func testAFailedRemovalStaysNotedWhileTheWalletCantTellIfItHasTheContact() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+        await host.failRemovals(of: [aliceKey])
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+
+        do {
+            try await manager.removeContact(publicKey: aliceKey)
+            XCTFail("The removal failed")
+        } catch {}
+
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey]])
+    }
+
     func testDeletingAllContactsAlsoRemembersThoseWithOnlyAnEditHere() async throws {
         let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
         try await manager.loadContacts(for: ownerKey)

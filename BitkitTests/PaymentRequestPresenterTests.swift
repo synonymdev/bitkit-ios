@@ -40,6 +40,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
                 }
             }
             guard let answer else { throw PaykitRequestsError.walletUnavailable }
+            listed = blocked.union(answer.map(\.requestId))
             return answer
         }
 
@@ -54,6 +55,18 @@ final class PaymentRequestPresenterTests: XCTestCase {
             proposals
         }
 
+        /// Requests of a blocked payee, which the wallet lists but doesn't show.
+        private var blocked: Set<RequestId> = []
+        private var listed: Set<RequestId> = []
+
+        func setBlocked(_ ids: Set<RequestId>) {
+            blocked = ids
+        }
+
+        func listedRequests() async throws -> Set<RequestId> {
+            listed.union(proposals.compactMap(\.shownId?.request))
+        }
+
         /// Requests that can't be paid yet, as before a release that shows where they go.
         var unpayable: Set<RequestId> = []
 
@@ -66,6 +79,10 @@ final class PaymentRequestPresenterTests: XCTestCase {
             return [PaykitDestination(
                 appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1q", payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 1500)
             )]
+        }
+
+        func periodDestinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination] {
+            try await destinations(of: request.requestId, held: nil)
         }
 
         func pay(_: RequestId, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
@@ -274,6 +291,55 @@ final class PaymentRequestPresenterTests: XCTestCase {
         await presenter.presentIfReady(scene.live)?.value
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id], "Once the wallet no longer listed it, the id was dropped as master does")
+    }
+
+    func testAShownRequestOrSubscriptionPaymentOfAPayeeBlockedForAWhileDoesntOpenAgain() async throws {
+        for request in try [request, XCTUnwrap(subscriptionPayments(since: Date()).first)] {
+            let host = FakeHost(answers: [[request], [], [request]])
+            let presenter = makePresenter(host)
+            let scene = readyScene()
+
+            await presenter.presentIfReady(scene.live)?.value
+            XCTAssertEqual(scene.shown, [request.id])
+            await host.setBlocked([request.requestId])
+            await presenter.presentIfReady(scene.live)?.value
+            await host.setBlocked([])
+            await presenter.presentIfReady(scene.live)?.value
+
+            XCTAssertEqual(scene.shown, [request.id])
+        }
+    }
+
+    func testEachPaymentOfASubscriptionOpensOnceAndIsForgottenOncePaid() async throws {
+        let start = Date(timeIntervalSinceNow: -36 * 3600)
+        let payments = subscriptionPayments(since: start)
+        XCTAssertEqual(payments.count, 2)
+        let (first, second) = (payments[0], payments[1])
+        let paid = try subscriptionPayments(since: start, paid: XCTUnwrap(first.period))
+        let presenter = makePresenter(FakeHost(answers: [[first], [first, second], paid]))
+        let scene = readyScene()
+
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [first.id])
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [first.id, second.id], "The next one is new, though the subscription was seen before")
+        XCTAssertEqual(store.requests.load(identity), [first.id, second.id])
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(store.requests.load(identity), [second.id])
+        XCTAssertEqual(scene.shown, [first.id, second.id])
+    }
+
+    /// What a daily subscription accepted at `start` asks for until now.
+    private func subscriptionPayments(since start: Date, paid: BillingPeriod? = nil) -> [PaykitIncomingRequest] {
+        let subscription = RecurringRequest(
+            id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 7, count: 32)), record: Data([7]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: nil,
+            acceptanceCreatedAtMs: start.paykitMs, status: .subscribed,
+            recurrence: Recurrence(every: 1, unit: .day, anchor: start.paykitMs, startsAt: start.paykitMs, endsAt: nil),
+            periods: paid.map { [PeriodView(record: Data([8]), billingPeriod: $0, details: [], paid: true, mayBePaid: false,
+                                            credited: false, receipt: nil, allowance: nil)] } ?? []
+        )
+        return PaykitIncomingRequest.requests(subscription, payee: "payee", payments: [], now: Date())
     }
 
     func testARequestWhoseSheetNeverAppearedOpensAtTheNextCheck() async {

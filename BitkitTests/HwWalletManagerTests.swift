@@ -1533,6 +1533,20 @@ final class HwWalletManagerTests: XCTestCase {
         XCTAssertEqual(coreOps, [.delete(walletId)])
     }
 
+    func testAWipeWaitsForAQueuedMoveOfKeptTags() async {
+        let moves = SnapshotPersistQueue()
+        let vm = makeViewModel(monitored: ["nativeSegwit"], keptTagMoves: moves)
+        var isMoved = false
+        moves.enqueue(walletId: "jade:wallet") {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            isMoved = true
+        }
+
+        await vm.resetForWipe()
+
+        XCTAssertTrue(isMoved, "It would write the tags back into the wiped database")
+    }
+
     /// A wired connect queues the move of a Jade's tags kept under its older wallet id. A removal confirmed
     /// before that move runs must still keep the moved tags, rather than read its rows before the move
     /// and have the delete wipe the moved copy.

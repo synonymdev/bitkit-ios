@@ -83,19 +83,24 @@ final class PaymentRequestPresenter {
         let identity = live.identity(session)
         guard PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity),
               let requests = try? await host.incomingRequests(),
-              let subscriptions = try? await host.subscriptions(),
               !Task.isCancelled,
               live.session() == session,
               PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
         else { return }
-        // Only requests and proposals the wallet still lists are kept, as master prunes them.
-        let stored = shown.load(identity)
-        let kept = stored.intersection(requests.map(\.id) + subscriptions.filter(\.isProposal).compactMap(\.shownId))
-        if kept != stored {
-            shown.save(kept, identity)
+        // Only what belongs to a request or subscription the wallet still lists is kept, as master prunes them. It lists a
+        // blocked payee's too, or they would open again once the payee is unblocked. A period that is paid or expired goes, as
+        // it never opens again and a subscription can have many.
+        let over = Set(requests.filter { $0.period != nil && [.paid, .expired].contains($0.status) }.map(\.id))
+        if !shown.load(identity).isSubset(of: Set(requests.map(\.id)).subtracting(over)), let listed = try? await host.listedRequests() {
+            guard !Task.isCancelled, live.session() == session else { return }
+            let stored = shown.load(identity)
+            let kept = stored.filter { listed.contains($0.request) && !over.contains($0) }
+            if kept != stored {
+                shown.save(kept, identity)
+            }
         }
         // Send marks its request shown once it appears, so one that never came up, or can't be paid yet, opens later.
-        for request in Self.unshown(requests, shown: kept) {
+        for request in Self.unshown(requests, shown: shown.load(identity)) {
             guard live.isReady() else { return }
             let destinations = try? await host.destinations(of: request)
             guard !Task.isCancelled, live.session() == session else { return }

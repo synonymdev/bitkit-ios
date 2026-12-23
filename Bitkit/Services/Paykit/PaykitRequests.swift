@@ -255,6 +255,8 @@ struct PaykitPreview: Equatable {
 protocol PaykitRequestsHost: Sendable {
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
+    /// Every request the wallet has, subscriptions and those of a blocked payee included.
+    func listedRequests() async throws -> Set<RequestId>
     /// The recurring requests both ways, those the user pays and those the user created.
     func subscriptions() async throws -> [PaykitSubscription]
     /// The requests and Billing Periods a payment is under way for, from the user's tap until Paykit's own record shows how
@@ -299,6 +301,10 @@ protocol PaykitRequestsHost: Sendable {
 }
 
 extension PaykitRequestsHost {
+    func listedRequests() async throws -> Set<RequestId> {
+        try await Set(incomingRequests().map(\.requestId))
+    }
+
     var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
         []
     }
