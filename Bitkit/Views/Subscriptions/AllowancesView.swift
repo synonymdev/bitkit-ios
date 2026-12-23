@@ -62,8 +62,9 @@ final class PaykitAllowancesModel {
         try await working { try await self.host.end(allowance) }
     }
 
-    func resumeAutomaticPayments() async throws {
-        try await working { try await self.host.resumeAutomaticPayments() }
+    /// The user's yes to the `pause` they saw.
+    func resumeAutomaticPayments(after pause: PaykitAllowancePause?) async throws {
+        try await working { try await self.host.resumeAutomaticPayments(after: pause) }
     }
 
     func markProposalPresented(_ allowance: PaykitAllowance) {
@@ -101,9 +102,7 @@ struct AllowancesTab: View {
     private var list: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             LazyVStack(spacing: 12) {
-                if let pause = model.pause {
-                    AllowancesPausedNotice(model: model, pause: pause)
-                }
+                pausedNotice
                 ForEach(model.entries) { entry in
                     // A Button would flatten the row into one element, hiding its status line from the journeys.
                     AllowanceRow(entry: entry, now: context.date)
@@ -116,8 +115,18 @@ struct AllowancesTab: View {
         }
     }
 
+    @ViewBuilder
+    private var pausedNotice: some View {
+        if let pause = model.pause {
+            AllowancesPausedNotice(model: model, pause: pause)
+        }
+    }
+
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 0) {
+            pausedNotice
+                .padding(.top, 32)
+
             Spacer()
 
             Image("group")
@@ -153,6 +162,10 @@ private struct AllowancesPausedNotice: View {
             BodyMSBText(t("subscriptions__allowances_paused_title"))
             BodySText(description, textColor: .white64)
                 .padding(.top, 4)
+            if pause == .walletRestored(mayHaveEnded: true) {
+                BodySText(t("subscriptions__allowances_paused_ended_description"), textColor: .white64)
+                    .padding(.top, 4)
+            }
             if pause.canResume {
                 CustomButton(
                     title: t("subscriptions__allowances_paused_resume"),
@@ -188,7 +201,7 @@ private struct AllowancesPausedNotice: View {
         let identity = PaykitWalletService.openWalletIdentity
         guard await authorization.authorize(settings: settings), PaykitWalletService.openWalletIdentity == identity else { return }
         do {
-            try await model.resumeAutomaticPayments()
+            try await model.resumeAutomaticPayments(after: pause)
         } catch {
             guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
             app.toast(error)

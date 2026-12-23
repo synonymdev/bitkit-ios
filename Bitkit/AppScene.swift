@@ -360,6 +360,12 @@ struct AppScene: View {
             .onReceive(PaykitWalletAllowances.eventPublisher.receive(on: DispatchQueue.main)) { event in
                 handlePaykitAllowanceEvent(event)
             }
+            // A subscription's payment falls due without a feed read.
+            .onChange(of: paymentRequests.pending.map(\.id)) { before, now in
+                if !Set(now).isSubset(of: before) {
+                    presentIfReady()
+                }
+            }
             // As master does: once a sheet has closed and finished sliding out, the next request comes up. Until then a
             // sheet counts as up; a new sheet or replacement meanwhile cancels the wait.
             .task(id: PaymentRequestSheetState(id: sheets.activeSheetConfiguration?.id, isReplacing: sheets.isReplacingSheet)) {
@@ -1431,8 +1437,9 @@ struct AppScene: View {
     }
 
     /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
-    /// coming to the foreground, an unlock, a feed read or a sheet closing. A session with no read under its identity yet
-    /// wakes the feed, so that read comes at once and presents. Everything is read again after the wallet answers.
+    /// coming to the foreground, an unlock, a feed read, a new request in the list or a sheet closing. A session with no
+    /// read under its identity yet wakes the feed, so that read comes at once and presents. Everything is read again after
+    /// the wallet answers.
     private func presentIfReady() {
         if let session = pubkyProfile.automaticPaykitSession {
             PaykitWalletService.sessionActivated(identity: session.publicKey)

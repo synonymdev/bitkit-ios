@@ -17,7 +17,7 @@
     <action>On the onboarding screen tap "Restore" (id "RestoreWallet"), then "MultipleDevices-button", enter the recorded words into the word inputs (id "Word-0" onwards) and tap Restore (id "RestoreButton")</action>
     <action>Wait for the restore to finish and tap "Get Started" (id "GetStartedButton")</action>
     <action>Open the drawer menu, tap Subscriptions and tap the Allowances tab</action>
-    <action>Verify the payee's row (id "AllowanceRow-&lt;record&gt;") is listed as Active</action>
+    <action>Verify the payee's row (id "AllowanceRow-&lt;record&gt;") is listed; it reads "Needs attention", as a restored wallet no longer pays under it</action>
     <action>Tap the payee's row and verify PAID AUTOMATICALLY (id "AllowancePaidSoFar") shows the total recorded before the reset, converted at the current rate</action>
     <action>Close the sheet, tap the Payments tab and verify the "Restore" row (id "PaymentRequestRow-&lt;requestHash&gt;") is listed with a subtitle ending in "· Auto-paid"</action>
   </actions>

@@ -6,8 +6,9 @@ limit falls back to the request's ordinary confirmation in Send, and either side
 pins the one rule that must never break: a payment interrupted mid-flight is never paid twice.
 The PIN journey checks that the payer's grant and end ask for the payment PIN when the user requires one, while
 automatic payments never prompt.
-`allowance-paused-after-restore.xml` checks that a restored payer's automatic payments stay paused,
-also across a relaunch, until the payer taps Resume on the Allowances tab.
+`allowance-after-restore.xml` checks that a restored payer pays nothing under the allowance it set before,
+that its requests ask as usual, and that a new allowance pays again. After `restore-keeps-history.xml`, end the
+allowance and set a new one before running an automatic payment journey on the same instance.
 
 Subscription periods are never paid under an allowance: only one-time requests are.
 

@@ -29,6 +29,7 @@ final class PaymentRequestsModel {
     private var loads = 0
     @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
     @ObservationIgnored private var nextExpiration: Task<Void, Never>?
+    @ObservationIgnored private var nextRenewal: Task<Void, Never>?
 
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
@@ -68,14 +69,19 @@ final class PaymentRequestsModel {
         entries.first { $0.id == id }
     }
 
+    /// A payment of one Billing Period; `isPending` while the payer's proof of it isn't confirmed.
+    typealias PeriodPayment = (period: BillingPeriod, entry: PaymentRequestEntry, isPending: Bool)
+
     /// The payments of a subscription's Billing Periods, newest first: those the user made, or received for one they created.
-    func payments(of subscription: PaykitSubscription) -> [(period: BillingPeriod, entry: PaymentRequestEntry)] {
-        let payments: [(period: BillingPeriod, entry: PaymentRequestEntry)] = switch subscription.id {
+    func payments(of subscription: PaykitSubscription) -> [PeriodPayment] {
+        let payments: [PeriodPayment] = switch subscription.id {
         case let .incoming(id):
             incoming.filter { $0.requestId == id && $0.status == .paid && !needsCheck($0) }
-                .compactMap { request in request.period.map { ($0, .incoming(request, needsCheck: false)) } }
+                .compactMap { request in request.period.map { ($0, .incoming(request, needsCheck: false), false) } }
         case let .sent(id):
-            sent.first { $0.id == id }.map { order in subscription.paidPeriods.map { ($0, .sent(order)) } } ?? []
+            sent.first { $0.id == id }.map { order in
+                subscription.paidPeriods.map { ($0, .sent(order), false) } + subscription.submittedPeriods.map { ($0, .sent(order), true) }
+            } ?? []
         }
         return payments.sorted { $0.period.startsAt > $1.period.startsAt }
     }
@@ -141,6 +147,7 @@ final class PaymentRequestsModel {
             let incoming = try await host.incomingRequests()
             let sent = try await host.sentRequests()
             let legacy = await host.legacyPayments()
+            let subscriptions = await (try? host.subscriptions()) ?? []
             // A file read, so off the main actor, as `PaykitPaymentCheckRefresh` reads it.
             let checks = checks
             let checked = await Task.detached { checks.all() }.value
@@ -154,6 +161,7 @@ final class PaymentRequestsModel {
             self.sent = sent
             self.legacy = legacy
             self.checked = checked
+            scheduleNextRenewal(of: subscriptions)
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
             // notification loads them once it opens.
@@ -203,6 +211,21 @@ final class PaymentRequestsModel {
             guard !Task.isCancelled else { return }
             self?.update()
             self?.scheduleNextExpiration()
+        }
+    }
+
+    /// A Billing Period falls due as it starts, which changes nothing Paykit would tell of, so the requests load again then.
+    private func scheduleNextRenewal(of subscriptions: [PaykitSubscription]) {
+        nextRenewal?.cancel()
+        nextRenewal = nil
+        let date = now()
+        let periods = subscriptions.filter { $0.isPayer && $0.isActive(at: date) }.compactMap { $0.recurrence.nextPeriod(after: date) }
+        guard let next = periods.map(\.startDate).min() else { return }
+        nextRenewal = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSince(date))))
+            guard !Task.isCancelled else { return }
+            // In a task of its own, since the load cancels this one.
+            Task { await self?.load() }
         }
     }
 }

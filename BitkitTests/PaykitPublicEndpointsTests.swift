@@ -838,6 +838,56 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: PaykitPublicEndpoints.invoiceKey))
     }
 
+    func testAWithdrawalAsksAgainUntilTheHomeserverHoldsIt() async {
+        let source = FakeSources(address: address)
+        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await endpoints.afterReceive(wallet)
+        await wallet.answerNextPublications([.owed(error: "transport"), .awaitingRecord])
+
+        await endpoints.withdraw(wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published, [], "The own copy was empty after the first call, the homeserver's only after the third")
+    }
+
+    func testAnOwedWithdrawalGoesOnWhenTheProfileIsDeletedOrTheUserSignsOut() async {
+        let source = FakeSources(address: address)
+        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await endpoints.afterReceive(wallet)
+        await wallet.answerNextPublications([.owed(error: "transport")])
+        source.publishing.withLock { $0 = false }
+        await endpoints.afterReceive(wallet)
+        let own = await wallet.own
+        var published = await wallet.published
+        XCTAssertEqual(own, [])
+        XCTAssertEqual(published.count, 2, "The homeserver still offers what the own copy no longer holds")
+
+        await endpoints.withdraw(wallet)
+
+        published = await wallet.published
+        XCTAssertEqual(published, [])
+    }
+
+    func testAPublicationTheHomeserverOwesIsAskedForAgainAfterTheNextReceive() async {
+        let source = FakeSources(address: address)
+        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await wallet.answerNextPublications([.owed(error: "transport")])
+        await endpoints.afterReceive(wallet)
+        var published = await wallet.published
+        XCTAssertEqual(published, [])
+
+        await endpoints.afterReceive(wallet)
+        await endpoints.afterReceive(wallet)
+
+        published = await wallet.published
+        let updates = await wallet.updates
+        XCTAssertEqual(published.count, 2)
+        XCTAssertEqual(updates, 1, "Nothing is asked again once the homeserver holds it")
+    }
+
     private func notice(id: String, withdrawn: [String]) -> WalletNotice {
         WalletNotice(
             id: id, kind: .publicEndpointChangeNotPublished, settlement: nil, attemptId: nil, messageId: nil, counterparty: nil,
@@ -982,6 +1032,10 @@ private final class EndpointsWallet: WalletViewModel {
 
 private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     private(set) var own: [PublicEndpoint] = []
+    /// What the homeserver holds, which follows `own` only with a publication answered as published.
+    private(set) var published: [PublicEndpoint] = []
+    private(set) var updates = 0
+    private var publicationAnswers: [PublicationState] = []
     private(set) var sets: [[PublicEndpoint]] = []
     private(set) var removed: [String] = []
     private(set) var acknowledged: [String] = []
@@ -1003,6 +1057,18 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
 
     func hangOnce() {
         hangsOnce = true
+    }
+
+    func answerNextPublications(_ answers: [PublicationState]) {
+        publicationAnswers = answers
+    }
+
+    private func publish() -> PublicationState {
+        let state = publicationAnswers.isEmpty ? .published : publicationAnswers.removeFirst()
+        if state == .published {
+            published = own
+        }
+        return state
     }
 
     func refuseNextSet() {
@@ -1038,13 +1104,18 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         }
         sets.append(endpoints)
         own = endpoints
-        return .published
+        return publish()
+    }
+
+    func updateOwnRecord() async throws -> PublicationState {
+        updates += 1
+        return publish()
     }
 
     func removePublicEndpoint(identifier: String) async throws -> PublicationState {
         removed.append(identifier)
         own.removeAll { $0.identifier == identifier }
-        return .published
+        return publish()
     }
 
     func notices() async throws -> [WalletNotice] {

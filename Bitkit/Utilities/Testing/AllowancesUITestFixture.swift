@@ -2,13 +2,22 @@
     import Paykit
     import SwiftUI
 
-    /// The Allowances tab on its own, for `AllowancesUITests`: one allowance this wallet offered, still waiting for an
-    /// answer, read through a fixture wallet.
+    /// The Allowances tab on its own, for `AllowancesUITests`, read through a fixture wallet.
     struct AllowancesUITestFixture: View {
-        @State private var model = PaykitAllowancesModel(host: PaykitWalletAllowances(wallet: { FixtureAllowancesWallet() }))
+        @State private var model: PaykitAllowancesModel
         @State private var selected: PaykitAllowance?
+        @StateObject private var app = AppViewModel()
         @StateObject private var contactsManager = ContactsManager()
         @StateObject private var currency = CurrencyViewModel()
+
+        private let host: PaykitWalletAllowances
+        private let wallet = FixtureAllowancesWallet()
+
+        init() {
+            let host = PaykitWalletAllowances(wallet: { FixtureAllowancesWallet() })
+            self.host = host
+            _model = State(initialValue: PaykitAllowancesModel(host: host))
+        }
 
         var body: some View {
             VStack(spacing: 8) {
@@ -19,24 +28,38 @@
                 }
             }
             .padding(.horizontal, 16)
-            .task { await model.load() }
+            .task {
+                await host.readLedgerAlarm(wallet)
+                await model.load()
+            }
+            .environmentObject(app)
             .environmentObject(contactsManager)
             .environmentObject(currency)
+            .environmentObject(SettingsViewModel.shared)
             .preferredColorScheme(.dark)
         }
     }
 
-    /// Answers the Allowances reads with the fixture's one allowance; nothing else is called from the tab.
+    /// Answers the Allowances reads: one allowance this wallet offered, still waiting for an answer, unless the launch
+    /// arguments ask for one that a restore paused, or for none beside a ledger alarm. Nothing else is called from the tab.
     private struct FixtureAllowancesWallet: PaykitAllowancesWallet {
         static let counterparty = "pubky7don8zi885feihpjsyx7t53srod6z1n4xjiyaaxucpqarm6sh85o"
 
+        private let isRestored = ProcessInfo.processInfo.arguments.contains("-allowances-restored")
+        private let hasAlarm = ProcessInfo.processInfo.arguments.contains("-allowances-alarm")
+
         func allowances() async throws -> [AllowanceView] {
-            try [AllowanceView(
+            guard !hasAlarm else { return [] }
+            return try [AllowanceView(
                 record: Data([1]), counterparty: PaykitWalletContacts.peer(Self.counterparty), allowanceId: "a1", role: .allower,
                 proposedHere: true, terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000),
-                acceptanceCreatedAtMs: nil, status: .proposed, executorAppId: nil, consented: false, confirmationNeeded: false,
-                hold: AllowanceHold(noPointer: .init()), resumeNeeded: false, totals: nil, blocked: nil
+                acceptanceCreatedAtMs: nil, status: isRestored ? .accepted : .proposed, executorAppId: nil, consented: false,
+                confirmationNeeded: isRestored, hold: AllowanceHold(noPointer: .init()), resumeNeeded: isRestored, totals: nil, blocked: nil
             )]
+        }
+
+        func appId() async throws -> Data {
+            Data([7])
         }
 
         func proposeExecutableAllowance(to _: Data, terms _: AllowanceTerms, userConfirmed _: Bool) async throws -> SentAllowance {
@@ -65,8 +88,11 @@
 
         func resumeAllowanceExecutor(record _: Data) async throws {}
 
-        func allowanceResume(record _: Data) async throws -> AllowanceResume {
-            throw CancellationError()
+        func allowanceResume(record: Data) async throws -> AllowanceResume {
+            .offered(offer: AllowanceResumeOffer(
+                record: record, usage: AllowanceUsage(lifetime: "0", periods: [], reserved: 0, spent: 0, released: 0),
+                confirmsAllowance: true, token: AllowanceResumeToken(noPointer: .init())
+            ))
         }
 
         func confirmAllowanceResume(token _: AllowanceResumeToken, userConfirmed _: Bool) async throws -> ResumeOutcome {
@@ -74,7 +100,7 @@
         }
 
         func ledgerAlarm() async throws -> DispatchAlarm? {
-            nil
+            hasAlarm ? .rollback(reason: "fixture") : nil
         }
 
         func catchUp() async throws -> PaykitFeedReadEnd {

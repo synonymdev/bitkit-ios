@@ -185,9 +185,11 @@ final class PaykitWalletService: Sendable {
         } else {
             await RemoteCleanup()
         }
+        // The wake unregistration of a wipe still has to reach its own server.
+        let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
         async let ended: Void = PaykitRingShopApproval.shared.end()
         await Self.shutDown(ringSignIn, lifecycle, identityLeaves: identityLeaves) { wallet in
-            await cleanup.run { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
+            await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }
         await ended
         await Self.forgetIdentityState()
