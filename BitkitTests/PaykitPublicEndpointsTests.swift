@@ -797,9 +797,15 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         await endpoints.sync(published)
         source.invoiceFails.withLock { $0 = true }
 
-        await walletPublishing(endpoints, to: published).refreshAfterChannelClosed(channelId: "closed-channel", reason: nil)
+        let wallet = walletPublishing(endpoints, to: published)
 
-        let own = await published.own
+        await wallet.refreshAfterChannelClosed(channelId: "closed-channel", reason: nil)
+        await endpoints.sync(published)
+        var own = await published.own
+        XCTAssertEqual(own.map(\.payload), ["lnbcrt1", address], "The node doesn't run, so nobody knows its open channels")
+
+        await wallet.withdrawUnpayablePublicInvoice(openChannels: [])
+        own = await published.own
         XCTAssertEqual(own.map(\.payload), [address], "No open channel can take a payment to it")
     }
 

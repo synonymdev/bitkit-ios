@@ -165,15 +165,15 @@ actor PaykitPublicEndpoints {
 
     /// A channel closed: an invoice on the node's channels can be paid only while a channel its route hints name is still
     /// open (`openChannels` holds their short channel ids and inbound aliases). One kept before its hints were recorded is
-    /// payable while any channel is open. One on the rail still can be. True when it was withdrawn, so the endpoints
-    /// sync now.
+    /// payable while any channel is open. One on the rail still can be. With `openChannels` nil the node stopped meanwhile, and
+    /// its next start tells whether the invoice can be paid. True when it was withdrawn, so the endpoints sync now.
     @discardableResult
-    func channelClosed(openChannels: Set<UInt64>) -> Bool {
-        let isUnpayable = forgetInvoice(unlessPayableWith: openChannels)
-        if !isUnpayable {
-            dropInvoice()
+    func channelClosed(openChannels: Set<UInt64>?) -> Bool {
+        if let openChannels, forgetInvoice(unlessPayableWith: openChannels) {
+            return true
         }
-        return isUnpayable
+        dropInvoice()
+        return false
     }
 
     /// Drops an invoice whose channels are all closed, so the next sync withdraws it. True when it did.
