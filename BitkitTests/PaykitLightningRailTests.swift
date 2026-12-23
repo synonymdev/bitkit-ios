@@ -46,7 +46,7 @@ final class PaykitLightningRailTests: XCTestCase {
             service.railSendExpired = railSendExpired
         }
         plans = PaykitPaymentPlans()
-        rails = PaykitLivePaymentRails(plans: plans, isNodeOn: { true })
+        rails = PaykitLivePaymentRails(plans: plans, hasPaidActivity: { _ in false }, isNodeOn: { true })
         store = PaykitMemoryJournalStore()
     }
 
@@ -257,9 +257,34 @@ final class PaykitLightningRailTests: XCTestCase {
         // The app ended before Spark's own record of the send, which it then never holds.
         service.now = { expiry.addingTimeInterval(-60) }
         service.forgetRailAttempts()
+        spark.syncedAt = invoice.secondsSinceEpoch() + invoice.expiryTimeSeconds() - 60
         store = PaykitMemoryJournalStore([admitted(on: .spark)])
         let unheld = try await self.method().payment(attemptId: "attempt-1")
         XCTAssertEqual(unheld, .pending)
+    }
+
+    func testAnExpiredSendSparkDoesNotListIsNotOverWhileItMayHavePaid() async throws {
+        let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
+        let expiry = invoice.secondsSinceEpoch() + invoice.expiryTimeSeconds()
+        Bitkit.LightningService.shared.now = { Date(timeIntervalSince1970: TimeInterval(expiry + 60)) }
+        listNodePayment(nil)
+        let states: [(syncedAt: UInt64, hasPaidActivity: Bool?, expected: MethodOutcome)] = [
+            (expiry, false, .pending), (expiry + 1, true, .pending), (expiry + 1, nil, .pending),
+            (expiry + 1, false, .failed),
+        ]
+        for (syncedAt, hasPaidActivity, expected) in states {
+            spark.syncedAt = syncedAt
+            rails = PaykitLivePaymentRails(plans: plans, hasPaidActivity: { _ in
+                guard let hasPaidActivity else { throw URLError(.unknown) }
+                return hasPaidActivity
+            }, isNodeOn: { true })
+            store = PaykitMemoryJournalStore([admitted(on: .spark)])
+
+            let outcome = try await method().payment(attemptId: "attempt-1")
+
+            let activity = hasPaidActivity.map { "\($0)" } ?? "unread"
+            XCTAssertEqual(outcome, expected, "synced \(syncedAt - expiry) s after the expiry, paid: \(activity)")
+        }
     }
 
     func testAPaymentSparkStillHasOutlastsItsInvoice() async throws {
@@ -657,6 +682,8 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
     var isReady = true
     var balanceSats: UInt64 = 100_000
     var payments: [Bitkit.ChannelFreeRailPayment] = []
+    /// When its last sync ended, in seconds.
+    var syncedAt = UInt64.max
     /// Thrown before a send is submitted.
     var refusal: Error?
     /// Thrown after a send was submitted, as when the connection drops.
@@ -710,8 +737,8 @@ final class FakeSpark: Bitkit.ChannelFreeLightningRail {
         return payments
     }
 
-    func hasSynced(after _: UInt64?) async -> Bool {
-        true
+    func hasSynced(after seconds: UInt64?) async -> Bool {
+        seconds.map { syncedAt > $0 } ?? true
     }
 
     func lightningSendStatus(bolt11 _: String) async throws -> LDKNode.PaymentStatus? {

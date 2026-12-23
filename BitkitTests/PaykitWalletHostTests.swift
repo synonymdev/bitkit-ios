@@ -1890,7 +1890,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 final class PaykitWalletServiceTests: XCTestCase {
     /// A start is busy: the scene redraws many times between the wallet's news and the main thread's next turn.
     @MainActor
-    func testAViewThatRedrawsMeanwhileStillLearnsOfTheOpenedWalletAndItsFeedRead() async {
+    func testAViewThatRedrawsMeanwhileStillLearnsOfTheOpenedWalletItsFeedReadAndItsNewReaders() async {
         final class Model: ObservableObject {
             @Published var redraws = 0
             var received: [String] = []
@@ -1902,6 +1902,7 @@ final class PaykitWalletServiceTests: XCTestCase {
                 Text("\(model.redraws)")
                     .onReceive(PaykitWalletService.walletOpenedPublisher) { model.received.append("opened") }
                     .onReceive(PaykitWalletService.feedReadPublisher) { model.received.append("read") }
+                    .onReceive(PaykitLocksReaders.savedPublisher) { model.received.append("saved") }
             }
         }
         let model = Model()
@@ -1911,18 +1912,19 @@ final class PaykitWalletServiceTests: XCTestCase {
         window.layoutIfNeeded()
         defer { window.isHidden = true }
 
-        for name in [PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification] {
+        let names = [PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification, PaykitLocksReaders.savedNotification]
+        for name in names {
             NotificationCenter.default.post(name: name, object: nil)
         }
         model.redraws += 1
         window.rootViewController?.view.setNeedsLayout()
         window.layoutIfNeeded()
         CATransaction.flush()
-        for _ in 0 ..< 100 where model.received.count < 2 {
+        for _ in 0 ..< 100 where model.received.count < names.count {
             try? await Task.sleep(for: .milliseconds(20))
         }
 
-        XCTAssertEqual(model.received.sorted(), ["opened", "read"])
+        XCTAssertEqual(model.received.sorted(), ["opened", "read", "saved"])
     }
 
     func testAFeedReadShowsItsRequestsWhileThePublicEndpointsStillWaitForTheHomeserver() async {
@@ -1975,6 +1977,62 @@ final class PaykitWalletServiceTests: XCTestCase {
             await fulfillment(of: [wallet.noticesRead], timeout: 5)
 
             XCTAssertEqual(wallet.flushCount, 1, "failed: \(flushError != nil)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
+    }
+
+    /// What waits behind the event could cancel a request.
+    func testAFeedReadShowsItsRequestsWhileAnAllowanceStillResumes() async {
+        let wallet = FeedWallet(allowance: AllowanceView(
+            record: Data([1]), counterparty: Data(repeating: 1, count: 32), role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .accepted, consented: false
+        ))
+        let attempt = PaykitOpenAttempt()
+        let read = expectation(forNotification: PaykitWalletService.feedReadNotification, object: nil)
+
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+        await fulfillment(of: [read, wallet.allowanceResumes], timeout: 5)
+
+        attempt.end()
+        feed.cancel()
+        wallet.release()
+        await feed.value
+    }
+
+    func testAutomaticPaymentsStartOnlyAfterAReadThatReachedTheEndOfTheFeed() async throws {
+        // The feed reads the Allowances once itself, and each pass once more.
+        for (isStopped, reads) in [(false, 2), (true, 1)] {
+            let wallet = FeedWallet(isStopped: isStopped, hasMore: isStopped)
+            let attempt = PaykitOpenAttempt()
+            // Also when it stopped, so what it brought is listed.
+            let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [told, wallet.noticesRead], timeout: 5)
+            // A pass runs beside the feed, so give one the time to start.
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(wallet.allowanceReads, reads, "stopped: \(isStopped)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
+    }
+
+    func testTheFeedNotesWhetherAReadLeftMore() async {
+        for (isStopped, hasMore, isBehind) in [(false, false, false), (true, false, true), (false, true, true)] {
+            let wallet = FeedWallet(isStopped: isStopped, hasMore: hasMore)
+            let attempt = PaykitOpenAttempt()
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+
+            let noted = PaykitWalletRequests.shared.isBehind(wallet)
+            XCTAssertEqual(noted, isBehind, "stopped: \(isStopped), more: \(hasMore)")
             attempt.end()
             feed.cancel()
             wallet.release()
@@ -2380,16 +2438,30 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return expectation
     }()
 
+    let allowanceResumes = XCTestExpectation(description: "The Allowance resumes, which ends only with the release")
+
     private let released = AsyncStream<Void>.makeStream()
     private let flushes = OSAllocatedUnfairLock(initialState: 0)
+    private let listings = OSAllocatedUnfairLock(initialState: 0)
+    private let isStopped: Bool
+    private let hasMore: Bool
     private let flushError: Error?
+    private let allowance: AllowanceView?
 
     var flushCount: Int {
         flushes.withLock { $0 }
     }
 
-    init(flushError: Error? = nil) {
+    /// How often the Allowances were read.
+    var allowanceReads: Int {
+        listings.withLock { $0 }
+    }
+
+    init(isStopped: Bool = false, hasMore: Bool = false, flushError: Error? = nil, allowance: AllowanceView? = nil) {
+        self.isStopped = isStopped
+        self.hasMore = hasMore
         self.flushError = flushError
+        self.allowance = allowance
         super.init(noPointer: NoPointer())
     }
 
@@ -2403,7 +2475,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func receive() async throws -> WalletReceiveReport {
         WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil, events: [], applied: [],
+            generation: 1, sequence: 1, stopped: isStopped, more: hasMore, heldCursor: nil, events: [], applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
             accountGone: false, divergent: [], appRecordOwed: nil
@@ -2412,9 +2484,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func notices() async throws -> [WalletNotice] {
         noticesRead.fulfill()
-        // Like a Paykit call, this ignores cancellation.
-        await Task { [released] in for await _ in released.stream {} }.value
+        await waitForRelease()
         return []
+    }
+
+    /// Like a Paykit call, this ignores cancellation.
+    private func waitForRelease() async {
+        await Task { [released] in for await _ in released.stream {} }.value
     }
 
     override func unacknowledgedEvents() async throws -> [WalletEvent] {
@@ -2458,7 +2534,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func allowances() async throws -> AllowanceList {
-        AllowanceList(entries: [], leftOut: 0)
+        listings.withLock { $0 += 1 }
+        return AllowanceList(entries: allowance.map { [$0] } ?? [], leftOut: 0)
+    }
+
+    override func resumeAllowanceExecutor(record _: Data) async throws {
+        allowanceResumes.fulfill()
+        await waitForRelease()
     }
 
     override func ledgerAlarm() async throws -> DispatchAlarm? {

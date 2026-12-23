@@ -1117,6 +1117,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         hwSend: HwSendCoordinator? = nil,
         firstPayment: SubscriptionFirstPayment? = nil
     ) -> UIWindow {
+        // Confirm waits for a wallet that still starts.
+        wallet.nodeLifecycleState = .running
         let hwSend = hwSend ?? HwSendCoordinator(retainedSends: .inMemory())
         if confirmationIsRoot {
             navigation?.flow.rootRoute = .confirm

@@ -9,8 +9,6 @@ enum SharedSignerId {
     /// Under test, records live under their own service so a suite never touches the records Pubky Ring reads.
     static let service = Env.isUnitTest ? "unit-tests.pubky.signer.v1" : "pubky.signer.v1"
     private static let accountPrefix = "\(SharedPubkyKeychain.ownSourceApp):"
-    /// Every build used to write under this one, now only the released app's.
-    private static let formerAccountPrefix = "to.bitkit:"
 
     private static let baseQuery: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
@@ -18,17 +16,13 @@ enum SharedSignerId {
         kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
     ]
 
-    private static func query(_ pubky: String, prefix: String = accountPrefix) -> [String: Any] {
+    private static func query(_ pubky: String) -> [String: Any] {
         let key = PubkyPublicKeyFormat.normalized(pubky).map { String($0.dropFirst("pubky".count)) } ?? pubky
-        return baseQuery.merging([kSecAttrAccount as String: prefix + key]) { $1 }
+        return baseQuery.merging([kSecAttrAccount as String: accountPrefix + key]) { $1 }
     }
 
     static func shared(for pubky: String) -> String? {
-        value(query(pubky))
-    }
-
-    private static func value(_ query: [String: Any]) -> String? {
-        var query = query
+        var query = query(pubky)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
@@ -38,10 +32,6 @@ enum SharedSignerId {
 
     /// Writes only what differs. Best effort: an entry that can't be written now is written at the next start.
     static func share(_ signerId: Data, for pubky: String) {
-        let former = query(pubky, prefix: formerAccountPrefix)
-        if formerAccountPrefix != accountPrefix, value(former) == signerId.hex {
-            SecItemDelete(former as CFDictionary)
-        }
         guard shared(for: pubky) != signerId.hex else { return }
         remove(for: pubky)
         var item = query(pubky)

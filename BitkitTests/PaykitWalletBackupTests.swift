@@ -154,7 +154,8 @@ final class PaykitWalletBackupTests: XCTestCase {
 
     func testAnotherPhonesRecordsAreAddedOneByOneAndOnlyWhenMissing() throws {
         let own = #"""
-        {"usdtContacts":{"me":{"shared":"mine"}},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}},"locksReaders":{"me":{"r1":true}}}
+        {"usdtContacts":{"me":{"shared":"mine"}},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}},
+        "locksReaders":{"me":{"r1":true}}}
         """#
         let stored = #"""
         {"usdtContacts":{"me":{"shared":"theirs","b":"2"},"other":{"c":"3"}},"receipts":["a","b"],

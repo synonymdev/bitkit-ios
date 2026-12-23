@@ -237,7 +237,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
         let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "05", count: 32))
         let payee = try BitkitCore.normalizePubkyPublicKey(value: raw)
-        let payment = try PaymentEntry(
+        var payment = try PaymentEntry(
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
             payee: BitkitCore.pubkyPublicKeyToBytes(value: payee), requestHash: Data([1]), period: nil,
             allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: .finished,
@@ -249,6 +249,9 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         attempt.allowance = "01"
 
         try await effects.apply(failed, payment: payment, attempt: attempt, isShown: false)
+        payment.allowance = Data([1])
+        // It ended before it got to the journal.
+        try await effects.apply(failed, payment: payment, attempt: nil, isShown: false)
         XCTAssertEqual(notices.notices, [], "The request opens for the user instead")
         try await effects.apply(paid, payment: payment, attempt: attempt, isShown: false)
 

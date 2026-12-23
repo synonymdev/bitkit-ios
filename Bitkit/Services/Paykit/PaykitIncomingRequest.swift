@@ -58,6 +58,8 @@ struct PaykitIncomingRequest: Identifiable {
     let period: BillingPeriod?
     /// An Allowance may still pay it, so it doesn't open on its own.
     var awaitsAutomaticPayment = false
+    /// An Allowance is paying it, so no list shows it, while a screen that was already open says so.
+    private(set) var isBeingPaidAutomatically = false
     /// It was paid under an Allowance, as the proof its record holds says, so also after a restore.
     let isAutoPaid: Bool
 
@@ -115,6 +117,16 @@ struct PaykitIncomingRequest: Identifiable {
 
     func isExpired(at date: Date) -> Bool {
         expiresAt.map { $0 <= date } ?? false
+    }
+
+    /// The request as shown while an Allowance is paying it.
+    func shownBeingPaidAutomatically() -> PaykitIncomingRequest {
+        var request = self
+        request.isBeingPaidAutomatically = true
+        if isPayable {
+            request.status = .beingPaid
+        }
+        return request
     }
 
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.

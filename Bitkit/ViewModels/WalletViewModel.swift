@@ -1690,6 +1690,7 @@ class WalletViewModel: ObservableObject {
         if hasUsableChannels, !hadUsableChannels {
             Task { [weak self] in
                 await self?.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
+                await PaykitAutomaticPayments.shared.payWaiting()
                 // Channels usable again after a reconnect send no `channelReady`; the public invoice takes their hints too.
                 guard hadChannels != nil else { return }
                 await PaykitPublicEndpoints.shared.dropInvoice()

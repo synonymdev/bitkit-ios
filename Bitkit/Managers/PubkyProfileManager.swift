@@ -787,6 +787,11 @@ class PubkyProfileManager: ObservableObject {
         guard !Self.isRingAdoptionInFlight else {
             throw PubkyServiceError.authFailed("Pubky Ring sign-in already in progress")
         }
+        // The Paykit wallet of the pubky signed in now would stay open under the new one. Before the session changes, so a
+        // refused call leaves that pubky's work alone.
+        guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else {
+            throw PubkyServiceError.identityChanged
+        }
         try Self.beginSessionMutation()
         let revision = Self.sessionRevision
         Self.isRingAdoptionInFlight = true
@@ -794,10 +799,6 @@ class PubkyProfileManager: ObservableObject {
             Self.isRingAdoptionInFlight = false
             isAdoptingRingIdentity = false
             Self.endSessionMutation()
-        }
-        // The Paykit wallet of the pubky signed in now would stay open under the new one.
-        guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else {
-            throw PubkyServiceError.identityChanged
         }
         let sourceApp = SharedPubkyKeychain.ringSourceApp
         guard let secretKeyHex = loadSecret(sourceApp, pubky) else {
@@ -840,17 +841,24 @@ class PubkyProfileManager: ObservableObject {
         return try await completeRingAdoption(publicKey: adoptedPublicKey, fetchProfile: fetchProfile)
     }
 
+    /// What Ring's approval did for a sign-in nobody waited for any more.
+    enum ResumedRingSignIn {
+        case signedIn
+        /// The pubky was signed in already, so only its wallet starts.
+        case walletOpened
+    }
+
     /// Goes on with a sign-in through Pubky Ring that is still open, at launch and at Ring's return, and signs in with its
     /// pubky once Ring approved Bitkit. Throws when it failed; one the user closed ends without a word.
-    /// - Returns: Whether the pubky is signed in through it.
+    /// - Returns: What Ring's approval did; nil when it did nothing.
     func resumeRingSignIn(
         resume: () async -> (pubky: String, ending: PaykitRingSignIn.Ending)? = { await PaykitWalletService.shared.ringSignIn.resume() },
         adopt: ((String) async throws -> Void)? = nil,
         shops: PaykitRingShopApproval? = nil
-    ) async throws -> Bool {
-        guard isInitialized else { return false }
+    ) async throws -> ResumedRingSignIn? {
+        guard isInitialized else { return nil }
         let revision = Self.sessionRevision
-        guard let (pubky, ending) = await resume() else { return false }
+        guard let (pubky, ending) = await resume() else { return nil }
         if ending != .signedIn {
             (shops ?? .shared).signInEnded()
         }
@@ -859,22 +867,22 @@ class PubkyProfileManager: ObservableObject {
             guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else {
                 // Asked by a retry: the pubky is signed in already, and its wallet opens with Ring's approval now.
                 Self.startPaykitWallet()
-                return true
+                return .walletOpened
             }
             // A sign-out, a wipe or another identity the user set up meanwhile stands.
             guard publicKey == nil, revision == Self.sessionRevision, Self.sessionMutationCount == 0,
                   WipeCoordinator.shared.allowsWalletWork
-            else { return false }
+            else { return nil }
             if let adopt {
                 try await adopt(pubky)
             } else {
                 _ = try await adoptRingIdentity(pubky: pubky)
             }
-            return true
-        case .cancelled: return false
+            return .signedIn
+        case .cancelled: return nil
         case .failed:
             // The user has gone on with another identity.
-            guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else { return false }
+            guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else { return nil }
             throw PaykitRingSignIn.Failed()
         }
     }

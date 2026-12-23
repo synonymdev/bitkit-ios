@@ -90,6 +90,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     static func notice(for outcome: PaymentOutcome, payment: PaymentEntry? = nil, attempt: PaykitMethodAttempt?) -> Notice? {
         switch PaykitOutcomeRank(outcome) {
         case .paid: paidNotice(payment: payment, attempt: attempt)
+        case .failed where payment?.allowance != nil: nil
         case .failed: attempt?.allowance == nil ? attempt?.refusal.map { .refused($0) } ?? .failed : nil
         case .needsCheck: .needsCheck
         case .open: nil

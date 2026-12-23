@@ -813,6 +813,26 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testARefusedAdoptionLeavesTheSessionOfTheSignedInPubkyAlone() async throws {
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+
+            do {
+                _ = try await manager.adoptRingIdentity(pubky: String(repeating: "o", count: 52), loadSecret: { _, _ in
+                    XCTFail("Another pubky is signed in")
+                    return nil
+                })
+                XCTFail("Expected adoption to be refused")
+            } catch PubkyServiceError.identityChanged {}
+
+            XCTAssertEqual(manager.currentSession, session)
+        }
+    }
+
+    @MainActor
     func testAutomaticPaykitSessionAppearsWhenTheSessionChangeEndsAndIsAnnounced() async throws {
         try await withEmptyIdentityStorage {
             let secret = String(repeating: "01", count: 32)
@@ -2048,8 +2068,10 @@ final class PubkyProfileManagerTests: XCTestCase {
         manager.isInitialized = true
         manager.publicKey = pubky
 
-        let isSignedIn = try await manager.resumeRingSignIn(resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") })
-        XCTAssertTrue(isSignedIn)
+        let result = try await manager.resumeRingSignIn(
+            resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") }
+        )
+        XCTAssertEqual(result, .walletOpened)
         XCTAssertEqual(starts, 1)
 
         do {
@@ -2067,8 +2089,9 @@ final class PubkyProfileManagerTests: XCTestCase {
             manager.isInitialized = isInitialized
             manager.publicKey = signedIn
             var adopted: [String] = []
-            let isSignedIn = try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
-            XCTAssertEqual(isSignedIn, ending == .signedIn && isInitialized && signedIn != other)
+            let result = try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
+            let isWalletOpened = ending == .signedIn && isInitialized && signedIn == pubky
+            XCTAssertEqual(result, adopted.isEmpty ? (isWalletOpened ? .walletOpened : nil) : .signedIn)
             return adopted
         }
 
@@ -2115,12 +2138,12 @@ final class PubkyProfileManagerTests: XCTestCase {
         let manager = PubkyProfileManager()
         manager.isInitialized = true
 
-        let isSignedIn = try await manager.resumeRingSignIn(resume: {
+        let result = try await manager.resumeRingSignIn(resume: {
             await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: {})
             return ("pubky" + String(repeating: "y", count: 52), .signedIn)
         }, adopt: { _ in XCTFail("A sign-out or a wipe came first") })
 
-        XCTAssertFalse(isSignedIn)
+        XCTAssertNil(result)
         XCTAssertNil(manager.publicKey)
     }
 

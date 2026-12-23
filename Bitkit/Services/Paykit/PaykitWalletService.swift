@@ -358,9 +358,9 @@ final class PaykitWalletService: Sendable {
         },
         drain: {
             await PaykitContactLists.shared.passEnded()
-            await PaykitWalletRequests.shared.outcomesHandled()
-            await PaykitWalletRequests.shared.ordersSettled()
+            await PaykitWalletRequests.shared.walletClosed()
             await PaykitWalletAllowances.shared.proposalsSettled()
+            await PaykitAutomaticPayments.shared.ended()
             PaykitPaymentWaits.setClosing(false)
         }
     )
@@ -697,7 +697,7 @@ final class PaykitWalletService: Sendable {
             }
             do {
                 identitySecret = try signerKeyHex()?.hexaData
-                try await signingWallet.run { _ in
+                try await signingWallet.run { [identitySecret] _ in
                     try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                 }
             } catch {
@@ -741,7 +741,8 @@ final class PaykitWalletService: Sendable {
             do {
                 let report = try await wallet.readFeed()
                 guard !Task.isCancelled else { return }
-                let returnedAt = Date()
+                let end = PaykitFeedReadEnd(report)
+                PaykitWalletRequests.shared.noteRead(wallet, end: end)
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
                 }
@@ -754,7 +755,6 @@ final class PaykitWalletService: Sendable {
                 try await acknowledgeHandled(pending, wallet: wallet)
                 guard !Task.isCancelled else { return }
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
-                let end = PaykitFeedReadEnd(report)
                 if step != .readAgain {
                     if !hasReconciled {
                         hasReconciled = await finishReconciliation(wallet)
@@ -773,22 +773,23 @@ final class PaykitWalletService: Sendable {
                             Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
                         }
                     }
-                    await PaykitWalletRequests.shared.afterReceive(wallet, end: end, returnedAt: returnedAt)
+                    await PaykitWalletRequests.shared.afterReceive(wallet)
                     guard !Task.isCancelled else { return }
-                    // Before what the read brought is shown: a request an Allowance covers doesn't open for the user then.
-                    await PaykitWalletAllowances.shared.afterReceive(wallet)
-                    guard !Task.isCancelled else { return }
-                    PaykitAutomaticPayments.shared.afterReceive(
-                        wallet, isReconciled: hasReconciled, isDeferred: end == .deferred
-                    )
-                    // Before the endpoints and the outbox, which can wait for the network.
+                    // Before the steps that can wait for the network, so the requests this read brought show at once.
                     feedReads.read()
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
+                    await PaykitWalletAllowances.shared.afterReceive(wallet)
+                    guard !Task.isCancelled else { return }
+                    // Not while more waits behind an event the feed stopped at: it could cancel a request.
+                    if step == .waitForMore {
+                        PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: hasReconciled, isDeferred: end == .deferred)
+                    }
                     await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
                     guard !Task.isCancelled else { return }
                 }
                 if [.complete, .deferred].contains(end) {
                     await PaykitContactLists.shared.afterReceive(wallet)
+                    guard !Task.isCancelled else { return }
                 }
                 // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
                 await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)

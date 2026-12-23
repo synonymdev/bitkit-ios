@@ -966,6 +966,37 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         }
     }
 
+    /// Ring would open for nobody then.
+    @MainActor
+    func testASlowApprovalThatNeedsRingIsToldToHaveFailedOnceTheUserLeft() async {
+        for (isSlow, hasLeft) in [(true, true), (true, false), (false, true)] {
+            let (finishing, finishingShown) = AsyncStream<Void>.makeStream()
+            var asked = 0
+            do {
+                try await PubkyAuthShopAuthorization(
+                    patience: isSlow ? .zero : .seconds(60),
+                    approve: {
+                        if isSlow {
+                            for await _ in finishing {}
+                        }
+                        throw WalletError.NotSigner
+                    },
+                    signIn: {
+                        asked += 1
+                        throw CancellationError()
+                    },
+                    hasLeft: { hasLeft },
+                    show: { _ in finishingShown.finish() }
+                ).run()
+                XCTFail("Expected the approval to end")
+            } catch {
+                let isTold = isSlow && hasLeft
+                XCTAssertEqual(error as? PaykitRingShopApproval.Ending, isTold ? .failed : nil)
+                XCTAssertEqual(asked, isTold ? 0 : 1)
+            }
+        }
+    }
+
     @MainActor
     func testRingSignInTheUserLeavesEndsTheApproval() async throws {
         var approvals = 0

@@ -619,7 +619,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertFalse(model.isOpening(request.id))
         isDismissed = await model.dismiss(entry, app: app, isShown: { true })
         XCTAssertTrue(isDismissed)
-        XCTAssertEqual(host.declined, [request.id.request])
+        XCTAssertEqual(host.declined, [request.requestId])
     }
 
     func testASentRequestOfferedBothWaysShowsTheOneThatPaidIt() throws {
@@ -759,6 +759,17 @@ final class PaymentRequestsModelTests: XCTestCase {
         for expiration in PaymentRequestExpiration.allCases {
             XCTAssertEqual(PaymentRequestExpiration.closest(to: expiration.date(from: start).addingTimeInterval(-90), from: start), expiration)
         }
+    }
+
+    func testARequestAnAllowanceIsPayingIsInNoListButSaysSoWhenOpened() async {
+        host.incoming = [received(1).shownBeingPaidAutomatically(), received(2)]
+        await model.load()
+
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(received(2).id)])
+        XCTAssertEqual(model.active.map(\.id), [.incoming(received(2).id)])
+        XCTAssertTrue(model.history.isEmpty)
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .beingPaid)
+        XCTAssertEqual(model.entry(.incoming(received(1).id))?.statusText, t("wallet__payment_request_status_pending"))
     }
 
     func testARequestWhoseDeliveryFailedDoesNotReadAsSent() {

@@ -380,7 +380,7 @@ struct AppScene: View {
                 showPendingSubscriptionsEndedToast(isActive: phase == .active)
                 if phase == .active {
                     presentIfReady()
-                    Task { await PaykitAutomaticPayments.shared.appBecameActive() }
+                    Task { await PaykitAutomaticPayments.shared.payWaiting() }
                 }
             }
             .onChange(of: showRecoveryScreen, initial: true) { _, isShown in PaykitWalletService.isRecoveryModeShown = isShown }
@@ -576,12 +576,10 @@ struct AppScene: View {
     }
 
     private func resumeRingSignIn() async {
-        let wasSignedIn = pubkyProfile.publicKey != nil
         do {
-            guard try await pubkyProfile.resumeRingSignIn() else { return }
+            guard let result = try await pubkyProfile.resumeRingSignIn() else { return }
             continueRingShopApproval(PaykitRingShopApproval.shared.signedIn())
-            // A retry of a pubky that was signed in already leaves the user where they are.
-            guard !wasSignedIn else { return }
+            guard result == .signedIn else { return }
             await PubkyChoiceView.leaveAfterResumedSignIn(
                 navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager,
                 hasSeenProfileIntro: app.hasSeenProfileIntro, hasSeenContactsIntro: app.hasSeenContactsIntro
@@ -1309,6 +1307,7 @@ struct AppScene: View {
                 // The node can now take the public invoice and address a stopped node left out.
                 await PaykitPublicEndpoints.shared.markStale()
                 await PaykitWalletService.shared.nodeStarted()
+                await PaykitAutomaticPayments.shared.payWaiting()
             }
             Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
         } else {

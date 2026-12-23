@@ -322,11 +322,11 @@ protocol PaykitRequestsHost: Sendable {
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
-    /// The payments made and received on Bitkit 3.2, without those of a blocked contact; none while no wallet is open.
-    func legacyPayments() async -> [LegacyPaykitPayment]
     /// Proposes a subscription to `payer`, which pays each period from its private list, and keeps the order. A custom icon
     /// is uploaded as a public file first.
     func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String) async throws -> PaykitSentRequest
+    /// The payments made and received on Bitkit 3.2, without those of a blocked contact; none while no wallet is open.
+    func legacyPayments() async -> [LegacyPaykitPayment]
     /// The ways a contact can be paid `amount` now without a request: from its private list, or at its public endpoints.
     /// Until the user entered the amount, `isEntered` is false and none is left out for the amounts it takes.
     func destinations(ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination]

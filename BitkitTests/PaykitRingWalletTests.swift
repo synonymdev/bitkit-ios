@@ -104,17 +104,18 @@ final class PaykitRingWalletTests: XCTestCase {
 
         let lists = PaykitContactListFile(url: root.appendingPathComponent("contact-lists.json"))
         var removals = 0
-        try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 })
+        func adopt() throws {
+            try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 })
+        }
+
+        try adopt()
         XCTAssertEqual(removals, 1, "What was paid from the old store no longer holds back the new one's requests")
         XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
         XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
 
-        XCTAssertThrowsError(
-            try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 }),
-            "There is no store to install"
-        )
-        XCTAssertEqual(removals, 1)
+        XCTAssertThrowsError(try adopt(), "There is no store to install")
         XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
+        XCTAssertEqual(removals, 1)
     }
 
     func testASignInIsInstalledOnceItsStoreIsTheWallets() throws {

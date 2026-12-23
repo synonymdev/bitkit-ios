@@ -162,6 +162,8 @@ struct PubkyAuthShopAuthorization {
     var signIn: (@MainActor () async throws -> Void)?
     /// Whether Pubky Ring approved the shop before `approve` returned.
     var isApprovedByRing: @MainActor () -> Bool = { false }
+    /// Whether the user left the sheet.
+    var hasLeft: @MainActor () -> Bool = { false }
     /// Ends the shop's turn, so that a later sign-in through Ring doesn't bring it back. `signIn` sees to that itself: a lock can
     /// interrupt it, and then the shop keeps its turn.
     var endTurn: @MainActor () -> Void = {}
@@ -191,10 +193,10 @@ struct PubkyAuthShopAuthorization {
         let outcome: AppApprovalOutcome?
         do {
             outcome = try await BackgroundTime.during("paykit app approval") { try await approve() }
-        } catch is CancellationError {
+        } catch {
             slow.cancel()
             // Whoever was told that it goes on by itself has to hear that it doesn't.
-            guard case .success = await slow.result else { throw CancellationError() }
+            guard endsUnsaid(error), case .success = await slow.result else { throw error }
             throw PaykitRingShopApproval.Ending.failed
         }
         slow.cancel()
@@ -207,6 +209,14 @@ struct PubkyAuthShopAuthorization {
         case .unconfirmed: throw PaykitAppApprovalError.unconfirmed
         case .dropped: throw PaykitAppApprovalError.dropped
         }
+    }
+
+    /// Whether the user wouldn't hear of `error`. Ring isn't asked for its approval once they left.
+    private func endsUnsaid(_ error: Error) -> Bool {
+        if case WalletError.NotSigner = error {
+            return signIn != nil && hasLeft()
+        }
+        return error is CancellationError
     }
 }
 
@@ -962,6 +972,7 @@ struct PubkyAuthApprovalSheet: View {
                 },
                 signIn: ringSignIn(tap, visit: visit),
                 isApprovedByRing: { isApprovedByRing },
+                hasLeft: { !visit.isCurrent },
                 endTurn: { ring.signInEnded(of: config.request.rawUrl) },
                 show: {
                     loadAnswer()
