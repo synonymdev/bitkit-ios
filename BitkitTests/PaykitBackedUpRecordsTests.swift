@@ -115,6 +115,39 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertFalse(sample.isLegacyImportDone(of: otherIdentity))
     }
 
+    func testWhatTheUserChoseIsWrittenAsInTheSample() throws {
+        let sample = try sample()
+        let payee = Data(repeating: 6, count: 32)
+        let (first, second) = (
+            RequestId(payee: payee, requestHash: Data(repeating: 0x2A, count: 32)).key,
+            RequestId(payee: payee, requestHash: Data(repeating: 0x2B, count: 32)).key
+        )
+        let (set, asked) = (Data(repeating: 0x77, count: 32).hex, Data(repeating: 0x88, count: 32).hex)
+        let limits = PaykitAllowanceLimits(perPaymentUsd: 5, monthlyUsd: 50)
+        var backup = PaykitWalletBackup()
+
+        backup.setAllowanceLimits(limits, record: set, of: identity)
+        backup.setAllowancePresented(record: asked, of: identity)
+        backup.setSubscriptionPresented(request: first, of: identity)
+        backup.dismissPeriod(startingAt: 1_767_225_600_000, request: first, of: identity)
+        backup.dismissPeriod(startingAt: 1_769_904_000_250, request: first, of: identity)
+
+        func entries(_ part: String, in backup: PaykitWalletBackup) -> [String: JSONValue] {
+            backup.parts[part]?.object?[identity.hex]?.object ?? [:]
+        }
+        XCTAssertEqual(entries("allowances", in: backup), entries("allowances", in: sample).filter { [set, asked].contains($0.key) })
+        XCTAssertEqual(entries("subscriptions", in: backup), entries("subscriptions", in: sample).filter { $0.key == first })
+        XCTAssertEqual(sample.allowanceLimits(of: identity), [set: limits], "Limits of a later version aren't known")
+        XCTAssertEqual(sample.presentedAllowances(of: identity), [asked])
+        XCTAssertEqual(sample.presentedSubscriptions(of: identity), [first, second])
+        XCTAssertEqual(sample.dismissedPeriods(of: identity), [first: [1_767_225_600_000, 1_769_904_000_250]])
+        XCTAssertEqual(
+            sample.allowanceLimits(of: otherIdentity).values.map { $0 }, [PaykitAllowanceLimits(perPaymentUsd: 20, monthlyUsd: 200)],
+            "Each identity has its own"
+        )
+        XCTAssertEqual(sample.presentedSubscriptions(of: otherIdentity), [])
+    }
+
     func testBothAppsRecordsComeBackAndTheNextBackupCarriesEveryPartOn() throws {
         let sample = try sample()
         try saved.update { $0.add(sample) }
