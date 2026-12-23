@@ -1530,7 +1530,7 @@ struct AppScene: View {
     private func presentSubscriptionProposal() async -> Bool {
         guard canPresentPaymentRequest, let session = pubkyProfile.automaticPaykitSession,
               PubkyPublicKeyFormat.matches(PaykitWalletService.lastFeedReadIdentity, session.publicKey),
-              let proposal = await paymentRequestPresenter.unshownProposal(identity: session.publicKey),
+              let proposal = try? await PaykitWalletRequests.shared.proposalForPresentation(),
               canPresentPaymentRequest, pubkyProfile.automaticPaykitSession == session
         else { return false }
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .review(proposal)))

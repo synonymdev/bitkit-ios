@@ -46,8 +46,8 @@ final class PaykitAllowancesModel {
         entries.first { $0.id == id }
     }
 
-    func propose(to publicKey: String, limits: PaykitAllowanceLimits) async throws {
-        try await working { try await self.host.propose(to: publicKey, limits: limits) }
+    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+        try await working { try await self.host.propose(to: publicKey, terms: terms, limits: limits) }
     }
 
     func accept(_ allowance: PaykitAllowance) async throws {
@@ -594,18 +594,14 @@ struct SetAllowanceView: View {
             app.toast(PaykitAllowanceError.unavailable)
             return
         }
-        let limits = PaykitAllowanceLimits(
-            perPaymentUsd: perPaymentUsd,
-            monthlyUsd: monthlyUsd,
-            perPaymentSats: perPaymentSats,
-            monthlySats: monthlySats
-        )
+        let terms = PaykitWalletAllowances.terms(perPaymentSats: perPaymentSats, monthlySats: monthlySats)
+        let limits = PaykitAllowanceLimits(perPaymentUsd: perPaymentUsd, monthlyUsd: monthlyUsd)
         let identity = PaykitWalletService.openWalletIdentity
         guard await authorization.authorize(settings: settings) else { return }
         // The button's task outlives the sheet: one closed, or a wallet that changed, during Face ID or the PIN saves nothing.
         guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
         do {
-            try await model.propose(to: contact.publicKey, limits: limits)
+            try await model.propose(to: contact.publicKey, terms: terms, limits: limits)
             onSaved()
         } catch {
             // A wipe or sign-out ended it: nothing to report.
