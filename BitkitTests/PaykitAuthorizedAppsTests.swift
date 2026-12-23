@@ -24,6 +24,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
     private final class Grants {
         var ended: [String] = []
         var errors: [Error] = []
+        var onEnd: () -> Void = {}
     }
 
     private func summary(
@@ -51,6 +52,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
                     throw grants.errors.removeFirst()
                 }
                 grants.ended.append(path)
+                grants.onEnd()
             }
         )
     }
@@ -213,6 +215,20 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         host.onRevoke = {}
         await authorizedApps(host, grants).finishDisconnects()
         XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+    }
+
+    /// A sign-out or wipe waits only so long for the homeserver.
+    func testDisconnectThatOutlastsItsWalletKeepsNothingOfTheApp() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        let grants = Grants()
+        grants.onEnd = { host.wallet?.close() }
+        let apps = authorizedApps(host, grants)
+
+        try await apps.disconnect(shopAppId)
+
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+        XCTAssertFalse(apps.records.isDisconnected(shopAppId, identity: FakeAppHost.publicKey))
     }
 
     // MARK: - One app with two pubkys
