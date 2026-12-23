@@ -112,11 +112,18 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             lock.withLock { holdsNext = true }
         }
 
-        func release() async {
+        func waitUntilHeld() async {
             while lock.withLock({ held == nil }) {
                 await Task.yield()
             }
-            lock.withLock { held }?.resume()
+        }
+
+        func release() async {
+            await waitUntilHeld()
+            lock.withLock {
+                defer { held = nil }
+                return held
+            }?.resume()
         }
 
         func pay(_ request: OneTimeRequest, _ record: Data, _ sats: UInt64) async throws -> PaykitPayResult? {
@@ -208,7 +215,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             isAppActive: { isAppActive.withLock { $0 } },
             canPay: ready ?? { _ in canPay.withLock { $0 } },
             isBehind: { _ in isBehind.withLock { $0 } },
-            pay: { try await payer.pay($0, $1, $2) },
+            pay: { request, record, sats, _ in try await payer.pay(request, record, sats) },
             tell: { event in told.withLock { $0.append(event) } },
             now: { date.withLock { $0 } },
             sleep: sleep
@@ -664,6 +671,33 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         XCTAssertEqual(payer.payments.count, 1, "Paykit alone would pay it once the month is over")
         XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: peer().publicKey, sats: 1500)])
+    }
+
+    func testNoLimitIsToldOfARequestThatIsOverOrTheUsersByThen() async throws {
+        let changes: [(name: String, change: (PaykitAutomaticPayments, OneTimeRequest) async -> Void)] = [
+            ("cancelled", { _, request in
+                var cancelled = request
+                cancelled.status = .cancelled
+                await self.wallet.set(requests: [cancelled])
+            }),
+            ("paid by hand", { service, request in service.leaveToUser(request.id) }),
+        ]
+        for (index, (name, change)) in changes.enumerated() {
+            payer.answer(.success(.refused(code: "allowance_limit")))
+            payer.holdNext()
+            let service = try await service(paying: [allowance()])
+            let request = try request(UInt8(index + 1))
+            await wallet.set(requests: [request])
+            let pass = service.afterReceive(wallet)
+            await payer.waitUntilHeld()
+
+            await change(service, request)
+            await payer.release()
+            await pass.value
+
+            XCTAssertEqual(told.withLock { $0 }, [], name)
+        }
+        XCTAssertEqual(payer.payments.count, changes.count)
     }
 
     func testAnotherAllowanceWithTheContactIsTriedBeforeTheLimitIsReached() async throws {

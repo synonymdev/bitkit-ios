@@ -465,8 +465,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Pays a request under the Allowance `record`: over Lightning, with at most 1 % in routing fees as in 3.2. Nil, paying
-    /// nothing, while the user pays it or once a payment of theirs may have gone out.
-    func payAutomatically(_ request: OneTimeRequest, allowance record: Data, sats: UInt64) async throws -> PaykitPayResult? {
+    /// nothing, while the user pays it, once a payment of theirs may have gone out, or when `isDue` no longer holds as
+    /// its turn comes.
+    func payAutomatically(
+        _ request: OneTimeRequest, allowance record: Data, sats: UInt64, isDue: @Sendable () async -> Bool
+    ) async throws -> PaykitPayResult? {
         let id = PaykitIncomingRequest.ID(request: request.id)
         let isFree = lock.withLock {
             guard paymentsInFlight[id] == nil, !paidRequests.contains(id) else { return false }
@@ -474,7 +477,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return true
         }
         guard isFree else { return nil }
-        return try await following(id) { try await payNow(id, allowance: record, sats: sats) }.result
+        do {
+            return try await following(id) { try await payNow(id, allowance: record, sats: sats, isDue: isDue) }.result
+        } catch NotStarted.notDue {
+            return nil
+        }
+    }
+
+    /// Why a payment nobody waits for doesn't start when its turn comes.
+    private enum NotStarted: Error {
+        case behind, notDue
     }
 
     /// Shows the request or Billing Period `id`, counted in `paymentsInFlight` already, as being paid while `pay` runs, and
@@ -525,7 +537,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Nobody looks at this payment first, so it goes to the first Lightning destination its preview names, or nowhere: a
     /// mining fee is no part of an Allowance's limits.
-    private func payNow(_ id: PaykitIncomingRequest.ID, allowance record: Data, sats: UInt64) async throws -> PaykitPayment {
+    private func payNow(
+        _ id: PaykitIncomingRequest.ID, allowance record: Data, sats: UInt64, isDue: () async -> Bool
+    ) async throws -> PaykitPayment {
         let wallet = try await openWallet()
         let ways: [PaykitDestination]
         do {
@@ -541,10 +555,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             rail: .lightning, amountSats: sats, destination: destination, lightningFeeCapMsats: sats * 10, allowance: record.hex
         )
         let prepared = try await prepared(plan, for: id, to: destination, wallet: wallet)
-        // Its cancellation may be further on in the feed, so it waits for the read that gets there.
-        guard !isBehind(wallet) else { return PaykitPayment(result: .refused(code: "read_again"), attempt: nil) }
-        return try await paying(prepared, for: id, wallet: wallet, isShown: false) {
-            try await wallet.payUnderAllowance(id: id.request, allowance: record, endpoint: destination.endpoint)
+        do {
+            return try await paying(prepared, for: id, wallet: wallet, isShown: false) {
+                // Its cancellation may be further on in the feed, so it waits for the read that gets there.
+                guard !isBehind(wallet) else { throw NotStarted.behind }
+                guard await isDue() else { throw NotStarted.notDue }
+                return try await wallet.payUnderAllowance(
+                    id: id.request, allowance: record, endpoint: destination.endpoint
+                )
+            }
+        } catch NotStarted.behind {
+            return PaykitPayment(result: .refused(code: "read_again"), attempt: nil)
         }
     }
 

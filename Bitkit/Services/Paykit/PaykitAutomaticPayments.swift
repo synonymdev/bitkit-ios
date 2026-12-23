@@ -37,8 +37,11 @@ extension PaykitStateFile where State == PaykitAutomaticPaymentState {
 /// Pays, without the user, the one-time requests an Allowance this wallet pays under covers, as 3.2 did: in whole sats, from
 /// the spending balance and within the Allowance's limits. Anything else stays the user's to pay, subscriptions included.
 final class PaykitAutomaticPayments: @unchecked Sendable {
-    /// Pays `request` under the Allowance `record`; nil, paying nothing, while the user pays it.
-    typealias Pay = @Sendable (_ request: OneTimeRequest, _ record: Data, _ sats: UInt64) async throws -> PaykitPayResult?
+    /// Pays `request` under the Allowance `record` if `isDue` still holds right before; nil, paying nothing, when it
+    /// doesn't or while the user pays it.
+    typealias Pay = @Sendable (
+        _ request: OneTimeRequest, _ record: Data, _ sats: UInt64, _ isDue: @escaping @Sendable () async -> Bool
+    ) async throws -> PaykitPayResult?
 
     /// The covered requests that nothing has paid yet.
     struct Covered: Equatable {
@@ -121,7 +124,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isBehind: @escaping @Sendable (PaykitAutomaticPaymentsWallet) -> Bool = {
             PaykitWalletRequests.shared.isBehind($0)
         },
-        pay: @escaping Pay = { try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2) },
+        pay: @escaping Pay = {
+            try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2, isDue: $3)
+        },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -346,7 +351,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             do {
                 // A task of its own, as a payment is never cut short by a pass that was stopped, nor by the user leaving the app.
                 let payment = Task {
-                    try await BackgroundTime.during("paykit automatic payment") { try await pay(request, allowance.record, sats) }
+                    try await BackgroundTime.during("paykit automatic payment") {
+                        try await pay(request, allowance.record, sats) {
+                            await self.isDue(request.id, under: allowance.record)
+                        }
+                    }
                 }
                 switch try await payment.value {
                 case .refused(code: "allowance_limit"):
@@ -362,9 +371,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     return .begun
                 case .refused(code: "destination"), .refused(code: "destination_changed"):
                     handBack(candidate, forGood: true)
-                case .refused, nil:
+                case .refused:
                     handBack(candidate, forGood: false)
-                case .mayBePaid:
+                case .mayBePaid, nil:
                     break
                 }
             } catch {
@@ -374,8 +383,31 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
             return .notPaid
         }
+        // It can be over by now, or the user's own.
+        guard await isOpen(candidate.request.id) else { return .notPaid }
         reachLimit(candidate)
         return .notPaid
+    }
+
+    /// Asked right before Paykit is told to pay, since a payment can wait for another one: whether the Allowance
+    /// `record` may still pay the request, as both are now.
+    private func isDue(_ id: RequestId, under record: Data) async -> Bool {
+        guard isEnabled(), await isAppActive(), let wallet = await wallet() else { return false }
+        do {
+            let paying = try await allowances(wallet).paying
+            let request = try await wallet.requests().filter { $0.id == id }
+            return try candidates(request, allowances: paying).first?.usable.contains { $0.record == record } == true
+        } catch {
+            let reason = PaykitWalletService.describe(error)
+            Logger.warn("A covered request not checked again: \(reason)", context: Self.context)
+            return false
+        }
+    }
+
+    /// Whether the request can still be paid, and the user hasn't begun to.
+    private func isOpen(_ id: RequestId) async -> Bool {
+        guard !lock.withLock({ leftForGood.contains(id.key) }) else { return false }
+        return await (try? wallet()?.requests())?.contains { $0.id == id && $0.status == .open } == true
     }
 
     private func reachLimit(_ candidate: Candidate) {
