@@ -58,7 +58,7 @@ struct ReceivedTx: View {
                     } else {
                         MoneyStack(sats: Int(config.details.sats), showSymbol: true, testIdPrefix: "ReceivedTransaction")
                     }
-                    if let receiptPayment = config.details.receiptPayment {
+                    if let receiptPayment = config.details.usdtTransferId ?? config.details.receiptPayment {
                         PaykitReceiptStatusLine(payment: receiptPayment)
                             .padding(.top, 16)
                     }

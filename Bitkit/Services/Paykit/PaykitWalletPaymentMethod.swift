@@ -110,7 +110,7 @@ enum PaykitRailError: Error, Equatable {
 }
 
 /// A USDT transfer this wallet received for a Paykit attempt.
-struct PaykitUsdtReceived: Equatable {
+struct PaykitUsdtReceived: Codable, Hashable {
     /// Its ID in the activity: the transaction's hash and the transfer's log index in its block, in lower case.
     let transfer: String
     let units: UInt64

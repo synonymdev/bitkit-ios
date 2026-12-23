@@ -42,6 +42,11 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         case sending, requested, accepted, declined, cancelled, proofReceived, paid, failed, expired
     }
 
+    /// How a USDT transfer fits the request it was made for.
+    enum UsdtPaymentFit {
+        case beforeRequest, underpaid, afterExpiry, verified
+    }
+
     let id: UUID
     let payer: String
     let sats: UInt64
@@ -53,10 +58,13 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var requestHash: Data?
     var record: Data?
     var status: Status = .sending
-    /// A USDT request's amount in atomic units; `sats` is then 0.
+    /// What it takes in USDT, in atomic units; nil when it can't be paid in it.
     var usdtUnits: UInt64?
-    /// A price in US dollars, in cents, paid in USDT at the rate its terms fix; `sats` is then 0.
+    /// A price in US dollars, in cents. `sats` is then what its invoice and address expect at the rate its terms fix, 0 when
+    /// it takes no bitcoin.
     var usdCents: UInt64?
+    /// The USDT transfer its payer's proof names, also one that doesn't pay it.
+    var usdtReceived: PaykitUsdtReceived?
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
     /// A subscription's frequency; nil for a one-time request.
@@ -71,7 +79,10 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         if let usdCents {
             return PaykitAmount(asset: .usd, atomic: usdCents)
         }
-        return usdtUnits.map { PaykitAmount(asset: .usdt, atomic: $0) } ?? PaykitAmount(asset: .btc, atomic: sats)
+        if sats == 0, let usdtUnits {
+            return PaykitAmount(asset: .usdt, atomic: usdtUnits)
+        }
+        return PaykitAmount(asset: .btc, atomic: sats)
     }
 
     struct PaidPeriod: Codable, Hashable {
@@ -85,6 +96,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var paidWith: PaykitMethodAttempt.Rail?
     /// The receipt sent for its payment.
     var receipt: PaykitSentReceipt?
+
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
     /// whether the request was paid.
     var stopReason: String?
@@ -99,6 +111,40 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         requestHash = record.requestHash
         self.record = record.record
         status = .requested
+    }
+
+    /// How long after its expiry a dollar request still takes a payment at its fixed rate, so one made in time can confirm.
+    private static let confirmationMs: UInt64 = 24 * 60 * 60 * 1000
+
+    /// The latest time a payment of a dollar request counts at, in Unix milliseconds. A bitcoin request has none, nor has a
+    /// subscription.
+    var paymentDeadlineMs: UInt64? {
+        guard usdCents != nil, frequency == nil, let expiresAt else { return nil }
+        return UInt64(expiresAt.timeIntervalSince1970 * 1000) + Self.confirmationMs
+    }
+
+    func isPastDeadline(_ arrivedAtMs: UInt64) -> Bool {
+        paymentDeadlineMs.map { arrivedAtMs > $0 } ?? false
+    }
+
+    /// How the USDT transfer fits it, by the rules Paykit credits a payment by. Nil without one, and once bitcoin paid it.
+    var usdtPaymentFit: UsdtPaymentFit? {
+        guard let usdtReceived, !isPaidInBitcoin else { return nil }
+        let createdAtMs = UInt64(createdAt.timeIntervalSince1970 * 1000)
+        if usdtReceived.receivedAtMs + PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs < createdAtMs {
+            return .beforeRequest
+        }
+        if let usdtUnits, usdtReceived.units < usdtUnits {
+            return .underpaid
+        }
+        return isPastDeadline(usdtReceived.receivedAtMs) ? .afterExpiry : .verified
+    }
+
+    /// Whether this wallet found bitcoin that paid it, or Paykit credited another payment than the USDT transfer.
+    private var isPaidInBitcoin: Bool {
+        guard paidAtMs == nil else { return true }
+        guard let usdtReceived, let payments = receipt?.payments else { return false }
+        return !payments.contains(usdtReceived.transfer)
     }
 
     /// The payment hash of its invoice.
@@ -195,14 +241,8 @@ protocol PaykitRequestsHost: Sendable {
     func endSubscription(_ id: RequestId) async throws
     /// Leaves `request`'s Billing Period out from now on, on this device only. The subscription goes on.
     func dismissPeriod(of request: PaykitIncomingRequest) async throws
-    /// Sends a request to `payer` for `sats`, payable to `endpoints`, and keeps the order.
-    func sendRequest(
-        to payer: String,
-        sats: UInt64,
-        note: String,
-        expiresAt: Date?,
-        endpoints: [ListEndpoint]
-    ) async throws -> PaykitSentRequest
+    /// Sends a request to `payer` for what `offer` asks, and keeps the order.
+    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws

@@ -8,6 +8,12 @@ import UserNotifications
 import XCTest
 
 private extension PaykitWalletRequests {
+    /// Sends a request for `sats` that takes bitcoin only.
+    func sendRequest(to payer: String, sats: UInt64, note: String, expiresAt: Date?, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {
+        let offer = PaykitRequestOffer(price: PaykitAmount(asset: .btc, atomic: sats), sats: sats, endpoints: endpoints, rates: [])
+        return try await sendRequest(to: payer, offer: offer, note: note, expiresAt: expiresAt)
+    }
+
     /// After a receive that just read the feed to its end.
     func afterReceive(_ wallet: PaykitRequestsWallet) async {
         await afterReceive(wallet, end: .complete, returnedAt: Date())
@@ -328,16 +334,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
         private var receiptMsgId: String?
 
         /// Runs while Paykit credits a payment, as its check of the proof would.
-        private var duringConfirm: (@Sendable () -> Void)?
+        private var duringConfirm: (@Sendable () throws -> Void)?
 
-        func set(receiptMsgId: String, duringConfirm: (@Sendable () -> Void)? = nil) {
+        func set(receiptMsgId: String?, duringConfirm: (@Sendable () throws -> Void)? = nil) {
             self.receiptMsgId = receiptMsgId
             self.duringConfirm = duringConfirm
         }
 
         func confirmPayment(record: Data, details _: ReceiptDetails?) async throws -> String? {
             confirmedRecords.append(record)
-            duringConfirm?()
+            try duringConfirm?()
             return receiptMsgId
         }
 
@@ -2137,7 +2143,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"),
             ListEndpoint(identifier: PaykitBitcoin.onchainIdentifiers()[0], payload: address),
         ]
-        let expiry = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = Date(timeIntervalSince1970: 4_000_000_000)
 
         let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: expiry, endpoints: endpoints)
 
@@ -2149,13 +2155,118 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(sent.draft.amount, PaykitBitcoin.amount(sats: 1500))
         XCTAssertEqual(sent.draft.destination, .endpoints(endpoints: endpoints))
         XCTAssertEqual(sent.draft.paymentReference, "Lunch")
-        XCTAssertEqual(sent.draft.proposalExpiresAtMs, 1_800_000_000_000)
+        XCTAssertEqual(sent.draft.proposalExpiresAtMs, 4_000_000_000_000)
         XCTAssertNil(sent.draft.recurrence)
         XCTAssertEqual(order.status, .requested)
         XCTAssertEqual(order.requestHash, hash)
         XCTAssertEqual(order.invoice, "lnbcrt1")
         XCTAssertEqual(order.address, address)
         XCTAssertEqual(orders.saved, [order])
+    }
+
+    func testADollarRequestFixesItsRatesAndCreditsPaymentsADayPastItsExpiry() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
+        let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+        let endpoints = [
+            ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"),
+            ListEndpoint(identifier: PaykitBitcoin.onchainIdentifiers()[0], payload: address),
+            ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc"),
+        ]
+        let rates = [ConversionRate(asset: "btc", value: "0.00001"), ConversionRate(asset: "usdt", value: "1")]
+        let expiry = Date(timeIntervalSince1970: 4_000_000_000)
+
+        let order = try await host().sendRequest(
+            to: payer.publicKey,
+            offer: PaykitRequestOffer(price: PaykitAmount(asset: .usd, atomic: 510), sats: 5100, endpoints: endpoints, rates: rates),
+            note: "Lunch",
+            expiresAt: expiry
+        )
+
+        let drafts = await wallet.drafts
+        let draft = try XCTUnwrap(drafts.first?.draft)
+        XCTAssertEqual(draft.amount, Amount(asset: "usd", value: "5.1"))
+        XCTAssertEqual(draft.destination, .endpoints(endpoints: endpoints))
+        XCTAssertEqual(draft.conversion, .fixed(rates: rates))
+        XCTAssertEqual(draft.proposalExpiresAtMs, 4_000_000_000_000)
+        XCTAssertEqual(draft.paymentDeadlineMs, 4_000_086_400_000)
+        XCTAssertEqual(order.expiresAt, expiry)
+        XCTAssertEqual(order.shownStatus(at: expiry), .expired, "The deadline doesn't keep it open")
+        XCTAssertEqual(order.price, PaykitAmount(asset: .usd, atomic: 510))
+        XCTAssertEqual(order.sats, 5100, "a payment that arrives without a proof is checked against these")
+        XCTAssertEqual(order.invoice, "lnbcrt1")
+        XCTAssertEqual(order.address, address)
+        XCTAssertEqual(order.usdtUnits, 5_100_000)
+        XCTAssertNil(PaymentRequestEntry.sent(order).paymentOption)
+        XCTAssertEqual(PaymentRequestEntry.sent(order).amount, draft.amount)
+    }
+
+    func testABitcoinRequestThatAlsoTakesUsdtHasNoPaymentDeadline() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
+        let rates = [ConversionRate(asset: "usdt", value: "100000")]
+
+        let order = try await host().sendRequest(
+            to: payer.publicKey,
+            offer: PaykitRequestOffer(
+                price: PaykitAmount(asset: .btc, atomic: 1500), sats: 1500,
+                endpoints: Self.ownEndpoints + [ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")], rates: rates
+            ),
+            note: "",
+            expiresAt: Date(timeIntervalSince1970: 4_000_000_000)
+        )
+
+        let drafts = await wallet.drafts
+        XCTAssertEqual(drafts.first?.draft.amount, PaykitBitcoin.amount(sats: 1500))
+        XCTAssertEqual(drafts.first?.draft.conversion, .fixed(rates: rates))
+        XCTAssertNil(drafts.first?.draft.paymentDeadlineMs)
+        XCTAssertEqual(drafts.first?.draft.proposalExpiresAtMs, 4_000_000_000_000)
+        XCTAssertEqual(order.usdtUnits, 1_500_000)
+    }
+
+    func testABitcoinRequestPaidOnlyInUsdtKeepsItsPrice() async throws {
+        let payer = try key(2)
+        await wallet.set(sendResult: .success(SentRequest(msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: nil)))
+        let price = PaykitAmount(asset: .btc, atomic: 1500)
+
+        let order = try await host().sendRequest(
+            to: payer.publicKey,
+            offer: PaykitRequestOffer(
+                price: price, sats: 0,
+                endpoints: [ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")],
+                rates: [ConversionRate(asset: "usdt", value: "100000")]
+            ),
+            note: "",
+            expiresAt: Date(timeIntervalSince1970: 4_000_000_000)
+        )
+
+        XCTAssertEqual(order.price, price)
+        XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, .usdt)
+        XCTAssertEqual(PaymentRequestEntry.sent(order).amount, PaykitBitcoin.amount(sats: 1500))
+    }
+
+    func testARequestThatExpiredOffersNothingOrLacksARateIsNotSent() async throws {
+        let payer = try key(2)
+        let price = PaykitAmount(asset: .usd, atomic: 510)
+        let endpoint = ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")
+        let invoice = ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
+        let usdtRate = [ConversionRate(asset: "usdt", value: "1")]
+        let later = Date(timeIntervalSince1970: 4_000_000_000)
+        for (offer, expiry) in [
+            (PaykitRequestOffer(price: price, sats: 0, endpoints: [], rates: []), later),
+            (PaykitRequestOffer(price: PaykitAmount(asset: .usd, atomic: 0), sats: 0, endpoints: [endpoint], rates: usdtRate), later),
+            (PaykitRequestOffer(price: price, sats: 0, endpoints: [endpoint], rates: usdtRate), Date(timeIntervalSince1970: 1)),
+            (PaykitRequestOffer(price: price, sats: 0, endpoints: [endpoint], rates: []), later),
+            (PaykitRequestOffer(price: price, sats: 5100, endpoints: [endpoint, invoice], rates: usdtRate), later),
+        ] {
+            do {
+                _ = try await host().sendRequest(to: payer.publicKey, offer: offer, note: "", expiresAt: expiry)
+                XCTFail("sent")
+            } catch is PaykitRequestsError {}
+        }
+        let drafts = await wallet.drafts
+        XCTAssertTrue(drafts.isEmpty)
+        XCTAssertTrue(orders.saved.isEmpty)
     }
 
     func testAQueuedRequestShowsRequestedOnlyOnceThePayersInboxAcceptsIt() async throws {
@@ -2299,7 +2410,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let orders = try XCTUnwrap(orders)
         await wallet.set(duringSend: { orders.set(saveError: CocoaError(.fileWriteOutOfSpace)) })
 
-        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: nil, endpoints: [])
+        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: nil, endpoints: Self.ownEndpoints)
 
         XCTAssertEqual(order.requestHash, hash)
         XCTAssertEqual(order.status, .requested)
@@ -2313,7 +2424,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 5, count: 32))
         )))
 
-        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: [])
+        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
 
         let drafts = await wallet.drafts
         let reference = try XCTUnwrap(drafts.first).draft.paymentReference
@@ -2340,11 +2451,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let family = "👨‍👩‍👧‍👦"
 
         for note in ["Lunch\nand coffee", String(repeating: "💜", count: 256), String(repeating: family, count: 36)] {
-            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: note, expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: note, expiresAt: nil, endpoints: Self.ownEndpoints)
         }
         do {
             _ = try await host().sendRequest(
-                to: payer.publicKey, sats: 1500, note: String(repeating: family, count: 37), expiresAt: nil, endpoints: []
+                to: payer.publicKey, sats: 1500, note: String(repeating: family, count: 37), expiresAt: nil, endpoints: Self.ownEndpoints
             )
             XCTFail("Paykit takes 256 code points")
         } catch {
@@ -2364,7 +2475,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(sendResult: .failure(WalletError.NotSent(failure: PaykitFakeFailure(code: "not_sent"))))
 
         do {
-            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
             XCTFail("The send error reaches the caller")
         } catch is WalletError {}
 
@@ -2387,7 +2498,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(sendResult: .failure(WalletError.NotSent(failure: PaykitFakeFailure(code: "dispatch_not_admitted"))))
 
         do {
-            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
             XCTFail("The send error reaches the caller")
         } catch PaykitRequestsError.contactCantReceive {}
 
@@ -2679,7 +2790,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testARequestToAKeyThatDoesntReadIsNeverSent() async {
         do {
-            _ = try await host().sendRequest(to: "not-a-key", sats: 1500, note: "", expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: "not-a-key", sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
             XCTFail("An invalid key is refused")
         } catch {
             XCTAssertEqual(error as? PaykitRequestsError, .invalidPublicKey)
@@ -3049,6 +3160,117 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.status, .paid)
         let confirmed = await wallet.confirmedRecords
         XCTAssertEqual(confirmed.count, 10)
+    }
+
+    // MARK: USDT transfers for a sent request
+
+    private func usdtOrder(hash: UInt8 = 5) -> PaykitSentRequest {
+        var order = PaykitSentRequest(
+            id: UUID(), payer: "payer\(hash)", sats: 0, note: "", createdAt: paidAt, expiresAt: nil, invoice: nil, address: nil,
+            usdtUnits: 5_000_000, usdCents: 500
+        )
+        order.requestHash = Data(repeating: hash, count: 32)
+        order.status = .requested
+        return order
+    }
+
+    private func transfer(units: UInt64) -> PaykitUsdtReceived {
+        PaykitUsdtReceived(transfer: "0xab:7", units: units, receivedAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
+    }
+
+    func testACreditedUsdtTransferStaysWithItsOrderAndShowsItsReceipt() async throws {
+        let order = usdtOrder()
+        await start(order, .proofReceived)
+        await wallet.set(activity: [
+            [payee(1, hash: order.requestHash, status: .proofReceived, attemptId: "a")],
+            [payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")],
+        ])
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
+        let host = host()
+        let received = transfer(units: 5_000_000)
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: {
+            host.usdtReceived(attemptId: "a", received)
+            host.paymentVerified(attemptId: "a", payments: [received.transfer])
+        })
+
+        await host.afterReceive(wallet)
+        host.usdtReceived(attemptId: "a", received)
+        await host.afterReceive(wallet)
+
+        let saved = try XCTUnwrap(orders.saved.first)
+        XCTAssertEqual(saved.status, .paid)
+        XCTAssertEqual(saved.usdtReceived?.transfer, "0xab:7")
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["0xab:7": .sent])
+        XCTAssertEqual(
+            PaymentRequestEntry.sent(saved).statusText,
+            t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT"
+        )
+    }
+
+    func testTooLittleUsdtIsKeptWithTheOrderThoughPaykitCreditsNothing() async throws {
+        let order = usdtOrder()
+        await start(order, .proofReceived)
+        await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .proofReceived, attemptId: "a")]])
+        let host = host()
+        let received = transfer(units: 4_000_000)
+        await wallet.set(receiptMsgId: nil, duringConfirm: {
+            host.usdtReceived(attemptId: "a", received)
+            throw SendFailed()
+        })
+
+        await host.afterReceive(wallet)
+
+        let saved = try XCTUnwrap(orders.saved.first)
+        XCTAssertEqual(saved.status, .proofReceived)
+        XCTAssertEqual(
+            PaymentRequestEntry.sent(saved).statusText,
+            t("wallet__payment_request_underpaid") + " · " + usdtExactAmount(4_000_000) + " USDT"
+        )
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), [:], "Paykit sends no receipt for it")
+    }
+
+    func testAUsdtTransferTheOrdersCouldNotBeWrittenWithIsKeptWithItsReceipt() async {
+        let order = usdtOrder()
+        await start(order, .proofReceived)
+        await wallet.set(activity: [
+            [payee(1, hash: order.requestHash, status: .proofReceived, attemptId: "a")],
+            [payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")],
+        ])
+        let host = host()
+        let received = transfer(units: 5_000_000)
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: {
+            host.usdtReceived(attemptId: "a", received)
+            host.paymentVerified(attemptId: "a", payments: [received.transfer])
+        })
+
+        orders.set(saveError: CocoaError(.fileWriteOutOfSpace))
+        await host.afterReceive(wallet)
+        XCTAssertNil(orders.saved.first?.usdtReceived)
+
+        orders.set(saveError: nil)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.receipt?.payments, [received.transfer])
+        XCTAssertEqual(orders.saved.first?.usdtReceived, received)
+    }
+
+    func testOneUsdtTransferCountsForOneOrderOnly() async {
+        let (first, second) = (usdtOrder(hash: 5), usdtOrder(hash: 6))
+        orders = PaykitMemorySentRequests([first, second])
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(activity: [[
+            payee(1, hash: first.requestHash, status: .proofReceived, attemptId: "a"),
+            payee(2, hash: second.requestHash, status: .proofReceived, attemptId: "b"),
+        ]])
+        let host = host()
+        let received = transfer(units: 5_000_000)
+        await wallet.set(receiptMsgId: nil, duringConfirm: {
+            host.usdtReceived(attemptId: "a", received)
+            host.usdtReceived(attemptId: "b", received)
+        })
+
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.map { $0.usdtReceived?.transfer }, ["0xab:7", nil])
     }
 
     /// The feed carries what every app of the identity sold, and a shop credits its own payments.
