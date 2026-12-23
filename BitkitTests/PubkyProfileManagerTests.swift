@@ -815,6 +815,26 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testARefusedAdoptionLeavesTheSessionOfTheSignedInPubkyAlone() async throws {
+        try await withEmptyIdentityStorage {
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+
+            do {
+                _ = try await manager.adoptRingIdentity(pubky: String(repeating: "o", count: 52), loadSecret: { _, _ in
+                    XCTFail("Another pubky is signed in")
+                    return nil
+                })
+                XCTFail("Expected adoption to be refused")
+            } catch PubkyServiceError.identityChanged {}
+
+            XCTAssertEqual(manager.currentSession, session)
+        }
+    }
+
+    @MainActor
     func testAutomaticPaykitSessionAppearsWhenTheSessionChangeEndsAndIsAnnounced() async throws {
         try await withEmptyIdentityStorage {
             let secret = String(repeating: "01", count: 32)
