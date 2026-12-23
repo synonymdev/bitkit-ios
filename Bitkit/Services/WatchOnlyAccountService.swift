@@ -682,9 +682,12 @@ final class WatchOnlyAccountManager {
             try await share()
         } catch {
             do {
-                try await lifecycleCoordinator.withLock {
-                    try saveShops(earlier.filter { $0.id != id || $0.setupState == .active }.map { ($0.id, $0.shop) })
-                }
+                // In its own task, so that it also runs when the caller's was cancelled.
+                try await Task { @MainActor in
+                    try await lifecycleCoordinator.withLock {
+                        try saveShops(earlier.filter { $0.id != id || $0.setupState == .active }.map { ($0.id, $0.shop) })
+                    }
+                }.value
             } catch {
                 Logger.error("Failed to restore the shops of the accounts: \(error)", context: "WatchOnlyAccountManager")
             }

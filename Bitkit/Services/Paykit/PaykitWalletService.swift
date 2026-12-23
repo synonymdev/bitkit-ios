@@ -170,18 +170,20 @@ final class PaykitWalletService: Sendable {
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     /// A sign-in through Pubky Ring that still waits ends too, and so does a shop's approval.
     func shutdown() async {
-        async let ended: Void = PaykitRingShopApproval.shared.end()
-        await Self.shutDown(ringSignIn, lifecycle)
-        await ended
+        await Self.shutDown(ringSignIn, .shared, lifecycle)
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
     /// of the identity signed in next.
-    static func shutDown(_ ringSignIn: PaykitRingSignIn, _ lifecycle: PaykitWalletLifecycle<some Sendable>) async {
+    static func shutDown(
+        _ ringSignIn: PaykitRingSignIn, _ ringShops: PaykitRingShopApproval, _ lifecycle: PaykitWalletLifecycle<some Sendable>
+    ) async {
         async let ended: Void = ringSignIn.stop()
         await lifecycle.shutdown()
+        // Only now: a call that still ran in the wallet may have asked Ring for a shop.
+        await ringShops.end()
         await ended
     }
 

@@ -67,10 +67,12 @@ struct PaykitShopConnection {
     }
 
     /// Nil once Ring has the link: `ring` tells how that ended, and then this goes on with the same link and choice.
+    /// - Parameter choice: Nil when the user wasn't asked again because of an answer already made. Once that answer is gone,
+    ///   nothing is shared until they are.
     func connect(
         _ request: PubkyAuthRequest,
         shownPublicKey: String?,
-        choice: Choice,
+        choice: Choice?,
         usdtAddress: () async throws -> String,
         isUsdtEnabled: () -> Bool
     ) async throws -> AppApprovalOutcome? {
@@ -81,6 +83,7 @@ struct PaykitShopConnection {
         let approver = try await approver(of: request.rawUrl, shop: shop, seller: seller, signer: signer)
         let owner = seller.shop(appId: shop.appId)
         let made = answer(for: request, in: signer.wallet)
+        guard let choice = choice ?? made.map({ Choice(accountName: "", accountId: $0.accountId) }) else { throw CancellationError() }
 
         var sharedAddress: String?
         if made == nil, request.bitkitClaim?.sharesUsdt == true, isUsdtEnabled(), let approvedAddress = choice.usdtAddress {
@@ -89,7 +92,8 @@ struct PaykitShopConnection {
         }
         if case .ring(nil) = approver {
             try visit.check()
-            try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice)
+            // In the wallet, too: once it closed, what Ring had is forgotten and stays so.
+            try await signer.wallet.run { _ in try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice) }
             return nil
         }
         guard let claim = request.bitkitClaim else {
@@ -100,7 +104,7 @@ struct PaykitShopConnection {
 
         // From here on in the wallet of the approval: once it closed, nothing is set up, signed or sent.
         let account = try await signer.wallet.run { _ in
-            try await account(for: request, owner: owner, made: made, choice: choice)
+            try await self.account(for: request, owner: owner, made: made, choice: choice)
         }
         let attempt = try accountManager.acquireSetupAuthorizationAttempt(id: account.id)
         defer { accountManager.finishSetupAuthorizationAttempt(attempt) }
@@ -196,7 +200,10 @@ struct PaykitShopConnection {
     private func account(
         for request: PubkyAuthRequest, owner: WatchOnlyAccountShop, made: PaykitShopAnswer?, choice: Choice
     ) async throws -> WatchOnlyAccountRecord {
-        if let made, let account = accountManager.currentAccount(id: made.accountId) {
+        if let made {
+            guard let account = accountManager.currentAccount(id: made.accountId) else {
+                throw WatchOnlyAccountError.authorizationAccountMissing
+            }
             return account
         }
         if let unfinished = accountManager.unfinishedAccount(authUrl: request.rawUrl, shop: owner) {
