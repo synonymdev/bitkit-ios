@@ -74,8 +74,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     /// How many attempts of the invoice Spark listed just before this attempt's send, nil when Spark couldn't be read:
     /// a Spark failure is this send's only once Spark lists more.
     var sparkAttemptsBefore: Int?
-    /// When the node last changed its record of the invoice before this attempt's send, 0 without a record and once the
-    /// send returned, nil when the node couldn't be read: a node failure is this send's only once the record changed.
+    /// When the node last changed its record of the invoice before this attempt's send over it, 0 without a record and once
+    /// the send returned, nil when the node couldn't be read: a node failure is this send's only once the record changed.
     var nodeRecordMsBefore: UInt64?
     /// The rail that admitted this attempt's send, saved just before the send goes out on it.
     var lightningSentOn: PaykitLightningRail?
@@ -163,8 +163,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
         _ attemptId: String,
         bolt11: String,
         paymentHash: String,
-        sparkAttemptsBefore: Int?,
-        nodeRecordMsBefore: UInt64?
+        sparkAttemptsBefore: Int?
     ) throws -> PaykitMethodAttempt? {
         try lock.withLock {
             var attempts = try store.load()
@@ -183,7 +182,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
             attempts[index].paymentHash = paymentHash
             attempts[index].lightningSendOrder = latest.map { $0 + 1 } ?? 0
             attempts[index].sparkAttemptsBefore = sparkAttemptsBefore
-            attempts[index].nodeRecordMsBefore = nodeRecordMsBefore
+            attempts[index].nodeRecordMsBefore = nil
             attempts[index].awaitsLightningAdmission = true
             attempts[index].lightningSentOn = nil
             try store.save(attempts)
@@ -193,11 +192,12 @@ final class PaykitMethodJournal: @unchecked Sendable {
 
     /// Saves that `rail` admitted `attemptId`'s send. Throws, so nothing goes out, when that can't be saved or the attempt
     /// was closed or removed meanwhile.
-    func admitLightningSend(_ attemptId: String, on rail: PaykitLightningRail) throws {
+    func admitLightningSend(_ attemptId: String, on rail: PaykitLightningRail, nodeRecordMsBefore: UInt64?) throws {
         let admitted = try update(attemptId) {
             if $0.state == .submitting {
                 $0.awaitsLightningAdmission = nil
                 $0.lightningSentOn = rail
+                $0.nodeRecordMsBefore = nodeRecordMsBefore
             }
         }
         guard admitted?.state == .submitting else { throw PaykitRailError.notSent("attempt closed") }

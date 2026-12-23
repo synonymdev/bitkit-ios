@@ -192,6 +192,81 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertNil(store.saved.first?.awaitsLightningAdmission, "The rail had admitted it")
     }
 
+    func testAPaykitPaymentInDoubtStaysOpenOnASendScreenAndInItsJournalUntilSparkEndsIt() async throws {
+        let service = Bitkit.LightningService.shared
+        let now = try payableDate
+        service.now = { now }
+        listNodePayment(nil)
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+        // Paid again, a send under its earlier key goes out once more; without one it is refused as a duplicate.
+        for hasKeyedSends in [false, true] {
+            service.forgetRailAttempts()
+            spark.payments = []
+            spark.hasKeyedSends = hasKeyedSends
+            store = PaykitMemoryJournalStore()
+            let method = method()
+            _ = try? await plans.during(plan) { try await method.pay(payment: payment) }
+
+            let shown = await pendingOnASendScreen()
+            let open = try await method.payment(attemptId: "attempt-1")
+
+            XCTAssertEqual(shown, [invoiceHash], "keyed: \(hasKeyedSends)")
+            XCTAssertEqual(open, .pending, "keyed: \(hasKeyedSends)")
+            XCTAssertEqual(store.saved.first?.state, .submitting, "keyed: \(hasKeyedSends)")
+
+            spark.payments = [failedOnSpark(at: now)]
+            let ended = try await method.payment(attemptId: "attempt-1")
+            let unsettled = await service.unsettledRailSend(bolt11: Self.invoice)
+
+            XCTAssertEqual(ended, .failed, "keyed: \(hasKeyedSends)")
+            XCTAssertNil(unsettled, "Both read Spark's failure as the end, keyed: \(hasKeyedSends)")
+        }
+    }
+
+    func testAPaymentPendingOnASendScreenOutlastsAPaykitAttemptOfItsInvoice() async throws {
+        let now = try payableDate
+        Bitkit.LightningService.shared.now = { now }
+        listNodePayment(nil)
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+        let app = AppViewModel()
+        let shown = await pendingOnASendScreen()
+        XCTAssertEqual(shown, [invoiceHash])
+        app.addPendingPaymentHash(invoiceHash)
+
+        let outcome = try await plans.during(plan) { try await method().pay(payment: payment) }
+        let isTold = app.tellsEnd(ofAttempt: "attempt-1", isPaid: false)
+
+        XCTAssertEqual(outcome, .failed, "This attempt sent nothing")
+        XCTAssertFalse(isTold)
+        XCTAssertNil(app.sendSheetPendingResolutions[invoiceHash], "Its failure isn't the pending payment's")
+        let stillShown = await pendingOnASendScreen()
+        XCTAssertEqual(stillShown, [invoiceHash])
+    }
+
+    func testAPaykitPaymentASendScreenCompletedIsNotFailedByAnEarlierListing() async throws {
+        let now = try payableDate
+        Bitkit.LightningService.shared.now = { now }
+        listNodePayment(nil)
+        spark.errorAfterSubmission = URLError(.networkConnectionLost)
+        let method = method()
+        _ = try? await plans.during(plan) { try await method.pay(payment: payment) }
+        // While this lookup reads a listing from before the send screen paid again, another one saves that payment.
+        let (journal, preimage) = (PaykitMethodJournal(store: store), String(repeating: "11", count: 32))
+        spark.payments = [failedOnSpark(at: now)]
+        spark.whileListing = {
+            _ = try? journal.update("attempt-1") {
+                $0.preimage = preimage
+                $0.state = .paid
+            }
+        }
+
+        let outcome = try await method.payment(attemptId: "attempt-1")
+
+        XCTAssertEqual(outcome, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: nil))
+        XCTAssertEqual(store.saved.first?.state, .paid)
+        XCTAssertNil(store.saved.first?.failureReason)
+    }
+
     func testASendIsAdmittedOnceAndNamesTheRailItWentOutOn() async throws {
         let admissions = OSAllocatedUnfairLock(initialState: [PaykitLightningRail]())
 
@@ -228,13 +303,10 @@ final class PaykitLightningRailTests: XCTestCase {
             XCTAssertEqual(isRead, isOver, "\(status.map { "\($0)" } ?? "none") at \(changedAt), before: \(before.map(String.init) ?? "nil")")
         }
 
-        listNodePayment(.failed, changedAt: 20)
-        let listed = await rails.nodeRecordMs(paymentHash: invoiceHash)
-        listNodePayment(nil)
-        let none = await rails.nodeRecordMs(paymentHash: invoiceHash)
-        Bitkit.LightningService.shared.nodePayments = { nil }
-        let unread = await rails.nodeRecordMs(paymentHash: invoiceHash)
-        XCTAssertEqual([listed, none, unread], [20000, 0, nil])
+        let recordTimes = [[nodePayment(.failed, changedAt: 20)], [], nil].map {
+            PaykitLivePaymentRails.nodeRecordMs(in: $0, paymentHash: invoiceHash)
+        }
+        XCTAssertEqual(recordTimes, [20000, 0, nil], "Changed at 20 s, no record, and a node that can't be read")
     }
 
     func testASendSparkNeverListsIsOverOnlyOnceItsInvoiceExpired() async throws {
@@ -632,6 +704,20 @@ final class PaykitLightningRailTests: XCTestCase {
         return app
     }
 
+    /// The hashes a send screen shows as pending once it paid the invoice.
+    private func pendingOnASendScreen() async -> [String] {
+        var pending: [String] = []
+        _ = try? await WalletViewModel().sendWithTimeout(bolt11: Self.invoice, timeoutSeconds: 0.2, onTimeout: { pending.append($0) })
+        return pending
+    }
+
+    /// Spark's entry of a send of the invoice that started at `date` and failed.
+    private func failedOnSpark(at date: Date) -> Bitkit.ChannelFreeRailPayment {
+        Bitkit.ChannelFreeRailPayment(
+            paymentHash: invoiceHash, direction: .outbound, status: .failed, preimage: nil, timestamp: UInt64(date.timeIntervalSince1970) + 1
+        )
+    }
+
     private var invoiceHash: String {
         rails.paymentHash(bolt11: Self.invoice) ?? ""
     }
@@ -661,14 +747,15 @@ final class PaykitLightningRailTests: XCTestCase {
 
     /// Has the node list one payment of the invoice, changed at `changedAt` seconds, or with no `status` none.
     private func listNodePayment(_ status: PaymentStatus?, changedAt: UInt64 = 0) {
-        let hash = invoiceHash
-        let payments = status.map {
-            [LDKNode.PaymentDetails(
-                id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: Self.invoice),
-                amountMsat: Self.sats * 1000, feePaidMsat: nil, direction: .outbound, status: $0, latestUpdateTimestamp: changedAt
-            )]
-        }
+        let payments = status.map { [nodePayment($0, changedAt: changedAt)] }
         Bitkit.LightningService.shared.nodePayments = { payments ?? [] }
+    }
+
+    private func nodePayment(_ status: PaymentStatus, changedAt: UInt64) -> LDKNode.PaymentDetails {
+        LDKNode.PaymentDetails(
+            id: invoiceHash, kind: .bolt11(hash: invoiceHash, preimage: nil, secret: nil, description: nil, bolt11: Self.invoice),
+            amountMsat: Self.sats * 1000, feePaidMsat: nil, direction: .outbound, status: status, latestUpdateTimestamp: changedAt
+        )
     }
 
     private func method() -> PaykitWalletPaymentMethod {

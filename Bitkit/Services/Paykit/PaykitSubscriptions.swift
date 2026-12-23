@@ -48,15 +48,15 @@ enum SubscriptionFrequency: String, Codable, CaseIterable, CustomStringConvertib
         }
     }
 
-    /// "Monthly Subscription", or "Subscription" when its periods are longer than one unit.
+    /// "Monthly Subscription", or "Every 3 months" when its periods are longer than one unit.
     static func title(_ recurrence: Recurrence) -> String {
-        guard recurrence.every == 1 else { return t("subscriptions__subscription") }
+        guard recurrence.every == 1 else { return cadence(recurrence) }
         switch recurrence.unit {
         case .day: return t("subscriptions__daily_subscription")
         case .week: return t("subscriptions__weekly_subscription")
         case .month: return t("subscriptions__monthly_subscription")
         case .year: return t("subscriptions__yearly_subscription")
-        case .minute, .hour: return t("subscriptions__subscription")
+        case .minute, .hour: return cadence(recurrence)
         }
     }
 

@@ -108,6 +108,10 @@ extension AppViewModel {
             details.lnurlPayload = nil
             replaced.insert(.lnurl)
         }
+        // An invoice can be replaced by an LNURL, or the other way round.
+        if !replaced.isDisjoint(with: [.bolt11, .lnurl]) {
+            replaced.formUnion([.bolt11, .lnurl])
+        }
         let holdsNone = details.onchain == nil && details.bolt11 == nil && details.lnurl == nil
         for destination in offered {
             guard let kind = destination.kind, holdsNone || replaced.contains(kind) else { continue }

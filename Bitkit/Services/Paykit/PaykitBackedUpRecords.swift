@@ -132,7 +132,9 @@ struct PaykitBackedUpRecords {
 
     /// Whether the wallet backup of these orders differs.
     static func isChanged(from saved: [PaykitSentRequest], to current: [PaykitSentRequest]) -> Bool {
-        saved != current && requests(saved) != requests(current)
+        saved != current && (
+            requests(saved) != requests(current) || PaykitRestoredReceipts.sent(of: saved) != PaykitRestoredReceipts.sent(of: current)
+        )
     }
 
     /// Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then whose

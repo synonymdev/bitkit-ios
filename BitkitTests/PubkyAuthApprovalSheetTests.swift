@@ -1135,6 +1135,33 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
+    func testAnApprovalThatEndsBehindTheLockIsToldAfterTheUnlock() {
+        defer { ToastWindowManager.shared.hideToast() }
+        ToastWindowManager.shared.hideToast()
+        let app = AppViewModel()
+        app.noteAppLocked()
+
+        app.toastResumedShopApproval(.completed)
+        app.toastShopApprovalFailure(PaykitAppApprovalError.dropped)
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+
+        app.noteAppUnlocked()
+        XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("pubky_auth__approval_failed"))
+
+        ToastWindowManager.shared.hideToast()
+        app.noteAppUnlocked()
+        XCTAssertNil(ToastWindowManager.shared.currentToast, "It is told once")
+    }
+
+    func testAShopWithoutAVisibleNameGoesByItsAppId() throws {
+        for (name, shown) in [("shop.test", "shop.test"), ("%20", "App 0707…0707"), ("%E2%80%8B%20", "App 0707…0707")] {
+            let link = approvalTestAuthUrl().replacingOccurrences(of: "&cid=shop.test", with: "&cid=\(name)")
+
+            XCTAssertEqual(try parseShopTestUrl(link).requesterName, shown)
+        }
+    }
+
+    @MainActor
     func testAnOpenSheetShowsTheSuccessOfItsShopWithoutAToast() throws {
         defer { ToastWindowManager.shared.hideToast() }
         let request = try parseShopTestUrl(approvalTestAuthUrl())

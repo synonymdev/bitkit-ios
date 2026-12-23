@@ -66,7 +66,7 @@ final class SubscriptionsModel {
         guard case let .incoming(request) = proposal.id else { throw PaykitRequestsError.unknownRequest }
         try await host.acceptSubscription(request, isHoldShown: proposal.isHeld)
         let accepted = try await host.subscriptions()
-        guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring }) else {
+        guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
         }
         return try? await host.incomingRequests().first { $0.requestId == request && $0.isPayable }
@@ -660,16 +660,7 @@ struct SubscriptionDetailView: View {
     }
 
     private var nextTransitionDate: Date? {
-        guard let subscription else { return nil }
-        return [
-            subscription.recurrence.startDate,
-            subscription.recurrence.endDate,
-            subscription.isActive(at: now) ? subscription.recurrence.nextPeriod(after: now)?.startDate : nil,
-            subscription.canceledPaidThroughDate(at: now),
-        ]
-        .compactMap { $0 }
-        .filter { $0 > now }
-        .min()
+        subscription.flatMap { subscriptionNextTransitionDate(subscriptions: [$0], now: now) }
     }
 
     private static let dateFormatter: DateFormatter = {
@@ -752,12 +743,12 @@ struct SubscriptionSheet: View {
                     model: allowances,
                     contact: contact,
                     onBack: { route = .allowanceContact },
-                    onSaved: { sheets.hideSheetIfActive(.subscription, reason: "Allowance proposed") }
+                    onSaved: { close(reason: "Allowance proposed") }
                 )
             case let .allowanceReview(entry):
-                AllowanceReviewView(model: allowances, entry: entry)
+                AllowanceReviewView(model: allowances, entry: entry) { close(reason: "Allowance answered") }
             case let .allowanceDetail(entry):
-                AllowanceDetailView(model: allowances, entry: entry)
+                AllowanceDetailView(model: allowances, entry: entry) { close(reason: "Allowance ended") }
             }
         }
         .task(id: route) {
@@ -782,6 +773,11 @@ struct SubscriptionSheet: View {
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
+    }
+
+    /// Closes this sheet only, not one that replaced it meanwhile.
+    private func close(reason: String) {
+        sheets.hideSheetIfActive(presentationID: config.presentationID, reason: reason)
     }
 
     private func review(_ subscription: PaykitSubscription) -> some View {

@@ -820,7 +820,7 @@ class BackupService {
                     return try $0.encoded()
                 }
             })
-        } catch let refusal as PaykitStoreBackup.Refusal {
+        } catch let refusal as PaykitStoreBackup.Refusal where refusal != .tooLarge {
             Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
         }
         try requireWipeGeneration(wipeGeneration)

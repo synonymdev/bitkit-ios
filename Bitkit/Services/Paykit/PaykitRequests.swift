@@ -111,6 +111,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var paidWith: PaykitMethodAttempt.Rail?
     /// The receipt sent for its payment.
     var receipt: PaykitSentReceipt?
+    /// Those sent for the payments of a subscription's Billing Periods.
+    var periodReceipts: [PaykitSentReceipt]?
 
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
     /// whether the request was paid.
@@ -144,12 +146,13 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 
     /// How the USDT transfer fits it. That it paid the request only Paykit's receipt says: the same transfer may have paid
     /// something else. Until then the rules Paykit credits a payment by can say why it doesn't. Nil when neither says
-    /// anything, and once bitcoin paid it.
+    /// anything, and once bitcoin paid it without such a receipt.
     var usdtPaymentFit: UsdtPaymentFit? {
-        guard let usdtReceived, paidAtMs == nil else { return nil }
+        guard let usdtReceived else { return nil }
         guard status != .paid else {
             return receipt?.payments?.contains(usdtReceived.transfer) == true ? .verified : nil
         }
+        guard paidAtMs == nil else { return nil }
         let createdAtMs = UInt64(createdAt.timeIntervalSince1970 * 1000)
         if usdtReceived.receivedAtMs + PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs < createdAtMs {
             return .beforeRequest
@@ -168,6 +171,15 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// nil until Paykit credited its payment: one without a proof gets no receipt.
     var receiptState: PaykitSentReceipt.State? {
         status == .paid ? receipt?.state : nil
+    }
+
+    /// Keeps the receipts of the credited `periods`, each with what its payment is known by, once that is known.
+    mutating func keepReceipts(of periods: [PeriodView], payments: [String: [String]]) {
+        for receipt in periods.compactMap(\.receipt) {
+            guard let payments = payments[receipt.attemptId], periodReceipts?.contains(where: { $0.msgId == receipt.messageId }) != true
+            else { continue }
+            periodReceipts = (periodReceipts ?? []) + [PaykitSentReceipt(msgId: receipt.messageId, payments: payments)]
+        }
     }
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.

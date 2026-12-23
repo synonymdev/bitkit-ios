@@ -586,9 +586,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         if !counterparties.isEmpty {
             tell(.offersAccepted(counterparties: counterparties))
         }
-        // One still unanswered keeps its mark; one ended or withdrawn meanwhile is never told.
-        let unanswered = Set(allowances.filter { $0.status == .proposed }.map(\.record.hex))
-        try mutateState { $0.unannouncedOffers.formIntersection(unanswered) }
+        // One still unanswered, or accepted and still checked by Paykit, keeps its mark; one ended or withdrawn meanwhile is
+        // never told.
+        let open = Set(allowances.filter { [.proposed, .awaitingConflictCheck].contains($0.status) }.map(\.record.hex))
+        try mutateState { $0.unannouncedOffers.formIntersection(open) }
     }
 
     /// Reads whether a ledger alarm stands, which stops every new payment, manual ones too (host guide, "Allowances"). One
