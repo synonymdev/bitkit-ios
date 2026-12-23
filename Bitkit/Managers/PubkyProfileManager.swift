@@ -712,10 +712,15 @@ class PubkyProfileManager: ObservableObject {
         resume: () async -> (pubky: String, ending: PaykitRingSignIn.Ending)? = { await PaykitWalletService.shared.ringSignIn.resume() },
         adopt: ((String) async throws -> Void)? = nil
     ) async throws {
-        guard isInitialized, let (pubky, ending) = await resume() else { return }
+        guard isInitialized else { return }
+        let revision = Self.sessionRevision
+        guard let (pubky, ending) = await resume() else { return }
         switch ending {
         case .signedIn:
-            guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else { return }
+            // A sign-out, a wipe or another identity the user set up meanwhile stands.
+            guard publicKey == nil, revision == Self.sessionRevision, Self.sessionMutationCount == 0,
+                  WipeCoordinator.shared.allowsWalletWork
+            else { return }
             if let adopt {
                 try await adopt(pubky)
             } else {

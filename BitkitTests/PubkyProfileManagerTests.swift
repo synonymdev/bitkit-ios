@@ -1635,15 +1635,31 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(approved, [pubky])
         let quiet = try await [
             adopted(nil), adopted(.cancelled), adopted(.signedIn, signedIn: pubky), adopted(.failed, signedIn: other),
-            adopted(.signedIn, isInitialized: false),
+            adopted(.signedIn, isInitialized: false), adopted(.signedIn, signedIn: other),
         ]
-        XCTAssertEqual(quiet, Array(repeating: [], count: 5))
+        XCTAssertEqual(quiet, Array(repeating: [], count: 6))
         do {
             _ = try await adopted(.failed)
             XCTFail("A failure must reach the user")
         } catch {
             XCTAssertTrue(error is PaykitRingSignIn.Failed)
         }
+    }
+
+    /// Ring's approval arrives while the app goes on by itself, at launch or at Ring's return.
+    @MainActor
+    func testARingApprovalAfterTheIdentityChangedSignsNothingIn() async throws {
+        TeardownSeams.stub()
+        defer { TeardownSeams.restore() }
+        let manager = PubkyProfileManager()
+        manager.isInitialized = true
+
+        try await manager.resumeRingSignIn(resume: {
+            await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: {})
+            return ("pubky" + String(repeating: "y", count: 52), .signedIn)
+        }, adopt: { _ in XCTFail("A sign-out or a wipe came first") })
+
+        XCTAssertNil(manager.publicKey)
     }
 
     @MainActor
