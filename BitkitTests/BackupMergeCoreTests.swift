@@ -734,6 +734,7 @@ final class BackupMergeCoreTests: XCTestCase {
         let kept = try await activity.hardwareContacts()
         XCTAssertEqual(kept, ["\(hardwareWallet):paid": "pubkyalice", "jade:other:paid": "pubkybob"])
 
+        try await activity.replaceHardwareContacts(ofWallet: hardwareWallet, with: [:])
         try await activity.deleteByWalletId(hardwareWallet)
         let left = try await activity.hardwareContacts()
         XCTAssertEqual(left, ["jade:other:paid": "pubkybob"], "Removing a wallet drops its payments' contacts")
@@ -797,6 +798,28 @@ final class BackupMergeCoreTests: XCTestCase {
         let kept = try await activity.hardwareContacts()
         XCTAssertEqual(kept, ["\(hardwareWallet):paid": "pubkybob"])
         XCTAssertEqual(changes, 1)
+    }
+
+    func testAWalletRemovedWithItsDataKeepsTheContactsItShowed() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        // Another phone holds the same Jade under its newer id, with someone else on the payment.
+        try await activity.keepHardwareContacts(["jade:funding:paid": "pubkybob", "\(hardwareWallet):waiting": "pubkybob"])
+
+        try await activity.replaceHardwareContacts(ofWallet: hardwareWallet, with: ["jade:funding:paid": "pubkyalice"])
+
+        let kept = try await activity.hardwareContacts()
+        XCTAssertEqual(kept, ["jade:funding:paid": "pubkyalice"])
+    }
+
+    func testAJadesOlderIdIsFoundByAKeptContactAlone() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+
+        try await Bitkit.CoreService.shared.activity.keepHardwareContacts(["jade:older:paid": "pubkyalice"])
+
+        XCTAssertTrue(JadeKnownDeviceStore().keptWalletIds().contains("jade:older"))
     }
 
     func testTheShopImportReadsTheDeletionsStoredNow() async throws {

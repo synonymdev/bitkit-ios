@@ -162,8 +162,20 @@ class ActivityService {
         }
     }
 
-    private static func dropHardwareContacts(walletId: String) {
-        keptHardwareContacts = keptHardwareContacts.filter { !$0.key.hasPrefix("\(walletId):") }
+    /// Replaces the contacts kept for the payments of a wallet that is removed with `contacts`, those it showed if its data
+    /// is kept, by the id it is found under again.
+    func replaceHardwareContacts(ofWallet walletId: String, with contacts: [String: String]) async throws {
+        try await ServiceQueue.background(.core) {
+            let detached = self.detachedContactsBackupSnapshot()
+            Self.keptHardwareContacts = Self.keptHardwareContacts.filter { !$0.key.hasPrefix("\(walletId):") }
+                .merging(contacts.filter { !detached.contains($0.key) }) { $1 }
+            self.metadataChangedSubject.send()
+        }
+    }
+
+    /// The wallets that contacts are kept for.
+    var keptContactWalletIds: Set<String> {
+        Set(Self.keptHardwareContacts.keys.compactMap { key in key.lastIndex(of: ":").map { String(key[..<$0]) } })
     }
 
     private let activitiesChangedSubject = PassthroughSubject<Void, Never>()
@@ -700,12 +712,11 @@ class ActivityService {
     }
 
     /// Delete every activity scoped to a watch-only hardware wallet, e.g. when the device is
-    /// unpaired. Returns the number of rows removed.
+    /// unpaired. The contacts kept for its payments stay, see `replaceHardwareContacts`. Returns the number of rows removed.
     @discardableResult
     func deleteByWalletId(_ walletId: String) async throws -> UInt32 {
         try await ServiceQueue.background(.core) {
             let deleted = try deleteActivitiesByWalletId(walletId: walletId)
-            Self.dropHardwareContacts(walletId: walletId)
             self.activitiesChangedSubject.send()
             self.notifyHardwareMetadataChanged(walletId: walletId)
             return deleted
