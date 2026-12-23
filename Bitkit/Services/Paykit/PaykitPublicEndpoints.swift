@@ -56,7 +56,7 @@ actor PaykitPublicEndpoints {
         var publicKey: @Sendable (Data) throws -> String = { try pubkyPublicKeyFromBytes(bytes: $0) }
 
         static let live = Sources(
-            isPublishing: { PaykitFeatureFlags.isUIEnabled },
+            isPublishing: { PaykitPublicEndpoints.isPublishing() },
             includesUsdt: { Env.isUsdtEnabled && UsdtPreference.isEnabled() },
             invoice: { try await PaykitPublicEndpoints.newInvoice() },
             isInvoicePaid: { try await PaykitLivePaymentRails.shared.receivedLightning(paymentHash: $0, msats: 0) != nil },
@@ -64,6 +64,11 @@ actor PaykitPublicEndpoints {
             usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() },
             now: { UInt64(Date().timeIntervalSince1970) }
         )
+    }
+
+    /// A pubky without a profile publishes nothing: its owner hasn't saved one yet, or deleted it.
+    static func isPublishing(isEnabled: Bool = PaykitFeatureFlags.isUIEnabled) -> Bool {
+        isEnabled && !PubkyProfileManager.isStoredProfileSetupPending
     }
 
     private static let context = "PaykitPublicEndpoints"

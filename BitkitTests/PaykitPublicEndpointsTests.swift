@@ -1,4 +1,5 @@
 @testable import Bitkit
+import struct BitkitCore.PubkyGrantSession
 import Foundation
 import os
 import Paykit
@@ -41,6 +42,52 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         sets = await wallet.sets
         XCTAssertEqual(sets.last?.first?.payload, "lnbcrt2", "A paid invoice is replaced")
         XCTAssertEqual(sets.count, 2)
+    }
+
+    @MainActor
+    func testAPubkyPublishesFromTheSaveOfItsProfileUntilTheProfileIsGone() async throws {
+        let keys = ["name", "image_uri", "owner", "setup_pending"].map { "pubky_profile_\($0)" }
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        TeardownSeams.stub()
+        defer {
+            TeardownSeams.restore()
+            zip(keys, previous).forEach { UserDefaults.standard.set($1, forKey: $0) }
+        }
+        var sources = FakeSources(address: address).sources
+        sources.isPublishing = { PaykitPublicEndpoints.isPublishing(isEnabled: true) }
+        let endpoints = PaykitPublicEndpoints(sources: sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        let manager = PubkyProfileManager(
+            remoteProfileResolver: { _ in throw PubkyServiceError.profileNotFound },
+            profilePublisher: { _, _ in }
+        )
+
+        try await manager.completeSignupAuthenticationForTesting(
+            publicKey: "pubky_test",
+            registerIdentity: {
+                PubkyRegisteredIdentity(
+                    session: PubkyGrantSession(
+                        sessionSecret: "session", publicKey: "pubky_test", clientId: "", capabilities: ""
+                    ),
+                    secretKeyHex: "secret-key", teardownEpoch: 0
+                )
+            },
+            approveAuth: {},
+            activateIdentity: { _ in }
+        )
+        await endpoints.afterReceive(wallet)
+        var own = await wallet.own
+        XCTAssertEqual(own, [], "A sign-up that stopped at the profile form")
+
+        try await manager.saveProfileForTesting(name: "Alice", bio: "", links: [], tags: [])
+        await endpoints.afterReceive(wallet)
+        own = await wallet.own
+        XCTAssertEqual(own.count, 2, "The first read after Save")
+
+        await manager.loadProfile()
+        await endpoints.afterReceive(wallet)
+        own = await wallet.own
+        XCTAssertEqual(own, [], "A profile deleted on pubky.app")
     }
 
     func testTurningUsdtOffOrOnChangesTheNextPublishedEndpoints() async {
