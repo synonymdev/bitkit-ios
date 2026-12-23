@@ -813,7 +813,8 @@ struct SubscriptionSheet: View {
         isAccepting = true
         defer { isAccepting = false }
         let due = try await model.accept(subscription)
-        PushNotificationManager.shared.requestPermissionIfUndecided()
+        // The payment opens only while the app is in front.
+        await PushNotificationManager.shared.decidePermission()
         // The first period is approved in a review of its own, as Paykit tells where its payment goes only once the
         // subscription is accepted.
         guard let due, await paymentRequests.openFirstPayment(due, from: config.presentationID, in: sheets) else {
