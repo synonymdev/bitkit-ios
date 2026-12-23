@@ -127,6 +127,9 @@ actor PaykitRingSignIn {
     /// Ring opens with the same link again unless it answered already. `pause` can only end a wait that runs, so a `visit`
     /// that ended before starts none.
     func signIn(pubky: String, visit: PaykitOpenAttempt = PaykitOpenAttempt()) async -> Ending {
+        guard PubkyPublicKeyFormat.normalized(pubky) != nil else {
+            return .failed
+        }
         let stopsBefore = stops
         repeat {
             await pause()
@@ -303,6 +306,8 @@ actor PaykitRingSignIn {
     private func openRing(with state: PaykitRingSignInState, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
         guard let url = PaykitRingLink.request(authUrl: state.link, pubky: state.pubky, nonce: state.returnNonce) else { throw Refused() }
         try attempt.write { try calls.saveState(state) }
+        // A return that came while nobody waited says nothing about this try.
+        returned = nil
         guard await calls.openRing(url) else {
             Logger.warn("Pubky Ring did not open", context: Self.context)
             discard(attempt)

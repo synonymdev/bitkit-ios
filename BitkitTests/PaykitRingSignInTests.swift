@@ -711,6 +711,34 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.openedLinks.count, 1)
     }
 
+    func testAReturnNobodyWaitedForDoesNotEndTheNextTry() async throws {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+        try await signIn.receive(world.returnLink(XCTUnwrap(world.openedLinks.first), "x-cancel"))
+        world.ring = { [world] url in world.after(10) { world.approve(url) } }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
+    }
+
+    func testAnInvalidPubkyLeavesTheOpenSignInAlone() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+        let saved = world.saved
+
+        let ending = await signIn.signIn(pubky: "not a pubky")
+
+        XCTAssertEqual(ending, .failed)
+        XCTAssertNotNil(saved)
+        XCTAssertEqual(world.saved, saved)
+        XCTAssertTrue(world.hasPendingStore)
+    }
+
     func testLeavingBeforeTheWaitBeginsOpensNothingAndKeepsTheSavedRequest() async {
         let signIn = PaykitRingSignIn(calls: world.calls())
         let left = leave(signIn, after: 30)

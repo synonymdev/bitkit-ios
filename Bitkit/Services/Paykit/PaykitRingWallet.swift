@@ -110,6 +110,7 @@ extension PaykitRingSignInCalls {
             install: { state, session in
                 let pending = PaykitRingWallet.pendingStorage
                 guard FileManager.default.fileExists(atPath: pending.path) else { throw PaykitRingWallet.StoreMissing() }
+                try await PubkySessionService.shared.configureClient()
                 let wallet = try await PaykitRingWallet.host(pubky: state.pubky, session: session, storage: pending)
                     .completeEnrollment(reference: state.reference)
                 try await wallet.shutdown()
@@ -125,7 +126,10 @@ extension PaykitRingSignInCalls {
             },
             awaitGrant: { try await pubkyAwaitGrantAuth(requestId: $0, timeoutSecs: $1) },
             cancelGrant: { _ = await pubkyCancelGrantAuth(requestId: $0) },
-            revoke: { try await pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
+            revoke: { session in
+                try await PubkySessionService.shared.configureClient()
+                try await pubkyRevokeGrantSession(sessionSecret: session, clientId: PubkySessionService.clientID)
+            },
             link: { try dispatchAuthUrl(grantUrl: $0, signedRequest: $1, dispatchOrigin: Env.paykitDispatchOrigin) },
             awaitApproval: { try await dispatchAwaitApproval(authUrl: $0, timeoutSecs: $1) },
             acknowledge: { try await dispatchAckApproval(authUrl: $0, receipt: $1) },
