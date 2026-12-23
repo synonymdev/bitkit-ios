@@ -118,6 +118,15 @@ final class ContactEditsTests: XCTestCase {
         XCTAssertEqual(contacts.all, theirs)
     }
 
+    func testAnEditDatedAsLateAsCanBeIsStillEdited() throws {
+        let edits = try makeEdits()
+        edits.merge([me: [alice: PubkyContactEdit(profile: profile("Theirs"), updatedAt: .max)]])
+
+        edits.save(profile("Mine"), of: alice, by: me)
+
+        XCTAssertEqual(edits.all, [me: [alice: PubkyContactEdit(profile: profile("Mine"), updatedAt: .max)]])
+    }
+
     private func profile(_ name: String) -> PubkyProfileData {
         PubkyProfileData(name: name, bio: "", image: nil, links: [], tags: [])
     }

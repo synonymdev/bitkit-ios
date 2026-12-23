@@ -1060,6 +1060,23 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.pendingImportContacts.map(\.publicKey), [bobKey], "The earlier discovery writes nothing")
     }
 
+    func testATagChangeKeepsTheEditAnotherPhoneMadeMeanwhile() async throws {
+        storeEdits([aliceKey: PubkyProfileData(name: "Alice", bio: "", image: nil, links: [], tags: ["mine"])])
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+        let shown = try XCTUnwrap(manager.contacts.first?.profile)
+        let theirs = PubkyProfileData(name: "Al", bio: "Theirs", image: nil, links: [], tags: ["theirs"])
+        ContactEdits().merge([ownerKey: [aliceKey: PubkyContactEdit(profile: theirs, updatedAt: 5)]])
+
+        try await manager.updateContactTags(
+            publicKey: aliceKey, shownProfile: shown, expectedIdentity: ownerKey, isSessionCurrent: { true }
+        ) { $0 + ["friend"] }.value
+
+        XCTAssertEqual(savedEdits, [
+            aliceKey: PubkyProfileData(name: "Al", bio: "Theirs", image: nil, links: [], tags: ["theirs", "friend"]),
+        ])
+    }
+
     // MARK: - Remove
 
     func testRemovingAndImportingTakeKeysInAnyCase() async throws {
@@ -1421,6 +1438,18 @@ final class ContactsManagerTests: XCTestCase {
         try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
         XCTAssertFalse(deleted.contains(aliceKey, of: ownerKey))
         XCTAssertFalse(deleted.contains(bobKey, of: ownerKey))
+    }
+
+    func testDeletingAllContactsAlsoRemembersThoseWithOnlyAnEditHere() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
+        try await manager.loadContacts(for: ownerKey)
+        // Merged from another phone, whose copy would bring it back otherwise.
+        storeEdits([bobKey: PubkyProfileData(name: "Bob", bio: "", image: nil, links: [], tags: [])])
+
+        try await manager.deleteAllContacts()
+
+        XCTAssertNil(savedEdits)
+        XCTAssertEqual(DeletedContacts().all, [ownerKey: [aliceKey, bobKey].sorted()])
     }
 
     func testBestEffortDeleteClearsLocalContactsWhenTheWalletIsUnavailable() async throws {

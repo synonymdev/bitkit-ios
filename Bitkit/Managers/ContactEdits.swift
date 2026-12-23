@@ -29,8 +29,8 @@ struct ContactEdits {
     /// Dates the edit after the one it replaces, also with a clock set back, or that one would win on another device.
     func save(_ profile: PubkyProfileData, of contact: String, by owner: String, now: Date = Date()) {
         update(notify: true) { edits in
-            let earlier = edits[Self.normalized(owner)]?[Self.normalized(contact)]
-            let updatedAt = max(UInt64(max(now.timeIntervalSince1970, 0) * 1000), (earlier?.updatedAt ?? 0) + 1)
+            let earlier = edits[Self.normalized(owner)]?[Self.normalized(contact)]?.updatedAt ?? 0
+            let updatedAt = max(UInt64(max(now.timeIntervalSince1970, 0) * 1000), earlier == .max ? .max : earlier + 1)
             edits[Self.normalized(owner), default: [:]][Self.normalized(contact)] = PubkyContactEdit(profile: profile, updatedAt: updatedAt)
         }
     }
@@ -48,7 +48,7 @@ struct ContactEdits {
     /// Gives `owner` the edits of no known identity for its `contacts`, where it has none of its own. Returns whether there
     /// were any.
     @discardableResult
-    func claim(_ contacts: [String], for owner: String) -> Bool {
+    func claim(_ contacts: Set<String>, for owner: String) -> Bool {
         update(notify: true) { edits in
             let claimed = (edits[Self.unknownIdentity] ?? [:]).filter { contacts.contains($0.key) }
             guard !claimed.isEmpty else { return }
