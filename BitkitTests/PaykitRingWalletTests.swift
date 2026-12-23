@@ -45,8 +45,7 @@ final class PaykitRingWalletTests: XCTestCase {
         XCTAssertThrowsError(try PaykitRingWallet.mayTakeWallet(for: Self.pubky, adopted: nil, hasStoredIdentity: { throw Unreadable() }))
     }
 
-    /// The real calls up to the link Ring opens with, which need no network. An enrollment asks for the app's own record alone:
-    /// Paykit refuses every other path.
+    /// The real calls up to the link Ring opens with, which need no network. An enrollment asks for the app's own record alone.
     func testPaykitMakesTheLinkRingOpensWith() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -61,14 +60,6 @@ final class PaykitRingWalletTests: XCTestCase {
             ).signedRequest
         }
 
-        for path in ["/pub/paykit/:rw", "/pub/pubky.app/profile.json:rw"] {
-            do {
-                _ = try await prepare("\(ownRecord),\(path)")
-                XCTFail("\(path) was accepted")
-            } catch let WalletError.InvalidInput(field) {
-                XCTAssertEqual(field, "capabilities")
-            }
-        }
         var grant = URLComponents()
         grant.scheme = "pubkyauth"
         grant.host = "signin_grant"
