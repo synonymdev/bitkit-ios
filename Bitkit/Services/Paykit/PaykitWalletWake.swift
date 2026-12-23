@@ -39,7 +39,9 @@ struct PaykitWalletWake {
                 homeserver: homeserver(),
                 method: PaykitWakePaymentMethod(),
                 declaration: PaykitWakePaymentMethod.declaration,
-                endpoints: PaykitWakePaymentMethod.endpoints(includesUsdt: includesUsdt)
+                endpoints: PaykitWakePaymentMethod.endpoints(includesUsdt: includesUsdt),
+                // As in the app: a receive under a host that doesn't publish signs the public endpoints away.
+                config: WalletConfig(publishesRecord: true)
             )
             return try await PaykitWakeNativeWallet(wallet: host.load(appId: appId))
         }
