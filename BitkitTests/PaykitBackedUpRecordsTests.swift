@@ -1,0 +1,284 @@
+@testable import Bitkit
+import Combine
+import os
+import XCTest
+
+/// `Fixtures/paykit-wallet-backup.json` is the same file in bitkit-android, with entries of both apps and a later one.
+final class PaykitBackedUpRecordsTests: XCTestCase {
+    private let identity = Data(repeating: 4, count: 32)
+    private let otherIdentity = Data(repeating: 5, count: 32)
+    private let iosRequest = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    private let dollarRequest = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+    private let usdtRequest = "9b2d7c1e-3f4a-4b5c-8d6e-7f8091a2b3c4"
+
+    private var suite = ""
+    private var defaults: UserDefaults!
+    private var orders: PaykitMemorySentRequests!
+    private var requests: PaykitWalletRequests!
+    private var saved: PaykitWalletBackupStore!
+    private var enrolled: Data?
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        suite = "PaykitBackedUpRecordsTests-\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        orders = PaykitMemorySentRequests()
+        requests = PaykitWalletRequests(wallet: { nil }, orders: orders)
+        let data = OSAllocatedUnfairLock<Data?>(initialState: nil)
+        saved = PaykitWalletBackupStore(load: { data.withLock { $0 } }, save: { new in data.withLock { $0 = new } })
+        enrolled = identity
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private var records: PaykitBackedUpRecords {
+        PaykitBackedUpRecords(
+            saved: saved, usdtContacts: PaykitUsdtContacts(defaults: defaults),
+            receipts: PaykitRestoredReceipts(defaults: defaults, orders: orders), identity: { self.enrolled },
+            restoreRequests: { try self.requests.restore($0) }
+        )
+    }
+
+    private func sample() throws -> PaykitWalletBackup {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/paykit-wallet-backup.json")
+        return try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(contentsOf: url))
+    }
+
+    private func backup(_ json: String) throws -> PaykitWalletBackup {
+        try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(json.utf8))
+    }
+
+    private func sampleOrder() throws -> PaykitSentRequest {
+        try PaykitSentRequest(
+            id: XCTUnwrap(UUID(uuidString: iosRequest)), payer: XCTUnwrap(sample().usdtContacts.first { $0.key.hasSuffix(":12") }?.value), sats: 1500,
+            note: "Coffee", createdAt: Date(timeIntervalSince1970: 1_766_361_600.123), expiresAt: Date(timeIntervalSince1970: 1_766_448_000.123),
+            invoice: "lnbcrt15u1request", address: "bcrt1qrequest", requestHash: Data(repeating: 0x22, count: 32), status: .accepted,
+            paidAtMs: 1_766_365_200_000
+        )
+    }
+
+    private func restored(_ id: String) -> PaykitSentRequest? {
+        orders.saved.first { $0.id == UUID(uuidString: id) }
+    }
+
+    private func backupsAskedFor(_ body: () async throws -> Void) async rethrows -> Int {
+        var count = 0
+        let subscription = PaykitWalletBackupStore.walletBackupDataChangedPublisher.sink { count += 1 }
+        defer { subscription.cancel() }
+        try await body()
+        return count
+    }
+
+    func testBothAppsRecordsComeBackAndTheNextBackupCarriesEveryPartOn() throws {
+        let sample = try sample()
+        try saved.update { $0.add(sample) }
+
+        try records.restore()
+
+        XCTAssertEqual(records.usdtContacts.all(), sample.usdtContacts)
+        XCTAssertEqual(records.receipts.load(), sample.receipts.sorted())
+        XCTAssertEqual(restored(iosRequest), try sampleOrder())
+        XCTAssertEqual(restored(dollarRequest)?.sats, 5123)
+        XCTAssertNil(restored(dollarRequest)?.usdtUnits, "What a dollar request takes in USDT isn't its price")
+        XCTAssertEqual(restored(usdtRequest)?.usdtUnits, 2_500_000)
+        XCTAssertEqual(orders.saved.count, 3, "Neither a status this version doesn't know nor another identity's request is shown")
+        XCTAssertEqual(try records.snapshot().parts.filter { $0.key != "receipts" }, sample.parts.filter { $0.key != "receipts" })
+        XCTAssertEqual(try Set(records.snapshot().receipts), Set(sample.receipts))
+    }
+
+    func testThisPhonesRecordsAreWrittenAsTheOtherAppReadsThem() throws {
+        var unclear = try sampleOrder()
+        unclear.requestHash = nil
+        unclear.status = .sending
+        try orders.save([unclear])
+        XCTAssertTrue(try records.snapshot().isEmpty, "A request whose send may have failed isn't backed up")
+        try orders.save([sampleOrder()])
+        records.usdtContacts.set("contact", forTransfer: "transfer")
+        records.receipts.restore(["HASH"])
+
+        let snapshot = try records.snapshot()
+
+        let entry = try XCTUnwrap(sample().sentRequests(of: identity)[iosRequest])
+        XCTAssertEqual(snapshot.parts, [
+            "usdtContacts": .object(["transfer": .string("contact")]), "receipts": .array([.string("hash")]),
+            "sentRequests": .object([identity.hex: .object([iosRequest: entry])]),
+        ])
+    }
+
+    func testARestoreReplacesNothingThisPhoneHas() throws {
+        let sample = try sample()
+        var here = try sampleOrder()
+        here.status = .cancelled
+        try orders.save([here])
+        let transfer = try XCTUnwrap(sample.usdtContacts.keys.first)
+        records.usdtContacts.set("here", forTransfer: transfer)
+        try saved.update { $0.add(sample) }
+
+        try records.restore()
+        try records.restore()
+
+        XCTAssertEqual(records.usdtContacts.contact(forTransfer: transfer), "here")
+        XCTAssertEqual(restored(iosRequest), here)
+        XCTAssertEqual(orders.saved.count, 3)
+        XCTAssertEqual(try records.snapshot().sentRequests(of: identity)[iosRequest]?.object?["status"], .string("cancelled"))
+    }
+
+    func testMissingAndUnreadablePartsRestoreNothing() throws {
+        for json in ["{}", #"{"usdtContacts":1,"receipts":2,"sentRequests":{}}"#, #"{"sentRequests":{"\#(identity.hex)":{"no id":{}}}}"#] {
+            let backup = try backup(json)
+            try saved.update { $0 = backup }
+
+            try records.restore()
+
+            XCTAssertEqual(records.usdtContacts.all(), [:], json)
+            XCTAssertEqual(records.receipts.load(), [], json)
+            XCTAssertEqual(orders.saved, [], json)
+        }
+    }
+
+    func testAnotherIdentitysRequestsStayInTheBackupAndAreNotShown() throws {
+        let sample = try sample()
+        enrolled = otherIdentity
+        try saved.update { $0.add(sample) }
+
+        try records.restore()
+
+        XCTAssertEqual(orders.saved.map(\.note), ["Another identity"])
+        XCTAssertEqual(try records.snapshot().sentRequests(of: identity), sample.sentRequests(of: identity))
+    }
+
+    func testTheRecordsOfAStoreThatIsRemovedStayInTheWalletBackup() throws {
+        var paid = try sampleOrder()
+        paid.status = .paid
+        paid.receipt = PaykitSentReceipt(msgId: "m", state: .sent, payments: ["hash"])
+        try orders.save([paid])
+        let before = try records.snapshot()
+
+        try records.keep()
+        try orders.save([])
+        enrolled = otherIdentity
+
+        XCTAssertEqual(before.receipts, ["hash"])
+        XCTAssertEqual(try records.snapshot(), before)
+        enrolled = identity
+        try records.restore()
+        XCTAssertEqual(restored(iosRequest)?.note, "Coffee")
+    }
+
+    func testAStoreThatNothingSaysWhoseItIsLeavesNoRecords() throws {
+        enrolled = nil
+        records.receipts.restore(["hash"])
+
+        try records.keep()
+
+        XCTAssertTrue(try saved.current().isEmpty)
+    }
+
+    func testEachChangeOfABackedUpRecordAsksForABackupAndNoOtherChangeDoes() async throws {
+        let contacts = await backupsAskedFor {
+            records.usdtContacts.set("contact", forTransfer: "transfer")
+            records.usdtContacts.set("contact", forTransfer: "transfer")
+        }
+        XCTAssertEqual(contacts, 1)
+
+        let order = try sampleOrder()
+        let restored = try await backupsAskedFor {
+            try requests.restore([order])
+            try requests.restore([order])
+        }
+        XCTAssertEqual(restored, 1)
+
+        var other = order
+        other.record = Data([1])
+        XCTAssertFalse(PaykitBackedUpRecords.isChanged(from: [order], to: [other]), "Paykit tells its record again")
+        other.status = .paid
+        XCTAssertTrue(PaykitBackedUpRecords.isChanged(from: [order], to: [other]))
+        var sending = other
+        sending.receipt = PaykitSentReceipt(msgId: "m", state: .sending, payments: ["hash"])
+        XCTAssertFalse(PaykitBackedUpRecords.isChanged(from: [other], to: [sending]), "Paykit withdraws a receipt on its way at a restore")
+        var sent = sending
+        sent.receipt?.state = .sent
+        XCTAssertTrue(PaykitBackedUpRecords.isChanged(from: [sending], to: [sent]))
+    }
+
+    func testRecordsThatCantBeReadNowFailTheBackupInsteadOfLeavingItEmpty() throws {
+        // A folder in its place is there and can't be read.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var records = records
+        records.receipts.orders = PaykitSentRequestFile(url: url)
+
+        XCTAssertThrowsError(try records.snapshot())
+        XCTAssertThrowsError(try records.keep())
+        records.receipts.orders = orders
+        records.identity = { throw KeychainError.failedToLoad }
+        XCTAssertThrowsError(try records.snapshot())
+        XCTAssertThrowsError(try records.keep())
+        XCTAssertTrue(try saved.current().isEmpty)
+    }
+
+    func testRequestsReadWhileAnotherIdentityTakesTheStoreOverAreNotFiledUnderIt() throws {
+        try orders.save([sampleOrder()])
+        var records = records
+        records.receipts.orders = ReplacedSentRequests(requests: orders) {
+            try? self.orders.save([])
+            self.enrolled = self.otherIdentity
+        }
+
+        XCTAssertThrowsError(try records.snapshot()) { XCTAssertTrue($0 is WalletBackupSnapshotError, "The backup is made again") }
+        XCTAssertTrue(try records.snapshot().sentRequests(of: otherIdentity).isEmpty)
+    }
+
+    func testADamagedTimeCrashesNoBackup() throws {
+        for time in ["18446744073709551615", "0"] {
+            let request = #"{"payer":"a","sats":1,"note":"","createdAt":\#(time),"expiresAt":\#(time),"status":"requested"}"#
+            let backedUp = try JSONDecoder().decode(PaykitBackedUpRequest.self, from: Data(request.utf8))
+            let order = try XCTUnwrap(backedUp.order(id: UUID()))
+            XCTAssertNotNil(PaykitBackedUpRequest(order))
+        }
+        let early = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1, note: "", createdAt: Date(timeIntervalSince1970: -1), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1])
+        )
+        XCTAssertEqual(PaykitBackedUpRequest(early)?.createdAt, 0)
+    }
+
+    func testADamagedFileLeavesOutItsOwnPartAloneAndTheSavedCopyStillGoesIn() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).json")
+        try Data("not json".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var records = records
+        records.receipts.orders = PaykitSentRequestFile(url: url)
+        records.usdtContacts.set("contact", forTransfer: "transfer")
+        records.receipts.restore(["hash"])
+        let earlier = try sample()
+        try saved.update { $0.add(earlier) }
+
+        let snapshot = try records.snapshot()
+
+        XCTAssertEqual(snapshot.usdtContacts, earlier.usdtContacts.merging(["transfer": "contact"]) { own, _ in own })
+        XCTAssertEqual(Set(snapshot.receipts), Set(earlier.receipts + ["hash"]))
+        XCTAssertEqual(snapshot.sentRequests(of: identity), earlier.sentRequests(of: identity))
+        try records.keep()
+        XCTAssertEqual(try saved.current(), snapshot)
+    }
+}
+
+/// The stored requests, with a change that lands right after they were read.
+private struct ReplacedSentRequests: PaykitSentRequestStoring, @unchecked Sendable {
+    let requests: PaykitMemorySentRequests
+    let afterLoad: () -> Void
+
+    func load() throws -> [PaykitSentRequest] {
+        defer { afterLoad() }
+        return requests.saved
+    }
+
+    func save(_ requests: [PaykitSentRequest]) throws {
+        try self.requests.save(requests)
+    }
+}

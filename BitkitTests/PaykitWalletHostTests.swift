@@ -3,6 +3,7 @@ import BitkitCore
 import CryptoKit
 import os
 import Paykit
+import SwiftUI
 import XCTest
 
 final class PaykitWalletStoreTests: XCTestCase {
@@ -483,7 +484,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         XCTAssertThrowsError(try signerIds.save(Data([2])))
         XCTAssertEqual(try signerIds.load(), Data([0x0A, 0xFF]))
-        XCTAssertEqual(try store.current().parts, ["signerIds": .object([identity.hex: .string("0aff")])])
+        XCTAssertEqual(try store.current().signerId(of: identity), Data([0x0A, 0xFF]))
     }
 
     /// Opening another identity removes the store of the one before, so coming back enrolls anew.
@@ -1201,6 +1202,43 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 }
 
 final class PaykitWalletServiceTests: XCTestCase {
+    /// A start is busy: the scene redraws many times between the wallet's news and the main thread's next turn.
+    @MainActor
+    func testAViewThatRedrawsMeanwhileStillLearnsOfTheOpenedWalletAndItsFeedRead() async {
+        final class Model: ObservableObject {
+            @Published var redraws = 0
+            var received: [String] = []
+        }
+        struct Probe: View {
+            @ObservedObject var model: Model
+
+            var body: some View {
+                Text("\(model.redraws)")
+                    .onReceive(PaykitWalletService.walletOpenedPublisher) { model.received.append("opened") }
+                    .onReceive(PaykitWalletService.feedReadPublisher) { model.received.append("read") }
+            }
+        }
+        let model = Model()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        window.rootViewController = UIHostingController(rootView: Probe(model: model))
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        for name in [PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification] {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
+        model.redraws += 1
+        window.rootViewController?.view.setNeedsLayout()
+        window.layoutIfNeeded()
+        CATransaction.flush()
+        for _ in 0 ..< 100 where model.received.count < 2 {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(model.received.sorted(), ["opened", "read"])
+    }
+
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
         let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .renewalSeen))
         let alsoHandled = WalletEvent(id: Data([2]), owners: [], data: .other)

@@ -53,21 +53,39 @@ final class PaykitWalletBackupTests: XCTestCase {
         let subscription = PaykitWalletBackupStore.walletBackupDataChangedPublisher.sink { changes += 1 }
         defer { subscription.cancel() }
 
-        try store.update { $0.setSignerId(Data([1]), of: identity) }
+        try store.update { $0.setSignerId(Data([1]), of: identity, at: Date(timeIntervalSince1970: 5)) }
         try store.update { $0.setSignerId(Data([1]), of: identity) }
 
         XCTAssertEqual(changes, 1)
-        XCTAssertEqual(try store.current().parts, ["signerIds": .object([identity.hex: .string("01")])])
+        XCTAssertEqual(
+            try store.current().parts, ["signerIds": .object([identity.hex: .object(["id": .string("01"), "at": .int(5000)])])],
+            "The same signer ID keeps its time"
+        )
+    }
+
+    func testANewSignerIdIsLaterThanTheOneItReplacesAlsoWithAClockBehind() throws {
+        let replaced = try JSONDecoder().decode(
+            PaykitWalletBackup.self, from: Data(#"{"signerIds":{"\#(identity.hex)":{"id":"01","at":9000}}}"#.utf8)
+        )
+        var signsNow = replaced
+        signsNow.setSignerId(Data([2]), of: identity, at: Date(timeIntervalSince1970: 5))
+
+        for (own, stored) in [(replaced, signsNow), (signsNow, replaced)] {
+            var merged = own
+            merged.add(stored)
+            XCTAssertEqual(merged, signsNow)
+        }
     }
 
     func testAnotherPhonesPartsAndSignerIdsAreAddedAndThisPhonesStay() async throws {
         let third = Data(repeating: 0xEF, count: 32)
         try store.update {
-            $0.setSignerId(Data([1]), of: identity)
-            $0.setSignerId(Data([3]), of: third)
+            $0.setSignerId(Data([1]), of: identity, at: Date(timeIntervalSince1970: 2))
+            $0.setSignerId(Data([3]), of: third, at: Date(timeIntervalSince1970: 2))
         }
-        let local = try wallet(#"{"signerIds":{"\#(identity.hex)":"01","\#(third.hex)":"03"}}"#)
-        let stored = try wallet(#"{"signerIds":{"\#(identity.hex)":"02","\#(other.hex)":"04"},"receipts":[{"id":"r1"}]}"#)
+        let own = try String(decoding: JSONEncoder().encode(store.current()), as: UTF8.self)
+        let local = try wallet(own)
+        let stored = try wallet(#"{"signerIds":{"\#(identity.hex)":{"id":"02","at":1000},"\#(other.hex)":"04"},"laterPart":[1]}"#)
 
         let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
         let additions = try BackupMerge.walletAdditions(merged: merged, local: local, stored: stored)
@@ -75,12 +93,117 @@ final class PaykitWalletBackupTests: XCTestCase {
 
         XCTAssertFalse(additions.isEmpty)
         XCTAssertEqual(try store.current().parts, [
-            "signerIds": .object([identity.hex: .string("01"), third.hex: .string("03"), other.hex: .string("04")]),
-            "receipts": .array([.object(["id": .string("r1")])]),
+            "signerIds": .object([
+                identity.hex: .object(["id": .string("01"), "at": .int(2000)]), third.hex: .object(["id": .string("03"), "at": .int(2000)]),
+                other.hex: .string("04"),
+            ]),
+            "laterPart": .array([.int(1)]),
         ])
         let again = try BackupMerge.walletAdditions(merged: merged, local: wallet(String(
             decoding: JSONEncoder().encode(store.current()), as: UTF8.self
         )), stored: stored)
         XCTAssertTrue(again.isEmpty, "Nothing is missing once both phones' signer IDs are here")
+    }
+
+    func testAnotherPhonesContactsAndReceiptsShowWithoutAnOpenPaykit() async throws {
+        let suite = "PaykitWalletBackupTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let contacts = PaykitUsdtContacts(defaults: defaults)
+        contacts.set("here", forTransfer: "1")
+        let stored = try wallet(#"{"usdtContacts":{"1":"theirs","2":"theirs"},"receipts":["hash"]}"#)
+        let local = try wallet("{}")
+
+        let additions = try BackupMerge.walletAdditions(merged: stored, local: local, stored: stored)
+        try await BackupService.applyMergedWallet(additions, paykitWallet: store, defaults: defaults)
+
+        XCTAssertEqual(contacts.all(), ["1": "here", "2": "theirs"])
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), ["hash"])
+    }
+
+    /// The second phone of a wallet opens its Paykit wallet before the backup told which signer it carries on as.
+    @MainActor
+    func testANewlyMergedSignerIdOpensThePaykitWalletOnceWhileTheNodeRuns() async throws {
+        let (isNodeRunning, startPaykitWallet) = (PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet)
+        defer { (PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet) = (isNodeRunning, startPaykitWallet) }
+        let suite = "PaykitWalletBackupTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var (runs, signerIdsAtStart) = (false, [Data?]())
+        PubkyProfileManager.isNodeRunning = { runs }
+        PubkyProfileManager.startPaykitWallet = { [store, identity] in
+            signerIdsAtStart.append(try? store.current().signerId(of: identity))
+        }
+        func merge(_ stored: String) async throws {
+            let local = try wallet(String(decoding: JSONEncoder().encode(store.current()), as: UTF8.self))
+            let additions = try BackupMerge.walletAdditions(merged: local, local: local, stored: wallet(stored))
+            try await BackupService.applyMergedWallet(additions, paykitWallet: store, defaults: defaults)
+        }
+
+        try await merge(#"{"receipts":["a"]}"#)
+        try await merge(#"{"signerIds":{"\#(other.hex)":{"id":"04","at":1000}}}"#)
+        XCTAssertEqual(signerIdsAtStart, [], "A wallet doesn't open while the node is stopped")
+        runs = true
+        try await merge(#"{"receipts":["b"]}"#)
+        XCTAssertEqual(signerIdsAtStart, [])
+
+        let first = #"{"signerIds":{"\#(identity.hex)":{"id":"02","at":1000}}}"#
+        try await merge(first)
+        try await merge(first)
+
+        XCTAssertEqual(signerIdsAtStart, [Data([2])])
+    }
+
+    func testAnotherPhonesRecordsAreAddedOneByOneAndOnlyWhenMissing() throws {
+        let own = #"{"usdtContacts":{"shared":"mine"},"receipts":["a"],"sentRequests":{"me":{"1":{"note":"mine"}}}}"#
+        let stored =
+            #"{"usdtContacts":{"shared":"theirs","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"theirs","paidAt":5},"2":{}}}}"#
+        let both = #"{"usdtContacts":{"shared":"mine","b":"2"},"receipts":["a","b"],"sentRequests":{"me":{"1":{"note":"mine","paidAt":5},"2":{}}}}"#
+        func backup(_ json: String) throws -> PaykitWalletBackup {
+            try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(json.utf8))
+        }
+        func additions(_ local: String) throws -> PaykitWalletBackup {
+            try BackupMerge.walletAdditions(merged: wallet(local), local: wallet(local), stored: wallet(stored)).paykitWallet
+        }
+        var merged = try backup(own)
+        try merged.add(backup(stored))
+
+        XCTAssertEqual(merged, try backup(both))
+        XCTAssertEqual(try additions(own), try backup(stored))
+        XCTAssertTrue(try additions(both).isEmpty)
+    }
+
+    /// Two phones, one wallet: the new phone took signing over, then the old one writes the shared backup again.
+    func testTheOldPhonesBackupKeepsTheSignerIdOfThePhoneThatSignsNow() async throws {
+        func phone() -> PaykitWalletBackupStore {
+            let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
+            return PaykitWalletBackupStore(load: { saved.withLock { $0 } }, save: { data in saved.withLock { $0 = data } })
+        }
+        func backup(of phone: PaykitWalletBackupStore) throws -> Data {
+            try wallet(String(decoding: JSONEncoder().encode(phone.current()), as: UTF8.self))
+        }
+        let (old, new, restored) = (phone(), phone(), phone())
+        try old.update { $0.setSignerId(Data([1]), of: identity) }
+        // The new phone is restored from the old one's backup, and Paykit gives it a new signer ID.
+        let first = try old.current()
+        try new.update { $0.add(first) }
+        try await Task.sleep(for: .milliseconds(20))
+        try new.update { $0.setSignerId(Data([2]), of: identity) }
+
+        // The old phone's next backup merges the new one's copy, as `writeWalletBackup` does.
+        let (local, stored) = try (backup(of: old), backup(of: new))
+        let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
+        try await BackupService.applyMergedWallet(
+            BackupMerge.walletAdditions(merged: merged, local: local, stored: stored), paykitWallet: old
+        )
+        let uploaded = try JSONDecoder().decode(WalletBackupV1.self, from: vssMergeJson(
+            category: "WALLET", local: backup(of: old), stored: stored
+        ))
+        try restored.update { $0.add(uploaded.paykitWallet ?? PaykitWalletBackup()) }
+
+        XCTAssertEqual(
+            try restored.current().signerId(of: identity)?.hex, "02",
+            "A wallet restored from here asks to carry on as a signer that was replaced, so Paykit answers NotSigner"
+        )
     }
 }

@@ -73,16 +73,16 @@ final class PaykitWalletService: Sendable {
     /// Posted when a start opens the wallet, so screens that needed it load again.
     static let walletOpenedNotification = Notification.Name("PaykitWalletOpened")
 
-    static var walletOpenedPublisher: AnyPublisher<Void, Never> {
+    /// One publisher for good: with a new one each time, a view that redraws before the main thread's next turn misses the news.
+    static let walletOpenedPublisher: AnyPublisher<Void, Never> =
         NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
-    }
 
     /// Posted after each feed read the open wallet handled to the end, with nothing more waiting to be read at once.
     static let feedReadNotification = Notification.Name("PaykitFeedRead")
 
-    static var feedReadPublisher: AnyPublisher<Void, Never> {
+    /// One publisher for good, as `walletOpenedPublisher`.
+    static let feedReadPublisher: AnyPublisher<Void, Never> =
         NotificationCenter.default.publisher(for: feedReadNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
-    }
 
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     private static let feedReads = PaykitFeedReads()
@@ -321,6 +321,7 @@ final class PaykitWalletService: Sendable {
         if reset != StoreReset() {
             try attempt.write {
                 if reset.removeStore {
+                    keepBackedUpRecords()
                     try removeStore()
                 }
                 if reset.dropMarker {
@@ -353,7 +354,21 @@ final class PaykitWalletService: Sendable {
 
     // MARK: - Feed
 
+    /// The store of another identity or other scopes goes, but not what the wallet backup carries of it.
+    static func keepBackedUpRecords() {
+        do {
+            try PaykitBackedUpRecords().keep()
+        } catch {
+            Logger.warn("The records of a replaced Paykit store not kept: \(describe(error))", context: context)
+        }
+    }
+
     private static func runFeed(_ wallet: NativeWallet) async {
+        do {
+            try PaykitBackedUpRecords().restore()
+        } catch {
+            Logger.warn("The backed up Paykit records not restored: \(describe(error))", context: context)
+        }
         var hasResumedPayments = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled {

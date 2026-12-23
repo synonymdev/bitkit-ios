@@ -113,7 +113,11 @@ extension PaykitRingSignInCalls {
             loadState: { try Keychain.load(key: .paykitRingSignIn).map { try JSONDecoder().decode(PaykitRingSignInState.self, from: $0) } },
             saveState: { try Keychain.upsert(key: .paykitRingSignIn, data: JSONEncoder().encode($0)) },
             deleteState: { try Keychain.delete(key: .paykitRingSignIn) },
-            saveEnrollment: { try KeychainPaykitEnrollmentStateStore().save($0) }
+            saveEnrollment: {
+                // The store `adoptStore` replaces next holds the records of whoever the marker still names.
+                PaykitWalletService.keepBackedUpRecords()
+                try KeychainPaykitEnrollmentStateStore().save($0)
+            }
         )
     }
 }
