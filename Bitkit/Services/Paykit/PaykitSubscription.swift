@@ -23,7 +23,7 @@ struct PaykitSubscription: Identifiable, Hashable {
     let note: String?
     let proposalExpiresAt: Date?
     let recurrence: Recurrence
-    /// The endpoint identifiers its terms accept that Bitkit can pay; empty for one the user created.
+    /// The endpoint identifiers its terms accept that Bitkit can pay each period to; empty for one the user created.
     let acceptedPaymentEndpointIdentifiers: [String]
     /// The payee may have canceled the proposal since the backup this wallet was restored from, which its review says.
     let isHeld: Bool
@@ -49,7 +49,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         self.note = note.isEmpty ? nil : note
         proposalExpiresAt = request.proposalExpiresAtMs.map { Date(paykitMs: $0) }
         recurrence = request.recurrence
-        acceptedPaymentEndpointIdentifiers = Self.payableEndpoints(request.acceptedEndpointIdentifiers, asset: price.asset)
+        acceptedPaymentEndpointIdentifiers = Self.payableEndpoints(of: request, price: price.asset)
         isHeld = request.held != nil
         isUnavailable = request.isUnavailable
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
@@ -91,14 +91,30 @@ struct PaykitSubscription: Identifiable, Hashable {
         }
     }
 
-    /// Terms that name no endpoint accept every one of the price's asset.
-    private static func payableEndpoints(_ accepted: [String]?, asset: PaykitAsset) -> [String] {
-        guard let accepted else {
-            return asset == .btc
-                ? [PaykitBitcoin.lightningBolt11, PaykitBitcoin.lightningLnurl] + PaykitBitcoin.onchainIdentifiers()
-                : [PaykitUsdt.identifier]
+    /// Terms that name no endpoint identifier accept every one.
+    private static func payableEndpoints(of request: RecurringRequest, price: PaykitAsset) -> [String] {
+        var endpoints = request.acceptedEndpointIdentifiers
+            ?? [PaykitBitcoin.lightningBolt11, PaykitBitcoin.lightningLnurl] + PaykitBitcoin.onchainIdentifiers() + [PaykitUsdt.identifier]
+        if case let .endpoints(named) = request.destination, !request.perPeriodEndpoints {
+            // Every period is paid to these, but an invoice can be paid once and an address is never paid for a second period.
+            let reusable = [PaykitBitcoin.lightningLnurl, PaykitUsdt.identifier]
+            endpoints = endpoints.filter { endpoint in reusable.contains(endpoint) && named.contains { $0.identifier == endpoint } }
         }
-        return accepted.filter { PaykitDestinationKind(endpoint: $0) != nil }
+        return endpoints.filter { isPriced($0, in: price, conversion: request.conversion) }
+    }
+
+    /// Whether Bitkit can pay the price to the endpoint: in its own asset, or by a rate the terms or each period's details
+    /// give, as Paykit takes no market rate. A price in USDT is only paid in USDT.
+    private static func isPriced(_ endpoint: String, in price: PaykitAsset, conversion: RequestConversion?) -> Bool {
+        guard let asset = PaykitRequestPricing.asset(ofEndpoint: endpoint) else { return false }
+        guard asset != price else { return true }
+        guard price != .usdt else { return false }
+        return switch conversion {
+        // A rate is for an asset, or for an asset on one rail.
+        case let .fixed(rates): rates.contains { endpoint.hasPrefix("\($0.asset)-") }
+        case .perPeriod: true
+        case nil: false
+        }
     }
 
     /// The request a contact sent; nil for one the user created.

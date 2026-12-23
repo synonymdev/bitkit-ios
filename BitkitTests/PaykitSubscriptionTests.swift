@@ -257,7 +257,7 @@ final class PaykitSubscriptionTests: XCTestCase {
                 acceptedEndpoints: endpoints
             ), payee: "pubkypayee"))
         }
-        let known = [PaykitBitcoin.lightningBolt11, PaykitUsdt.identifier]
+        let known = [PaykitBitcoin.lightningBolt11, "btc-regtest-p2wpkh"]
 
         XCTAssertEqual(try proposal(known + ["doge-main"]).acceptedPaymentEndpointIdentifiers, known)
         XCTAssertTrue(try proposal(known).isProposalActionable(at: now))
@@ -268,6 +268,48 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertFalse(try proposal(known, unit: .hour).isProposalActionable(at: now))
         XCTAssertFalse(try proposal(known).isProposalActionable(at: date(february)), "Expired")
         XCTAssertFalse(try paid(.subscribed).isProposalActionable(at: now))
+    }
+
+    func testOnlyMethodsItsPriceCanBePaidByAreOffered() throws {
+        let bitcoin = [PaykitBitcoin.lightningBolt11, "btc-regtest-p2wpkh"]
+        let all = bitcoin + [PaykitUsdt.identifier]
+        func offered(_ asset: String, _ conversion: RequestConversion?, accepted: [String]? = nil) throws -> [String]? {
+            var request = try recurringRequest(.open, amount: Amount(asset: asset, value: "1"), acceptedEndpoints: accepted ?? all)
+            request.conversion = conversion
+            return PaykitSubscription(request, payee: "pubkypayee")?.acceptedPaymentEndpointIdentifiers
+        }
+        func fixed(_ assets: String...) -> RequestConversion {
+            .fixed(rates: assets.map { ConversionRate(asset: $0, value: "2") })
+        }
+
+        XCTAssertEqual(try offered("btc", nil), bitcoin, "Paykit takes no market rate")
+        XCTAssertEqual(try offered("btc", fixed("usdt")), all)
+        XCTAssertEqual(try offered("btc", fixed("usdt-arbitrum")), all)
+        XCTAssertEqual(try offered("btc", fixed("usdt-polygon")), bitcoin, "That rate is for another chain")
+        XCTAssertEqual(try offered("btc", .perPeriod), all)
+        XCTAssertEqual(try offered("usd", nil), [])
+        XCTAssertEqual(try offered("usd", fixed("usdt")), [PaykitUsdt.identifier])
+        XCTAssertEqual(try offered("usd", fixed("btc-lightning", "usdt")), [PaykitBitcoin.lightningBolt11, PaykitUsdt.identifier])
+        XCTAssertEqual(try offered("usdt", fixed("btc")), [PaykitUsdt.identifier], "Bitkit pays a price in USDT only in USDT")
+        XCTAssertEqual(try offered("usdt", fixed("btc"), accepted: bitcoin), [])
+    }
+
+    func testAMethodThatPaysOnlyOnceIsNotOfferedForEveryPeriod() throws {
+        let lnurl = PaykitBitcoin.lightningLnurl
+        let endpoints = [PaykitBitcoin.lightningBolt11, lnurl, "btc-regtest-p2wpkh", PaykitUsdt.identifier]
+        func offered(_ named: [String], perPeriod: Bool = false) throws -> PaykitSubscription {
+            var request = try recurringRequest(.open)
+            request.conversion = .fixed(rates: [ConversionRate(asset: "usdt", value: "2")])
+            request.destination = .endpoints(endpoints: named.map { ListEndpoint(identifier: $0, payload: "payload") })
+            request.perPeriodEndpoints = perPeriod
+            return try XCTUnwrap(PaykitSubscription(request, payee: "pubkypayee"))
+        }
+        let now = try date(january)
+
+        XCTAssertEqual(try offered(endpoints).acceptedPaymentEndpointIdentifiers, [lnurl, PaykitUsdt.identifier])
+        let once = try offered([PaykitBitcoin.lightningBolt11, "btc-regtest-p2wpkh"])
+        XCTAssertFalse(once.isProposalActionable(at: now), "Its second payment would have nowhere to go")
+        XCTAssertTrue(try offered([PaykitBitcoin.lightningBolt11], perPeriod: true).isProposalActionable(at: now), "Each period names its own")
     }
 
     @MainActor
