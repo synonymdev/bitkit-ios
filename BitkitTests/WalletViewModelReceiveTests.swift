@@ -5,6 +5,19 @@ import XCTest
 
 @MainActor
 final class WalletViewModelReceiveTests: XCTestCase {
+    func testAWalletBuiltAsideLeavesTheUsdtWalletPaymentsAndBackupsUse() {
+        let previous = BackupService.shared.usdtWallet
+        defer { BackupService.shared.usdtWallet = previous }
+        let shown = WalletViewModel()
+        BackupService.shared.usdtWallet = shown.usdtWallet
+
+        // SwiftUI builds the scene's objects again at a redraw and drops them.
+        let dropped = WalletViewModel()
+
+        XCTAssertTrue(BackupService.shared.usdtWallet === shown.usdtWallet)
+        XCTAssertFalse(dropped === shown)
+    }
+
     func testReceiveLightningInvoiceRequiresReadyChannel() {
         let wallet = WalletViewModel()
         wallet.channels = [
