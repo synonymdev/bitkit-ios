@@ -61,6 +61,7 @@ struct SendConfirmationView: View {
     @State private var manualCoinsRequestedContext: ConfirmationContext?
     @State private var isPreparingDirectOnchainSend = false
     @State private var isPreviewingContact = false
+    /// Whether the way found to pay has its coins and fees, or the user has to see that there is none.
     @State private var isReviewPrepared = false
     /// The hardware wallet Confirm switched to because Savings could not pay the fixed amount.
     @State private var savingsFallbackWalletId: String?
@@ -530,7 +531,7 @@ struct SendConfirmationView: View {
                 }
                 guard preparingRequest == nil, !isRequestSetupPending, !returnToAmountReviewIfNeeded() else { return }
                 await prepareReview()
-                isReviewPrepared = !Task.isCancelled
+                isReviewPrepared = !Task.isCancelled && !isAwaitingRoute
             }
             .onChange(of: isReviewSettled, initial: true) { _, isSettled in
                 guard isSettled, let firstPayment else { return }
@@ -610,8 +611,11 @@ struct SendConfirmationView: View {
             return
         }
         await routeContactPaymentOnConfirm(isAgain: true)
-        guard !isRouteRefused else { return }
-        await prepareRoutedPayment()
+        if !isRouteRefused {
+            await prepareRoutedPayment()
+        }
+        // One that turned out to pay an LNURL goes on on that one's own screen.
+        isReviewPrepared = !isAwaitingRoute && isTopScreen
     }
 
     private func prepareRoutedPayment() async {
@@ -1741,6 +1745,10 @@ struct SendConfirmationView: View {
         // The first call when Confirm opens keeps a refusal too, so a request with no route offers no swipe.
         refusedRouteSource = Self.refusedRouteSource(after: outcome, on: walletType, previous: refusedRouteSource)
         awaitingRouteSource = Self.awaitingRouteSource(after: outcome, on: walletType, previous: awaitingRouteSource)
+        if outcome == .refused {
+            // The user was told, so a way found later is for them to swipe.
+            firstPayment?.leaveToUser()
+        }
         if outcome == .stale {
             // A dropped answer settles nothing, so the wallet it was asked with is asked again when its source is back.
             routedWallet = nil
