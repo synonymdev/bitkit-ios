@@ -131,6 +131,7 @@ final class PaykitAppApprovalTests: XCTestCase {
         for error in [WalletError.Storage(failure: .Unavailable), .Storage(failure: .Full)] {
             for outcome in [AppApprovalOutcome.completed, .pending, .unconfirmed, .dropped] {
                 let host = FakeAppHost()
+                await approval(host).resume()
                 host.answers = [.failure(error)]
                 host.resumeErrors = [WalletError.Storage(failure: .InUse)]
                 host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: outcome)]
@@ -138,8 +139,8 @@ final class PaykitAppApprovalTests: XCTestCase {
                 let answered = try await approval(host).approve(shop, link: link())
 
                 XCTAssertEqual(answered, outcome)
-                let finish = outcome == .completed ? ["finish"] : []
-                XCTAssertEqual(host.calls, ["review", "prepare", "approve", "resume", "resume"] + finish)
+                // The approval's own call finishes its account.
+                XCTAssertEqual(host.calls, ["prepare", "resume", "review", "prepare", "approve", "resume", "resume"])
             }
         }
     }
@@ -147,6 +148,7 @@ final class PaykitAppApprovalTests: XCTestCase {
     func testAnotherAppsApprovalThatEndsMeanwhileIsToldToo() async throws {
         let host = FakeAppHost()
         let other = Data(repeating: 8, count: 16)
+        await approval(host).resume()
         host.answers = [.failure(WalletError.Storage(failure: .Full))]
         host.resumed = [
             ResumedAppApproval(appId: other, outcome: .dropped), ResumedAppApproval(appId: shop.appId, outcome: .completed),
@@ -522,6 +524,28 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(ended.map(\.outcome), [.completed])
     }
 
+    /// It has its own hour, so it is asked for as often as if it were the newest.
+    func testAnEarlierPendingApprovalIsResumedEachMinuteUntilItEnds() async throws {
+        for newest in [AppApprovalOutcome.completed, .dropped, .unconfirmed] {
+            let host = FakeAppHost()
+            var approval = approval(host)
+            host.answers = [.success(.pending), .success(newest)]
+            _ = try await approval.approve(shop, link: link())
+            _ = try await approval.approve(shop, link: otherLink)
+            let start = Date()
+            for (minute, isPending) in [true, true, false, false].enumerated() {
+                approval.now = { start + TimeInterval(minute * 60) }
+                let named = [isPending ? .pending : .completed] + (newest == .unconfirmed ? [newest] : [])
+                host.resumed = named.map { ResumedAppApproval(appId: shop.appId, outcome: $0) }
+
+                let ended = await approval.resume(onlyPending: true)
+
+                XCTAssertEqual(ended.map(\.outcome), [], "The user's last word stands")
+            }
+            XCTAssertEqual(host.calls.filter { $0 == "resume" }.count, 3, "\(newest)")
+        }
+    }
+
     /// Paykit names each open approval of an app, the newest last, and an unconfirmed one again for an hour.
     func testOnlyTheNewestApprovalOfAnAppCounts() async throws {
         for end in [AppApprovalOutcome.completed, .dropped] {
@@ -584,6 +608,7 @@ final class PaykitAppApprovalTests: XCTestCase {
         for (retried, named) in [(otherLink, [AppApprovalOutcome.completed, .pending]), (link(), [.pending])] {
             let host = FakeAppHost()
             let approval = approval(host)
+            await approval.resume()
             host.answers = [.success(.pending), .failure(WalletError.Storage(failure: .Full))]
             host.resumed = named.map { ResumedAppApproval(appId: shop.appId, outcome: $0) }
             _ = try await approval.approve(shop, link: link())
@@ -591,6 +616,51 @@ final class PaykitAppApprovalTests: XCTestCase {
             let outcome = try await approval.approve(shop, link: retried)
 
             XCTAssertEqual(outcome, .pending)
+        }
+    }
+
+    /// Paykit names every approval of the shop whose hour isn't over, whatever became of the newest.
+    func testAFailedNewTryIsNotTakenForOneOfSeveralEarlierApprovals() async throws {
+        let thirdLink = link("&n=3")
+        // The earlier approvals' outcomes, those named after the failure, and how the new one then stands.
+        let cases: [([AppApprovalOutcome], [AppApprovalOutcome], AppApprovalOutcome?)] = [
+            ([.pending, .completed], [.completed], nil),
+            ([.pending, .completed], [.completed, .pending], .pending),
+            ([.unconfirmed, .dropped], [.unconfirmed], nil),
+            ([.unconfirmed, .unconfirmed], [.unconfirmed, .unconfirmed], nil),
+            ([.unconfirmed, .unconfirmed], [.unconfirmed, .unconfirmed, .completed], .completed),
+        ]
+        for (earlier, named, expected) in cases {
+            let host = FakeAppHost()
+            let approval = approval(host)
+            await approval.resume()
+            host.answers = earlier.map { .success($0) } + [.failure(WalletError.Storage(failure: .Full))]
+            for (link, _) in zip([link(), otherLink], earlier) {
+                _ = try await approval.approve(shop, link: link)
+            }
+            host.resumed = named.map { ResumedAppApproval(appId: shop.appId, outcome: $0) }
+
+            let outcome = try? await approval.approve(shop, link: thirdLink)
+
+            XCTAssertEqual(outcome, expected, "\(earlier) \(named)")
+        }
+    }
+
+    /// Those from before a restart aren't known until the first resume.
+    func testAFailedNewTryEndsAsNoneTheWalletOpenedWith() async {
+        for hasResumed in [false, true] {
+            let host = FakeAppHost()
+            let approval = approval(host)
+            host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .pending)]
+            if hasResumed {
+                await approval.resume()
+            }
+            host.answers = [.failure(WalletError.Storage(failure: .Full))]
+            host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+
+            let outcome = try? await approval.approve(shop, link: link())
+
+            XCTAssertNil(outcome)
         }
     }
 

@@ -168,9 +168,13 @@ final class PaykitAppApprovalProgress: Sendable {
     private static let pendingInterval: TimeInterval = 60
 
     private struct Approval {
-        /// Nil for one the wallet opened with.
-        var link: String?
+        /// Its own link, after those before it that failed: it goes on with their account. Empty for one the wallet opened with.
+        var links: [String]
         var outcome: AppApprovalOutcome
+
+        var link: String? {
+            links.last
+        }
 
         var hasEnded: Bool {
             outcome == .completed || outcome == .dropped
@@ -180,9 +184,34 @@ final class PaykitAppApprovalProgress: Sendable {
     private struct State {
         /// By app.
         var newest: [Data: Approval] = [:]
+        /// By app, the links after the newest approval, whose own approval failed or hasn't ended its call.
+        var unapproved: [Data: [String]] = [:]
+        /// By app, a failed approval that Paykit may have kept. The next resume settles it.
+        var doubtful: [Data: Approval] = [:]
+        /// By app, how many approvals Paykit names at most; nil until a resume told of those the wallet opened with.
+        var open: [Data: Int]?
         var resumedAt: Date?
         /// Whether something may be left that no outcome tells.
         var isUnfinished = false
+
+        func isOpen(_ appId: Data, link: String) -> Bool {
+            [newest[appId], doubtful[appId]].contains { $0?.link == link && $0?.hasEnded == false }
+        }
+
+        func openApprovals(_ appId: Data, besides link: String) -> Int? {
+            open.map { max(0, $0[appId, default: 0] - (isOpen(appId, link: link) ? 1 : 0)) }
+        }
+
+        /// Counts the approval of `link` once, also when it was open before. Before `newest` changes.
+        mutating func count(_ appId: Data, link: String, isOpen: Bool) {
+            guard let others = openApprovals(appId, besides: link) else { return }
+            open?[appId] = others + (isOpen ? 1 : 0)
+        }
+
+        mutating func begin(_ appId: Data, link: String) {
+            guard !isOpen(appId, link: link), unapproved[appId]?.last != link else { return }
+            unapproved[appId, default: []].append(link)
+        }
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -210,28 +239,55 @@ final class PaykitAppApprovalProgress: Sendable {
     }
 
     /// Something may be left to finish, so the next resume doesn't wait.
-    /// - Parameter appId: The app of an approval Paykit may have kept: how an earlier one ended says nothing about it.
-    func resumeSoon(_ appId: Data? = nil) {
+    func resumeSoon() {
+        state.withLock { $0.isUnfinished = true }
+    }
+
+    /// The user accepted `link`. An account that is set up for it waits for its approval, also once that failed.
+    func beginApproval(_ appId: Data, link: String) {
+        state.withLock { $0.begin(appId, link: link) }
+    }
+
+    /// Paykit may have kept the approval of `link`, so the next resume doesn't wait.
+    func mayHaveKept(_ appId: Data, link: String) {
         state.withLock {
             $0.isUnfinished = true
-            if let appId, $0.newest[appId]?.hasEnded == true {
-                $0.newest[appId] = nil
-            }
+            guard !$0.isOpen(appId, link: link) else { return }
+            $0.count(appId, link: link, isOpen: true)
+            $0.begin(appId, link: link)
+            $0.doubtful[appId] = Approval(links: $0.unapproved[appId] ?? [], outcome: .pending)
         }
     }
 
-    /// The link of the app's newest approval; nil also when it isn't known.
-    func newestLink(of appId: Data) -> String? {
-        state.withLock { $0.newest[appId]?.link }
+    /// Settles the doubtful approvals before those that Paykit names count. It has kept one only if it names as many of the app as
+    /// may be open. Otherwise nobody can tell whose they are, so how an earlier one ended says nothing about them.
+    func settle(_ resumed: [ResumedAppApproval]) {
+        state.withLock { state in
+            for (appId, approval) in state.doubtful {
+                if let open = state.open?[appId], resumed.filter({ $0.appId == appId }).count >= open {
+                    state.newest[appId] = approval
+                    state.unapproved[appId] = state.unapproved[appId].map { Array($0.dropFirst(approval.links.count)) }
+                } else if let newest = state.newest[appId], newest.hasEnded {
+                    state.newest[appId] = nil
+                    state.unapproved[appId] = newest.links + (state.unapproved[appId] ?? [])
+                }
+            }
+            state.doubtful = [:]
+        }
+    }
+
+    /// The links whose accounts still wait when an approval of the app completes, the newest one or an earlier one.
+    func waitingLinks(_ appId: Data, isNewest: Bool) -> Set<String> {
+        state.withLock { Set(($0.unapproved[appId] ?? []) + (isNewest ? [] : $0.newest[appId]?.links ?? [])) }
     }
 
     func hasEnded(_ appId: Data) -> Bool {
         state.withLock { $0.newest[appId]?.hasEnded == true }
     }
 
-    /// Whether Paykit still names an approval of the app that isn't the one of `link`.
-    func hasOpenApproval(_ appId: Data, besides link: String) -> Bool {
-        state.withLock { $0.newest[appId].map { !$0.hasEnded && $0.link != link } ?? false }
+    /// How many approvals of the app Paykit names at most, without the one of `link`; nil when nobody knows.
+    func openApprovals(_ appId: Data, besides link: String) -> Int? {
+        state.withLock { $0.openApprovals(appId, besides: link) }
     }
 
     /// How the approval of `link` stands, as long as it is the app's newest.
@@ -242,7 +298,13 @@ final class PaykitAppApprovalProgress: Sendable {
     /// Keeps how the user's newest approval of the app stood when its call ended. An earlier one that was pending still goes on.
     func endApproval(_ appId: Data, link: String, _ outcome: AppApprovalOutcome) {
         state.withLock {
-            let earlier = $0.newest.updateValue(Approval(link: link, outcome: outcome), forKey: appId)
+            let earlier = $0.newest[appId]
+            let links = (earlier?.link == link ? earlier?.links ?? [] : []) + ($0.unapproved[appId] ?? []) + [link]
+            let approval = Approval(links: links, outcome: outcome)
+            $0.count(appId, link: link, isOpen: !approval.hasEnded)
+            $0.newest[appId] = approval
+            $0.unapproved[appId] = nil
+            $0.doubtful[appId] = nil
             if earlier?.outcome == .pending, outcome != .pending {
                 $0.isUnfinished = true
             }
@@ -251,18 +313,27 @@ final class PaykitAppApprovalProgress: Sendable {
 
     /// Keeps how the approvals stand after a resume, and answers those that stood differently before. Only an app's newest one
     /// counts, and once that has ended, all that Paykit names are earlier ones. One that was pending and isn't named anymore
-    /// ended in a call that failed, so nobody can say how.
+    /// ended in a call that failed, so nobody can say how. An earlier one that is pending still goes on.
     func endResume(_ resumed: [ResumedAppApproval]) -> [ResumedAppApproval] {
         state.withLock { state in
+            state.open = resumed.reduce(into: [:]) { open, approval in
+                if approval.outcome == .pending || approval.outcome == .unconfirmed {
+                    open[approval.appId, default: 0] += 1
+                }
+            }
             var named = Set<Data>()
             let newest = resumed.reversed().filter { named.insert($0.appId).inserted }.reversed()
             let unnamed = state.newest.filter { $0.value.outcome == .pending && !named.contains($0.key) }.keys
-            return (newest + unnamed.map { ResumedAppApproval(appId: $0, outcome: .unconfirmed) }).filter {
+            let changed = (newest + unnamed.map { ResumedAppApproval(appId: $0, outcome: .unconfirmed) }).filter {
                 let known = state.newest[$0.appId]
                 guard known?.hasEnded != true, known?.outcome != $0.outcome else { return false }
-                state.newest[$0.appId] = Approval(link: known?.link, outcome: $0.outcome)
+                state.newest[$0.appId] = Approval(links: known?.links ?? [], outcome: $0.outcome)
                 return true
             }
+            if resumed.contains(where: { $0.outcome == .pending && state.newest[$0.appId]?.outcome != .pending }) {
+                state.isUnfinished = true
+            }
+            return changed
         }
     }
 }
@@ -292,8 +363,8 @@ struct PaykitAppApproval: Sendable {
     }
 
     var approveGrant: PaykitGrantApprover.Approval = PaykitGrantApprover.approveWithCore
-    /// Told of a shop whose approval completed after a stop, and of the shop's newer link when that approval was an earlier one.
-    var onResumed: @Sendable (WatchOnlyAccountShop, _ newerLink: String?) async throws -> Void = {
+    /// Told of a shop whose approval completed after a stop, and of its other links, whose accounts wait for their own.
+    var onResumed: @Sendable (WatchOnlyAccountShop, _ waitingLinks: Set<String>) async throws -> Void = {
         try await WatchOnlyAccountManager.shared.finishSetup(shop: $0, exceptFor: $1)
     }
 
@@ -384,7 +455,9 @@ struct PaykitAppApproval: Sendable {
             }
             do {
                 try await prepareGrants(secretKeyHex)
-                return try await progress.endResume(finishApprovals(signer))
+                let approvals = try await resumeApprovals(signer)
+                await finishSetups(of: approvals, signer: signer)
+                return progress.endResume(approvals)
             } catch WalletError.NotSigner {
                 return []
             } catch {
@@ -395,19 +468,24 @@ struct PaykitAppApproval: Sendable {
         }
     }
 
-    /// How the approval of `link` stands after its call failed; nil when Paykit didn't keep it.
+    /// How the approval of `link` stands after its call failed; nil when Paykit didn't keep it, or when nobody can tell.
     private func keptOutcome(of shop: PaykitShopRequest, link: String, signer: PaykitAppSigner) async -> AppApprovalOutcome? {
         let progress = signer.wallet.progress
-        // Named once, the shop is named for the link that was open before.
-        let earlier = progress.hasOpenApproval(shop.appId, besides: link) ? 1 : 0
+        let earlier = progress.openApprovals(shop.appId, besides: link)
         do {
-            let approvals = try await finishApprovals(signer, newerLinks: [shop.appId: link])
-            let kept = approvals.filter { $0.appId == shop.appId }.dropFirst(earlier).last?.outcome
+            var approvals = try await resumeApprovals(signer)
+            // Those of a shop are named in their order and without a link, so only one more than before is surely the new one.
+            let named = approvals.indices.filter { approvals[$0].appId == shop.appId }
+            var kept: AppApprovalOutcome?
+            if let earlier, let last = named.last, named.count > earlier {
+                kept = approvals.remove(at: last).outcome
+            }
+            await finishSetups(of: approvals, besides: link, signer: signer)
             await Self.tell(progress.endResume(approvals).filter { kept == nil || $0.appId != shop.appId })
             return kept
         } catch {
             Logger.warn("A failed app approval did not resume: \(PaykitWalletService.describe(error))", context: Self.context)
-            progress.resumeSoon(shop.appId)
+            progress.mayHaveKept(shop.appId, link: link)
             return nil
         }
     }
@@ -421,30 +499,35 @@ struct PaykitAppApproval: Sendable {
         }
     }
 
-    /// - Parameter newerLinks: By app, the link whose approval may be new among the resumed ones.
-    private func finishApprovals(
-        _ signer: PaykitAppSigner, newerLinks: [Data: String] = [:]
-    ) async throws -> [ResumedAppApproval] {
-        let progress = signer.wallet.progress
+    private func resumeApprovals(_ signer: PaykitAppSigner) async throws -> [ResumedAppApproval] {
         let grants = grants(signer)
         let resumed = try await callSigner(signer) { try await $0.resumeAppApprovals(identitySecret: $1, grants: grants) }
         if let error = resumed.periodicWorkError {
             Logger.warn("Paykit signer work stopped: \(PaykitWalletService.describe(error))", context: Self.context)
-            progress.resumeSoon()
+            signer.wallet.progress.resumeSoon()
         }
-        for (index, approval) in resumed.approvals.enumerated() {
+        for approval in resumed.approvals {
             Logger.info("Resumed an app's approval: \(approval.outcome)", context: Self.context)
-            guard approval.outcome == .completed else { continue }
-            let appId = approval.appId
-            guard progress.hasEnded(appId) || resumed.approvals[(index + 1)...].contains(where: { $0.appId == appId }) else {
-                await finishSetup(appId: appId, newerLink: nil, secretKeyHex: signer.secretKeyHex)
-                continue
-            }
-            // An earlier link of the shop. Nobody is told, but the shop has joined.
-            await finishSetup(appId: appId, newerLink: newerLinks[appId] ?? progress.newestLink(of: appId), secretKeyHex: signer.secretKeyHex)
-            NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil)
         }
         return resumed.approvals
+    }
+
+    /// - Parameter link: The link whose call resumed these. None is surely its own, also when it was open before.
+    private func finishSetups(of approvals: [ResumedAppApproval], besides link: String? = nil, signer: PaykitAppSigner) async {
+        let progress = signer.wallet.progress
+        progress.settle(approvals)
+        for (index, approval) in approvals.enumerated() where approval.outcome == .completed {
+            let appId = approval.appId
+            let isTriedAgain = link.map { progress.outcome(of: $0, appId: appId) != nil } ?? false
+            let isNewest = !isTriedAgain && !progress.hasEnded(appId) && !approvals[(index + 1)...].contains { $0.appId == appId }
+            await finishSetup(
+                appId: appId, waitingLinks: progress.waitingLinks(appId, isNewest: isNewest), secretKeyHex: signer.secretKeyHex
+            )
+            if !isNewest {
+                // An earlier link of the shop. Nobody is told, but the shop has joined.
+                NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil)
+            }
+        }
     }
 
     private func grants(_ signer: PaykitAppSigner) -> PaykitGrantApprover {
@@ -454,9 +537,9 @@ struct PaykitAppApproval: Sendable {
     }
 
     /// The shop has joined either way, and its next link goes on with an account whose setup didn't finish.
-    private func finishSetup(appId: Data, newerLink: String?, secretKeyHex: String) async {
+    private func finishSetup(appId: Data, waitingLinks: Set<String>, secretKeyHex: String) async {
         do {
-            try await onResumed(PaykitShopConnection.Seller(secretKeyHex: secretKeyHex).shop(appId: appId), newerLink)
+            try await onResumed(PaykitShopConnection.Seller(secretKeyHex: secretKeyHex).shop(appId: appId), waitingLinks)
         } catch {
             Logger.error("Failed to finish the setup of a shop's account: \(error)", context: Self.context)
         }

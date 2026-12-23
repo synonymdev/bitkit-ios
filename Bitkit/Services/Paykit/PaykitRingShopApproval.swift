@@ -85,6 +85,11 @@ final class PaykitRingShopApproval {
         calls.isLinked(pubky)
     }
 
+    /// Whether Ring approved `link` and what the user chose for it is still to be shared.
+    func hasApproved(_ link: String) -> Bool {
+        load().map { $0.link == link && ($0.step == .approved || $0.step == .unconfirmed) } ?? false
+    }
+
     /// What Ring said about `link`; nil when it wasn't asked or hasn't answered.
     func outcome(of link: String, pubky: String) throws -> AppApprovalOutcome? {
         guard let state = load(), state.link == link else { return nil }
