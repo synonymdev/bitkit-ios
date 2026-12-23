@@ -82,7 +82,6 @@ final class SharedPubkyKeychainTests: XCTestCase {
         XCTAssertNil(SharedSignerId.shared(for: key))
     }
 
-    /// Every build used to write under the first name, so what is there may be this build's or the released app's.
     func testASignerIdLeavesTheEntriesOfOtherBuildsAlone() {
         SharedSignerId.removeAll()
         let key = String(repeating: "y", count: 52)
@@ -118,7 +117,7 @@ final class SharedPubkyKeychainTests: XCTestCase {
         SecItemDelete(signerIdQuery("to.bitkit", key) as CFDictionary)
         add(ours, "to.bitkit")
         SharedSignerId.share(ours, for: key)
-        XCTAssertNil(signerIdEntry("to.bitkit", key), "Left there by this build")
+        XCTAssertEqual(signerIdEntry("to.bitkit", key), ours.hex, "The released app's, also with the same ID")
         XCTAssertEqual(SharedSignerId.shared(for: key), ours.hex)
     }
 

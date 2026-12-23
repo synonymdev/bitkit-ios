@@ -752,6 +752,11 @@ class PubkyProfileManager: ObservableObject {
         guard !Self.isRingAdoptionInFlight else {
             throw PubkyServiceError.authFailed("Pubky Ring sign-in already in progress")
         }
+        // The Paykit wallet of the pubky signed in now would stay open under the new one. Before the session changes, so a
+        // refused call leaves that pubky's work alone.
+        guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else {
+            throw PubkyServiceError.identityChanged
+        }
         try Self.beginSessionMutation()
         let revision = Self.sessionRevision
         Self.isRingAdoptionInFlight = true
@@ -759,10 +764,6 @@ class PubkyProfileManager: ObservableObject {
             Self.isRingAdoptionInFlight = false
             isAdoptingRingIdentity = false
             Self.endSessionMutation()
-        }
-        // The Paykit wallet of the pubky signed in now would stay open under the new one.
-        guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else {
-            throw PubkyServiceError.identityChanged
         }
         let sourceApp = SharedPubkyKeychain.ringSourceApp
         guard let secretKeyHex = loadSecret(sourceApp, pubky) else {
