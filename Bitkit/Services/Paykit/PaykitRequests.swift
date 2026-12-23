@@ -186,6 +186,8 @@ extension NativeWallet: PaykitDestinationWallet {}
 struct PaykitPreview: Equatable {
     /// False while the user hasn't entered the amount: then no endpoint is left out for the amounts it takes.
     var judgesAmount = true
+    /// Whether the payment is of a request that agreed rates, by which Paykit works out what another asset's endpoint gets.
+    var hasRates = false
 }
 
 /// The payer and payee calls the request flows make on the open Paykit wallet.
