@@ -451,7 +451,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard let period = request.period else { throw PaykitRequestsError.unknownRequest }
         let payer = try await openDestinations()
         let wallet = try await openWallet()
-        try await readFeedUnlessFresh(wallet)
+        await readFeedUnlessFresh(wallet)
         let recurring = try await wallet.recurringRequests().first { $0.id == request.requestId }
         return try await destinations(PaykitPreview(hasRates: recurring?.conversion != nil), held: request.held) {
             try await payer.periodDestinationPreview(id: request.requestId, period: period, options: $0)
