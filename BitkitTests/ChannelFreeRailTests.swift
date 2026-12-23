@@ -772,6 +772,26 @@ extension ChannelFreeRailTests {
         }
     }
 
+    /// Spark lists it as paid already, which Activity can show later.
+    func testPayingAPaidInvoiceAgainShowsAsSentOnlyWithTheAmountThatWasPaid() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        rail.balanceSats = 100_000
+        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil)]
+        SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: 1000, expiresAt: 2, now: 1)
+
+        let same = await payFromASendScreen(sats: 1000, timeoutSeconds: 5)
+        XCTAssertEqual(try same.result.get().paymentHash, hash)
+
+        // Another amount, and then one that isn't known, as when another phone paid the invoice.
+        for amountSats: UInt64 in [2000, 1000] {
+            let other = await payFromASendScreen(sats: amountSats, timeoutSeconds: 5)
+            XCTAssertThrowsError(try other.result.get()) { XCTAssertTrue($0 is Bitkit.InvoiceAlreadyPaidError, "\($0)") }
+            XCTAssertEqual(other.pending, [])
+            SparkSendAttempts.clear()
+        }
+        XCTAssertEqual(rail.sends, 0)
+    }
+
     func testAPaymentSparkMadeDespiteItsErrorShowsAsSent() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         try failAfterSubmission()

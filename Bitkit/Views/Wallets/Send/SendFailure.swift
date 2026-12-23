@@ -1,7 +1,7 @@
 import LDKNode
 import SwiftUI
 
-/// Another invoice with the same payment hash was already paid, so paying this one would send nothing to its payee.
+/// The invoice, or another one with its payment hash, was already paid, so paying it now would send nothing to its payee.
 struct InvoiceAlreadyPaidError: Error {}
 
 func sendFailureMessage(for error: Error) -> String {
