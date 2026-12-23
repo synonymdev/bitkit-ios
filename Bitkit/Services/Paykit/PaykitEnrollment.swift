@@ -214,6 +214,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         }
         try await save(state, opened: wallet)
         return wallet
+        state.restoredSignerId = try signerIds.load()
     }
 
     /// Paykit checks a backup before it writes any of it, so every refusal is of the backup itself. A store that failed isn't one.
@@ -229,12 +230,10 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try savedState()?.isRestoring ?? false
     }
 
-    /// Signs from this installation on, with the signer ID the wallet's backup kept, and ends the restore. Without
-    /// `identitySecret`, as for an identity Pubky Ring signs for, or without that ID there is no signer to bring back.
+    /// Signs from this installation on, with the signer ID the wallet's backup had when the restore began, and ends the
+    /// restore. Without `identitySecret`, as for an identity Pubky Ring signs for, or without that ID there is no signer to
+    /// bring back, nor once another installation signs.
     func finishRestore(identitySecret: Data?, restoringSigner: (() async throws -> Data) async throws -> Data) async throws {
-        if let identitySecret, let signerId = try signerIds.load() {
-            try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
-        }
         guard var state = try savedState() else { return }
         state.isRestoring = nil
         try stateStore.save(state)
@@ -245,7 +244,15 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
 struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
     struct Opened {
         let wallet: Steps.Wallet
+        if let identitySecret, let signerId = state.restoredSignerId {
+            do {
+                try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
+            } catch WalletError.NotSigner {
+                Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
+            }
+        }
         /// Set for a restored wallet that read its feed: what is left of the restore, see `PaykitEnrollmentFlow.finishRestore`.
+        state.restoredSignerId = nil
         let unfinished: PaykitEnrollmentFlow<Steps>?
     }
 

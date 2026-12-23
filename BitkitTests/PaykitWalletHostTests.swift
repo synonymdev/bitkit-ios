@@ -271,9 +271,13 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     private final class MemoryStateStore: PaykitEnrollmentStateStore {
         var state: PaykitEnrollmentState?
         var refusesInstalledState = false
+        /// How many reads succeed before the next ones fail.
+        var readsLeft = Int.max
 
         func load() throws -> PaykitEnrollmentState? {
-            state
+            guard readsLeft > 0 else { throw Killed() }
+            readsLeft -= 1
+            return state
         }
 
         func save(_ state: PaykitEnrollmentState) throws {
@@ -515,6 +519,52 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         try await finish(second)
         XCTAssertEqual(steps.calls, [.load, .read, .restoreSigner])
         XCTAssertNil(stateStore.state?.isRestoring)
+    }
+
+    /// The wallet backup's signer ID can become the one of a phone that was set up after the restore began.
+    func testARestoreCutShortNeverTakesSigningFromAPhoneSetUpSince() async throws {
+        let account = Account()
+        let steps = FakeSteps(account: account)
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = account.signerId
+        let first = try await open(opening(steps, stateStore, backup) { self.stored })
+        steps.killAt = .restoreSigner
+        do {
+            try await finish(first)
+            XCTFail("expected the failure")
+        } catch is Killed {}
+        let other = UUID()
+        account.signer = other
+        account.signerId = Data([7])
+        backup.signerId = Data([7])
+
+        steps.calls = []
+        let second = try await open(opening(steps, stateStore, backup) { self.stored })
+        try await finish(second)
+
+        XCTAssertEqual(account.signer, other)
+        XCTAssertEqual(account.signerId, Data([7]))
+        XCTAssertEqual(backup.signerId, Data([7]))
+        XCTAssertNil(stateStore.state?.isRestoring)
+    }
+
+    func testARestoreEndsWhenAnotherInstallationSigns() async throws {
+        let account = Account()
+        let steps = FakeSteps(account: account)
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = Data([5])
+        let opened = try await open(opening(steps, stateStore, backup) { self.stored })
+
+        try await finish(opened)
+
+        XCTAssertEqual(steps.calls, [.restore, .read, .restoreSigner])
+        XCTAssertNil(stateStore.state?.isRestoring)
+        XCTAssertEqual(backup.saved, [])
+        steps.calls = []
+        _ = try await open(opening(steps, stateStore, backup) { self.stored })
+        XCTAssertEqual(steps.calls, [.load], "It opens as any other from now on")
     }
 
     func testARestoreWithoutASignerOfItsOwnBringsNoneBack() async throws {
