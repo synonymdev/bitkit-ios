@@ -1,6 +1,6 @@
 <journey name="Dollar Payment Request">
   <description>
-    Verifies that a Payment Request can be priced in US dollars, that its accepted methods can be chosen, and that Bitcoin is asked for at the rate shown when it is sent. Requires a requester built with Paykit UI enabled that has a saved contact, can receive over Lightning and has USDT enabled, a current BTC/USD rate, and a second Bitkit instance as that contact; see README.md. This journey pays nothing: paying a request at a fixed rate needs a payer whose Bitkit supports it.
+    Verifies that a Payment Request can be priced in US dollars, that its accepted methods can be chosen, and that Bitcoin is asked for at the rate shown when it is sent. Requires a requester built with Paykit UI enabled that has a saved contact, can receive over Lightning and has USDT enabled, a current BTC/USD rate, and a second Bitkit instance as that contact; see README.md. The payer needs a Spending balance that covers 5 USD. This journey pays nothing.
   </description>
   <actions>
     <action>On the requester, open the contact, tap Pay (id "ContactPay"), then Request (id "RequestOrPayRequest")</action>
@@ -9,6 +9,7 @@
     <action>Deselect all three and verify Send Request (id "PaymentRequestSend") is disabled; select USDT and Spending again</action>
     <action>Tap Send Request and verify the Sent screen's recipient card (id "PaymentRequestSentCard") shows $5.00</action>
     <action>On the requester, open the request's details from the Payment Requests screen and verify the amount (id "PaymentRequestDetailsAmount") is $5.00</action>
+    <action>On the payer, background and reopen the app; verify the review (id "PaymentRequestConfirm") appears by itself with whole sats worth about $5.00 (id "ReviewAmount") that can't be edited; close it and verify the request's details show $5.00</action>
     <action>Start another request for 0.05 USD and verify Savings is not offered, as it is worth less than 547 sats</action>
     <action>Go back, switch the denomination to BTC, enter 1,500 sats and continue; verify the same methods are offered, then close without sending</action>
     <action>Turn USDT off in Settings, start a USD request again and verify USDT is not offered</action>
