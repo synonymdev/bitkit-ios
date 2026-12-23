@@ -61,6 +61,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         private var holdsNextRead = false
         private var heldRead: CheckedContinuation<Void, Never>?
         private(set) var reads = 0
+        private var failure: (afterReads: Int, error: WalletError)?
+
+        /// The reads after the next `count` fail.
+        func failReads(after count: Int, with error: WalletError) {
+            failure = (reads + count, error)
+        }
 
         func holdNextRead() {
             holdsNextRead = true
@@ -73,6 +79,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func allowances() async throws -> [AllowanceView] {
             reads += 1
+            if let failure, reads > failure.afterReads {
+                throw failure.error
+            }
             if failsReadsAfterAccept, calls.contains(where: { $0.hasPrefix("accept ") }) {
                 throw WalletError.Closed
             }
@@ -449,6 +458,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await model.load()
         XCTAssertEqual(model.entries.map(\.record), [], "After a sign-out nothing shows")
         XCTAssertNil(model.paused)
+    }
+
+    @MainActor
+    func testTheAllowancesAndTheirPauseNoticeAreShownAsOfOneRead() async throws {
+        for error in [WalletError.Closed, .RetryLater(failure: PaykitFakeFailure(code: "busy"))] {
+            wallet = FakeWallet()
+            try await wallet.set(views: [view(1, confirmationNeeded: true)])
+            let host = PaykitWalletAllowances(
+                wallet: { [wallet] in wallet }, state: stateFile, walletBackup: walletBackup, identity: { nil },
+                automaticPayments: PaykitAutomaticPayments(wallet: { nil }), isEnabled: { true }, tell: { _ in }, storeChanged: {},
+                isAway: { true }
+            )
+            let model = PaykitAllowancesModel(host: host)
+            await model.load()
+
+            // The wallet closes between the rows and the notice.
+            try await wallet.set(views: [view(2)])
+            await wallet.failReads(after: 1, with: error)
+            await model.load()
+
+            XCTAssertEqual(model.entries.map(\.record), [Data([1])], "\(error)")
+            XCTAssertNotNil(model.paused, "\(error)")
+        }
     }
 
     func testARestoredWalletShowsThePickedDollarsAndNeitherAsksNorDoesAnythingAgain() async throws {
