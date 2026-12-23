@@ -228,7 +228,7 @@ struct PubkyChoiceView: View {
         ) {
             startAdopting(pubky)
         }
-        .disabled(adoptingPubky != nil)
+        .disabled(adoptingPubky != nil || pubkyProfile.publicKey != nil)
     }
 
     private func startAdopting(_ pubky: String) {
