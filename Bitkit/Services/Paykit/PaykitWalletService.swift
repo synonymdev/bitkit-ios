@@ -475,7 +475,10 @@ final class PaykitWalletService: Sendable {
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
                     await PaykitWalletAllowances.shared.afterReceive(wallet)
                     guard !Task.isCancelled else { return }
-                    PaykitAutomaticPayments.shared.afterReceive(wallet)
+                    // Not while more waits behind an event the feed stopped at: it could cancel a request.
+                    if step == .waitForMore {
+                        PaykitAutomaticPayments.shared.afterReceive(wallet)
+                    }
                     await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
                     guard !Task.isCancelled else { return }
                 }

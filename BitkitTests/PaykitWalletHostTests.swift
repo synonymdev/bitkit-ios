@@ -1365,6 +1365,25 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// What waits behind the event could cancel a request.
+    func testAutomaticPaymentsStartOnlyAfterAReadThatReachedTheEndOfTheFeed() async throws {
+        for (isStopped, passes) in [(false, 1), (true, 0)] {
+            let wallet = FeedWallet(isStopped: isStopped)
+            let attempt = PaykitOpenAttempt()
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+            // A pass runs beside the feed, so give one the time to start.
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(wallet.passCount, passes, "stopped: \(isStopped)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
+    }
+
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
         let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .renewalSeen))
         let alsoHandled = WalletEvent(id: Data([2]), owners: [], data: .other)
@@ -1653,13 +1672,21 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     private let released = AsyncStream<Void>.makeStream()
     private let flushes = OSAllocatedUnfairLock(initialState: 0)
+    private let passes = OSAllocatedUnfairLock(initialState: 0)
+    private let isStopped: Bool
     private let flushError: Error?
 
     var flushCount: Int {
         flushes.withLock { $0 }
     }
 
-    init(flushError: Error? = nil) {
+    /// The passes of automatic payments, each of which first settles what a restore left open.
+    var passCount: Int {
+        passes.withLock { $0 }
+    }
+
+    init(isStopped: Bool = false, flushError: Error? = nil) {
+        self.isStopped = isStopped
         self.flushError = flushError
         super.init(noPointer: NoPointer())
     }
@@ -1674,7 +1701,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func receive() async throws -> WalletReceiveReport {
         WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil, events: [], applied: [],
+            generation: 1, sequence: 1, stopped: isStopped, more: isStopped, heldCursor: nil, events: [], applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
             accountGone: false, divergent: [], appRecordOwed: nil
@@ -1733,7 +1760,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func finishReconciliation() async throws -> ReconciliationFinish {
-        .done(report: nil)
+        passes.withLock { $0 += 1 }
+        return .done(report: nil)
     }
 
     override func flush() async throws {
