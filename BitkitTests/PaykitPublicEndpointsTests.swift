@@ -810,6 +810,30 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertFalse(isTakenDown, "The next feed publishes again")
     }
 
+    func testAnAddressThatCantBeCheckedStaysAndHoldsBackNeitherAPaidInvoiceNorUsdtTurnedOff() async {
+        let source = FakeSources(address: address)
+        source.usdt.withLock { $0 = true }
+        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await endpoints.afterReceive(wallet)
+        let identifier = PaykitBitcoin.onchainIdentifier(address: address) ?? ""
+        let onchain = PublicEndpoint(identifier: identifier, payload: address)
+
+        source.addressFails.withLock { $0 = true }
+        source.usdt.withLock { $0 = false }
+        await endpoints.paymentReceived(paymentHash: "hash1")
+        await endpoints.afterReceive(wallet)
+
+        var own = await wallet.own
+        XCTAssertEqual(own, [PublicEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt2"), onchain])
+
+        source.addressFails.withLock { $0 = false }
+        source.rotatedAddress.withLock { $0 = Self.otherAddress }
+        await endpoints.afterReceive(wallet)
+        own = await wallet.own
+        XCTAssertEqual(own.map(\.payload), ["lnbcrt2", Self.otherAddress], "The next receive checks the address again")
+    }
+
     func testWithThePaykitUiOffEveryEndpointIsWithdrawn() async {
         let source = FakeSources(address: address)
         let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)

@@ -298,7 +298,7 @@ actor PaykitPublicEndpoints {
             repeat {
                 let drops = invoiceDrops
                 wanted = isPublishing ? try await endpoints(
-                    identity: identity, includesUsdt: includesUsdt, generation: generation, attempt: attempt
+                    wallet, identity: identity, includesUsdt: includesUsdt, generation: generation, attempt: attempt
                 ) : []
                 try Self.check(generation, attempt)
                 own = try await wallet.ownPublicEndpoints()
@@ -386,8 +386,10 @@ actor PaykitPublicEndpoints {
         return try result.get()
     }
 
+    /// Each option fails on its own, so a paid invoice or an option turned off goes down whatever the others do.
     private func endpoints(
-        identity: String, includesUsdt: Bool, generation: PaykitOpenAttempt, attempt: PaykitOpenAttempt?
+        _ wallet: PaykitPublicEndpointsWallet, identity: String, includesUsdt: Bool, generation: PaykitOpenAttempt,
+        attempt: PaykitOpenAttempt?
     ) async throws -> [PublicEndpoint] {
         let sources = sources
         var endpoints: [PublicEndpoint] = []
@@ -395,12 +397,21 @@ actor PaykitPublicEndpoints {
             endpoints.append(PublicEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: bolt11))
         }
         try Self.check(generation, attempt)
-        let address = try await Self.untilCancelled {
-            try await sources.address(identity) { generation.isCurrent && attempt?.isCurrent ?? true }
-        }
-        try Self.check(generation, attempt)
-        if let identifier = PaykitBitcoin.onchainIdentifier(address: address) {
-            endpoints.append(PublicEndpoint(identifier: identifier, payload: address))
+        do {
+            let address = try await Self.untilCancelled {
+                try await sources.address(identity) { generation.isCurrent && attempt?.isCurrent ?? true }
+            }
+            try Self.check(generation, attempt)
+            if let identifier = PaykitBitcoin.onchainIdentifier(address: address) {
+                endpoints.append(PublicEndpoint(identifier: identifier, payload: address))
+            }
+        } catch {
+            try Self.check(generation, attempt)
+            // The published address stays until it can be checked, which the next receive tries again.
+            Logger.warn("Public address not checked: \(error)", context: Self.context)
+            markStale()
+            endpoints += try await wallet.ownPublicEndpoints().filter { PaykitBitcoin.isOnchain($0.identifier) }
+            try Self.check(generation, attempt)
         }
         if includesUsdt {
             do {
