@@ -390,6 +390,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private var dismissed: PaykitMemoryDismissedRequests!
     private var wallet: FakeWallet!
     private var effects: FakeEffects!
+    /// How often a backup of the store was asked for.
+    private let storeChanges = OSAllocatedUnfairLock(initialState: 0)
 
     override func setUp() {
         super.setUp()
@@ -429,6 +431,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             received: received,
             walletBackup: PaykitWalletBackupStore(load: { try JSONEncoder().encode(walletBackup) }, save: { _ in }),
             openIdentity: { openIdentity },
+            storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
             now: now
         )
     }
@@ -872,6 +875,36 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let acknowledged = await wallet.acknowledged
         XCTAssertEqual(acknowledged, [outcome])
         XCTAssertEqual(ledger.saved, ["a1": .paid])
+    }
+
+    func testWhatThisWalletDoesItselfAsksForABackupOfTheStore() async throws {
+        func asks(_ name: String, _ change: () async throws -> Void) async throws {
+            let before = storeChanges.withLock { $0 }
+            try await change()
+            XCTAssertGreaterThan(storeChanges.withLock { $0 }, before, name)
+        }
+        let host = host()
+        let payer = try key(2)
+        await wallet.set(requests: [oneTime(payee: requestId.payee)])
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: requestId.payee, requestHash: hash)
+        )))
+        await wallet.set(activity: [[payee(1, hash: hash, status: .requested)]])
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(storeChanges.withLock { $0 }, 0, "The feed's own news moves its cursor")
+        try await asks("decline") { try await host.decline(requestId) }
+        try await asks("send") {
+            _ = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
+        }
+        try await host.followOrders(wallet)
+        let sent = try XCTUnwrap(orders.saved.first?.id)
+        try await asks("cancel") { try await host.cancelSentRequest(sent) }
+        try await asks("payment") { _ = try await host.pay(requestId, plan: lightningPlan) }
+        let outcome = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        await wallet.set(payments: [paymentEntry("a1")], outcomes: [outcome])
+        try await asks("outcome of a payment") { await host.afterReceive(wallet) }
     }
 
     @MainActor
