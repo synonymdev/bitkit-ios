@@ -203,12 +203,11 @@ final class PaykitWalletService: Sendable {
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
     func wipe() async throws {
-        await ringSignIn.stop()
-        await PaykitRingShopApproval.shared.end()
+        await Self.shutDown(ringSignIn, .shared, lifecycle)
         try await lifecycle.wipe()
     }
 
-    private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
+    static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in
             let signingWallet = openSigningWallet.withLock { open in
@@ -231,7 +230,17 @@ final class PaykitWalletService: Sendable {
             openSigningWallet.withLock { $0 }?.close()
             _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
         },
-        feed: { await PaykitWalletService.runFeed($0) },
+        feed: { wallet in
+            let finishRestore = unfinishedRestore.withLock { finish in
+                defer { finish = nil }
+                return finish
+            }
+            if let finishRestore {
+                // The close waits for its call as for every other the identity's key signs.
+                Task { await finishRestore() }
+            }
+            await PaykitWalletService.runFeed(wallet)
+        },
         removeStore: { try PaykitWalletService.removeStore() },
         opened: {
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
@@ -240,7 +249,11 @@ final class PaykitWalletService: Sendable {
         },
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
-        feedEnded: { feedReads.closed() },
+        feedEnded: {
+            unfinishedRestore.withLock { $0 = nil }
+            feedReads.closed()
+            PaykitStoreBackups.shared.closed()
+        },
         drain: {
             await PaykitContactLists.shared.passEnded()
             await PaykitWalletRequests.shared.outcomesHandled()
@@ -248,6 +261,9 @@ final class PaykitWalletService: Sendable {
             PaykitPaymentWaits.setClosing(false)
         }
     )
+
+    /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.
+    static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
 
     private static func removeStore() throws {
         if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
@@ -295,6 +311,15 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// Whether the wallet backup's copy of the identity's Paykit app is to be restored: when this device has none, its store
+    /// went missing included. An enrollment under way goes on, and one that has to ask for other scopes starts anew.
+    static func restoresBackup(
+        state: PaykitEnrollmentState?, identity: String, scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey, databaseExists: Bool
+    ) -> Bool {
+        guard let state, state.identity == identity else { return true }
+        return state.scopes == scopes && state.appId != nil && !databaseExists
+    }
+
     /// The one gate every start passes: a sign-out, reset, wipe or profile deletion is taking the identity's keys and
     /// session away, so a start meanwhile opens nothing. A wipe that failed part way keeps its gate up until it is
     /// retried, though its session hold has ended. A wallet restore still pending opens nothing either, as the signer its
@@ -319,6 +344,17 @@ final class PaykitWalletService: Sendable {
             storedKey()
         }
         guard let key, !key.isEmpty else { return nil }
+        return key
+    }
+
+    /// The key that signs for a pubky made in Bitkit; nil for one Pubky Ring signs for. Throws when it can't be read now, and
+    /// when a sign-out took it away meanwhile: neither says that there is no signer.
+    static func signerKeyHex(
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        storedKey: () throws -> String? = { try Keychain.loadString(key: .pubkySecretKey) }
+    ) throws -> String? {
+        guard adopted == nil else { return nil }
+        guard let key = try storedKey(), !key.isEmpty else { throw CancellationError() }
         return key
     }
 
@@ -372,6 +408,7 @@ final class PaykitWalletService: Sendable {
     }
 
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
+        unfinishedRestore.withLock { $0 = nil }
         guard await allowsOpen(), PaykitFeatureFlags.isUIEnabled, let dispatchOrigin = Env.paykitDispatchOrigin else { return nil }
         if let identity = AdoptedPubkyReference.current.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
            let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
@@ -386,13 +423,10 @@ final class PaykitWalletService: Sendable {
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
         let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
         let fileManager = FileManager.default
-        let reset = try storeReset(
-            state: stateStore.load(),
-            identity: identity,
-            storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path),
-            databaseExists: fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
-        )
-        if reset != StoreReset() {
+        let state = try stateStore.load()
+        let databaseExists = fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
+        let clear = { (reset: StoreReset) in
+            guard reset != StoreReset() else { return }
             try attempt.write {
                 if reset.removeStore {
                     keepBackedUpRecords()
@@ -403,28 +437,75 @@ final class PaykitWalletService: Sendable {
                 }
             }
         }
+        let restoresBackup = restoresBackup(state: state, identity: identity, databaseExists: databaseExists)
+        try clear(storeReset(
+            state: state, identity: identity, storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path), databaseExists: databaseExists
+        ))
         try attempt.check()
         try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
         try attempt.check()
 
-        let store = try PaykitWalletStore(directory: Env.paykitStorage)
-        let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), isWalletOpen: { attempt.isCurrent })
         var identitySecret = secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
-        let signerIds = try PaykitSignerIdStore.backedUp(attempt, identity: PaykitWalletContacts.peer(identity))
-        let flow = PaykitEnrollmentFlow(
-            steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
-            stateStore: stateStore,
-            signerIds: signerIds,
-            clientId: PubkySessionService.clientID,
-            identity: identity
+        let peer = try PaykitWalletContacts.peer(identity)
+        let signerIds = PaykitSignerIdStore.backedUp(attempt, identity: peer)
+        var opensWith: (host: WalletHost, store: PaykitWalletStore)?
+        let opening = PaykitWalletOpening(
+            flow: {
+                let store = try PaykitWalletStore(directory: Env.paykitStorage)
+                let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), isWalletOpen: { attempt.isCurrent })
+                opensWith = (host, store)
+                return PaykitEnrollmentFlow(
+                    steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
+                    stateStore: stateStore,
+                    signerIds: signerIds,
+                    clientId: PubkySessionService.clientID,
+                    identity: identity
+                )
+            },
+            backup: {
+                guard restoresBackup else { return nil }
+                let backup = try await BackupService.shared.storedPaykitStore(of: peer)
+                try attempt.check()
+                return backup
+            },
+            removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true)) }
         )
-        let wallet = try await sharingSignerId(signerIds, attempt: attempt) {
-            try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
+        let opened = try await sharingSignerId(signerIds, attempt: attempt) {
+            try await opening.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
-        openSigningWallet.withLock { $0 = signingWallet(wallet, host: host, publicKey: identity, store: store) }
+        if let opensWith {
+            let signingWallet = signingWallet(opened.wallet, host: opensWith.host, publicKey: identity, store: opensWith.store)
+            openSigningWallet.withLock { $0 = signingWallet }
+            if let unfinished = opened.unfinished {
+                unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
+            }
+        }
         feedReads.opened(identity: identity)
-        return wallet
+        return opened.wallet
+    }
+
+    /// Beside the feed, so the wallet opens without waiting for its signer. A failure leaves the restore unfinished, and a
+    /// later opening tries again.
+    private static func finishing(
+        _ flow: PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps>, attempt: PaykitOpenAttempt, signingWallet: PaykitSigningWallet
+    ) -> @Sendable () async -> Void {
+        {
+            var identitySecret: Data?
+            defer {
+                if let count = identitySecret?.count {
+                    identitySecret?.resetBytes(in: 0 ..< count)
+                }
+            }
+            do {
+                identitySecret = try signerKeyHex()?.hexaData
+                try await signingWallet.run { [identitySecret] _ in
+                    try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
+                }
+            } catch {
+                Logger.warn("The signer of a restored Paykit wallet isn't back: \(describe(error))", context: context)
+            }
+        }
     }
 
     private static func signingWallet(
@@ -452,11 +533,12 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("The backed up Paykit records not restored: \(describe(error))", context: context)
         }
+        var hasReconciled = false
         var hasResumedPayments = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled {
             do {
-                let report = try await wallet.receive()
+                let report = try await wallet.readFeed()
                 let returnedAt = Date()
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
@@ -467,6 +549,9 @@ final class PaykitWalletService: Sendable {
                 try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
                 if step != .readAgain {
+                    if !hasReconciled {
+                        hasReconciled = await finishReconciliation(wallet)
+                    }
                     if !hasResumedPayments {
                         // Without the node a payment can't be looked up, so the resume is owed again.
                         let isNodeRunning = LightningService.shared.isRunning
@@ -498,6 +583,9 @@ final class PaykitWalletService: Sendable {
                     continue
                 }
                 guard !Task.isCancelled else { return }
+                try await PaykitStoreBackups.shared.received(
+                    wallet, cursor: .init(generation: report.generation, sequence: report.sequence)
+                )
                 switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
                 case nil, .ready, .quiet, .readNow:
                     continue
@@ -509,6 +597,28 @@ final class PaykitWalletService: Sendable {
                 Logger.warn("Paykit feed failed: \(describe(error))", context: context)
                 try? await Task.sleep(for: retryDelay)
             }
+        }
+    }
+
+    /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise.
+    private static func finishReconciliation(_ wallet: NativeWallet) async -> Bool {
+        do {
+            switch try await wallet.finishReconciliation() {
+            case let .done(report):
+                if report != nil {
+                    Logger.info("Reconciled a restored Paykit wallet", context: context)
+                    PaykitStoreBackups.shared.changed()
+                }
+                return true
+            case .later:
+                return false
+            case .needsUser:
+                Logger.warn("A restored Paykit wallet's reconciliation needs the user", context: context)
+                return false
+            }
+        } catch {
+            Logger.warn("Paykit reconciliation not finished: \(describe(error))", context: context)
+            return false
         }
     }
 
