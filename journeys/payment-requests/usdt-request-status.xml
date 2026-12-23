@@ -7,5 +7,6 @@
     <action>On the payer, pay it in full, then verify the requester's list (id "PaymentRequestsScreen") shows the request with the USDT icon, signed with "+", and "Payment verified · 10.00 USDT" under its amount</action>
     <action>On the requester, open Activity and verify the received USDT row names the payer and shows "Receipt sent" (id "PaykitReceiptStatus") after its date</action>
     <action>Send the payer another request for 10 USD, pay 4 USDT for it with a payment proof, and verify the requester's list shows "Received · Underpaid · 4.00 USDT" under that request's amount and its received USDT row in Activity shows no receipt line</action>
+    <action>Send the payer a request for 4 USD, have the payer send the payment proof of that same 4 USDT transfer for it, and verify the requester's list shows "Payment verified · 4.00 USDT" under this request while the request for 10 USD shows "pending" and no USDT amount</action>
   </actions>
 </journey>
