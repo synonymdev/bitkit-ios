@@ -3,6 +3,7 @@ import SwiftUI
 enum DrawerMenuItem: Int, CaseIterable, Identifiable, Hashable {
     case wallet
     case activity
+    case subscriptions
     case contacts
     case profile
     case widgets
@@ -19,6 +20,7 @@ enum DrawerMenuItem: Int, CaseIterable, Identifiable, Hashable {
         switch self {
         case .wallet: return "coins"
         case .activity: return "activity"
+        case .subscriptions: return "arrows-clockwise"
         case .contacts: return "users"
         case .profile: return "user-square"
         case .widgets: return "stack"
@@ -33,6 +35,7 @@ enum DrawerMenuItem: Int, CaseIterable, Identifiable, Hashable {
         switch self {
         case .wallet: return t("wallet__drawer__wallet")
         case .activity: return t("wallet__drawer__activity")
+        case .subscriptions: return t("subscriptions__title")
         case .contacts: return t("wallet__drawer__contacts")
         case .profile: return t("wallet__drawer__profile")
         case .widgets: return t("wallet__drawer__widgets")
@@ -56,6 +59,7 @@ enum DrawerMenuItem: Int, CaseIterable, Identifiable, Hashable {
         switch self {
         case .wallet: return "DrawerWallet"
         case .activity: return "DrawerActivity"
+        case .subscriptions: return "DrawerSubscriptions"
         case .contacts: return "DrawerContacts"
         case .profile: return "DrawerProfile"
         case .widgets: return "DrawerWidgets"
@@ -79,7 +83,7 @@ struct DrawerView: View {
     @State private var showMenu = false
 
     private var mainMenuItems: [DrawerMenuItem] {
-        DrawerMenuItem.allCases.filter(\.isMainMenuItem)
+        DrawerMenuItem.allCases.filter { $0.isMainMenuItem && ($0 != .subscriptions || PaykitFeatureFlags.isUIEnabled) }
     }
 
     private func closeMenu() {
@@ -108,6 +112,7 @@ struct DrawerView: View {
         switch item {
         case .wallet: return nil
         case .activity: return .activityList
+        case .subscriptions: return .subscriptions(showPayments: false)
         case .contacts: return .contacts
         case .profile: return .profile
         case .widgets: return nil

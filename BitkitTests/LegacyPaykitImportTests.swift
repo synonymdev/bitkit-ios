@@ -190,7 +190,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private var contacts: PaykitWalletContacts {
-        PaykitWalletContacts(wallet: { [wallet] in wallet }, denyListChanged: {})
+        PaykitWalletContacts(wallet: { [wallet] in wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {})
     }
 
     /// The import as a start of the app has it.

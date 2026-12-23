@@ -265,6 +265,11 @@ struct ContactDetailView: View {
         } catch is CancellationError {
             // A sign-out or reset overtook the delete, so this screen's contact belongs to a session that ended.
             return
+        } catch let PaykitContactsError.activeSubscription(endsAt) {
+            let description = endsAt.map {
+                t("subscriptions__expires_date", variables: ["date": $0.formatted(date: .long, time: .omitted)])
+            }
+            app.toast(type: .error, title: t("contacts__delete_active_subscription"), description: description)
         } catch {
             Logger.error("Failed to delete contact: \(error)", context: "ContactDetailView")
             app.toast(type: .error, title: t("contacts__delete_error"))

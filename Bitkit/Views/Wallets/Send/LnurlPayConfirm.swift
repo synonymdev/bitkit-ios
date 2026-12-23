@@ -160,7 +160,7 @@ struct LnurlPayConfirm: View {
     }
 
     private var reviewTitle: String {
-        t(app.contactPaymentContext?.incomingPaymentRequest == nil ? "wallet__lnurl_p_title" : "wallet__payment_request")
+        t(app.contactPaymentContext?.incomingPaymentRequest.map(\.titleKey) ?? "wallet__lnurl_p_title")
     }
 
     @MainActor

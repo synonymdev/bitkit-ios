@@ -857,6 +857,19 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(try offered("usd"), [0, 1])
     }
 
+    func testAPreviewOffersUsdtTurnedOffWhenARequestTakesNothingElse() throws {
+        rails.previewed = PaykitPreview()
+        let usdt = FakeUsdt()
+        usdt.turnedOn = false
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let endpoint = EndpointCandidate(id: 1, identifier: PaykitUsdt.identifier, payload: usdtAddress)
+
+        for (candidates, asset) in [([endpoint], PaykitUsdt.asset), ([endpoint, candidate(0, p2wpkh)], PaykitUsdt.asset), ([endpoint], "usd")] {
+            let offered = try subject.selectEndpoints(candidates: candidates, amount: Amount(asset: asset, value: "5.00"))
+            XCTAssertEqual(offered.payable, [1], "Its review then asks to turn USDT on")
+        }
+    }
+
     /// Paykit names the sats the request asks for, and works out the USDT by its rate after this step.
     func testARequestInBitcoinIsPaidInUsdtOnlyByARateItAgreed() throws {
         let price = PaykitBitcoin.amount(sats: 1500)

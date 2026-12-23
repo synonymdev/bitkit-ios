@@ -26,7 +26,7 @@ struct SendFailureContext: Hashable {
     let failureType: String
     let paymentRequest: String?
     let routingCacheResetAttempted: Bool
-    let incomingPaymentRequestId: RequestId?
+    let incomingPaymentRequestId: PaykitIncomingRequest.ID?
 
     init(
         error: Error,
@@ -1859,7 +1859,7 @@ struct SendSheet: View {
         return app.paykitDestination?.units
     }
 
-    private func isCurrentIncomingRequest(_ requestId: RequestId) -> Bool {
+    private func isCurrentIncomingRequest(_ requestId: PaykitIncomingRequest.ID) -> Bool {
         !Task.isCancelled
             && sheets.activeSheetConfiguration?.id == .send
             && flow.incomingPaymentRequest?.id == requestId
@@ -1883,7 +1883,7 @@ struct SendSheet: View {
 
     private func selectHardwareFundingSourceIfNeeded(
         amountSats: UInt64,
-        requestId: RequestId
+        requestId: PaykitIncomingRequest.ID
     ) async -> Bool {
         guard isCurrentIncomingRequest(requestId) else { return false }
         guard app.selectedWalletToPayFrom == .onchain,
@@ -2329,7 +2329,7 @@ struct SendSheet: View {
     }
 
     /// Opens the request again with the ways to pay it now, unless it can't be paid any more.
-    private func retryIncomingPaymentRequest(_ requestId: RequestId) async {
+    private func retryIncomingPaymentRequest(_ requestId: PaykitIncomingRequest.ID) async {
         // The payment that failed can have changed it.
         await paymentRequests.load()
         guard isCurrentPresentation else { return }

@@ -1,13 +1,14 @@
 import Foundation
 import Paykit
 
-/// The incoming requests whose sheet was shown, per identity and across launches, as master keeps them: a shown request,
-/// dismissed or not, never opens on its own again. A wipe clears them with the rest of the keychain.
+/// The incoming requests, and the subscriptions' Billing Periods, whose sheet was shown, per identity and across launches, as
+/// master keeps them: a shown one, dismissed or not, never opens on its own again. A wipe clears them with the rest of the
+/// keychain.
 struct PaykitShownRequests: Sendable {
-    var load: @Sendable (String) -> Set<RequestId>
-    var save: @Sendable (Set<RequestId>, String) -> Void
+    var load: @Sendable (String) -> Set<PaykitIncomingRequest.ID>
+    var save: @Sendable (Set<PaykitIncomingRequest.ID>, String) -> Void
 
-    func markShown(_ id: RequestId, identity: String) {
+    func markShown(_ id: PaykitIncomingRequest.ID, identity: String) {
         var ids = load(identity)
         guard ids.insert(id).inserted else { return }
         save(ids, identity)
@@ -23,7 +24,7 @@ struct PaykitShownRequests: Sendable {
             do {
                 // A read that fails saves nothing, so the other identities' ids stay.
                 var all = try PaykitShownRequests.stored()
-                all[key] = ids.map { "\($0.payee.hex):\($0.requestHash.hex)" }.sorted()
+                all[key] = ids.map(PaykitShownRequests.text).sorted()
                 try Keychain.upsert(key: .paykitShownPaymentRequests, data: JSONEncoder().encode(all))
             } catch {
                 Logger.warn("Failed to save the shown payment requests: \(error)", context: "PaymentRequestPresenter")
@@ -36,9 +37,15 @@ struct PaykitShownRequests: Sendable {
         return try JSONDecoder().decode([String: [String]].self, from: data)
     }
 
-    private static func requestId(_ text: String) -> RequestId? {
+    static func text(_ id: PaykitIncomingRequest.ID) -> String {
+        id.request.key + (id.periodStart.map { ":\($0)" } ?? "")
+    }
+
+    static func requestId(_ text: String) -> PaykitIncomingRequest.ID? {
         let parts = text.split(separator: ":")
-        guard parts.count == 2 else { return nil }
-        return RequestId(payee: String(parts[0]).hexaData, requestHash: String(parts[1]).hexaData)
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+        let request = RequestId(payee: String(parts[0]).hexaData, requestHash: String(parts[1]).hexaData)
+        guard parts.count == 3 else { return PaykitIncomingRequest.ID(request: request) }
+        return UInt64(parts[2]).map { PaykitIncomingRequest.ID(request: request, periodStart: $0) }
     }
 }

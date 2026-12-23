@@ -1,0 +1,264 @@
+@testable import Bitkit
+import Foundation
+import Paykit
+import XCTest
+
+@MainActor
+final class PaykitSubscriptionsModelTests: XCTestCase {
+    private actor FakeHost: PaykitRequestsHost {
+        private let incoming: [PaykitIncomingRequest]
+        private let sent: [PaykitSentRequest]
+        /// What each `subscriptions` call answers, the last one for good; the first call waits until released, when it holds.
+        private var answers: [[PaykitSubscription]]
+        private var holdsFirst: Bool
+        private var held: CheckedContinuation<Void, Never>?
+        private let acceptError: Error?
+        private(set) var reads = 0
+        private(set) var accepted: [RequestId] = []
+        private(set) var declined: [RequestId] = []
+        private(set) var ended: [RequestId] = []
+        private(set) var dismissed: [PaykitIncomingRequest.ID] = []
+        private(set) var canceledSent: [UUID] = []
+
+        init(
+            incoming: [PaykitIncomingRequest] = [],
+            sent: [PaykitSentRequest] = [],
+            subscriptions answers: [[PaykitSubscription]] = [[]],
+            holdsFirst: Bool = false,
+            acceptError: Error? = nil
+        ) {
+            self.incoming = incoming
+            self.sent = sent
+            self.answers = answers
+            self.holdsFirst = holdsFirst
+            self.acceptError = acceptError
+        }
+
+        func release() {
+            held?.resume()
+            held = nil
+        }
+
+        func incomingRequests() async throws -> [PaykitIncomingRequest] {
+            incoming
+        }
+
+        func subscriptions() async throws -> [PaykitSubscription] {
+            reads += 1
+            let answer = answers.count > 1 ? answers.removeFirst() : answers[0]
+            if holdsFirst {
+                holdsFirst = false
+                await withCheckedContinuation { held = $0 }
+            }
+            return answer
+        }
+
+        func acceptSubscription(_ id: RequestId, isHoldShown _: Bool) async throws {
+            accepted.append(id)
+            if let acceptError {
+                throw acceptError
+            }
+        }
+
+        func decline(_ id: RequestId) async throws {
+            declined.append(id)
+        }
+
+        func endSubscription(_ id: RequestId) async throws {
+            ended.append(id)
+        }
+
+        func dismissPeriod(of request: PaykitIncomingRequest) async throws {
+            dismissed.append(request.id)
+        }
+
+        func pay(_: RequestId, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
+            throw PaykitRequestsError.walletUnavailable
+        }
+
+        func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
+            throw PaykitRequestsError.walletUnavailable
+        }
+
+        func sentRequests() async throws -> [PaykitSentRequest] {
+            sent
+        }
+
+        func cancelSentRequest(_ id: UUID) async throws {
+            canceledSent.append(id)
+        }
+    }
+
+    private let startMs: UInt64 = 1_800_000_000_000
+    private let payee = "pubkypayee"
+    private let checks = PaykitPaymentChecks(
+        url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("checks.json")
+    )
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: checks.url.deletingLastPathComponent())
+        super.tearDown()
+    }
+
+    private func recurring(_ hash: UInt8, status: RecurringRequestStatus = .subscribed) -> RecurringRequest {
+        RecurringRequest(
+            id: RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: hash, count: 32)), record: Data([hash]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: nil,
+            acceptanceCreatedAtMs: status == .open ? nil : startMs, status: status,
+            recurrence: Recurrence(every: 1, unit: .day, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
+        )
+    }
+
+    private func subscription(_ hash: UInt8, status: RecurringRequestStatus = .subscribed) throws -> PaykitSubscription {
+        try XCTUnwrap(PaykitSubscription(recurring(hash, status: status), payee: payee))
+    }
+
+    /// The payments due on the subscription's second day.
+    private func payments(_ hash: UInt8, paid: Bool = false) -> [PaykitIncomingRequest] {
+        var request = recurring(hash)
+        if paid {
+            request.periods = payments(hash).compactMap(\.period).map {
+                PeriodView(record: Data([9]), billingPeriod: $0, details: [], paid: true, credited: false, receipt: nil)
+            }
+        }
+        return PaykitIncomingRequest.requests(request, payee: payee, payments: [], now: Date(paykitMs: startMs + 90_000_000))
+    }
+
+    private func order(_ sats: UInt64, frequency: SubscriptionFrequency? = nil) -> PaykitSentRequest {
+        var order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: sats, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+        )
+        order.frequency = frequency
+        return order
+    }
+
+    private func requests(_ host: FakeHost) -> PaymentRequestsModel {
+        PaymentRequestsModel(host: host, checks: checks, now: { [startMs] in Date(paykitMs: startMs + 90_000_000) })
+    }
+
+    // MARK: Subscriptions
+
+    func testALoadThatEndsAfterANewerOneKeepsItsResultToItself() async throws {
+        let (older, newer) = try (subscription(1), subscription(2))
+        let host = FakeHost(subscriptions: [[older], [newer]], holdsFirst: true)
+        let model = SubscriptionsModel(host: host)
+
+        let first = Task { await model.load() }
+        while await host.reads == 0 {
+            await Task.yield()
+        }
+        await model.load()
+        await host.release()
+        await first.value
+
+        XCTAssertEqual(model.subscriptions.map(\.id), [newer.id], "The older load's answer never overwrites the newer one")
+    }
+
+    func testAcceptingASubscriptionGivesItsPaymentDueNow() async throws {
+        let due = payments(1)
+        let host = try FakeHost(incoming: payments(2) + due, subscriptions: [[subscription(1)]])
+
+        let payment = try await SubscriptionsModel(host: host).accept(subscription(1, status: .open))
+
+        let accepted = await host.accepted
+        XCTAssertEqual(accepted, [recurring(1).id])
+        XCTAssertEqual(payment?.id, due.first?.id)
+    }
+
+    func testAnAcceptanceThatFailedOrDidNotStartTheSubscriptionIsNeverSuccess() async throws {
+        let proposal = try subscription(1, status: .open)
+        let hosts = try [
+            FakeHost(subscriptions: [[subscription(1)]], acceptError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))),
+            FakeHost(subscriptions: [[proposal]]),
+            FakeHost(subscriptions: [[subscription(1, status: .cancelled)]]),
+            FakeHost(subscriptions: [[subscription(2)]]),
+        ]
+        for (index, host) in hosts.enumerated() {
+            do {
+                _ = try await SubscriptionsModel(host: host).accept(proposal)
+                XCTFail("Host \(index) shows success")
+            } catch {}
+        }
+    }
+
+    func testCancelingASubscriptionEndsTheOneItNames() async throws {
+        let created = order(2, frequency: .monthly)
+        let host = FakeHost(sent: [created])
+        let model = SubscriptionsModel(host: host)
+
+        try await model.cancel(subscription(1))
+        try await model.cancel(XCTUnwrap(PaykitSubscription(created)))
+
+        let (ended, declined) = await (host.ended, host.declined)
+        let canceledSent = await host.canceledSent
+        XCTAssertEqual(ended, [recurring(1).id])
+        XCTAssertEqual(declined, [], "Paykit rejects no accepted subscription")
+        XCTAssertEqual(canceledSent, [created.id], "Deleting one the user created cancels the request sent")
+    }
+
+    // MARK: Payments
+
+    func testPaymentRequestsListOnlyOneTimeSentRequests() async {
+        let oneTime = order(1)
+        let model = requests(FakeHost(sent: [oneTime, order(2, frequency: .monthly)]))
+
+        await model.load()
+
+        XCTAssertEqual((model.active + model.history).map(\.id), [.sent(oneTime.id)], "A sent subscription shows only under Subscriptions")
+    }
+
+    func testAPeriodWhosePaymentNeedsCheckingIsMarkedAloneAmongItsSubscriptionsPeriods() async throws {
+        let periods = payments(1)
+        XCTAssertEqual(periods.count, 2)
+        try checks.save(PaykitPaymentCheck(
+            attemptId: "a1", requestHash: periods[0].requestId.requestHash, periodStart: periods[0].id.periodStart, activity: nil
+        ))
+        let model = requests(FakeHost(incoming: periods))
+
+        await model.load()
+
+        XCTAssertEqual(periods.map { model.obstacle(toPaying: $0.id) }, [.beingPaid, nil], "The other period can still be paid")
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(periods[1].id)])
+    }
+
+    func testDismissingAPeriodLeavesItsSubscriptionRunning() async throws {
+        let due = payments(1)[0]
+        let host = FakeHost()
+
+        try await requests(host).decline(due)
+
+        let dismissed = await host.dismissed
+        let (ended, declined) = await (host.ended, host.declined)
+        XCTAssertEqual(dismissed, [due.id])
+        XCTAssertEqual(ended + declined, [], "A subscription is never canceled by dismissing its payment")
+    }
+
+    func testAProposalWhoseDeliveryFailedDoesNotReadAsSent() {
+        let sent = SubscriptionProposalSentView.content(for: .sent)
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(sent.title) }, "Sent")
+        XCTAssertEqual(sent.image, "check")
+        let queued = SubscriptionProposalSentView.content(for: .queued)
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(queued.title) }, "Queued")
+        XCTAssertEqual(queued.image, "check")
+
+        let failed = SubscriptionProposalSentView.content(for: .failed)
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.title) }, "Subscription")
+        XCTAssertEqual(failed.image, "cross")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.headline) }, "Failed To Send")
+        XCTAssertEqual(LocalizationHelper.inEnglish { t(failed.description) }, "Unavailable")
+    }
+
+    func testASubscriptionListsItsOwnPaidPeriodsNewestFirst() async throws {
+        let periods = payments(1, paid: true)
+        let model = requests(FakeHost(incoming: periods + payments(2, paid: true)))
+        await model.load()
+
+        XCTAssertEqual(try model.payments(of: subscription(1)).map(\.entry.id), [.incoming(periods[1].id), .incoming(periods[0].id)])
+
+        try checks.save(PaykitPaymentCheck(
+            attemptId: "a1", requestHash: periods[1].requestId.requestHash, periodStart: periods[1].id.periodStart, activity: nil
+        ))
+        await model.load()
+        XCTAssertEqual(try model.payments(of: subscription(1)).map(\.entry.id), [.incoming(periods[0].id)], "Nothing shows as paid while unsure")
+    }
+}

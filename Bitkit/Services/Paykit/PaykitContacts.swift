@@ -39,6 +39,8 @@ enum PaykitContactsError: LocalizedError, Equatable {
     case walletUnavailable
     /// The key isn't a valid Pubky public key.
     case invalidPublicKey
+    /// A subscription still runs with this contact, paid by either side; `endsAt` is nil unless every one has an end.
+    case activeSubscription(endsAt: Date?)
 
     var errorDescription: String? {
         switch self {
@@ -46,6 +48,8 @@ enum PaykitContactsError: LocalizedError, Equatable {
             t("contacts__error_unavailable")
         case .invalidPublicKey:
             t("contacts__add_error_invalid_key")
+        case .activeSubscription:
+            t("contacts__delete_active_subscription")
         }
     }
 }

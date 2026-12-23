@@ -212,7 +212,7 @@ final class PaykitOnchainRailTests: XCTestCase {
                 journal: methodJournal
             )
             var plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 7, savingsFeeCapSats: 300)
-            plan.paysFor = payment.request.id.requestHash.hex
+            plan.paysFor = payment.request.id.journalKey
             plan.coins = [OutPoint(txid: coin.txid, vout: coin.vout)]
             node.result = .unknown(txid: original)
             let service = OnchainSendAttemptService(store: journal, localFollowup: NoFollowup())
@@ -379,7 +379,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         let payment = InterruptedPayment()
         let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
             attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
-            paysFor: payment.request.id.requestHash.hex
+            paysFor: payment.request.id.journalKey
         )]))
         node.result = .rejected(txid: node.txid, reason: "refused")
         await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
@@ -423,7 +423,7 @@ final class PaykitOnchainRailTests: XCTestCase {
             payment.reviewed = reviewed
             let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
                 attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
-                paysFor: payment.request.id.requestHash.hex
+                paysFor: payment.request.id.journalKey
             )]))
             node.result = .rejected(txid: original, reason: "refused")
             await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
@@ -469,7 +469,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertFalse(hasCheck, "Its payment is unknown")
         _ = try methodJournal.begin(PaykitMethodAttempt(
             attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
-            paysFor: payment.request.id.requestHash.hex
+            paysFor: payment.request.id.journalKey
         ))
         hasCheck = await isChecked()
         XCTAssertFalse(hasCheck, "Its request is unknown")
@@ -798,6 +798,7 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     }
 
     func decline(_: RequestId) async throws {}
+    func endSubscription(_: RequestId) async throws {}
 
     func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable

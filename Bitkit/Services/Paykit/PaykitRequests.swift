@@ -67,12 +67,14 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var usdtReceived: PaykitUsdtReceived?
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
-    /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
-    var paidAtMs: UInt64?
-    /// How that amount arrived, nil while it hasn't.
-    var paidWith: PaykitMethodAttempt.Rail?
-    /// The receipt sent for its payment.
-    var receipt: PaykitSentReceipt?
+    /// A subscription's frequency; nil for a one-time request.
+    var frequency: SubscriptionFrequency?
+    /// A subscription's description and icon as its terms carry them, which Paykit doesn't give back.
+    var metadataJson: Data?
+    /// The Billing Periods of a subscription whose payment this wallet confirmed.
+    var paidPeriods: [PaidPeriod]?
+    /// Those the payer sent a proof for that this wallet hasn't confirmed.
+    var submittedPeriods: [PaidPeriod]?
 
     /// What it asks for, in the smallest unit of its asset.
     var price: PaykitAmount {
@@ -84,6 +86,31 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         }
         return PaykitAmount(asset: .btc, atomic: sats)
     }
+
+    struct PaidPeriod: Codable, Hashable {
+        let startsAt: UInt64
+        let endsAt: UInt64
+
+        init(startsAt: UInt64, endsAt: UInt64) {
+            self.startsAt = startsAt
+            self.endsAt = endsAt
+        }
+
+        init(_ period: BillingPeriod) {
+            self.init(startsAt: period.startsAt, endsAt: period.endsAt)
+        }
+
+        var billingPeriod: BillingPeriod {
+            BillingPeriod(startsAt: startsAt, endsAt: endsAt)
+        }
+    }
+
+    /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
+    var paidAtMs: UInt64?
+    /// How that amount arrived, nil while it hasn't.
+    var paidWith: PaykitMethodAttempt.Rail?
+    /// The receipt sent for its payment.
+    var receipt: PaykitSentReceipt?
 
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
     /// whether the request was paid.
@@ -104,9 +131,10 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// How long after its expiry a dollar request still takes a payment at its fixed rate, so one made in time can confirm.
     private static let confirmationMs: UInt64 = 24 * 60 * 60 * 1000
 
-    /// The latest time a payment of a dollar request counts at, in Unix milliseconds. A bitcoin request has none.
+    /// The latest time a payment of a dollar request counts at, in Unix milliseconds. A bitcoin request has none, nor has a
+    /// subscription.
     var paymentDeadlineMs: UInt64? {
-        guard usdCents != nil, let expiresAt else { return nil }
+        guard usdCents != nil, frequency == nil, let expiresAt else { return nil }
         return UInt64(expiresAt.timeIntervalSince1970 * 1000) + Self.confirmationMs
     }
 
@@ -180,6 +208,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 protocol PaykitDestinationWallet: Sendable {
     /// Where paying the request could go now, in the payment method's order. Refuses what paying it would, and pays nothing.
     func requestDestinationPreview(id: RequestId, options: PaymentOptions) async throws -> [ShownDestination]
+    /// Where paying the Billing Period `period` of the subscription could go now, as of the wallet's last `receive`.
+    func periodDestinationPreview(id: RequestId, period: BillingPeriod, options: PaymentOptions) async throws -> [ShownDestination]
     /// Where paying the contact `amount` could go now: to its private list, or to its public endpoints once `options`
     /// confirms them.
     func contactDestinationPreview(payee: Data, amount: Amount, options: PaymentOptions) async throws -> [ShownDestination]
@@ -200,22 +230,40 @@ struct PaykitPreview: Equatable {
 protocol PaykitRequestsHost: Sendable {
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
-    /// The requests a payment is under way for, from the user's tap until Paykit's own record shows how it ended.
-    var requestsBeingPaid: Set<RequestId> { get }
+    /// The recurring requests both ways, those the user pays and those the user created.
+    func subscriptions() async throws -> [PaykitSubscription]
+    /// The requests and Billing Periods a payment is under way for, from the user's tap until Paykit's own record shows how
+    /// it ended.
+    var requestsBeingPaid: Set<PaykitIncomingRequest.ID> { get }
     /// The ways the request can be paid now, the wallet's first choice first. `held` is the request's own, which the review
     /// tells the user about.
     func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination]
+    /// The ways `request`'s Billing Period can be paid now.
+    func periodDestinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination]
     /// Pays the request exactly as the user approved it.
     func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment
+    /// Pays `request`'s Billing Period exactly as the user approved it.
+    func payPeriod(of request: PaykitIncomingRequest, plan: PaykitPaymentPlan) async throws -> PaykitPayment
     /// What a payment of `request` asks right before it goes out: whether it can still be paid, for as long as the payment
     /// keeps it.
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
+    /// Accepts a subscription a contact proposed. Nothing is paid: each period is a payment of its own. `isHoldShown` when
+    /// the user saw that the contact may have canceled it.
+    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws
+    /// Refuses a request.
     func decline(_ id: RequestId) async throws
+    /// Ends a subscription the user pays, so no later period is due.
+    func endSubscription(_ id: RequestId) async throws
+    /// Leaves `request`'s Billing Period out from now on, on this device only. The subscription goes on.
+    func dismissPeriod(of request: PaykitIncomingRequest) async throws
     /// Sends a request to `payer` for what `offer` asks, and keeps the order.
     func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
+    /// Proposes a subscription to `payer`, which pays each period from its private list, and keeps the order. A custom icon
+    /// is uploaded as a public file first.
+    func sendSubscription(_ draft: PaykitSubscriptionDraft, to payer: String) async throws -> PaykitSentRequest
     /// The payments made and received on Bitkit 3.2, without those of a blocked contact; none while no wallet is open.
     func legacyPayments() async -> [LegacyPaykitPayment]
     /// The ways a contact can be paid `amount` now without a request: from its private list, or at its public endpoints.
@@ -226,8 +274,59 @@ protocol PaykitRequestsHost: Sendable {
 }
 
 extension PaykitRequestsHost {
-    var requestsBeingPaid: Set<RequestId> {
+    var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
         []
+    }
+
+    /// The ways a one-time request or a Billing Period can be paid now.
+    func destinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination] {
+        if request.period != nil {
+            try await periodDestinations(of: request)
+        } else {
+            try await destinations(of: request.requestId, held: request.held)
+        }
+    }
+
+    /// Pays a one-time request or a Billing Period exactly as the user approved it.
+    func pay(_ request: PaykitIncomingRequest, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
+        if request.period != nil {
+            try await payPeriod(of: request, plan: plan)
+        } else {
+            try await pay(request.requestId, plan: plan)
+        }
+    }
+
+    /// What Dismiss does: it never ends a subscription the user accepted.
+    func dismiss(_ request: PaykitIncomingRequest) async throws {
+        if request.period != nil {
+            try await dismissPeriod(of: request)
+        } else {
+            try await decline(request.requestId)
+        }
+    }
+
+    func subscriptions() async throws -> [PaykitSubscription] {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
+    func acceptSubscription(_: RequestId, isHoldShown _: Bool) async throws {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
+    func dismissPeriod(of _: PaykitIncomingRequest) async throws {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
+    func periodDestinations(of _: PaykitIncomingRequest) async throws -> [PaykitDestination] {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
+    func payPeriod(of _: PaykitIncomingRequest, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
+        throw PaykitRequestsError.walletUnavailable
+    }
+
+    func sendSubscription(_: PaykitSubscriptionDraft, to _: String) async throws -> PaykitSentRequest {
+        throw PaykitRequestsError.walletUnavailable
     }
 
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest {

@@ -336,6 +336,34 @@ extension PayeeRequest {
     }
 }
 
+extension RecurringRequest {
+    /// A subscription's request with only the terms this wallet reads.
+    init(
+        id: RequestId, record: Data = Data([3]), amount: Amount, paymentReference: String, label: String? = nil,
+        proposalExpiresAtMs: UInt64? = nil, acceptanceCreatedAtMs: UInt64?, periodDeadlineS: UInt64? = nil,
+        acceptedEndpointIdentifiers: [String]? = nil, metadataJson: Data? = nil, status: RecurringRequestStatus, stopReason: String? = nil,
+        held: PaymentRefusal? = nil, recurrence: Recurrence, periods: [PeriodView] = []
+    ) {
+        self.init(
+            id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
+            proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: 1_700_000_000_000, acceptanceCreatedAtMs: acceptanceCreatedAtMs,
+            periodDeadlineS: periodDeadlineS, acceptedEndpointIdentifiers: acceptedEndpointIdentifiers, conversion: nil,
+            metadataJson: metadataJson, status: status, stopReason: stopReason, held: held, manualOnly: true, divergent: false,
+            receipt: nil, recurrence: recurrence, destination: .any, perPeriodEndpoints: false, periods: periods
+        )
+    }
+}
+
+extension PeriodView {
+    /// A Billing Period without a payment that may be under way.
+    init(record: Data, billingPeriod: BillingPeriod, details: [PeriodDetailsView], paid: Bool, credited: Bool, receipt: Receipt?) {
+        self.init(
+            record: record, billingPeriod: billingPeriod, details: details, paid: paid, mayBePaid: false, credited: credited,
+            receipt: receipt, allowance: nil
+        )
+    }
+}
+
 /// The payer and the payee of Paykit's USDT proof fixtures.
 enum PaykitTestIdentity {
     static let payerId = "6frao8w9ss5cn544qd64hynikrbr97ae1s5941c7ma5e1epifhgy"
