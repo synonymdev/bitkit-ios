@@ -236,6 +236,38 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.paid.map(\.recipient), ["request", "request"])
     }
 
+    func testAPaymentThatEndsOnItsPendingScreenIsToldOnlyWithoutThatScreen() async throws {
+        let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
+        let spark = SendRoute.sparkWithdrawalPending(SparkWithdrawalAttempt(address: address, amountSats: 1500))
+        let cases: [(name: String, routes: [SendRoute], shown: Bool?, isOpen: Bool, told: [PaykitAppOutcomeEffects.Notice])] = [
+            ("open", [onchain, spark], nil, true, []),
+            ("closed before the end", [onchain, spark], nil, false, [.paid]),
+            ("closed after it showed the end", [onchain, spark], true, false, []),
+            ("closed after it showed a failure", [onchain, spark], false, false, [.paid]),
+            ("open without knowing the payment", [.unclearPending], nil, true, [.paid]),
+        ]
+
+        for (name, routes, shown, isOpen, told) in cases {
+            for route in routes {
+                notices.withLock { $0 = [] }
+                let app = AppViewModel()
+                app.contactPaymentContext = request
+                let send = send(request)
+                await send.follow(PaykitPayment(result: .outcome(.pending(attemptId: "a1")), attempt: nil), to: route, in: app)
+                if let shown {
+                    app.showedPaymentEnd(isPaid: shown)
+                }
+                if !isOpen {
+                    app.resetSendState()
+                }
+
+                try await send.effects.apply(.paid(attemptId: "a1", proofMessageId: nil), payment: nil, attempt: nil, isShown: false)
+
+                XCTAssertEqual(notices.withLock { $0 }, told, "\(name): \(route)")
+            }
+        }
+    }
+
     // MARK: Hardware wallet
 
     func testASignedPaymentIsSignedAgainOnlyWhenItProvablyNeverWentOut() async throws {

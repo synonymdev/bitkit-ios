@@ -2178,6 +2178,9 @@ struct SendSheet: View {
             if let payment, let failure = send.failure(payment) {
                 throw failure
             }
+            if let attempt = payment?.attempt {
+                app.followPayment(attemptId: attempt.attemptId, context: context)
+            }
         } catch is PaykitDestinationChanged {
             await reviewChangedDestination(context)
             // Resets the swipe, so the details now shown get their own swipe.

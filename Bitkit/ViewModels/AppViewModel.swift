@@ -879,7 +879,8 @@ extension AppViewModel {
 
     /// A Paykit payment told of once: by its pending screen while Send is still on `context`, by a toast after that.
     private struct FollowedPayment {
-        let paymentHash: String
+        /// Nil when its screen finds out by itself how it ends.
+        let paymentHash: String?
         let context: ContactPaymentContext
         /// How it ended, nil while it is open.
         var isPaid: Bool?
@@ -897,11 +898,31 @@ extension AppViewModel {
         endPendingPayment(end)
     }
 
+    /// Follows a Paykit attempt whose screen finds out by itself how it ends.
+    func followPayment(attemptId: String, context: ContactPaymentContext) {
+        followedPayments[attemptId] = FollowedPayment(paymentHash: nil, context: context)
+        Self.followingPayments = self
+    }
+
+    /// Send showed how the payment it is on ended, so nothing tells it again once Send closes.
+    func showedPaymentEnd(isPaid: Bool) {
+        for (attemptId, followed) in followedPayments
+            where followed.paymentHash == nil && followed.isPaid == nil && ownsContactPaymentContext(followed.context)
+        {
+            followedPayments[attemptId]?.isPaid = isPaid
+        }
+    }
+
     /// Whether the user is told here that a followed attempt ended as Paykit says, now or when its payment's event came.
     func tellsEnd(ofAttempt attemptId: String, isPaid: Bool) -> Bool {
         guard let followed = followedPayments[attemptId] else { return false }
         if followed.isPaid == nil {
-            endPendingPayment(SendSheetPendingResolution(paymentHash: followed.paymentHash, success: isPaid))
+            if let paymentHash = followed.paymentHash {
+                endPendingPayment(SendSheetPendingResolution(paymentHash: paymentHash, success: isPaid))
+            } else {
+                // Its screen shows the same while Send is still on it.
+                showedPaymentEnd(isPaid: isPaid)
+            }
         }
         return followedPayments[attemptId]?.isPaid == isPaid
     }
