@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import CryptoKit
 import XCTest
 
 @MainActor
@@ -199,10 +200,102 @@ final class UsdtRecoveryBackupTests: XCTestCase {
         XCTAssertEqual(downloads, 1)
     }
 
+    func testAUsdtRecoveryByItselfAddsTheVersionOnePaymentsOfItsRecordsToTheOnesKept() async throws {
+        defer { try? UsdtRecoveryRestoreGate.complete() }
+        let remote = try await recoveryRemote()
+        try await remote.seed(key: BackupCategory.wallet.rawValue, data: JSONEncoder().encode(WalletBackupV1(
+            version: 1, createdAt: 1, transfers: [], watchOnlyAccounts: nil, watchOnlyAccountAllocationState: nil, paykitSdkBackupState: "sdk",
+            paykitPaymentState: .init(activeOnchainAttempt: nil, legacyPaykitState: usdtAttempts([("both", false), ("uploaded", true)]))
+        )))
+        let earlier = try LegacyPaykitWalletBackup(
+            paykitSdkBackupState: "sdk", paykitPaymentState: usdtAttempts([("both", false), ("earlier", true)])
+        )
+        // Before the first upload these fields are still in the uploaded copy only.
+        for (own, other) in [(nil, "uploaded"), (earlier, "earlier")] {
+            let kept = MemoryLegacyStorage()
+            try own?.save(to: kept.storage)
+            var locked = kept.storage
+            locked.save = { _ in throw CocoaError(.fileWriteNoPermission) }
+            do {
+                try await restoringService(remote, legacyPaykit: locked).restoreUsdtRecoveryAfterLegacyMigration()
+                XCTFail("The payments can't be kept")
+            } catch {}
+            XCTAssertTrue(UsdtRecoveryRestoreGate.isPending, "A recovery that couldn't keep its payments runs again")
+
+            for _ in 0 ..< 2 {
+                try await restoringService(remote, legacyPaykit: kept.storage).restoreUsdtRecoveryAfterLegacyMigration()
+                XCTAssertFalse(UsdtRecoveryRestoreGate.isPending)
+            }
+
+            let after = try JSONDecoder().decode(LegacyPaykitWalletBackup.self, from: XCTUnwrap(kept.data))
+            XCTAssertEqual(after.paykitSdkBackupState, "sdk")
+            XCTAssertEqual(after.paykitPaymentState?["usdt"], try usdtAttempts([("new", true), ("both", true), (other, true)])["usdt"])
+        }
+    }
+
+    func testAFullRestoreWithoutAWalletBackupKeepsTheVersionOnePaymentsOfTheRecoveryRecords() async throws {
+        defer { try? UsdtRecoveryRestoreGate.complete() }
+        let kept = MemoryLegacyStorage()
+
+        // The other categories need a server, so the restore itself fails after the recovery.
+        try? await restoringService(recoveryRemote(), legacyPaykit: kept.storage).performFullRestoreFromLatestBackup()
+
+        XCTAssertFalse(UsdtRecoveryRestoreGate.isPending)
+        let after = try JSONDecoder().decode(LegacyPaykitWalletBackup.self, from: XCTUnwrap(kept.data))
+        XCTAssertEqual(after.paykitPaymentState, try usdtAttempts([("both", true), ("new", true)]))
+    }
+
+    private func usdtAttempts(_ attempts: [(id: String, isStarted: Bool)]) throws -> [String: JSONValue] {
+        let entries = attempts.map { #"{"wallet":"w","quoteId":"\#($0.id)","paymentStarted":\#($0.isStarted)}"# }
+        let json = #"{"usdt":{"attempts":[\#(entries.joined(separator: ","))],"receipts":[]}}"#
+        return try JSONDecoder().decode([String: JSONValue].self, from: Data(json.utf8))
+    }
+
+    /// Two recovery records, one of them with the v0.1 payments "both" and "new".
+    private func recoveryRemote() async throws -> RecoveryRemote {
+        let remote = RecoveryRemote()
+        try await store(remote).persist(snapshot: "signed")
+        let record = try JSONEncoder().encode(UsdtRecoveryBackupV1(
+            version: 1, usdtWallet: "signed", paykitUsdtState: usdtAttempts([("both", true), ("new", true)])["usdt"]
+        ))
+        await remote.seed(key: "USDT_RECOVERY_V1_" + SHA256.hash(data: record).map { String(format: "%02x", $0) }.joined(), data: record)
+        return remote
+    }
+
+    private lazy var usdtWallet = UsdtWalletManager(core: RestorableUsdtWallet(noPointer: .init()))
+
+    private func restoringService(_ remote: RecoveryRemote, legacyPaykit: LegacyPaykitWalletBackup.Storage) throws -> BackupService {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        var marker: Data?
+        let service = BackupService(
+            defaults: defaults,
+            connectionRecovery: ConnectionRecoveryService(
+                owner: { .init(walletIndex: 0, network: "regtest", binding: "restored-test-wallet") },
+                load: { nil }, store: { _ in }, clear: {}, defaults: defaults
+            ),
+            usdtRecoveryBackup: store(remote),
+            legacyPaykit: legacyPaykit,
+            walletRestoreGate: WalletBackupRestoreGate(load: { marker }, store: { marker = $0 }, clear: { marker = nil }),
+            fetchBackup: { await remote.read($0) }
+        )
+        service.usdtWallet = usdtWallet
+        return service
+    }
+
     private func store(_ remote: RecoveryRemote) -> UsdtRecoveryBackupStore {
         UsdtRecoveryBackupStore(put: { try await remote.write($0, data: $1) },
                                 keys: { await remote.list() }, get: { await remote.read($0) })
     }
+}
+
+private final class RestorableUsdtWallet: UsdtWallet, @unchecked Sendable {
+    override func history() throws -> [UsdtTransfer] {
+        []
+    }
+
+    override func restoreBackup(snapshot _: String) async throws {}
 }
 
 private actor RecoveryRemote {

@@ -49,6 +49,7 @@ struct ContactDetailView: View {
             isLoading = false
             await contactsManager.resolvePendingContactProfile(publicKey: publicKey)
         }
+        .task { contactsManager.refreshPaymentRequestReach(of: publicKey) }
         .onDisappear {
             payTask?.cancel()
         }
@@ -162,14 +163,16 @@ struct ContactDetailView: View {
 
     private func onPayTapped() {
         guard !isPayLoading, !isDeleting else { return }
-        if contactsManager.paymentRequestTarget(publicKey: publicKey) != nil || !PaykitFeatureFlags.canPayWithoutRequest {
-            sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: publicKey)))
-            return
-        }
+        isPayLoading = true
         payTask = Task {
-            isPayLoading = true
             defer { isPayLoading = false }
-            await payContact()
+            let canRequest = PaykitFeatureFlags.canPayWithoutRequest ? await contactsManager.canRequestPayment(from: publicKey) : true
+            guard !Task.isCancelled else { return }
+            if canRequest {
+                sheets.showSheet(.receive, data: ReceiveConfig(view: .requestOrPay(publicKey: publicKey)))
+            } else {
+                await payContact()
+            }
         }
     }
 

@@ -1847,6 +1847,7 @@
 "subscriptions__description_placeholder" = "Para que é esta assinatura?";
 "subscriptions__empty_description" = "No momento, você não tem nenhuma assinatura ativa de nenhum provedor.";
 "subscriptions__empty_headline" = "Bem-vindo às\n<accent>Assinaturas</accent>";
+"subscriptions__ended_by_update" = "Esta atualização encerrou suas assinaturas e pré-aprovações anteriores. Configure-as novamente. As solicitações de pagamento abertas de antes não podem mais ser pagas.";
 "subscriptions__every_days" = "A cada {count} dias";
 "subscriptions__every_months" = "A cada {count} meses";
 "subscriptions__every_weeks" = "A cada {count} semanas";

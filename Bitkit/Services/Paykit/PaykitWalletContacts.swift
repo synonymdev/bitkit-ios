@@ -8,68 +8,124 @@ protocol PaykitContactsWallet: Sendable {
     func keepPeer(peer: Data) async throws
     func removeKeptPeer(peer: Data) async throws
     func removeReply(peer: Data) async throws
+    func block(peer: Data) async throws
     func unblock(peer: Data) async throws
+    func withdrawListFrom(recipient: Data) async throws
 }
 
 extension NativeWallet: PaykitContactsWallet {}
 
 /// `PaykitContactsHost` on the open Paykit wallet's Dispatch allow and deny lists.
-struct PaykitWalletContacts: PaykitContactsHost {
+struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     static let shared = PaykitWalletContacts()
 
     private let wallet: @Sendable () async -> PaykitContactsWallet?
-    /// Runs after each unblock, so the request lists follow it at once.
-    private let unblocked: @Sendable () -> Void
+    /// Runs after each block and unblock, so the request lists follow it at once.
+    private let denyListChanged: @Sendable () -> Void
+    /// Told who was saved and who is being removed, so the first gets a payment list and the second's is taken back.
+    private let lists: PaykitContactLists
     private let turns = Turns()
 
     init(
         wallet: @escaping @Sendable () async -> PaykitContactsWallet? = { await PaykitWalletService.shared.nativeWallet },
-        unblocked: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() }
+        denyListChanged: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() },
+        lists: PaykitContactLists = .shared
     ) {
         self.wallet = wallet
-        self.unblocked = unblocked
+        self.denyListChanged = denyListChanged
+        self.lists = lists
     }
 
     func contacts() async throws -> [PaykitContactEntry] {
-        let list = try await openWallet().allowList()
+        let wallet = try await openWallet()
+        let changes = await lists.contactChanges
+        let entries = try await Self.contacts(in: wallet.allowList())
+        await lists.contactsRead(entries, of: wallet, asOf: changes)
+        return entries
+    }
+
+    /// The saved contacts the user didn't block.
+    static func contacts(in list: AllowList) throws -> [PaykitContactEntry] {
         let denied = Set(list.deny)
         return try list.peers
             .filter { $0.kept && !denied.contains($0.pubky) }
-            .map { try PaykitContactEntry(publicKey: Self.publicKey($0.pubky), hasReplyGrant: $0.reply != nil) }
+            .map { try PaykitContactEntry(publicKey: publicKey($0.pubky), hasReplyGrant: $0.reply != nil) }
     }
 
-    func saveContact(publicKey: String) async throws {
+    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        if try await wallet.allowList().deny.contains(peer) {
-            try await wallet.unblock(peer: peer)
-            unblocked()
+        try await turns.run {
+            let isBlocked = try await wallet.allowList().deny.contains(peer)
+            // The block goes last, so a save cut short leaves it as it was.
+            try await wallet.keepPeer(peer: peer)
+            if isBlocked {
+                try await wallet.unblock(peer: peer)
+                denyListChanged()
+            }
+            await lists.contactSaved(publicKey)
+            await onSaved()
         }
-        try await wallet.keepPeer(peer: peer)
     }
 
-    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
+    func saveContactUnlessBlocked(
+        publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> Bool {
         let peer = try Self.peer(publicKey)
-        let wallet = try await openWallet()
+        let wallet = try await openWallet(while: isStillCurrent)
         return try await turns.run {
             guard !isDeleted(), try await !wallet.allowList().deny.contains(peer) else { return false }
             try await wallet.keepPeer(peer: peer)
+            await lists.contactSaved(publicKey)
             return true
         }
     }
 
-    /// Removes the reply grant and, last, the kept peer, each only when it applies: a delete cut short leaves the contact
-    /// listed, so deleting it again finishes it.
+    func savedAndBlocked() async throws -> (saved: Set<String>, blocked: Set<String>) {
+        let list = try await openWallet().allowList()
+        return try (Set(Self.contacts(in: list).map(\.publicKey)), Set(list.deny.compactMap { try? Self.publicKey($0) }))
+    }
+
+    func blockContact(
+        publicKey: String, evenIfSaved: @escaping @Sendable () throws -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async throws {
+        let peer = try Self.peer(publicKey)
+        let wallet = try await openWallet(while: isStillCurrent)
+        try await turns.run {
+            let list = try await wallet.allowList()
+            let isSaved = list.peers.contains { $0.pubky == peer && $0.kept }
+            guard !list.deny.contains(peer), try !isSaved || evenIfSaved() else { return }
+            if isSaved {
+                await lists.contactRemoved(publicKey, wallet: wallet)
+            }
+            try await wallet.block(peer: peer)
+            if isSaved {
+                await lists.removalEnded(publicKey)
+            }
+            denyListChanged()
+        }
+    }
+
+    /// Takes the payment list back, then removes the reply grant and, last, the kept peer, each only when it applies: a
+    /// delete cut short leaves the contact listed, so deleting it again finishes it.
     func removeContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
         try await turns.run {
-            let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
-            if allowed?.reply != nil {
-                try await wallet.removeReply(peer: peer)
-            }
-            if allowed?.kept == true {
-                try await wallet.removeKeptPeer(peer: peer)
+            await lists.contactRemoved(publicKey, wallet: wallet)
+            do {
+                let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
+                if allowed?.reply != nil {
+                    try await wallet.removeReply(peer: peer)
+                }
+                if allowed?.kept == true {
+                    try await wallet.removeKeptPeer(peer: peer)
+                }
+                await lists.removalEnded(publicKey)
+            } catch {
+                // Still a contact, so they get a new list.
+                await lists.contactSaved(publicKey)
+                throw error
             }
         }
     }
@@ -91,6 +147,13 @@ struct PaykitWalletContacts: PaykitContactsHost {
 
     private func openWallet() async throws -> PaykitContactsWallet {
         guard let wallet = await wallet() else { throw PaykitContactsError.walletUnavailable }
+        return wallet
+    }
+
+    /// The open wallet once `isStillCurrent` held after it was taken, so it is the caller's and not one that opened meanwhile.
+    private func openWallet(while isStillCurrent: @Sendable () async -> Bool) async throws -> PaykitContactsWallet {
+        let wallet = try await openWallet()
+        guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
         return wallet
     }
 

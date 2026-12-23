@@ -1,11 +1,12 @@
 import Paykit
 import SwiftUI
 
-/// A payment request as the request screens list it, received or sent.
+/// A payment request as the request screens list it, received or sent, or a payment from Bitkit 3.2.
 enum PaymentRequestEntry: Identifiable {
     enum ID: Hashable {
         case incoming(RequestId)
         case sent(UUID)
+        case legacy(String)
     }
 
     enum Direction {
@@ -15,11 +16,13 @@ enum PaymentRequestEntry: Identifiable {
     /// `needsCheck`: a payment of it may already have gone out, so it is never offered again.
     case incoming(PaykitIncomingRequest, needsCheck: Bool)
     case sent(PaykitSentRequest)
+    case legacy(LegacyPaykitPayment)
 
     var id: ID {
         switch self {
         case let .incoming(request, _): .incoming(request.id)
         case let .sent(request): .sent(request.id)
+        case let .legacy(payment): .legacy(payment.id)
         }
     }
 
@@ -27,6 +30,7 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, _): request.id.requestHash.hex
         case let .sent(request): request.id.uuidString
+        case let .legacy(payment): payment.id
         }
     }
 
@@ -34,13 +38,15 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, _): request.payee
         case let .sent(request): request.payer
+        case let .legacy(payment): payment.contact
         }
     }
 
     var amount: Amount {
         switch self {
         case let .incoming(request, _): request.amount
-        case let .sent(request): request.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: request.sats)
+        case let .sent(request): request.price.wire
+        case let .legacy(payment): payment.amount
         }
     }
 
@@ -48,6 +54,7 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, _): request.note
         case let .sent(request): request.note
+        case .legacy: ""
         }
     }
 
@@ -56,6 +63,7 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, _): request.stopReason
         case let .sent(request): request.stopReason
+        case .legacy: nil
         }
     }
 
@@ -63,6 +71,7 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, _): request.createdAt
         case let .sent(request): request.createdAt
+        case let .legacy(payment): payment.date
         }
     }
 
@@ -70,6 +79,15 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, _): request.expiresAt
         case let .sent(request): request.expiresAt
+        case .legacy: nil
+        }
+    }
+
+    /// Of a payment from Bitkit 3.2 there is nothing more to tell than its row does.
+    var hasDetails: Bool {
+        switch self {
+        case .incoming, .sent: true
+        case .legacy: false
         }
     }
 
@@ -89,6 +107,7 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, needsCheck): PaymentRequestDisplay.isActive(request.status) || needsCheck
         case let .sent(request): PaymentRequestDisplay.isActive(request.shownStatus())
+        case .legacy: false
         }
     }
 
@@ -97,6 +116,12 @@ enum PaymentRequestEntry: Identifiable {
         switch self {
         case let .incoming(request, needsCheck): request.status == .paid && !needsCheck ? .incoming : nil
         case let .sent(request): request.shownStatus() == .paid ? .outgoing : nil
+        case let .legacy(payment):
+            switch payment.kind {
+            case .paid: .incoming
+            case .received: .outgoing
+            case .pending, .failed: nil
+            }
         }
     }
 
@@ -106,11 +131,16 @@ enum PaymentRequestEntry: Identifiable {
             t(needsCheck ? "wallet__payment_request_needs_check" : PaymentRequestDisplay.statusKey(request.status))
         case let .sent(request):
             usdtReceiptText ?? t(PaymentRequestDisplay.statusKey(request.shownStatus()))
+        case let .legacy(payment):
+            t(payment.kind == .pending ? "wallet__payment_request_status_pending" : "wallet__payment_request_status_paid")
         }
     }
 
     /// What a card shows under the amount.
     var amountStatus: String? {
+        if case let .legacy(payment) = self, payment.kind == .pending {
+            return statusText
+        }
         guard case let .sent(request) = self else { return nil }
         if let usdtReceiptText {
             return usdtReceiptText
@@ -123,12 +153,8 @@ enum PaymentRequestEntry: Identifiable {
     }
 
     private var usdtReceiptText: String? {
-        guard case let .sent(request) = self, let units = request.usdtUnits else { return nil }
-        switch request.status {
-        case .proofReceived: return t("wallet__payment_request_status_pending")
-        case .paid: return t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(units) + " USDT"
-        default: return nil
-        }
+        guard case let .sent(request) = self, let received = request.usdtReceived, let fit = request.usdtPaymentFit else { return nil }
+        return t(PaymentRequestDisplay.statusKey(fit)) + " · " + usdtExactAmount(received.units) + " USDT"
     }
 
     /// The balance the payment moved on, nil when what Paykit tells about the request doesn't say.
@@ -140,17 +166,25 @@ enum PaymentRequestEntry: Identifiable {
             }
             return request.paidViaSpending ? .spending : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
         case let .sent(request):
-            if request.usdtUnits != nil {
-                return .usdt
+            guard request.usdtPaymentFit == nil else { return .usdt }
+            let options: [PaykitPaymentOption?] = [
+                request.address == nil ? nil : .savings,
+                request.invoice == nil ? nil : .spending,
+                // `paidAtMs` is when bitcoin arrived.
+                request.usdtUnits == nil || request.paidAtMs != nil ? nil : .usdt,
+            ]
+            let offered = options.compactMap { $0 }
+            guard offered.count > 1 else { return offered.first }
+            // Offered several ways, so the payment Paykit credited says which one the payer took, or without a proof the one
+            // that arrived here.
+            guard let paid = request.receipt?.payments else {
+                return request.paidWith.map { $0 == .lightning ? .spending : .savings }
             }
-            switch (request.invoice, request.address) {
-            case (_?, nil): return .spending
-            case (nil, _?): return .savings
-            default:
-                // Offered both ways, so the payment Paykit credited says which one the payer took.
-                guard let paid = request.receipt?.payments, let paymentHash = request.paymentHash else { return nil }
-                return paid.contains { $0.caseInsensitiveCompare(paymentHash) == .orderedSame } ? .spending : .savings
+            if let paymentHash = request.paymentHash, paid.contains(where: { $0.caseInsensitiveCompare(paymentHash) == .orderedSame }) {
+                return .spending
             }
+            return request.address == nil ? .usdt : .savings
+        case .legacy: return nil
         }
     }
 
@@ -197,6 +231,15 @@ enum PaymentRequestDisplay {
         case .paid: "wallet__payment_request_status_paid"
         case .failed: "wallet__payment_request_status_unavailable"
         case .expired: "wallet__payment_request_status_expired"
+        }
+    }
+
+    static func statusKey(_ fit: PaykitSentRequest.UsdtPaymentFit) -> String {
+        switch fit {
+        case .beforeRequest: "wallet__payment_request_before_request"
+        case .underpaid: "wallet__payment_request_underpaid"
+        case .afterExpiry: "wallet__payment_request_after_expiry"
+        case .verified: "wallet__payment_request_payment_verified"
         }
     }
 

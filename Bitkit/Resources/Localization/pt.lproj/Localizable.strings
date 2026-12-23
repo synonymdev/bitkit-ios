@@ -1542,6 +1542,7 @@
 "subscriptions__description_placeholder" = "Para que é esta subscrição?";
 "subscriptions__empty_description" = "De momento, não tem subscrições ativas de nenhum fornecedor.";
 "subscriptions__empty_headline" = "Bem-vindo às\n<accent>subscrições</accent>";
+"subscriptions__ended_by_update" = "Esta atualização terminou as suas subscrições e pré-aprovações anteriores. Configure-as novamente. Os pedidos de pagamento abertos de antes já não podem ser pagos.";
 "subscriptions__every_days" = "A cada {count} dias";
 "subscriptions__every_months" = "A cada {count} meses";
 "subscriptions__every_weeks" = "A cada {count} semanas";

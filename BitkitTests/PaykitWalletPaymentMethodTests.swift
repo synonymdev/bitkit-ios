@@ -60,6 +60,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         private var _lightningSends: [LightningSend] = []
         private var _onchainSends: [OnchainSend] = []
         private var _signedSends: [PaykitSignedTransaction] = []
+        private var _nodeRuns = true
 
         init(journal: PaykitMethodJournal) {
             self.journal = journal
@@ -67,6 +68,16 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         private func locked<T>(_ body: () -> T) -> T {
             lock.withLock(body)
+        }
+
+        /// Whether the node runs; off, the rails still answer as set, so a test sees that nothing asks them.
+        var nodeRuns: Bool {
+            get { locked { _nodeRuns } }
+            set { locked { _nodeRuns = newValue } }
+        }
+
+        func isNodeRunning() -> Bool {
+            nodeRuns
         }
 
         var balances: (lightning: UInt64, onchain: UInt64) {
@@ -635,21 +646,21 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(selected.failures, [])
     }
 
-    func testSelectionFailsWhatTheBalanceCantCoverRoundingUpToWholeSatsAndOnchainForAFractionOfASat() throws {
+    func testSelectionFailsWhatTheBalanceCantCoverRoundingUpToWholeSats() throws {
         rails.plan = .spending(sats: 1000, onchainFeeCapSats: 300)
         rails.balances = (999, 5000)
         let candidates = [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)]
         let amount = Amount(asset: PaykitBitcoin.asset, value: "0.00000999001")
 
         var selected = try method().selectEndpoints(candidates: candidates, amount: amount)
-        XCTAssertEqual(selected.payable, [])
+        XCTAssertEqual(selected.payable, [2])
         XCTAssertEqual(selected.failures, [EndpointFailure(id: 1, error: .NotSubmitted(reason: "balance too low"))])
 
         rails.balances = (1000, 5000)
         selected = try method().selectEndpoints(candidates: candidates, amount: amount)
-        XCTAssertEqual(selected.payable, [1])
-        XCTAssertEqual(selected.failures, [], "On-chain never takes a fraction of a sat")
-        XCTAssertThrowsError(try method().transfer(endpoint: p2wpkh, payload: address, amount: amount))
+        XCTAssertEqual(selected.payable, [1, 2])
+        XCTAssertEqual(selected.failures, [])
+        XCTAssertNoThrow(try method().transfer(endpoint: p2wpkh, payload: address, amount: amount))
     }
 
     func testOnchainFromSpendingIsHeldToNeitherTheLightningLimitNorSavings() throws {
@@ -718,7 +729,6 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let cases = [
             Case(reason: "unsupported", plan: lightning, endpoint: "btc-lightning-bolt12", amount: sats),
             Case(reason: "another asset", plan: lightning, endpoint: bolt11, amount: units),
-            Case(reason: "fraction of a sat", plan: savings, endpoint: p2wpkh, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00000999001")),
             Case(reason: "expired invoice", plan: lightning, endpoint: bolt11, payload: "expired", amount: sats),
             Case(reason: "invalid address", plan: savings, endpoint: p2wpkh, payload: "no address", amount: sats),
             Case(reason: "invalid usdt address", plan: usdt, endpoint: PaykitUsdt.identifier, payload: "no address", amount: units),
@@ -803,7 +813,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(offered.payable, [0, 2, 1], "A hardware wallet may still pay it")
 
         let fraction = try subject.selectEndpoints(candidates: candidates, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00000999001"))
-        XCTAssertEqual(fraction.payable, [2, 1], "On-chain takes whole sats only")
+        XCTAssertEqual(fraction.payable, [0, 2, 1], "Each is paid the sats it rounds up to")
     }
 
     func testAPreviewPutsUsdtFirstWhenThePriceIsInItOrInDollarsAndItsBalanceCoversIt() throws {
@@ -845,6 +855,55 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         usdt.turnedOn = false
         XCTAssertEqual(try offered("usd"), [0, 1])
+    }
+
+    /// Paykit names the sats the request asks for, and works out the USDT by its rate after this step.
+    func testARequestInBitcoinIsPaidInUsdtOnlyByARateItAgreed() throws {
+        let price = PaykitBitcoin.amount(sats: 1500)
+        let usdt = FakeUsdt()
+        usdt.spendable = 1_500_020
+        rails.balances = (1500, 1500)
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let candidates = [
+            EndpointCandidate(id: 0, identifier: PaykitUsdt.identifier, payload: usdtAddress),
+            candidate(1, p2wpkh), candidate(2, PaykitBitcoin.lightningBolt11),
+        ]
+        func offered(_ candidates: [EndpointCandidate], _ amount: Amount) throws -> [UInt32] {
+            try subject.selectEndpoints(candidates: candidates, amount: amount).payable
+        }
+
+        rails.plan = nil
+        rails.previewed = PaykitPreview()
+        XCTAssertEqual(try offered(candidates, price), [2, 1])
+        XCTAssertEqual(try offered([candidates[0]], price), [])
+
+        rails.previewed = PaykitPreview(hasRates: true)
+        XCTAssertEqual(try offered(candidates, price), [2, 1, 0], "Bitcoin comes first, as the request is priced in it")
+        XCTAssertEqual(try offered([candidates[0]], price), [0])
+        XCTAssertEqual(try offered(candidates, PaykitBitcoin.amount(sats: 0)), [])
+        XCTAssertThrowsError(
+            try subject.transfer(endpoint: PaykitUsdt.identifier, payload: usdtAddress, amount: price),
+            "Rates without one for USDT pay nothing in it"
+        )
+
+        rails.previewed = nil
+        rails.plan = .usdt(units: 1_500_000, feeCap: 20)
+        let covered = try subject.selectEndpoints(candidates: candidates, amount: price)
+        XCTAssertEqual(covered.payable, [0])
+        XCTAssertEqual(covered.failures, [])
+
+        usdt.spendable = 1_500_019
+        let short = try subject.selectEndpoints(candidates: candidates, amount: price)
+        XCTAssertEqual(short.payable, [])
+        XCTAssertEqual(short.failures, [EndpointFailure(id: 0, error: .NotSubmitted(reason: "balance too low"))])
+
+        usdt.spendable = 1_500_020
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500)
+        XCTAssertEqual(try offered(candidates, price), [1])
+        rails.plan = nil
+        XCTAssertEqual(
+            try subject.selectEndpoints(candidates: [candidates[0]], amount: price).failures, [], "Nobody approved an amount in USDT"
+        )
     }
 
     func testUsdtTakesNoPaymentOfZeroWhateverAssetItIsIn() throws {
@@ -1494,6 +1553,50 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.saved.first?.state, .failed)
     }
 
+    func testAPaymentIsHandedOverOnlyWhileItsWalletIsOpenAndFollowedOnceItWas() async throws {
+        let isOpen = OSAllocatedUnfairLock(initialState: true)
+        let close: @Sendable () -> Void = { isOpen.withLock { $0 = false } }
+        let usdt = FakeUsdt()
+        func pay(_ payment: MethodPayment) async throws -> MethodOutcome {
+            isOpen.withLock { $0 = true }
+            return try await PaykitWalletPaymentMethod(
+                rails: rails, usdt: usdt, journal: journal, now: { 1000 }, isWalletOpen: { isOpen.withLock { $0 } }
+            ).pay(payment: payment)
+        }
+        func assertNotHandedOver(_ payment: MethodPayment) async {
+            do {
+                _ = try await pay(payment)
+                XCTFail("\(payment.endpoint): must not read as an outcome")
+            } catch {
+                XCTAssertEqual(error as? MethodError, .NotSubmitted(reason: "cancelled"), payment.endpoint)
+            }
+            XCTAssertEqual(store.saved.first?.state, .failed, payment.endpoint)
+        }
+
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.sparkAttemptsGate = close
+        await assertNotHandedOver(payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        XCTAssertTrue(rails.lightningSends.isEmpty)
+
+        setUpJournal()
+        rails.plan = .usdt(units: 1_000_000, feeCap: 20)
+        usdt.quoteGate = close
+        await assertNotHandedOver(MethodPayment(
+            endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+            amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "attempt-1", paymentReference: nil
+        ))
+        XCTAssertTrue(usdt.sent.isEmpty)
+
+        setUpJournal()
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.lightningGate = { [rails = rails!, paid = lightningPaid()] in
+            close()
+            rails.lightningPaymentStatus = paid
+        }
+        let outcome = try await pay(payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        XCTAssertEqual(outcome, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+    }
+
     func testAnUnansweredLightningSendIsUnknownAndStaysOpenUntilItSettles() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningSendError = Unanswered()
@@ -1751,6 +1854,48 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(store.saved.last?.failureReason, PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue)
     }
 
+    func testAnInvoiceIsPaidAgainOnceSparkFailedTheSendItNeverAnswered() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.sparkAttemptCount = 0
+        rails.lightningSendError = Unanswered()
+        _ = try? await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        rails.lightningSendError = nil
+        // Spark now lists the send it never answered, and it failed.
+        rails.sparkAttemptCount = 1
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2000)
+        rails.sentOn = .spark
+        rails.lightningGate = { [rails = rails!, paid = lightningPaid()] in rails.lightningPaymentStatus = paid }
+
+        let retry = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-2"))
+
+        XCTAssertEqual(store.saved.first?.state, .failed, "The first attempt can't pay any more, so it lets go of the invoice")
+        XCTAssertNotEqual(store.saved.last?.failureReason, "invoice being paid by another attempt")
+        XCTAssertEqual(retry, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+        XCTAssertEqual(rails.lightningSends.count, 2)
+    }
+
+    func testAnInvoiceStaysWithASendWhoseOutcomeSparkDoesNotShow() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        for (before, after) in [(1, 1), (0, nil), (nil, 1)] as [(Int?, Int?)] {
+            store = PaykitMemoryJournalStore()
+            journal = PaykitMethodJournal(store: store)
+            rails.sparkAttemptCount = before
+            rails.lightningSendError = Unanswered()
+            _ = try? await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+            rails.lightningSendError = nil
+            rails.sparkAttemptCount = after
+            rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2000)
+            let sends = rails.lightningSends.count
+
+            let other = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-2"))
+
+            let name = "\(String(describing: before)) before, \(String(describing: after)) now"
+            XCTAssertEqual(other, .failed, name)
+            XCTAssertEqual(store.saved.first?.state, .submitting, "\(name): the failure may be an earlier send's")
+            XCTAssertEqual(rails.lightningSends.count, sends, name)
+        }
+    }
+
     func testAPaidInvoiceIsOneAttemptsPaymentOnly() async throws {
         store = PaykitMemoryJournalStore([sender("attempt-0", order: 0), sender("attempt-1", order: 1)])
         journal = PaykitMethodJournal(store: store)
@@ -1893,7 +2038,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let sends = PaykitRailOnchainSends(defaults: defaults)
-        let rails = PaykitLivePaymentRails(sends: sends)
+        let rails = PaykitLivePaymentRails(sends: sends, isNodeOn: { true })
         let attemptId = "attempt-\(UUID().uuidString)"
 
         // Saved before coin selection; the savings journal never held it, and no candidate was kept before a broadcast.
@@ -1914,7 +2059,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let sends = PaykitRailOnchainSends(defaults: defaults)
-        let rails = PaykitLivePaymentRails(sends: sends)
+        let rails = PaykitLivePaymentRails(sends: sends, isNodeOn: { true })
         let attemptId = "attempt-\(UUID().uuidString)"
         try sends.save(attemptId, PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1"))
 
@@ -2381,7 +2526,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             rails: rails, usdt: usdt, journal: journal, now: { 1000 },
             onUsdtReceived: { attemptId, payer, payment in
                 XCTAssertEqual(payer, PaykitTestIdentity.payer)
-                received.withLock { $0.append("\(attemptId) \(payment.transfer) \(payment.units) \(payment.receivedAtMs)") }
+                received.withLock { $0.append("\(attemptId ?? "none") \(payment.transfer) \(payment.units) \(payment.receivedAtMs)") }
             }
         )
         let own = try await usdt.ownAddress()
@@ -2407,6 +2552,36 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let full = try await answer(recipient: own, units: 1_000_000)
         XCTAssertEqual(full, 1_700_000)
         XCTAssertEqual(received.withLock { $0.last }, "a 0xab:17 1000000 1700000")
+    }
+
+    func testUsdtWithoutARequestTellsOnlyWhoPaid() async throws {
+        let usdt = FakeUsdt()
+        let told = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let subject = PaykitWalletPaymentMethod(
+            rails: rails, usdt: usdt, journal: journal, now: { 1000 },
+            onUsdtReceived: { attemptId, payer, payment in
+                XCTAssertEqual(payer, PaykitTestIdentity.payer)
+                told.withLock { $0.append("\(attemptId ?? "none") \(payment.transfer)") }
+            },
+            onVerified: { attemptId, payments in told.withLock { $0.append("verified \(attemptId) \(payments[0])") } }
+        )
+        usdt.verifiedPayment = try await UsdtVerifiedPayment(
+            paymentId: "payment", transferId: "0xAB:17", sender: "0xpayer", recipient: usdt.ownAddress(), amount: 1_000_000, timestamp: 1700
+        )
+        for (paidFor, expected) in [
+            (PaidFor.unrequested, ["none 0xab:17"]), (.request, ["a 0xab:17", "verified a 0xab:17"]),
+            (.billingPeriod, ["a 0xab:17", "verified a 0xab:17"]),
+        ] {
+            told.withLock { $0 = [] }
+            var proof = MethodProof(
+                endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+                proofJson: PaykitUsdt.Proof.fake(hash: txid).json
+            )
+            proof.paidFor = paidFor
+            let paidAt = try await subject.verify(proof: proof)
+            XCTAssertEqual(paidAt, 1_700_000)
+            XCTAssertEqual(told.withLock { $0 }, expected, "\(paidFor)")
+        }
     }
 
     func testVerifyTellsWhatThePaymentItConfirmsIsKnownByAndNothingWhileItConfirmsNone() async throws {
@@ -2696,17 +2871,37 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(rails.onchainSends.map(\.viaSpending), [false])
     }
 
-    func testAnOnchainPaymentOfAFractionOfASatIsNeverSent() async throws {
-        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
-        let fractional = MethodPayment(
-            endpoint: p2wpkh, payload: address, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00001500001"),
-            attemptId: "attempt-1", paymentReference: nil
-        )
+    func testAnOnchainPaymentOfAFractionOfASatSendsTheRoundedUpSatsTheReviewShowedOrNothing() async throws {
+        let signed = PaykitSignedTransaction.paying([(address, UInt64(1501))])
+        rails.onchainResult = .success(txid)
+        func pay(_ plan: PaykitPaymentPlan, attemptId: String) async throws -> MethodOutcome {
+            rails.plan = plan
+            return try await method().pay(payment: MethodPayment(
+                endpoint: p2wpkh, payload: address, amount: Amount(asset: PaykitBitcoin.asset, value: "0.00001500001"),
+                attemptId: attemptId, paymentReference: nil
+            ))
+        }
 
-        let outcome = try await method().pay(payment: fractional)
-
-        XCTAssertEqual(outcome, .failed)
+        do {
+            _ = try await pay(
+                PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500, paysFor: "request-1"),
+                attemptId: "attempt-1"
+            )
+            XCTFail("A sat the review didn't show is never sent")
+        } catch let MethodError.NotSubmitted(reason) {
+            XCTAssertEqual(reason, "amount differs from the review")
+        }
         XCTAssertTrue(rails.onchainSends.isEmpty)
+
+        let sent = try await pay(
+            PaykitPaymentPlan(rail: .onchain, amountSats: 1501, satsPerVbyte: 2, savingsFeeCapSats: 500, paysFor: "request-1"),
+            attemptId: "attempt-2"
+        )
+        XCTAssertEqual(sent, .paid(proofJson: onchainProof(txid: txid), paidAtMs: nil))
+        XCTAssertEqual(rails.onchainSends.map(\.sats), [1501])
+
+        _ = try await pay(PaykitPaymentPlan(rail: .onchain, amountSats: 1501, signedTransaction: signed), attemptId: "attempt-3")
+        XCTAssertEqual(rails.signedSends, [signed], "A hardware wallet signed for the same sats")
     }
 
     func testAnOnchainPaymentCancelledBeforeItSendsFailsTheAttemptWithAMethodError() async throws {
@@ -3290,6 +3485,26 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertTrue(try PaykitOnchainReads.hasWithdrawn(true, isSparkUnread: false))
     }
 
+    func testAPaymentFoundForARequestSaysWhichWayItCame() async throws {
+        let order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: ChannelFreeRailTests.invoice,
+            address: "bcrt1qrequest"
+        )
+        let received = PaykitReceivedPayments(rails: rails)
+        let unpaid = try await received.payment(order)
+        XCTAssertNil(unpaid)
+
+        rails.setReceivedOnchain(address: "bcrt1qrequest", paidSats: 1500, at: 2000)
+        let onchain = try await received.payment(order)
+        XCTAssertEqual(onchain?.rail, .onchain)
+        XCTAssertEqual(onchain?.paidAtMs, 2000)
+
+        try rails.setReceivedLightning(XCTUnwrap(order.paymentHash), at: 1000)
+        let lightning = try await received.payment(order)
+        XCTAssertEqual(lightning?.rail, .lightning)
+        XCTAssertEqual(lightning?.paidAtMs, 1000)
+    }
+
     func testAnAddressCountsOnlyWhatPaidIt() async throws {
         func received(_ sats: Int64) async throws -> UInt64? {
             try await onchainRails([("aa", 123, [("bcrt1qrequest", sats), ("bcrt1qother", 7500)])])
@@ -3417,6 +3632,209 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 XCTAssertTrue(error is CancellationError)
             }
         }
+    }
+
+    // MARK: The node off
+
+    /// What the last run left open, each as the rails would end it if they were asked: a Lightning send never admitted and
+    /// one that failed, an on-chain send that never went out, and a USDT transfer that failed.
+    private func openAttemptsOfTheLastRun() -> [PaykitMethodAttempt] {
+        var unadmitted = sender("unadmitted", order: 0)
+        unadmitted.awaitsLightningAdmission = true
+        let onchain = PaykitMethodAttempt(
+            attemptId: "onchain", endpoint: p2wpkh, payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1
+        )
+        var usdt = PaykitMethodAttempt(
+            attemptId: "usdt", endpoint: PaykitUsdt.identifier, payload: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed", amountValue: "1",
+            rail: .usdt, createdAtMs: 1
+        )
+        usdt.usdtQuoteId = "quote"
+        return [unadmitted, sender("lightning", order: 1), onchain, usdt]
+    }
+
+    /// A cold start over `openAttemptsOfTheLastRun`.
+    private func coldStart(nodeRuns: Bool) -> (method: PaykitWalletPaymentMethod, usdt: FakeUsdt) {
+        store = PaykitMemoryJournalStore(openAttemptsOfTheLastRun())
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        rails.nodeRuns = nodeRuns
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2)
+        rails.onchainLookup = .unsent
+        let usdt = FakeUsdt()
+        usdt.storedTransfer = .some(nil)
+        return (PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 }), usdt)
+    }
+
+    /// What Paykit is told, by `ask`, where the method answers with an error.
+    private func methodError(_ ask: () async throws -> some Any) async -> MethodError? {
+        do {
+            _ = try await ask()
+            return nil
+        } catch {
+            return error as? MethodError
+        }
+    }
+
+    private func isUnknown(_ error: MethodError?) -> Bool {
+        if case .Unknown = error {
+            return true
+        }
+        return false
+    }
+
+    private func isNotSubmitted(_ error: MethodError?) -> Bool {
+        if case .NotSubmitted = error {
+            return true
+        }
+        return false
+    }
+
+    func testWhileTheNodeNeverStartsNoAttemptOfTheLastRunEndsNorIsPaidAgain() async {
+        let (subject, usdt) = coldStart(nodeRuns: false)
+        let open = store.saved
+
+        for attempt in open {
+            let lookup = await methodError { try await subject.payment(attemptId: attempt.attemptId) }
+            XCTAssertTrue(isUnknown(lookup), "\(attempt.attemptId) looked up")
+            let handedOver = MethodPayment(
+                endpoint: attempt.endpoint, payload: attempt.payload,
+                amount: attempt.rail == .usdt ? PaykitUsdt.amount(units: 1_000_000) : PaykitBitcoin.amount(sats: 1500),
+                attemptId: attempt.attemptId, paymentReference: nil
+            )
+            let paidAgain = await methodError { try await subject.pay(payment: handedOver) }
+            XCTAssertTrue(isUnknown(paidAgain), "\(attempt.attemptId) handed over again may have gone out")
+        }
+        let missing = await methodError { try await subject.payment(attemptId: "a restored attempt") }
+        XCTAssertTrue(isUnknown(missing), "No attempt reads as not found, which would let Paykit pay it anew")
+
+        XCTAssertEqual(store.saved, open)
+        XCTAssertEqual(store.history, [], "The journal isn't written")
+        XCTAssertEqual(rails.lightningSends.count + rails.onchainSends.count + usdt.sent.count, 0)
+    }
+
+    func testANewPaymentIsRefusedBeforeAnythingIsSavedWhileTheNodeIsOff() async throws {
+        let usdt = FakeUsdt()
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        rails.nodeRuns = false
+        rails.balances = (lightning: 9000, onchain: 9000)
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.onchainResult = .success(txid)
+        let payee = "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed"
+        let dollars = PaykitUsdt.amount(units: 1_000_000)
+        let bitcoin = PaykitBitcoin.amount(sats: 1500)
+        let payments: [(plan: PaykitPaymentPlan, endpoint: String, payload: String, amount: Amount)] = [
+            (PaykitPaymentPlan(rail: .lightning, amountSats: 1500), PaykitBitcoin.lightningBolt11, "lnbcrt1", bitcoin),
+            (PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 3, savingsFeeCapSats: 500), p2wpkh, address, bitcoin),
+            (.usdt(units: 1_000_000, feeCap: 20), PaykitUsdt.identifier, payee, dollars),
+        ]
+
+        for (plan, endpoint, payload, amount) in payments {
+            rails.plan = plan
+            let selected = try subject.selectEndpoints(
+                candidates: [EndpointCandidate(id: 1, identifier: endpoint, payload: payload)], amount: amount
+            )
+            XCTAssertEqual(selected.payable, [], endpoint)
+            XCTAssertTrue(selected.failures.allSatisfy { isNotSubmitted($0.error) } && selected.failures.count == 1, endpoint)
+            let payment = MethodPayment(endpoint: endpoint, payload: payload, amount: amount, attemptId: "new", paymentReference: nil)
+            let refusal = await methodError { try await subject.pay(payment: payment) }
+            XCTAssertTrue(isNotSubmitted(refusal), "\(endpoint) sent nothing")
+        }
+
+        XCTAssertEqual(store.history, [], "Nothing is saved")
+        XCTAssertEqual(rails.begun, [], "The plan isn't taken, so the user can pay once the node runs")
+        XCTAssertEqual(rails.lightningSends.count + rails.onchainSends.count + usdt.sent.count, 0)
+    }
+
+    func testAPaymentHandedOverWithTheNodeOffAndAnUnreadableJournalIsUnknown() async {
+        rails.nodeRuns = false
+        store.makeLoads(.fail, after: 0)
+
+        let answer = await methodError { try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")) }
+
+        XCTAssertTrue(isUnknown(answer), "It may be one of the last run")
+    }
+
+    func testARequestIsStillPreviewedWhileTheNodeIsOff() throws {
+        rails.nodeRuns = false
+        rails.previewed = PaykitPreview()
+
+        let selected = try method().selectEndpoints(
+            candidates: [candidate(1, PaykitBitcoin.lightningBolt11), candidate(2, p2wpkh)], amount: PaykitBitcoin.amount(sats: 1500)
+        )
+
+        XCTAssertEqual(Set(selected.payable), [1, 2])
+        XCTAssertEqual(selected.failures.count, 0)
+    }
+
+    func testANodeThatStartsLateSettlesTheOpenAttemptsInTheSameWallet() async throws {
+        let (subject, usdt) = coldStart(nodeRuns: false)
+        for attempt in store.saved {
+            let early = await methodError { try await subject.payment(attemptId: attempt.attemptId) }
+            XCTAssertTrue(isUnknown(early))
+        }
+        XCTAssertEqual(store.history, [])
+
+        rails.nodeRuns = true
+
+        for attempt in store.saved {
+            let outcome = try await subject.payment(attemptId: attempt.attemptId)
+            XCTAssertEqual(outcome, .failed, "\(attempt.attemptId): the rails can tell now")
+        }
+        XCTAssertEqual(rails.lightningSends.count + rails.onchainSends.count + usdt.sent.count, 0, "None is sent again")
+    }
+
+    func testANodeThatStopsWhileALookupReadsItsRailEndsNoAttempt() async throws {
+        let (subject, _) = coldStart(nodeRuns: true)
+        let rails = try XCTUnwrap(rails)
+        rails.onchainLookupGate = { rails.nodeRuns = false }
+
+        let outcome = try await subject.payment(attemptId: "onchain")
+
+        XCTAssertEqual(outcome, .pending, "The rail said unsent, but may have read a node that was stopping")
+        XCTAssertEqual(store.history, [])
+    }
+
+    func testANodeThatStopsInTheMiddleOfAPaymentLeavesItOpenAndSendsItOnce() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .failed, preimage: nil, timestampMs: 2)
+        let rails = try XCTUnwrap(rails)
+        rails.lightningGate = { rails.nodeRuns = false }
+        let subject = method()
+        let sent = payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
+
+        let paying = Task { try await subject.pay(payment: sent) }
+        while rails.nodeRuns {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        paying.cancel()
+        let outcome = try await paying.value
+        let again = await methodError { try await subject.pay(payment: sent) }
+        let lookup = await methodError { try await subject.payment(attemptId: "attempt-1") }
+
+        XCTAssertEqual(outcome, .pending)
+        XCTAssertTrue(isUnknown(again))
+        XCTAssertTrue(isUnknown(lookup))
+        XCTAssertEqual(store.saved.first?.state, .submitting)
+        XCTAssertEqual(rails.lightningSends.count, 1)
+
+        rails.nodeRuns = true
+        rails.lightningPaymentStatus = lightningPaid()
+        let settled = try await subject.payment(attemptId: "attempt-1")
+        XCTAssertEqual(settled, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+    }
+
+    func testANodeWhosePaymentsCantBeReadEndsNoAttempt() async throws {
+        let sent = sender("lightning", order: 0)
+        store = PaykitMemoryJournalStore([sent])
+        journal = PaykitMethodJournal(store: store)
+        let live = PaykitLivePaymentRails(isNodeOn: { true })
+        let subject = PaykitWalletPaymentMethod(rails: live, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+
+        let outcome = try await subject.payment(attemptId: "lightning")
+
+        XCTAssertEqual(outcome, .pending, "The live rails have no node to list the payments of")
+        XCTAssertEqual(store.saved, [sent])
     }
 
     func testSettlementIdNamesTheProofsSettlement() throws {

@@ -103,6 +103,8 @@ final class WipeCoordinator: ObservableObject {
     /// Whether the last launch stopped at an unreadable lockout state. Only such a launch starts over when the block
     /// lifts: one raised later lifts over a session that is already running.
     private(set) var didHoldLaunch = false
+    /// Whether the wipe goes on from one asked for before this launch, or before its request could be read.
+    private(set) var isResumed = false
 
     private let store: PinLockoutStore
     private let makeExecutor: () -> WipeStepExecutor?
@@ -246,7 +248,7 @@ final class WipeCoordinator: ObservableObject {
                 "Resuming wipe, reason: \(intent?.reason.rawValue ?? "unreadable"), last step: \(intent?.lastStep ?? "none")",
                 context: "WipeCoordinator"
             )
-            enterWipe(reason: intent?.reason)
+            enterWipe(reason: intent?.reason, isResumed: true)
             isIntentDurable = true
             startAttempt()
         case .unknown:
@@ -327,8 +329,9 @@ final class WipeCoordinator: ObservableObject {
 
     // MARK: - Attempts
 
-    private func enterWipe(reason: WipeReason?) {
+    private func enterWipe(reason: WipeReason?, isResumed: Bool = false) {
         self.reason = reason
+        self.isResumed = isResumed
         isIntentDurable = false
         scheduledRetryCount = 0
         gate = .wiping

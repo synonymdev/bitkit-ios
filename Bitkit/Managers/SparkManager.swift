@@ -1566,9 +1566,7 @@ final class SparkManager: ChannelFreeLightningRail {
         )
         Self.confirmMinedContactPayouts(Self.completedContactPayouts([payment], contactWithdrawals: [txId]))
         if isDurable {
-            if Self.clearJournal(pending) {
-                Self.resolveContactWithdrawal(pending, txId: txId)
-            }
+            Self.closeJournal(pending, txId: txId)
         } else {
             Logger.warn("Kept the Spark contact withdrawal journal: its local records are not all saved yet", context: "SparkManager")
         }
@@ -1576,29 +1574,25 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Closes the journal of a withdrawal that never went out.
     static func closeUnsentWithdrawal(_ pending: SparkContactWithdrawal) {
-        if clearJournal(pending) {
-            resolveContactWithdrawal(pending, txId: nil)
-        }
+        closeJournal(pending, txId: nil)
     }
 
     nonisolated static func isOpenJournal(_ pending: SparkContactWithdrawal) -> Bool {
         pendingContactWithdrawal == pending
     }
 
-    /// Clears `pending`'s journal only while it is still the open one, so a stale recovery never drops a newer
-    /// withdrawal's journal, which could then be paid twice. Returns whether it cleared it: only then is the resolution
-    /// this attempt's to publish, since a retry of the same request shares its attempt.
-    nonisolated static func clearJournal(_ pending: SparkContactWithdrawal) -> Bool {
-        guard isOpenJournal(pending) else { return false }
-        pendingContactWithdrawal = nil
-        return true
-    }
-
-    static func resolveContactWithdrawal(_ pending: SparkContactWithdrawal, txId: String?) {
+    /// Closes `pending`'s journal as sent in `txId`, or as never sent without one. Only while it is still the open one: a
+    /// stale recovery would drop a newer withdrawal's journal, which could then be paid twice, and the resolution is only
+    /// then this attempt's to publish, since a retry of the same request shares its attempt.
+    static func closeJournal(_ pending: SparkContactWithdrawal, txId: String?) {
+        guard isOpenJournal(pending) else { return }
         let resolution = SparkContactWithdrawalResolution(attempt: pending.attempt, txId: txId, withdrawalKey: pending.idempotencyKey)
-        lastContactWithdrawalResolution = resolution
-        // A Paykit send keeps how it closed, since Spark keeps no record of it, even when no Paykit wallet is open.
+        // A Paykit send keeps how it closed, since Spark keeps no record of it, even when no Paykit wallet is open. Kept
+        // before the journal goes: stopped in between, the journal only closes again, while without either the payment
+        // would stay pending for good.
         PaykitRailOnchainSends.shared.settle(resolution)
+        pendingContactWithdrawal = nil
+        lastContactWithdrawalResolution = resolution
         contactWithdrawalResolutionSubject.send(resolution)
     }
 

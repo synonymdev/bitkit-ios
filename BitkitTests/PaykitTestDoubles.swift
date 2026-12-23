@@ -135,6 +135,9 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
         lock.withLock { requests }
     }
 
+    /// Each state saved, in order.
+    private(set) var saves: [[PaykitSentRequest]] = []
+
     /// What `save` throws from now on instead of saving.
     private var saveError: Error?
 
@@ -164,6 +167,7 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
                 throw saveError
             }
             self.requests = requests
+            saves.append(requests)
         }
     }
 }
@@ -387,15 +391,24 @@ extension PaykitLnurlPay {
     }
 }
 
-extension PaykitReviewedRequest {
-    /// A request that expires right after a payment first checked it, as while its send waits in a queue.
-    static func expiringAfterOneCheck() -> PaykitReviewedRequest {
+/// What ends a payment right after it was first checked, as while its send waits in a queue.
+enum PaykitPaymentEnd: CaseIterable {
+    case requestExpires, walletCloses
+
+    func afterOneCheck<T>(_ pay: () async throws -> T) async rethrows -> T {
         let checks = OSAllocatedUnfairLock(initialState: 0)
-        return PaykitReviewedRequest(expiresAtMs: 2000, now: {
+        let isFirst: @Sendable () -> Bool = {
             checks.withLock {
                 $0 += 1
-                return $0 == 1 ? 2000 : 2001
+                return $0 == 1
             }
-        })
+        }
+        switch self {
+        case .requestExpires:
+            let request = PaykitReviewedRequest(expiresAtMs: 2000, now: { isFirst() ? 2000 : 2001 })
+            return try await PaykitRailCancellation.$request.withValue(request, operation: pay)
+        case .walletCloses:
+            return try await PaykitRailCancellation.$isWalletOpen.withValue(isFirst, operation: pay)
+        }
     }
 }

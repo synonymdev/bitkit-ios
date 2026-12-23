@@ -1714,6 +1714,7 @@
 "subscriptions__description_placeholder" = "Per a què és aquesta subscripció?";
 "subscriptions__empty_description" = "Ara mateix no tens cap subscripció activa de cap proveïdor.";
 "subscriptions__empty_headline" = "Benvingut a\n<accent>Subscripcions</accent>";
+"subscriptions__ended_by_update" = "Aquesta actualització ha finalitzat les teves subscripcions i assignacions anteriors. Torna-les a configurar. Les sol·licituds de pagament obertes d'abans ja no es poden pagar.";
 "subscriptions__every_days" = "Cada {count} dies";
 "subscriptions__every_months" = "Cada {count} mesos";
 "subscriptions__every_weeks" = "Cada {count} setmanes";

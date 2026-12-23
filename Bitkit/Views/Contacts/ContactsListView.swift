@@ -29,7 +29,7 @@ struct ContactsListView: View {
             Group {
                 if contactsManager.isAwaitingFirstLoad {
                     loadingContent
-                } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
+                } else if let errorMessage = contactsManager.listLoadError {
                     errorContent(message: errorMessage)
                 } else if contactsManager.contacts.isEmpty && !contactsManager.isLoading && !isSearching {
                     emptyContent
@@ -324,10 +324,13 @@ struct ContactsListView: View {
 
             if !contactsManager.contacts.isEmpty {
                 app.hasSeenContactsIntro = true
+            }
+            // Before the first load the list's place shows the error.
+            if !contactsManager.contacts.isEmpty, contactsManager.hasLoaded {
                 app.toast(
                     type: .error,
                     title: t("contacts__error_loading"),
-                    description: error.localizedDescription
+                    description: AppViewModel.toastDescription(for: error)
                 )
             }
         }

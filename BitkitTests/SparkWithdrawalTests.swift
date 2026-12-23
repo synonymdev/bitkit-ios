@@ -54,6 +54,49 @@ final class SparkWithdrawalTests: XCTestCase {
     }
 
     @MainActor
+    func testTheWithdrawalPaysOneAddressOfItsOwnRatherThanTheOneReceiveShows() async {
+        let transfer = TransferViewModel()
+        let taken = PriceCalls()
+        transfer.takeSavingsAddress = { shown in
+            await taken.record(shown)
+            return "bcrt1q-own"
+        }
+        let priced = PriceCalls()
+        transfer.priceSparkWithdrawal = { address in
+            await priced.record(address)
+            return 2190
+        }
+
+        transfer.loadSparkWithdrawFee(balanceSats: 99901, savingsAddress: "bcrt1q-shown")
+        await waitUntilPriced(transfer)
+        transfer.loadSparkWithdrawFee(balanceSats: 50000, savingsAddress: "bcrt1q-shown")
+        await waitUntilPriced(transfer)
+
+        let addresses = await priced.addresses
+        let takes = await taken.addresses
+        XCTAssertEqual(addresses, ["bcrt1q-own", "bcrt1q-own"])
+        XCTAssertEqual(takes.count, 1, "Pricing again took another address")
+    }
+
+    @MainActor
+    func testWithoutAnAddressTheFeeStaysUnpricedAndCanBeRetried() async {
+        let transfer = TransferViewModel()
+        transfer.priceSparkWithdrawal = { _ in 2190 }
+        transfer.takeSavingsAddress = { $0 }
+
+        transfer.loadSparkWithdrawFee(balanceSats: 99901, savingsAddress: "")
+        await waitUntilPriced(transfer)
+
+        XCTAssertNil(transfer.sparkWithdrawFeeSats)
+        XCTAssertFalse(transfer.isPricingSparkWithdrawal)
+
+        transfer.loadSparkWithdrawFee(balanceSats: 99901, savingsAddress: "bcrt1q-shown")
+        await waitUntilPriced(transfer)
+
+        XCTAssertEqual(transfer.sparkWithdrawFeeSats, 2190)
+    }
+
+    @MainActor
     func testGivesUpOnASlowQuoteAndPricesAgainNextTime() async {
         let transfer = TransferViewModel()
         transfer.sparkFeeTimeout = 0.1

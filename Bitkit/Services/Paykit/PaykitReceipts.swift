@@ -12,8 +12,8 @@ struct PaykitSentReceipt: Codable, Hashable {
     var payments: [String]?
 }
 
-/// The received payments whose receipt was sent before a restore, by payment hash or transaction ID in lower case: the
-/// orders that carry their receipts don't come back with it.
+/// The received payments whose receipt was sent before a restore, by payment hash, transaction ID or USDT transfer ID in
+/// lower case: the orders that carry their receipts don't come back with it.
 struct PaykitRestoredReceipts: @unchecked Sendable {
     var defaults: UserDefaults = .standard
     var orders: PaykitSentRequestStoring = PaykitSentRequestFile.live
@@ -23,16 +23,22 @@ struct PaykitRestoredReceipts: @unchecked Sendable {
         defaults.stringArray(forKey: Self.key) ?? []
     }
 
-    /// Every payment whose receipt was sent, for the wallet backup. Throws when the orders can't be read, so an upload
-    /// never takes that for none.
-    func all() throws -> [String] {
-        let sent = try PaykitReceipts.states(of: orders.load()).filter { $0.value == .sent }
-        return Set(load()).union(sent.keys).sorted()
+    /// Every payment whose receipt was sent, for the wallet backup: the restored ones and those of `orders`.
+    func all(with orders: [PaykitSentRequest]) -> [String] {
+        Set(load()).union(Self.sent(of: orders)).sorted()
+    }
+
+    /// The payments of `orders` whose receipt was sent.
+    static func sent(of orders: [PaykitSentRequest]) -> Set<String> {
+        Set(PaykitReceipts.states(of: orders).filter { $0.value == .sent }.keys)
     }
 
     /// Adds a backup's payments. A receipt this wallet still holds itself shows its own state.
     func restore(_ payments: [String]) {
-        defaults.set(Set(load()).union(payments.map { $0.lowercased() }).sorted(), forKey: Self.key)
+        let here = Set(load())
+        let all = here.union(payments.map { $0.lowercased() })
+        guard all != here else { return }
+        defaults.set(all.sorted(), forKey: Self.key)
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 }
@@ -42,17 +48,20 @@ struct PaykitRestoredReceipts: @unchecked Sendable {
 final class PaykitReceipts {
     static let shared = PaykitReceipts()
 
-    /// By payment hash or transaction ID, in lower case.
+    /// By payment hash, transaction ID or USDT transfer ID, in lower case.
     private(set) var states: [String: PaykitSentReceipt.State] = [:]
 
     private let restored: PaykitRestoredReceipts
+    private let isUIEnabled: () -> Bool
 
-    init(restored: PaykitRestoredReceipts = PaykitRestoredReceipts()) {
+    init(restored: PaykitRestoredReceipts = PaykitRestoredReceipts(), isUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }) {
         self.restored = restored
+        self.isUIEnabled = isUIEnabled
     }
 
+    /// Nil while Paykit is switched off. A view that reads it follows the switch.
     func state(_ payment: String) -> PaykitSentReceipt.State? {
-        states[payment.lowercased()]
+        isUIEnabled() ? states[payment.lowercased()] : nil
     }
 
     /// Reads the receipts, and again at each change until cancelled.

@@ -1295,7 +1295,7 @@ final class SparkExitManager {
             let destination: String = if let pendingDestination {
                 pendingDestination
             } else {
-                try await LightningService.shared.newAddress()
+                try await ReceiveAddressReservationStore.shared.nextSavingsAddress { try await LightningService.shared.newAddress() }
             }
             let newQuote = try await SparkExitQuote.prepare(
                 recovering,
