@@ -259,6 +259,8 @@ struct ContactsListView: View {
 
     /// A failed start leaves the wallet closed, so a retry starts it again, or asks Pubky Ring when Ring manages the pubky.
     private func retry() {
+        // A shop that waits for an earlier sign-in doesn't come back with this one.
+        PaykitRingShopApproval.shared.signInEnded()
         Task { [visit] in
             do {
                 try await pubkyProfile.retryPaykitWallet(visit: visit)

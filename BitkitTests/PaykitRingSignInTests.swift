@@ -622,6 +622,22 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.installs, 1)
     }
 
+    /// The sign-in is still open then, so a shop that waits for it keeps its turn.
+    func testAResumeThatIsLeftSaysNothingAboutHowTheSignInEnded() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+        let leftAgain = leave(signIn, after: 30)
+
+        let resumed = await signIn.resume()
+
+        await fulfillment(of: [leftAgain], timeout: 10)
+        XCTAssertNil(resumed)
+        let isOpen = await signIn.isOpen(for: Self.pubky)
+        XCTAssertTrue(isOpen)
+    }
+
     func testLeavingBeforeTheWaitBeginsOpensNothingAndKeepsTheSavedRequest() async {
         let signIn = PaykitRingSignIn(calls: world.calls())
         let left = leave(signIn, after: 30)
