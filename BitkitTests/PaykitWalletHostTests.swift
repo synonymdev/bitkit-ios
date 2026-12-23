@@ -1100,18 +1100,18 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         )
     }
 
-    func testTheOpenWalletComesWithTheAttemptItOpenedInWhileATeardownRuns() async {
+    func testNothingElseGetsTheWalletWhileATeardownRuns() async {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
         await lifecycle.start()
         await waitUntil { recorder.events.contains("feed wallet1") }
 
-        await lifecycle.shutdown { _ in
-            // A start asked for meanwhile makes the next start's attempt; the closing wallet keeps its ended one.
+        await lifecycle.shutdown { wallet in
+            XCTAssertEqual(wallet, "wallet1")
+            // A start asked for meanwhile makes the next start's attempt, which the closing wallet must not come with.
             _ = await lifecycle.currentAttempt()
             let open = await lifecycle.openWallet()
-            XCTAssertEqual(open?.0, "wallet1")
-            XCTAssertEqual(open?.1.isCurrent, false)
+            XCTAssertNil(open)
         }
 
         let closed = await lifecycle.openWallet()

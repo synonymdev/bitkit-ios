@@ -338,7 +338,7 @@ final class PaykitWalletContactsTests: XCTestCase {
 
             try await contacts(wallet).removeContact(publicKey: peer.publicKey)
             let calls = await wallet.calls
-            XCTAssertEqual(calls, [.allowList, .removeReply(peer.bytes), .removeKept(peer.bytes)])
+            XCTAssertEqual(calls, [.withdrawList(peer.bytes), .allowList, .removeReply(peer.bytes), .removeKept(peer.bytes)])
         }
     }
 

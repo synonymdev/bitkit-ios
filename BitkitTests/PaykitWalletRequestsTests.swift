@@ -3593,7 +3593,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testAPeriodPaidOnchainKeepsTheSubscriptionsName() async throws {
         let wallet = try XCTUnwrap(wallet)
         let journal = try PaykitMethodJournal(store: XCTUnwrap(journalStore))
-        let method = try PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails(plans: XCTUnwrap(plans)), journal: journal)
+        let rails = try PaykitLivePaymentRails(plans: XCTUnwrap(plans), isNodeOn: { true })
+        let method = PaykitWalletPaymentMethod(rails: rails, journal: journal)
         try await wallet.set(recurring: [recurring(
             status: .subscribed, payee: key(3).bytes, startsAt: Date().paykitMs - dayMs / 2, metadata: #"{"note":"Gym pass"}"#
         )])

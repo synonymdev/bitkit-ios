@@ -687,7 +687,7 @@ final class PaykitContactListsTests: XCTestCase {
         let (alice, bob) = try (key(1), key(2))
         let wallet = try makeWallet([alice])
         let lists = makeLists()
-        let contacts = PaykitWalletContacts(wallet: { wallet }, blocksChanged: {}, lists: lists)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, blocksChanged: {}, lists: lists)
         await receive(lists, wallet)
         for _ in 0 ..< 3 {
             source.update { $0.now += 60 }
@@ -755,7 +755,7 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.afterReceive(wallet)
         await fulfillment(of: [sending], timeout: 5)
 
-        let contacts = PaykitWalletContacts(wallet: { wallet }, blocksChanged: {}, lists: lists)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, blocksChanged: {}, lists: lists)
         let removal = Task { try await contacts.removeContact(publicKey: alice.publicKey) }
         try await Task.sleep(for: .milliseconds(50))
         let withdrawnWhileSending = await wallet.withdrawn
@@ -776,7 +776,7 @@ final class PaykitContactListsTests: XCTestCase {
         let alice = try key(1)
         let wallet = try makeWallet([alice])
         let lists = makeLists()
-        let contacts = PaykitWalletContacts(wallet: { wallet }, blocksChanged: {}, lists: lists)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, blocksChanged: {}, lists: lists)
         await receive(lists, wallet)
 
         try await contacts.removeContact(publicKey: alice.publicKey)
@@ -798,7 +798,8 @@ final class PaykitContactListsTests: XCTestCase {
             let lists = makeLists()
             await receive(lists, wallet)
             // No check of the contacts follows the removal.
-            try await PaykitWalletContacts(wallet: { wallet }, blocksChanged: {}, lists: lists).removeContact(publicKey: alice.publicKey)
+            try await PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, blocksChanged: {}, lists: lists)
+                .removeContact(publicKey: alice.publicKey)
             if next.isClosed {
                 await lists.walletClosed()
             }
