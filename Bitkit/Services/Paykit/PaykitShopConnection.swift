@@ -77,13 +77,14 @@ struct PaykitShopConnection {
         isUsdtEnabled: () -> Bool
     ) async throws -> AppApprovalOutcome? {
         guard let shop = request.shop else { throw PubkyAuthRequestError.unsupportedAppRequest }
+        // Before the first wait: after a lock the sheet starts again while its first call goes on, and that one can use up what
+        // Ring approved.
+        let isApprovedByRing = ring.hasApproved(request.rawUrl)
         let signer = try await approval.open(link: request.rawUrl, shownPublicKey: shownPublicKey)
         let seller = try Seller(secretKeyHex: signer.secretKeyHex)
-        let isApprovedByRing = try ring.outcome(of: request.rawUrl, pubky: seller.pubky) != nil
         // Until the account is shared and the approval's call has ended, so a resume that ends an earlier approval of the shop
         // comes before or after all of it.
         return try await signer.wallet.takeTurn {
-            // After a lock the sheet starts again while its first call goes on, and that one can use up what Ring approved.
             guard try !isApprovedByRing || ring.outcome(of: request.rawUrl, pubky: seller.pubky) != nil else {
                 return signer.wallet.progress.outcome(of: request.rawUrl, appId: shop.appId)
             }
