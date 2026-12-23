@@ -382,6 +382,16 @@ actor ReceiveAddressReservationStore {
         return info.address
     }
 
+    /// An address for a request to `contact`. Returns once a backup of the wallet holds it, or can't be made in time: a wallet
+    /// restored from an earlier one could give the address away again, and the payment would count for the wrong request.
+    func newRequestAddress(
+        for contact: String, backUp: () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending() }
+    ) async throws -> String {
+        let address = try await newAddress(for: contact)
+        _ = await backUp()
+        return address
+    }
+
     /// Whether no other phone on this wallet may have given out `address`, which `contact` was given here. Every address given
     /// here lies past those known until then, so another phone's reservations that reach it later say it may have. Once a
     /// backup holds it, that phone counts it among its own, and only a contact who got it there too tells.

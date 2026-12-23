@@ -65,6 +65,20 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertNotEqual(nextRequest, nextReceive)
     }
 
+    func testARequestsAddressIsBackedUpBeforeTheRequestCanGoOut() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        for isBackedUp in [true, false] {
+            var backedUp: [PaykitGivenAddress]?
+
+            let address = try await store.newRequestAddress(for: bob) {
+                backedUp = await store.givenAddressesSnapshot()?.values.first
+                return isBackedUp
+            }
+
+            XCTAssertEqual(backedUp?.last?.address, address, "The backup holds it, and a server that can't be reached stops no request")
+        }
+    }
+
     func testARequestNeverTakesTheAddressReceiveShows() async throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set(AddressWallet.address(0), forKey: "onchainAddress")
