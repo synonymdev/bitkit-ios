@@ -1029,7 +1029,8 @@ extension AppViewModel {
             let lightningAmount = context.requestedSats(lnurlPayData == nil ? .bolt11 : .lnurl) ??
                 scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
             let hasLightning = scannedLightningInvoice != nil || lnurlPayData != nil
-            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, lightningAmount))
+            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, lightningAmount)) ||
+                scannedLightningInvoice != nil && Self.awaitsChannel(state, amountSats: lightningAmount)
             paykitUsesUsdt = context.prefersUsdt(
                 onchainBalanceSats: max(state.spendableOnchainBalanceSats, alternativeOnchainBalanceSats),
                 canSendLightning: canUseLightning,
@@ -1199,9 +1200,7 @@ extension AppViewModel {
                             // Channels exist but none are usable (e.g. peer offline) and they could pay once it is
                             // back: still prefer lightning. The send sheet shows the sync overlay and either proceeds
                             // over lightning when the peer reconnects or falls back to onchain after its timeout.
-                            if paymentState.hasChannels, !paymentState.hasUsableChannels,
-                               paymentState.channelOutboundSats >= max(1, lightningAmount)
-                            {
+                            if Self.awaitsChannel(paymentState, amountSats: lightningAmount) {
                                 handleScannedLightningInvoice(lightningInvoice, bolt11: lnInvoice, onchainInvoice: invoice)
                                 return
                             }
@@ -1474,6 +1473,13 @@ extension AppViewModel {
     /// cannot pay, waiting for the node changes nothing, so the decision is made before it starts.
     nonisolated static func onlySparkCanPayAndCannot(_ state: ScanPaymentState, canSendLightning: Bool) -> Bool {
         !state.isNodeRunning && state.hasChannelFreeRail && !state.hasKnownChannels && !canSendLightning
+    }
+
+    /// The wallet's channels still connect after a start and one may pay `amountSats` once it is usable. The send waits for
+    /// that, and moves to Savings when it doesn't come.
+    nonisolated static func awaitsChannel(_ state: ScanPaymentState, amountSats: UInt64) -> Bool {
+        guard state.isNodeRunning else { return state.hasKnownChannels }
+        return state.hasChannels && !state.hasUsableChannels && state.channelOutboundSats >= max(1, amountSats)
     }
 
     private func handleScannedOnchainInvoice(_ invoice: OnChainInvoice) {

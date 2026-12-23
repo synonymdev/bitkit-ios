@@ -505,7 +505,7 @@ struct SendAmountView: View {
                     app.paykitSwapRoute = nil
                     navigationPath.append(.confirm)
                     return
-                case .refused, .stale:
+                case .refused, .waiting, .stale:
                     return
                 case .direct:
                     app.paykitSwapRoute = nil
