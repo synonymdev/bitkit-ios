@@ -857,6 +857,29 @@ class BackupService {
         }
     }
 
+    /// Backs up the wallet before an address just recorded as a contact's is sent to them, so a restore still knows whose it
+    /// is. Waits no longer than `timeout`: while the backup server can't be reached the address goes out all the same, and
+    /// the backup stays due. True when a backup with the address was completed in that time.
+    func backUpWalletBeforeSending(within timeout: Duration = .seconds(3)) async -> Bool {
+        markBackupRequired(category: .wallet)
+        let (results, end) = AsyncStream<Bool>.makeStream()
+        Task {
+            var outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+            // A run already under way may have read the wallet before the address was recorded.
+            if outcome == .completed, getBackupStatus(category: .wallet).isRequired {
+                outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+            }
+            end.yield(outcome == .completed)
+            end.finish()
+        }
+        let deadline = Task {
+            try? await Task.sleep(for: timeout)
+            end.finish()
+        }
+        defer { deadline.cancel() }
+        return await results.first { _ in true } ?? false
+    }
+
     func persistUsdtRecoveryBackup(snapshot: String) async throws {
         markBackupRequired(category: .usdt, schedule: false)
         do {
@@ -945,9 +968,13 @@ class BackupService {
         paykitWallet: PaykitWalletBackupStore = .keychain,
         attempts: OnchainSendAttemptService = .shared,
         legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        monitorOnNode: @escaping SettingsViewModel.MonitorOnNode = {
+            try await LightningService.shared.addAddressTypeToMonitor($0, isCurrent: $1)
+        }
     ) async throws {
         guard !additions.isEmpty else { return }
+        let isCurrent = await reservations.walletCheck()
         if !additions.transfers.isEmpty {
             let claimed = await MainActor.run { () -> Set<String>? in
                 guard let balances = LightningService.shared.balances else { return nil }
@@ -956,10 +983,22 @@ class BackupService {
             }
             try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
         }
+        let addressTypes = await reservations.newlyReservedAddressTypes(
+            in: additions.reservedReceiveIndexCeilings, givenAddresses: additions.givenAddresses
+        )
+        // Before the reservations are saved, so a stop in between can't leave a type unwatched for good.
+        await SettingsViewModel.shared.ensureMonitoring(addressTypes)
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
+            givenAddresses: additions.givenAddresses,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
+        // On its own, so a node that is busy or not running never holds up the backup. A wipe doesn't wait for it.
+        Task.detached {
+            await SettingsViewModel.shared.monitorOnRunningNode(addressTypes, isCurrent: isCurrent, monitor: monitorOnNode)
+            // This node may not have reached the addresses the other device reserved.
+            await reservations.revealReserved(isCurrent: isCurrent)
+        }
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
             try await LegacyPaykitWalletBackup.add(
                 additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, sending: attempts.blockingAttempt(), to: legacyPaykit
@@ -1151,8 +1190,11 @@ class BackupService {
                 try TransferStorage.shared.upsertList(payload.transfers)
                 await ReceiveAddressReservationStore.shared.restoreBackup(
                     payload.privatePaykitHighestReservedReceiveIndexByAddressType,
+                    givenAddresses: payload.paykitGivenAddresses,
                     legacyPublicAddresses: payload.publicPaykitLegacyAddresses
                 )
+                // Before the node starts, so its first scan finds what was paid to those addresses.
+                await SettingsViewModel.shared.monitorReservedAddressTypes()
                 try await WatchOnlyAccountManager.shared.restore(
                     payload.watchOnlyAccounts,
                     allocationState: payload.watchOnlyAccountAllocationState
@@ -1775,6 +1817,7 @@ class BackupService {
                 try walletRestoreGate.requireReplacementBackupAllowed()
                 let transfers = try TransferStorage.shared.getAll()
                 let reservedReceiveIndexes = await ReceiveAddressReservationStore.shared.backupSnapshot()
+                let givenAddresses = await ReceiveAddressReservationStore.shared.givenAddressesSnapshot()
                 let legacyPublicAddresses = await ReceiveAddressReservationStore.shared.legacyPublicAddressesSnapshot()
                 let watchOnlyAccountSnapshot = try WatchOnlyAccountStore.backupSnapshot()
                 let usdtSnapshot: String?
@@ -1796,6 +1839,7 @@ class BackupService {
                     watchOnlyAccountAllocationState: watchOnlyAccountSnapshot.allocationState,
                     usdtWallet: usdtSnapshot,
                     privatePaykitHighestReservedReceiveIndexByAddressType: reservedReceiveIndexes,
+                    paykitGivenAddresses: givenAddresses,
                     paykitSdkBackupState: legacyPaykit.paykitSdkBackupState,
                     paykitPaymentState: legacyPaykit.paymentState(activeOnchainAttempt: activeOnchainAttempt),
                     publicPaykitLegacyAddresses: legacyPublicAddresses,

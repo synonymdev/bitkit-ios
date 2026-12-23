@@ -928,6 +928,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 return name
             },
             close: { recorder.record("close \($0)") },
+            identityLeaves: { recorder.record("identity leaves \($0)") },
             feed: { wallet in
                 recorder.record("feed \(wallet)")
                 while !Task.isCancelled {
@@ -966,7 +967,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         _ = await start.value
         try await wipe.value
 
-        XCTAssertEqual(recorder.events, ["marker refused", "close wallet1", "remove store"])
+        XCTAssertEqual(recorder.events, ["marker refused", "identity leaves wallet1", "close wallet1", "remove store"])
         XCTAssertFalse(recorder.events.contains("opened"))
         let wallet = await lifecycle.wallet
         XCTAssertNil(wallet)
@@ -1107,7 +1108,8 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         // The feed may end before or after the wallet's close returns, but always before the store goes.
         XCTAssertEqual(recorder.events.last, "remove store")
         XCTAssertEqual(
-            Set(recorder.events.dropLast()), ["marker wallet1", "feed wallet1", "opened", "close wallet1", "feed ended wallet1"]
+            Set(recorder.events.dropLast()),
+            ["marker wallet1", "feed wallet1", "opened", "identity leaves wallet1", "close wallet1", "feed ended wallet1"]
         )
     }
 
@@ -1218,6 +1220,25 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         await lifecycle.shutdown()
         await lifecycle.start()
         XCTAssertEqual(restores.events.count, 2)
+    }
+
+    func testOnlyASignOutOrAWipeTellsThatTheIdentityLeaves() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        func closing(_ close: () async throws -> Void) async throws -> [String] {
+            await lifecycle.start()
+            let opened = recorder.events.count
+            try await close()
+            return recorder.events.dropFirst(opened).filter { $0.contains("leaves") || $0.hasPrefix("close") }
+        }
+
+        let paused = try await closing { await lifecycle.shutdown() }
+        let signedOut = try await closing { await lifecycle.shutdown(identityLeaves: true) }
+        let wiped = try await closing { try await lifecycle.wipe() }
+
+        XCTAssertEqual(paused, ["close wallet1"], "The contacts keep their payment lists")
+        XCTAssertEqual(signedOut, ["identity leaves wallet2", "close wallet2"])
+        XCTAssertEqual(wiped, ["identity leaves wallet3", "close wallet3"])
     }
 
     func testAShutdownKeepsTheStoreAndOnlyAWipeRemovesIt() async throws {

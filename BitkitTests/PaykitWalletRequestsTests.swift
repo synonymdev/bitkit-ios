@@ -352,6 +352,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func unblock(peer: Data) async throws {
             blocked.remove(peer)
         }
+
+        func withdrawListFrom(recipient _: Data) async throws {}
     }
 
     private actor FakeEffects: PaykitOutcomeEffects {

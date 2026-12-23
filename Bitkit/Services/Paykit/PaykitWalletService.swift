@@ -97,6 +97,8 @@ final class PaykitWalletService: Sendable {
     static let feedReadPublisher: AnyPublisher<Void, Never> =
         NotificationCenter.default.publisher(for: feedReadNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
+    /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back.
+    private static let listWithdrawalLimit: Duration = .seconds(3)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     private static let feedReads = PaykitFeedReads()
 
@@ -175,9 +177,11 @@ final class PaykitWalletService: Sendable {
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
-    /// A sign-in through Pubky Ring that still waits ends too, and so does a shop's approval.
-    func shutdown() async {
-        await Self.shutDown(ringSignIn, .shared, lifecycle)
+    /// A sign-in through Pubky Ring that still waits ends too, and so does a shop's approval. `identityLeaves` is true at a
+    /// sign-out, a profile deletion, a wipe and when Paykit is turned off, which take the contacts' payment lists back; after
+    /// any other close the contacts keep them.
+    func shutdown(identityLeaves: Bool) async {
+        await Self.shutDown(ringSignIn, .shared, lifecycle, identityLeaves: identityLeaves)
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
@@ -185,10 +189,13 @@ final class PaykitWalletService: Sendable {
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
     /// of the identity signed in next.
     static func shutDown(
-        _ ringSignIn: PaykitRingSignIn, _ ringShops: PaykitRingShopApproval, _ lifecycle: PaykitWalletLifecycle<some Sendable>
+        _ ringSignIn: PaykitRingSignIn,
+        _ ringShops: PaykitRingShopApproval,
+        _ lifecycle: PaykitWalletLifecycle<some Sendable>,
+        identityLeaves: Bool = false
     ) async {
         async let ended: Void = ringSignIn.stop()
-        await lifecycle.shutdown()
+        await lifecycle.shutdown(identityLeaves: identityLeaves)
         // Only now: a call that still ran in the wallet may have asked Ring for a shop.
         await ringShops.end()
         await ended
@@ -211,12 +218,18 @@ final class PaykitWalletService: Sendable {
             signingWallet?.close()
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
+            await PaykitContactLists.shared.walletClosed()
             do {
                 try await wallet.shutdown()
             } catch {
                 Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
             }
             await signingWallet?.callsEnded()
+        },
+        identityLeaves: { wallet in
+            // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
+            openSigningWallet.withLock { $0 }?.close()
+            _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
         },
         feed: { await PaykitWalletService.runFeed($0) },
         removeStore: { try PaykitWalletService.removeStore() },
@@ -229,6 +242,7 @@ final class PaykitWalletService: Sendable {
         // A closed or wiped wallet's reads count for nothing.
         feedEnded: { feedReads.closed() },
         drain: {
+            await PaykitContactLists.shared.passEnded()
             await PaykitWalletRequests.shared.outcomesHandled()
             await PaykitWalletRequests.shared.ordersSettled()
             PaykitPaymentWaits.setClosing(false)
@@ -240,6 +254,7 @@ final class PaykitWalletService: Sendable {
             try FileManager.default.removeItem(at: Env.paykitStorage)
         }
         PaykitWalletRequests.shared.storeRemoved()
+        PaykitContactListFile.live.removed()
     }
 
     /// What opening must clear before it enrolls anew.
@@ -275,7 +290,7 @@ final class PaykitWalletService: Sendable {
     @MainActor static var isRecoveryModeShown = false {
         didSet {
             if isRecoveryModeShown, !oldValue {
-                Task { await shared.shutdown() }
+                Task { await shared.shutdown(identityLeaves: false) }
             }
         }
     }
@@ -452,6 +467,9 @@ final class PaykitWalletService: Sendable {
                         hasResumedPayments = await resumePayments(wallet) && isNodeRunning
                     }
                     await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
+                }
+                if PaykitFeedReadEnd(report) == .complete {
+                    await PaykitContactLists.shared.afterReceive(wallet)
                 }
                 try await wallet.flush()
                 for notice in try await wallet.notices() {

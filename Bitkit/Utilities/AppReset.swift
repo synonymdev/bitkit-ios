@@ -98,7 +98,7 @@ final class AppReset: WipeStepExecutor {
         _ service: PubkySessionService,
         contacts: ContactsManager?,
         removeV01Endpoints: () async -> Void = {},
-        stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown() },
+        stopPaykitWallet: @escaping () async -> Void = { await PaykitWalletService.shared.shutdown(identityLeaves: true) },
         stopSwapWork: @escaping () async -> Void = { await PubkySwapsRouteService.stopBackgroundWork() },
         timeout: Duration = waitTimeout,
         _ body: () async throws -> Void

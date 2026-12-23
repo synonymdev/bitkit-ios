@@ -414,6 +414,7 @@ struct AppScene: View {
                     .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
                 for await _ in changes.values {
                     Task { await PaykitWalletRequests.shared.checkReceivedPayments() }
+                    Task { await PaykitContactLists.shared.paymentsChanged() }
                 }
             }
             .onChange(of: paymentRequests.expirations) { queueExpiryToast() }
@@ -914,6 +915,7 @@ struct AppScene: View {
 
     @Sendable
     private func setupTask() async {
+        CoreService.shared.activity.namePayments()
         // Not in the view model's init: SwiftUI builds view models it then drops, and one of those would take over.
         BackupService.shared.usdtWallet = wallet.usdtWallet
         AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
@@ -1275,7 +1277,7 @@ struct AppScene: View {
             contactsManager.reset()
             paymentRequestPresenter.reset()
             paykitShutdown = Task {
-                await PaykitWalletService.shared.shutdown()
+                await PaykitWalletService.shared.shutdown(identityLeaves: true)
                 // Without its wallet the list is empty, so nothing more expires.
                 await paymentRequests.load()
             }

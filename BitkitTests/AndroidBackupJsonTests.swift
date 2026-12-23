@@ -58,6 +58,38 @@ final class AndroidBackupJsonTests: XCTestCase {
         XCTAssertEqual(backup.pubkyContactProfileOverrides?.values.first?.name, "Contact Wallet")
     }
 
+    /// The same text is a test of bitkit-android, so each app reads what the other wrote.
+    func testTheAddressesContactsGotReadTheSameInBothApps() throws {
+        let key = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let json = #"""
+        {"version":1,"createdAt":1,"transfers":[],"paykitGivenAddresses":{"\#(key)":[
+          {"addressType":"nativeSegwit","receiveIndex":41,"address":"bcrt1q41"},
+          {"addressType":"taproot","receiveIndex":3,"address":null},
+          {"addressType":"nativeSegwit","receiveIndex":42,"address":"bcrt1q42"},
+          {"addressType":"nativeSegwit","receiveIndex":7}
+        ]}}
+        """#
+        let given = [
+            PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 41, address: "bcrt1q41"),
+            PaykitGivenAddress(addressType: "taproot", receiveIndex: 3, address: nil),
+            PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 42, address: "bcrt1q42"),
+            PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 7, address: nil),
+        ]
+
+        let payload = try JSONDecoder().decode(WalletBackupV1.self, from: Data(json.utf8))
+        let rewritten = try JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(payload))
+
+        XCTAssertEqual(payload.paykitGivenAddresses, [key: given])
+        XCTAssertEqual(rewritten["paykitGivenAddresses"], try JSONDecoder().decode(JSONValue.self, from: Data(#"""
+        {"\#(key)":[
+          {"addressType":"nativeSegwit","receiveIndex":41,"address":"bcrt1q41"},
+          {"addressType":"taproot","receiveIndex":3},
+          {"addressType":"nativeSegwit","receiveIndex":42,"address":"bcrt1q42"},
+          {"addressType":"nativeSegwit","receiveIndex":7}
+        ]}
+        """#.utf8)))
+    }
+
     func testAndroidSettingsRestoreUnderIosKeysAndValues() throws {
         let suiteName = "AndroidBackupJsonTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
