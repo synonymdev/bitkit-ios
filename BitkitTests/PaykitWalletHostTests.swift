@@ -1981,9 +1981,10 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             await lifecycle.pause()
 
             await lifecycle.resume()
-            await waitUntil { recorder.events.contains("gone") }
+            await waitUntil { recorder.events.contains("gone") && recorder.events.contains("nothing to open") }
 
             XCTAssertFalse(lifecycle.isAway)
+            XCTAssertTrue(recorder.events.contains("nothing to open"), "No reminder is left whose tap opens nothing")
             XCTAssertEqual(
                 recorder.events.filter { $0 == "forgotten" || $0 == "gone" }, ["forgotten", "gone"],
                 "The screens empty as for any closed wallet"

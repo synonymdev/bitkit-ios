@@ -701,6 +701,8 @@ final class PaykitWalletService: Sendable {
 
     private static func opens(_ signingWallet: PaykitSigningWallet, store: PaykitWalletStore) {
         openSigningWallet.withLock { $0 = signingWallet }
+        // `signingWallet` took over what it goes on with.
+        closedSigningWallet.withLock { $0 = nil }
         openStore.withLock { $0 = store }
     }
 

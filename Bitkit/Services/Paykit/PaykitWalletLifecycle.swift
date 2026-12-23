@@ -19,7 +19,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
-        /// Awaited when a start finds nothing to open: Paykit is off, or nobody is signed in.
+        /// Awaited when a start finds nothing to open: Paykit is off, nobody is signed in, or another installation signs for
+        /// the identity.
         var nothingToOpen: @Sendable () async -> Void = {}
         /// Ends a wait the feed is in at a close, so the close never waits it out.
         var endFeedWait: @Sendable () -> Void = {}
@@ -305,6 +306,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         } catch {
             guard attempt.isCurrent else { return }
             Logger.error("Paykit wallet did not open: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
+            if PaykitWalletService.isManagedElsewhere(error) {
+                await operations.nothingToOpen()
+            }
             throw error
         }
     }

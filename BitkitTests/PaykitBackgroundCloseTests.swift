@@ -9,6 +9,7 @@ final class PaykitBackgroundCloseTests: XCTestCase {
         private(set) var events: [String] = []
         private(set) var isWorking = false
         var isStoreLost = false
+        var isEnabled = true
         private var ended: [CheckedContinuation<Void, Never>] = []
 
         func startWork() {
@@ -24,6 +25,7 @@ final class PaykitBackgroundCloseTests: XCTestCase {
 
         var calls: PaykitBackgroundClose.Calls {
             .init(
+                isEnabled: { self.isEnabled },
                 workEnded: {
                     guard self.isWorking else { return }
                     await withCheckedContinuation { self.ended.append($0) }
@@ -110,6 +112,34 @@ final class PaykitBackgroundCloseTests: XCTestCase {
 
         XCTAssertEqual(wallet.events, ["close", "open"], "Every call of it would fail")
         wallet.endWork()
+    }
+
+    func testWhilePaykitIsOffTheBackgroundChangesNothing() async {
+        let (begin, end) = (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask)
+        var asked: [String] = []
+        Bitkit.BackgroundTime.beginTask = { name, _ in
+            asked.append(name)
+            return .invalid
+        }
+        defer { (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask) = (begin, end) }
+        wallet.isEnabled = false
+        let close = close()
+
+        await close.sceneChanged(to: .background)?.value
+        await close.sceneChanged(to: .active)?.value
+
+        XCTAssertEqual(wallet.events, [])
+        XCTAssertFalse(asked.contains("paykit close"))
+    }
+
+    func testAWalletClosedBeforePaykitWasTurnedOffHearsOfTheReturn() async {
+        let close = close()
+        await close.sceneChanged(to: .background)?.value
+        wallet.isEnabled = false
+
+        await close.sceneChanged(to: .active)?.value
+
+        XCTAssertEqual(wallet.events, ["close", "open"], "Whatever waits for the return goes on, and finds Paykit off")
     }
 
     func testASecondLeavingWaitsForTheWorkAsTheFirst() async throws {

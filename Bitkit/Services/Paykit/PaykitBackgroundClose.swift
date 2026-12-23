@@ -9,6 +9,8 @@ final class PaykitBackgroundClose {
     static let shared = PaykitBackgroundClose(calls: .live)
 
     struct Calls {
+        /// Whether Paykit is on.
+        var isEnabled: () -> Bool
         /// Returns once nothing runs in the wallet that the close would cut short.
         var workEnded: () async -> Void
         /// Whether the open wallet can't use its store anymore, as iOS ended the background time.
@@ -17,6 +19,7 @@ final class PaykitBackgroundClose {
         var open: () async -> Void
 
         static let live = Calls(
+            isEnabled: { PaykitFeatureFlags.isUIEnabled },
             workEnded: { await PaykitWalletService.shared.workEnded() },
             isStoreLost: { PaykitWalletService.isStoreLost },
             close: { await PaykitWalletService.shared.closeForBackground() },
@@ -39,7 +42,8 @@ final class PaykitBackgroundClose {
     @discardableResult
     func sceneChanged(to phase: ScenePhase) -> Task<Void, Never>? {
         let isInBackground = phase == .background
-        guard isInBackground != self.isInBackground else { return nil }
+        // While Paykit is off no wallet holds a store. A return counts all the same, as something may wait for it.
+        guard isInBackground != self.isInBackground, !isInBackground || calls.isEnabled() else { return nil }
         self.isInBackground = isInBackground
         let earlier = step
         // Ends a close's wait for what runs. A close that began goes on, and the opening comes after it.
@@ -55,8 +59,8 @@ final class PaykitBackgroundClose {
             defer { backgroundTime.end() }
             await earlier?.value
             _ = await withDeadline(limit) { await calls.workEnded() }
-            // Back in front, a wallet that can go on stays open.
-            guard !Task.isCancelled || calls.isStoreLost() else { return }
+            // Back in front, the wallet stays open.
+            guard !Task.isCancelled else { return }
             await calls.close()
         }
     }
@@ -65,6 +69,10 @@ final class PaykitBackgroundClose {
         Task { [calls] in
             await earlier?.value
             guard !Task.isCancelled else { return }
+            // Asked only now, as iOS can take the store until the app is back.
+            if calls.isStoreLost() {
+                await calls.close()
+            }
             await calls.open()
         }
     }
