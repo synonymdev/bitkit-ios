@@ -269,7 +269,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         func status(_ status: AllowanceStatus, proposedHere: Bool = true, from: String? = nil, until: String? = nil) throws -> PaykitAllowance
             .Status
         {
-            var allowance = try view(1, status: status, proposedHere: proposedHere)
+            // Only the side that is paid lists one with a start or an end.
+            var allowance = try view(1, role: .allowee, status: status, proposedHere: proposedHere)
             allowance.terms?.activeFrom = from
             allowance.terms?.expiresAt = until
             return try XCTUnwrap(PaykitAllowance(allowance)).status(at: Self.now)
@@ -624,7 +625,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         XCTAssertNotNil(try PaykitAllowance(view(1)))
-        for terms in [daily, lifetime, usdt, nil] {
+        for terms in [daily, lifetime, expiring, usdt, nil] {
             var other = try view(1)
             other.terms = terms
             XCTAssertNil(PaykitAllowance(other))
