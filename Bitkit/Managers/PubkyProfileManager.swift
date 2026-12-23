@@ -718,7 +718,8 @@ class PubkyProfileManager: ObservableObject {
         return PaykitWalletService.isManagedElsewhere(failure ?? nil)
     }
 
-    /// Signs in with a pubky owned by Pubky Ring. The secret is read just-in-time and never persisted here. Throws
+    /// Signs in with a pubky owned by Pubky Ring, unless another one is signed in. The secret is read just-in-time and
+    /// never persisted here. Throws
     /// `RingManagesIdentity`, signed out again, when Bitkit may not set the pubky up by itself.
     func adoptRingIdentity(
         pubky: String,
@@ -738,6 +739,10 @@ class PubkyProfileManager: ObservableObject {
             Self.isRingAdoptionInFlight = false
             isAdoptingRingIdentity = false
             Self.endSessionMutation()
+        }
+        // The Paykit wallet of the pubky signed in now would stay open under the new one.
+        guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else {
+            throw PubkyServiceError.identityChanged
         }
         let sourceApp = SharedPubkyKeychain.ringSourceApp
         guard let secretKeyHex = loadSecret(sourceApp, pubky) else {
