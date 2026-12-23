@@ -229,6 +229,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         state.appId = backup.appId.hexaData
         state.isRestoring = true
+        state.restoredSignerId = try signerIds.load()
         let wallet: Steps.Wallet
         do {
             wallet = try await steps.restore(appId: backup.appId.hexaData, bytes: backup.data)
@@ -253,12 +254,15 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try savedState()?.isRestoring ?? false
     }
 
-    /// Signs from this installation on, with the signer ID the wallet's backup kept. False without that ID.
+    /// Signs from this installation on, with the signer ID the wallet's backup had when the restore began. False without that ID.
     private func bringSignerBack(
         identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Bool {
-        guard let signerId = try signerIds.load() else { return false }
-        try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
+        guard var state = try savedState(), let signerId = state.restoredSignerId else { return false }
+        let restoredId = try await restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) }
+        try signerIds.save(restoredId)
+        state.restoredSignerId = restoredId
+        try stateStore.save(state)
         return true
     }
 
@@ -273,13 +277,18 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     }
 
     /// Brings the signer back and ends the restore. Without `identitySecret`, as for an identity Pubky Ring signs for, there is
-    /// none to bring back.
+    /// none to bring back, nor once another installation signs.
     func finishRestore(identitySecret: Data?, restoringSigner: (() async throws -> Data) async throws -> Data) async throws {
         if let identitySecret {
-            _ = try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner)
+            do {
+                _ = try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner)
+            } catch WalletError.NotSigner {
+                Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
+            }
         }
         guard var state = try savedState() else { return }
         state.isRestoring = nil
+        state.restoredSignerId = nil
         try stateStore.save(state)
     }
 }
@@ -326,7 +335,13 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             try removeStore()
             return try await enroll(restoringSigner)
         }
-        guard try flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
+        do {
+            guard try restored != nil || flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
+        } catch {
+            // The caller never gets this wallet, so it shuts down here.
+            await flow.steps.close(wallet)
+            throw error
+        }
         var isSignerBack = false
         do {
             switch try await flow.steps.readFeed(wallet) {

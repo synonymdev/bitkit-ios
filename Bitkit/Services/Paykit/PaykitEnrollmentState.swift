@@ -18,6 +18,9 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var ringSession: String?
     /// Set from a restore out of the wallet backup until the restored app read its feed to the end and signs again.
     var isRestoring: Bool?
+    /// The signer ID the wallet's backup had when that restore began, if there is a signer to bring back. The backup's one can
+    /// become the ID of a phone that was set up since.
+    var restoredSignerId: Data?
     /// The App ID whose approval Pubky Ring took back (`PaykitRingRemoval`).
     var removedAppId: Data?
     /// Set by an enrollment until the new app first read its feed to the end: only then does it know whom the user blocked.

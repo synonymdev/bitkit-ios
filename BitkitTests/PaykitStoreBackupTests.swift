@@ -357,6 +357,7 @@ final class PaykitStoreUploadTests: XCTestCase {
         var error: Error?
         var readError: Error?
         var writeError: Error?
+        var beforeBuild: () async -> Void = {}
         var beforeWrite: () async -> Void = {}
         private(set) var writes = 0
         /// As the server's client does: it hands a copy over once, also when the write after it failed.
@@ -370,6 +371,7 @@ final class PaykitStoreUploadTests: XCTestCase {
                 try await merge(stored)
                 seen.insert(stored)
             }
+            await beforeBuild()
             let next = try await build()
             seen.insert(next)
             await beforeWrite()
@@ -606,6 +608,39 @@ final class PaykitStoreUploadTests: XCTestCase {
         await removal.value
 
         XCTAssertNil(try PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity))
+    }
+
+    /// No later start could read it either, so the identity enrolls and its next backup replaces the copy.
+    func testARestoreTakesACopyThatDoesNotDecryptForNone() async throws {
+        server.stored = Data([1])
+        server.readError = VssError.GetError(errorDetails: "decrypt")
+
+        let store = try await service(PaykitStoreBackups(directory: directory)).storedPaykitStore(of: identity)
+
+        XCTAssertNil(store)
+    }
+
+    func testAnUploadAWipeOvertookWritesNothingAfterIt() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        let (building, isBuilding) = AsyncStream<Void>.makeStream()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        server.beforeBuild = {
+            isBuilding.yield()
+            for await _ in held {}
+        }
+        let running = Task { await service.triggerBackup(category: .paykitStore) }
+        for await _ in building {
+            break
+        }
+
+        service.setWiping(true)
+        service.setWiping(false)
+        release.finish()
+        _ = await running.value
+
+        XCTAssertNil(server.stored)
+        XCTAssertTrue(stores.needsBackup)
     }
 
     func testBeforeAResetOnlyAChangedStoreIsBackedUp() async throws {

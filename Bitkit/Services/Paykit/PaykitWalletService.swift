@@ -297,7 +297,7 @@ final class PaykitWalletService: Sendable {
         await PaykitPublicEndpoints.shared.sync(wallet, in: attempt)
     }
 
-    private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
+    static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in await close { try await wallet.shutdown() } },
         leave: { wallet in
@@ -338,6 +338,7 @@ final class PaykitWalletService: Sendable {
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
         feedEnded: {
+            unfinishedRestore.withLock { $0 = nil }
             feedReads.closed()
             PaykitStoreBackups.shared.closed()
         },
@@ -367,8 +368,8 @@ final class PaykitWalletService: Sendable {
         await signingWallet?.callsEnded()
     }
 
-    /// What is left to do for a restored wallet beside its feed.
-    private static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+    /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.
+    static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
 
     /// The installed wallet, opened only to withdraw the public endpoints while none is open, as before the node
     /// started. It pays nothing. Nil when they are down already, no wallet is installed or no session is left to write
@@ -487,6 +488,17 @@ final class PaykitWalletService: Sendable {
             storedKey()
         }
         guard let key, !key.isEmpty else { return nil }
+        return key
+    }
+
+    /// The key that signs for a pubky made in Bitkit; nil for one Pubky Ring signs for. Throws when it can't be read now, and
+    /// when a sign-out took it away meanwhile: neither says that there is no signer.
+    static func signerKeyHex(
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        storedKey: () throws -> String? = { try Keychain.loadString(key: .pubkySecretKey) }
+    ) throws -> String? {
+        guard adopted == nil else { return nil }
+        guard let key = try storedKey(), !key.isEmpty else { throw CancellationError() }
         return key
     }
 
@@ -632,14 +644,14 @@ final class PaykitWalletService: Sendable {
         _ flow: PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps>, attempt: PaykitOpenAttempt, signingWallet: PaykitSigningWallet
     ) -> @Sendable () async -> Void {
         {
-            // Ring signs for a pubky it shares.
-            var identitySecret = AdoptedPubkyReference.current == nil ? heldSecretKeyHex()?.hexaData : nil
+            var identitySecret: Data?
             defer {
                 if let count = identitySecret?.count {
                     identitySecret?.resetBytes(in: 0 ..< count)
                 }
             }
             do {
+                identitySecret = try signerKeyHex()?.hexaData
                 try await signingWallet.run { _ in
                     try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                 }
