@@ -11,12 +11,13 @@ extension AppViewModel {
     /// Asks Paykit where a payment of `amount` to the contact goes, so the review shows exactly that and the payment names
     /// it. Until the user entered the amount, only the ways to pay were known. A request names its own amount.
     ///
-    /// Nothing is asked when the send already shows this amount, unless `again`. Returns whether it still pays the
-    /// destination it paid before.
+    /// Nothing is asked when the send already shows this amount, unless `again`. A hardware wallet is no longer the source
+    /// once the payment goes over Lightning. Returns whether it still pays the destination it paid before.
     @discardableResult
     func previewContactPayment(
         _ amount: PaykitAmount,
         again: Bool = false,
+        hwSend: HwSendCoordinator? = nil,
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
         decodeInvoice: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) async throws -> Bool {
@@ -48,7 +49,7 @@ extension AppViewModel {
             let details = try await decodedDetails(of: fresh, amountSats: amount.atomic, decodeInvoice: decodeInvoice)
             try checkCurrent()
             refreshed.destinations = refreshed.destinations.namingLnurl(details.lnurlPayload)
-            show(details, of: refreshed)
+            show(details, of: refreshed, hwSend: hwSend)
         }
         contactPaymentContext = refreshed
         return isPaid(at: paid)
@@ -118,7 +119,7 @@ extension AppViewModel {
 
     /// Shows `details`, paid from the source picked, or from the other one when they leave that nothing to pay. A route
     /// through a service was quoted for one address, so it is dropped once the ways to pay are others.
-    private func show(_ details: ContactDetails, of context: ContactPaymentContext) {
+    private func show(_ details: ContactDetails, of context: ContactPaymentContext, hwSend: HwSendCoordinator?) {
         if let previous = paykitRoute,
            var route = PaykitRouteService.routeUi(for: context, canRouteThroughSpark: previous.offersSparkLeg),
            route.endpoints != previous.endpoints
@@ -139,6 +140,7 @@ extension AppViewModel {
         if selectedWalletToPayFrom == .lightning, !hasLightning, !paysOnchainFromSpending, details.onchain != nil {
             selectedWalletToPayFrom = .onchain
         } else if selectedWalletToPayFrom == .onchain, details.onchain == nil, hasLightning {
+            hwSend?.selectWallet(nil)
             selectedWalletToPayFrom = .lightning
         }
     }

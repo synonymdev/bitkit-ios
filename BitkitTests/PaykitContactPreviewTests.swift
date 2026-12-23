@@ -199,6 +199,20 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination), "A payment to no contact")
     }
 
+    func testAHardwareWalletIsNoLongerTheSourceOnceTheContactTakesOnlyLightning() async throws {
+        let hwSend = HwSendCoordinator(walletId: "hw", retainedSends: .inMemory())
+        open([way(.onchain, address, sats: 1)])
+        host.contactAnswer = { [way = way(.onchain, otherAddress, sats: 1500)] _, _ in [way] }
+        _ = try await preview(1500, hwSend: hwSend)
+        XCTAssertEqual(hwSend.walletId, "hw", "It pays any address")
+
+        host.contactAnswer = { [way = way(.bolt11, "invoice", sats: 1600)] _, _ in [way] }
+        _ = try await preview(1600, hwSend: hwSend)
+
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertFalse(hwSend.isActive)
+    }
+
     func testUsdtIsAskedForByItselfAndLeavesTheBitcoinDetails() async throws {
         open([way(.onchain, address, sats: 1), usdt("0x1111111111111111111111111111111111111111", units: 1)])
         app.paykitUsesUsdt = true
@@ -279,8 +293,10 @@ final class PaykitContactPreviewTests: XCTestCase {
         }
     }
 
-    private func preview(_ sats: UInt64, again: Bool = false) async throws -> Bool {
-        try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats), again: again, host: host, decodeInvoice: decoded)
+    private func preview(_ sats: UInt64, again: Bool = false, hwSend: HwSendCoordinator? = nil) async throws -> Bool {
+        try await app.previewContactPayment(
+            PaykitAmount(asset: .btc, atomic: sats), again: again, hwSend: hwSend, host: host, decodeInvoice: decoded
+        )
     }
 
     private func decoded(_ value: String) async throws -> BitkitCore.Scanner {

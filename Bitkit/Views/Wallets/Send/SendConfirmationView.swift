@@ -596,7 +596,7 @@ struct SendConfirmationView: View {
         isPreviewingContact = true
         defer { isPreviewingContact = false }
         do {
-            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats))
+            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats), hwSend: hwSend)
         } catch is CancellationError {
         } catch {
             app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
