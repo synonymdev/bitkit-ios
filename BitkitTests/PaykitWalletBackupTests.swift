@@ -223,26 +223,48 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(backup.isLegacyNoticeShown(of: identity), "Shown on one phone is shown")
     }
 
-    func testAPaymentKnownToHaveGoneThroughIsNeverPendingAgainWhoeverStillSaysSo() async throws {
-        func payments(_ first: LegacyPaykitPayment.Kind, _ second: LegacyPaykitPayment.Kind) -> [LegacyPaykitPayment] {
-            [("1", first), ("2", second)].map { id, kind in
-                LegacyPaykitPayment(id: id, contact: "pubkya", amount: Amount(asset: "usd", value: "1"), at: 5, kind: kind)
+    private func payments(_ kinds: LegacyPaykitPayment.Kind...) -> [LegacyPaykitPayment] {
+        kinds.enumerated().map { index, kind in
+            LegacyPaykitPayment(id: "\(index + 1)", contact: "pubkya", amount: Amount(asset: "usd", value: "1"), at: 5, kind: kind)
+        }
+    }
+
+    private func kinds(in backup: PaykitWalletBackup) -> [String: String] {
+        (backup.parts["legacyImport"]?.object?[identity.hex]?.object?["rows"]?.object ?? [:]).compactMapValues { $0.object?["kind"]?.string }
+    }
+
+    func testAPaymentThatWentThroughNeverCountsAsFailed() {
+        for kind in [LegacyPaykitPayment.Kind.paid, .received] {
+            for (first, second) in [(kind, .failed), (.failed, kind)] {
+                var (backup, other) = (PaykitWalletBackup(), PaykitWalletBackup())
+                backup.addLegacyPayments(payments(first), of: identity)
+                other.addLegacyPayments(payments(second), of: identity)
+
+                var merged = backup
+                merged.add(other)
+                backup.addLegacyPayments(payments(second), of: identity)
+
+                XCTAssertEqual(kinds(in: merged), ["1": kind.rawValue])
+                XCTAssertEqual(kinds(in: backup), ["1": kind.rawValue])
             }
         }
-        func shown(_ backup: PaykitWalletBackup) -> [LegacyPaykitPayment] {
-            backup.legacyPayments(of: identity).sorted { $0.id < $1.id }
-        }
-        let settled = payments(.paid, .received)
+    }
+
+    func testAPaymentKnownToHaveEndedIsNeverPendingAgainWhoeverStillSaysSo() async throws {
+        let pending = payments(.pending, .pending, .pending)
+        let settled = payments(.paid, .received, .failed)
         var backup = PaykitWalletBackup()
-        for payments in [payments(.pending, .pending), settled, payments(.pending, .pending)] {
+        for payments in [pending, settled, pending] {
             backup.addLegacyPayments(payments, of: identity)
         }
-        XCTAssertEqual(shown(backup), settled)
+        XCTAssertEqual(kinds(in: backup), ["1": "paid", "2": "received", "3": "failed"])
+        XCTAssertEqual(backup.legacyPayments(of: identity).sorted { $0.id < $1.id }, Array(settled.prefix(2)), "A failed one isn't shown")
 
         // This phone read only the wallet backup's older copy. The other one read the homeserver and finished the import.
         var others = backup
         others.setLegacyImportDone(of: identity)
-        try store.update { $0.addLegacyPayments(payments(.pending, .pending), of: identity) }
+        try store.update { $0.addLegacyPayments(pending, of: identity) }
+        let older = try store.current()
         let local = try wallet(String(decoding: JSONEncoder().encode(store.current()), as: UTF8.self))
         let stored = try wallet(String(decoding: JSONEncoder().encode(others), as: UTF8.self))
         let merged = try vssMergeJson(category: "WALLET", local: local, stored: stored)
@@ -251,7 +273,9 @@ final class PaykitWalletBackupTests: XCTestCase {
         )
 
         XCTAssertTrue(try store.current().isLegacyImportDone(of: identity), "No later run here reads the homeserver")
-        XCTAssertEqual(try shown(store.current()), settled)
+        XCTAssertEqual(try kinds(in: store.current()), ["1": "paid", "2": "received", "3": "failed"])
+        others.add(older)
+        XCTAssertEqual(kinds(in: others), ["1": "paid", "2": "received", "3": "failed"])
     }
 
     /// Two phones, one wallet: the new phone took signing over, then the old one writes the shared backup again.

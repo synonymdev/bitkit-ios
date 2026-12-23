@@ -66,7 +66,7 @@ final class LegacyPaykitImport {
     private let source: Source
     private let openIdentity: () -> String?
     private let currentDate: () -> Date
-    /// Identities whose blocks are in, and those with nothing left to take over before the next start.
+    /// Identities whose blocks and names are in, and those with nothing left to take over before the next start.
     private var blocksIn: Set<String> = []
     private var finished: Set<String> = []
     private var retryAt: Date?
@@ -114,12 +114,13 @@ final class LegacyPaykitImport {
     /// so when the app closes behind the PIN screen, the next start finds the notice still due.
     func showDueNotice(for publicKey: String, _ show: () -> Void) {
         guard let notice = dueNotice, PubkyPublicKeyFormat.matches(notice.publicKey, publicKey) else { return }
-        dueNotice = nil
-        // The user's other phone may have shown it since, which its backup says.
-        if (try? saved.current().isLegacyNoticeShown(of: notice.identity)) != true {
-            show()
-        }
         do {
+            // The user's other phone may have shown it since, which its backup says. While that can't be read, it stays due.
+            let isShown = try saved.current().isLegacyNoticeShown(of: notice.identity)
+            dueNotice = nil
+            if !isShown {
+                show()
+            }
             try saved.update {
                 $0.setLegacyNoticeShown(of: notice.identity)
                 if notice.isAll {
@@ -131,8 +132,8 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// The user is adding `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
-    /// block. Called before it is saved.
+    /// The user added `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
+    /// block. Called once it is saved, before a run can block anyone else.
     func forget(_ contact: String, of publicKey: String) {
         guard let publicKey = PubkyPublicKeyFormat.normalized(publicKey), let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
         addedHere[publicKey, default: []].insert(contact)
@@ -144,8 +145,9 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// Takes over what is still missing for `publicKey`. Returns whether everyone the user deleted on 3.2 is blocked, so that
-    /// others may save contacts too: false while the wallet is closed, a failed run waits or the homeserver doesn't answer.
+    /// Takes over what is still missing for `publicKey`. Returns whether everyone the user deleted on 3.2 is blocked and the
+    /// contacts' names are saved, so that others may save contacts too: false while the wallet is closed, a failed run waits
+    /// or the homeserver doesn't answer.
     /// Whatever a run cut short did stays, and the next one goes on from there.
     func run(
         for publicKey: String, contactsSaved: () async -> Void = {}, isStillCurrent: @escaping @MainActor @Sendable () -> Bool
@@ -206,7 +208,6 @@ final class LegacyPaykitImport {
                 try await host.blockContact(publicKey: person, evenIfSaved: isTakenOver, isStillCurrent: isCurrent)
             }
             try check()
-            blocksIn.insert(publicKey)
         }
 
         try await readDeletions()
@@ -219,12 +220,12 @@ final class LegacyPaykitImport {
         // Without those the user added here: a later run could take them for contacts of 3.2 and block them.
         try saved.update {
             $0.addLegacyContacts(names.filter { new.contains($0.key) || taken[$0.key] != nil }, except: here.blocked, of: identity)
-            $0.addLegacyPayments(
-                LegacyPaykitPayment.payments(in: old.state), failed: Set(old.state.paymentAttempts.filter { $0.outcome == .failed }.map(\.attemptId)),
-                of: identity
-            )
+            $0.addLegacyPayments(LegacyPaykitPayment.payments(in: old.state), of: identity)
         }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        if !old.isOutdated {
+            blocksIn.insert(publicKey)
+        }
         if new.isEmpty, !toBlock.isEmpty {
             await contactsSaved()
         }

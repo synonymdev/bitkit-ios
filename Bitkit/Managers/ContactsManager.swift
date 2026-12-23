@@ -836,11 +836,8 @@ class ContactsManager: ObservableObject {
             Logger.info("Dropped a contact add that a reset overtook", context: "ContactsManager")
             throw CancellationError()
         }
-        if let owner {
-            legacyPaykitImport.forget(prefixedKey, of: owner)
-        }
         try await overtaken(unless: isCurrent) {
-            try await contactsHost.saveContact(publicKey: prefixedKey)
+            try await savePicked(prefixedKey, of: owner, while: isCurrent)
         }
         guard isCurrent() else {
             Logger.info("Kept a contact add that a reset overtook out of the list", context: "ContactsManager")
@@ -857,6 +854,15 @@ class ContactsManager: ObservableObject {
         guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
         contacts.append(PubkyContact(publicKey: prefixedKey, profile: profile))
         contacts.sort(by: Self.isOrderedByName)
+    }
+
+    /// Saves a contact the user picked, who then is none of those taken over from Bitkit 3.2 any more. Once a reset overtook
+    /// the save nothing is noted, as a wipe leaves nothing behind.
+    private func savePicked(_ publicKey: String, of owner: String?, while isCurrent: @escaping @MainActor () -> Bool) async throws {
+        try await contactsHost.saveContact(publicKey: publicKey) { @MainActor [legacyPaykitImport] in
+            guard let owner, isCurrent() else { return }
+            legacyPaykitImport.forget(publicKey, of: owner)
+        }
     }
 
     /// Runs `body`, reading its failure as a cancellation once the session it began in has ended.
@@ -905,10 +911,7 @@ class ContactsManager: ObservableObject {
             guard isCurrent() else { break }
             do {
                 try Task.checkCancellation()
-                if let owner {
-                    legacyPaykitImport.forget(contact.publicKey, of: owner)
-                }
-                try await contactsHost.saveContact(publicKey: contact.publicKey)
+                try await savePicked(contact.publicKey, of: owner, while: isCurrent)
                 imported.append(contact)
             } catch {
                 failure = error
