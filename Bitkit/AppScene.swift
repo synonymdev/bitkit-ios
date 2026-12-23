@@ -452,11 +452,11 @@ struct AppScene: View {
             }
             .onReceive(PaykitAppApproval.ended) { app.toastResumedShopApproval($0.outcome) }
             // A read got through to the Dispatch, so an approval that couldn't may now.
-            .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppApprovals(onlyPending: true) }
+            .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppChanges(onlyPendingApprovals: true) }
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
             // from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
-                resumeAppApprovals()
+                resumeAppChanges()
                 guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
                       let check = pubkyProfile.sessionCheck(), check.session == session
                 else { return }
@@ -1293,13 +1293,15 @@ struct AppScene: View {
         network.isConnected ? localContactSession : nil
     }
 
-    /// Goes on with a shop's approval that was cut short. The user already said yes to it, so it needs no unlock.
-    private func resumeAppApprovals(onlyPending: Bool = false) {
+    /// Goes on with approvals and disconnects of apps that were cut short. The user already said yes to them, so they need no unlock.
+    private func resumeAppChanges(onlyPendingApprovals: Bool = false) {
         Task { @MainActor in
-            let approvals = await BackgroundTime.during("paykit app approvals") {
-                await PaykitAppApproval().resume(onlyPending: onlyPending)
+            await BackgroundTime.during("paykit app changes") {
+                await PaykitAppApproval.tell(PaykitAppApproval().resume(onlyPending: onlyPendingApprovals))
+                if !onlyPendingApprovals {
+                    await PaykitAuthorizedApps().finishDisconnects()
+                }
             }
-            PaykitAppApproval.tell(approvals)
         }
     }
 
@@ -1386,7 +1388,7 @@ struct AppScene: View {
                 handleWalletExistsChange(wallet.walletExists)
             }
 
-            resumeAppApprovals()
+            resumeAppChanges()
             // Called even behind the PIN screen, so a background release still pending is called off.
             hwWalletManager.onAppBecameActive()
             // Reconnect a known hardware device so its connection indicator turns green again;

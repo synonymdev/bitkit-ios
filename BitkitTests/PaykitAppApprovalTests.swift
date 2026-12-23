@@ -637,8 +637,13 @@ final class PaykitAppApprovalTests: XCTestCase {
 }
 
 private extension PaykitAppApproval {
-    func approve(_ shop: PaykitShopRequest, link: String) async throws -> AppApprovalOutcome {
-        try await approve(shop, link: link, shownPublicKey: FakeAppHost.publicKey)
+    /// The steps a shop without a claim goes through.
+    func approve(
+        _ shop: PaykitShopRequest, link: String, shownPublicKey: String? = FakeAppHost.publicKey
+    ) async throws -> AppApprovalOutcome {
+        let signer = try await open(link: link, shownPublicKey: shownPublicKey)
+        let app = try await review(link: link, signer: signer)
+        return try await approve(app, of: shop, signer: signer)
     }
 }
 
@@ -659,12 +664,19 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var reviewErrors: [Error] = []
     var resumeErrors: [Error] = []
     var resumed: [ResumedAppApproval] = []
+    var apps: [AppSummaryView] = []
+    var appsErrors: [Error] = []
+    var revokeErrors: [Error] = []
+    /// What a revocation leaves an app at, also when the call then fails; nil keeps it as it is.
+    var standingAfterRevoke: AppStandingView? = .removed
     private(set) var calls: [String] = []
     private(set) var links: [String] = []
     private(set) var identitySecrets: [Data] = []
     /// What the approvals answer, one after the other.
     var answers: [Result<AppApprovalOutcome, Error>] = [.success(.completed)]
     var onReview: () -> Void = {}
+    var onApps: () -> Void = {}
+    var onRevoke: () -> Void = {}
     var sign: PaykitSigningWallet.Sign = { _, _ in throw WalletError.Closed }
     /// The reviews that were approved, by number.
     private(set) var approvedReviews: [Int] = []
@@ -736,6 +748,29 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
             throw resumeErrors.removeFirst()
         }
         return ResumedAppApprovals(approvals: resumed, periodicWorkError: nil)
+    }
+
+    func apps(identitySecret: Data) async throws -> [AppSummaryView] {
+        identitySecrets.append(identitySecret)
+        onApps()
+        if !appsErrors.isEmpty {
+            throw appsErrors.removeFirst()
+        }
+        return apps
+    }
+
+    func revokeApp(identitySecret: Data, appId: Data) async throws -> RevokedApp {
+        record("revoke")
+        identitySecrets.append(identitySecret)
+        onRevoke()
+        let index = try XCTUnwrap(apps.firstIndex { $0.appId == appId })
+        if let standingAfterRevoke {
+            apps[index].standing = standingAfterRevoke
+        }
+        if !revokeErrors.isEmpty {
+            throw revokeErrors.removeFirst()
+        }
+        return RevokedApp(standing: apps[index].standing, appRecordPath: apps[index].appRecordPath)
     }
 }
 

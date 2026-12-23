@@ -1,0 +1,267 @@
+import Paykit
+import SwiftUI
+
+extension PaykitAuthorizedApp {
+    var title: String {
+        if status == .thisDevice {
+            return "Bitkit"
+        }
+        return displayName ?? t("authorized_apps__unnamed", variables: ["id": shortId])
+    }
+
+    /// Nil when the title already shows the App ID.
+    var subtitle: String? {
+        guard status == .thisDevice || name != nil else { return nil }
+        return t("authorized_apps__app_id_short", variables: ["id": shortId])
+    }
+
+    /// The app chose its name itself, so it is shown literally.
+    var displayName: String? {
+        name.map(pubkyAuthLiteralText)
+    }
+
+    var statusText: String? {
+        switch status {
+        case .thisDevice: t("authorized_apps__this_device")
+        case .connected: nil
+        case .expired: t("authorized_apps__expired")
+        case .disconnected: t("authorized_apps__disconnected")
+        }
+    }
+
+    var canDisconnect: Bool {
+        switch status {
+        case .connected, .expired: true
+        case .thisDevice, .disconnected: false
+        }
+    }
+
+    var disconnectDescription: String {
+        switch kind {
+        case .service: t("authorized_apps__disconnect_service", variables: ["name": title])
+        case .wallet, .unknown: t("authorized_apps__disconnect_wallet")
+        }
+    }
+
+    private var shortId: String {
+        "\(appId.hex.prefix(4))…\(appId.hex.suffix(4))"
+    }
+}
+
+struct AuthorizedAppsView: View {
+    enum Content: Equatable {
+        case loading
+        case apps([PaykitAuthorizedApp])
+        /// Another app signs for this pubky, and only that one can list its apps.
+        case otherSigner
+        case failed
+
+        init(_ error: Error) {
+            if case WalletError.NotSigner = error {
+                self = .otherSigner
+            } else {
+                self = .failed
+            }
+        }
+    }
+
+    private static let context = "AuthorizedAppsView"
+
+    @EnvironmentObject private var app: AppViewModel
+
+    var authorizedApps = PaykitAuthorizedApps()
+
+    @State private var content = Content.loading
+    @State private var selectedApp: PaykitAuthorizedApp?
+    @State private var isDisconnecting = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            NavigationBar(title: t("authorized_apps__title"))
+                .padding(.horizontal, 16)
+
+            switch content {
+            case .loading:
+                ActivityIndicator(size: 32)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityIdentifier("AuthorizedAppsLoading")
+            case let .apps(apps) where !apps.isEmpty:
+                list(apps)
+            case .apps:
+                message(t("authorized_apps__empty"))
+                    .accessibilityIdentifier("AuthorizedAppsEmpty")
+            case .otherSigner:
+                message(t("authorized_apps__other_signer"))
+                    .accessibilityIdentifier("AuthorizedAppsOtherSigner")
+            case .failed:
+                failure
+            }
+        }
+        .background(Color.customBlack)
+        .navigationBarHidden(true)
+        .task { await load() }
+        .sheet(item: $selectedApp) { selected in
+            AuthorizedAppDetailsSheet(app: selected, isDisconnecting: isDisconnecting) {
+                Task { await disconnect(selected) }
+            }
+        }
+    }
+
+    private func list(_ apps: [PaykitAuthorizedApp]) -> some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 0) {
+                ForEach(apps) { app in
+                    Button {
+                        selectedApp = app
+                    } label: {
+                        SettingsRow(title: app.title, subtitle: app.subtitle, rightText: app.statusText)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("AuthorizedApp_\(app.appId.hex)")
+                }
+            }
+            .padding(16)
+            .bottomSafeAreaPadding()
+        }
+    }
+
+    private func message(_ text: String) -> some View {
+        BodyMText(text, textColor: .white64)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var failure: some View {
+        VStack(spacing: 8) {
+            Spacer()
+            SubtitleText(t("authorized_apps__load_error_title"))
+                .multilineTextAlignment(.center)
+            BodyMText(t("authorized_apps__try_again"), textColor: .white64)
+                .padding(.bottom, 16)
+            CustomButton(title: t("common__retry"), variant: .secondary) {
+                content = .loading
+                await load()
+            }
+            .accessibilityIdentifier("AuthorizedAppsRetry")
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func load() async {
+        do {
+            content = try await .apps(authorizedApps.load())
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.error("Failed to load the apps: \(PaykitWalletService.describe(error))", context: Self.context)
+            content = Content(error)
+        }
+    }
+
+    /// Goes on when the user leaves the screen: they already confirmed it.
+    private func disconnect(_ selected: PaykitAuthorizedApp) async {
+        guard !isDisconnecting else { return }
+        isDisconnecting = true
+        defer { isDisconnecting = false }
+        do {
+            try await authorizedApps.disconnect(selected.appId)
+        } catch {
+            Logger.error("Failed to disconnect an app: \(PaykitWalletService.describe(error))", context: Self.context)
+            let isOtherSigner = Content(error) == .otherSigner
+            app.toast(
+                type: .error,
+                title: t("authorized_apps__disconnect_error_title"),
+                description: isOtherSigner ? t("authorized_apps__other_signer") : t("authorized_apps__try_again")
+            )
+            return
+        }
+        await load()
+        // An app with a part of its access left stays in the list, and its details say so.
+        guard selectedApp?.id == selected.id else { return }
+        selectedApp = if case let .apps(apps) = content {
+            apps.first { $0.id == selected.id }
+        } else {
+            nil
+        }
+    }
+}
+
+private struct AuthorizedAppDetailsSheet: View {
+    let app: PaykitAuthorizedApp
+    let isDisconnecting: Bool
+    let onDisconnect: () -> Void
+
+    @State private var showsConfirmation = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: t("authorized_apps__details_title"))
+
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 24) {
+                    if let name = app.displayName {
+                        detail(t("authorized_apps__calls_itself"), name)
+                    }
+                    detail(t("authorized_apps__app_id"), app.appId.hex)
+                    section(t("authorized_apps__permissions")) { permissions }
+                    if let expiresAt = app.expiresAt {
+                        detail(t("authorized_apps__expires"), DateFormatterHelpers.formatter(dateStyle: .medium).string(from: expiresAt))
+                    }
+                    if app.status == .disconnected {
+                        BodySText(t("authorized_apps__disconnect_pending"), textColor: .white64)
+                            .accessibilityIdentifier("AuthorizedAppPending")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if app.canDisconnect {
+                CustomButton(title: t("authorized_apps__disconnect"), variant: .secondary, isLoading: isDisconnecting) {
+                    showsConfirmation = true
+                }
+                .accessibilityIdentifier("AuthorizedAppDisconnect")
+                .padding(.vertical, 16)
+            }
+        }
+        .padding(.horizontal, 16)
+        .background(Color.customBlack)
+        .presentationDetents([.height(SheetSize.medium.height)])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(32)
+        .alert(t("authorized_apps__disconnect_title"), isPresented: $showsConfirmation) {
+            Button(t("authorized_apps__disconnect"), role: .destructive, action: onDisconnect)
+            Button(t("common__dialog_cancel"), role: .cancel) {}
+        } message: {
+            Text(app.disconnectDescription)
+        }
+    }
+
+    @ViewBuilder
+    private var permissions: some View {
+        switch app.kind {
+        case .service:
+            PubkyServicePermissions()
+            BodySText(t("authorized_apps__cannot_spend"), textColor: .white64)
+        case .wallet:
+            BodySText(t("authorized_apps__wallet_permissions"), textColor: .textPrimary)
+        case .unknown:
+            BodySText(t("authorized_apps__permissions_unavailable"), textColor: .white64)
+        }
+    }
+
+    private func detail(_ label: String, _ value: String) -> some View {
+        section(label) {
+            BodySText(value, textColor: .textPrimary)
+                .textSelection(.enabled)
+        }
+    }
+
+    private func section(_ label: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CaptionMText(label, textColor: .white64)
+            content()
+        }
+    }
+}

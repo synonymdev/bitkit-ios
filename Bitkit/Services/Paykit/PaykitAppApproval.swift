@@ -11,12 +11,16 @@ enum PaykitAppApprovalError: Error {
     case dropped
     /// The app is approved, though nothing tells whether its sign-in went through.
     case unconfirmed
+    /// Another connected app asks for payments under the same label.
+    case labelTaken
 }
 
-/// The `WalletHost` calls that approve another app, so the flow can run against a fake.
+/// The `WalletHost` calls about the identity's other apps, so they can run against a fake.
 protocol PaykitAppApprovalHost: Sendable {
     func reviewApp(identitySecret: Data, link: String) async throws -> ReviewedApp
     func resumeAppApprovals(identitySecret: Data, grants: GrantApprover) async throws -> ResumedAppApprovals
+    func apps(identitySecret: Data) async throws -> [AppSummaryView]
+    func revokeApp(identitySecret: Data, appId: Data) async throws -> RevokedApp
 }
 
 extension WalletHost: PaykitAppApprovalHost {}
@@ -199,19 +203,18 @@ struct PaykitAppApproval: Sendable {
     var progress = PaykitAppApprovalProgress.shared
     var now: @Sendable () -> Date = { Date() }
 
-    /// Approves the shop whose sign-in `link` the user accepted for the pubky the screen showed.
-    func approve(_ shop: PaykitShopRequest, link: String, shownPublicKey: String?) async throws -> AppApprovalOutcome {
-        let signer = try await open(link: link, shownPublicKey: shownPublicKey)
-        let app = try await review(link: link, signer: signer)
-        return try await approve(app, of: shop, signer: signer)
+    /// What signs for `link`, with the Paykit wallet open; throws when the link names another pubky, or the screen showed one.
+    func open(link: String, shownPublicKey: String?) async throws -> PaykitAppSigner {
+        try await open { publicKey in
+            try PubkyAuthRequest.requireExpectedSigner(authUrl: link) { publicKey }
+            guard PubkyPublicKeyFormat.matches(publicKey, shownPublicKey) else { throw PaykitAppApprovalError.walletUnavailable }
+        }
     }
 
-    /// What signs for `link`, with the Paykit wallet open; throws when the link names another pubky.
-    func open(link: String, shownPublicKey: String?) async throws -> PaykitAppSigner {
+    /// What signs for the identity, with the Paykit wallet open.
+    func open(checking check: (_ publicKey: String) throws -> Void = { _ in }) async throws -> PaykitAppSigner {
         guard let secretKeyHex = secretKeyHex() else { throw PaykitAppApprovalError.walletUnavailable }
-        let publicKey = try PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex)
-        try PubkyAuthRequest.requireExpectedSigner(authUrl: link) { publicKey }
-        guard PubkyPublicKeyFormat.matches(publicKey, shownPublicKey) else { throw PaykitAppApprovalError.walletUnavailable }
+        try check(PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
         if let signer = await openSigner(secretKeyHex) {
             return signer
         }
@@ -223,7 +226,7 @@ struct PaykitAppApproval: Sendable {
     }
 
     /// Nil while no wallet of the key's identity is open.
-    private func openSigner(_ secretKeyHex: String) async -> PaykitAppSigner? {
+    func openSigner(_ secretKeyHex: String) async -> PaykitAppSigner? {
         guard let wallet = await wallet(),
               let publicKey = try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex),
               PubkyPublicKeyFormat.matches(wallet.publicKey, publicKey)
@@ -234,6 +237,14 @@ struct PaykitAppApproval: Sendable {
     /// Paykit's own check of the request in `link`. Nothing is signed or sent for it.
     func review(link: String, signer: PaykitAppSigner) async throws -> ReviewedApp {
         try await callSigner(signer) { try await $0.reviewApp(identitySecret: $1, link: link) }
+    }
+
+    /// Refuses a shop that would share its label with another connected app: nothing would tell their payment requests apart.
+    func requireFreeLabel(for shop: PaykitShopRequest, signer: PaykitAppSigner) async throws {
+        let apps = try await callSigner(signer) { try await $0.apps(identitySecret: $1) }
+        let scope = AppScope.requestLabel(label: shop.label)
+        guard !apps.contains(where: { $0.standing == .listed && $0.appId != shop.appId && $0.scopes?.contains(scope) == true })
+        else { throw PaykitAppApprovalError.labelTaken }
     }
 
     /// Approves the shop the user accepted. A review is approved once: another try needs a new review and the user's next yes.
@@ -330,7 +341,7 @@ struct PaykitAppApproval: Sendable {
 
     /// The signer does one call at a time. Paykit waits a few seconds for the one before to end and then answers `InUse`, so
     /// the call is made again, for as long as the wallet stays open. Not for `ReviewedApp.approve`, which works once.
-    private func callSigner<T>(
+    func callSigner<T>(
         _ signer: PaykitAppSigner, _ call: (_ host: PaykitAppApprovalHost, _ identitySecret: Data) async throws -> T
     ) async throws -> T {
         var identitySecret = signer.secretKeyHex.hexaData

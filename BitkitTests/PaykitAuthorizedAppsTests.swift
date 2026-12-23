@@ -1,0 +1,377 @@
+@testable import Bitkit
+import BitkitCore
+import Paykit
+import XCTest
+
+final class PaykitAuthorizedAppsTests: XCTestCase {
+    private let ownAppId = Data(repeating: 1, count: 16)
+    private let shopAppId = Data(repeating: 2, count: 16)
+    private let otherAppId = Data(repeating: 3, count: 16)
+    private let shopScopes: [AppScope] = [.requestLabel(label: "shop"), .settlements, .contacts]
+    private let suiteName = "PaykitAuthorizedAppsTests"
+    private var defaults: UserDefaults!
+
+    override func setUpWithError() throws {
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    /// The paths whose grants ended, and the errors that ending them answers first.
+    private final class Grants {
+        var ended: [String] = []
+        var errors: [Error] = []
+        var onEnd: () -> Void = {}
+    }
+
+    private func summary(
+        _ appId: Data, _ standing: AppStandingView = .listed, scopes: [AppScope]? = nil, expiresAtMs: UInt64? = nil
+    ) -> AppSummaryView {
+        AppSummaryView(
+            appId: appId, standing: standing, scopes: scopes, expiresAtMs: expiresAtMs, appRecordPath: path(of: appId)
+        )
+    }
+
+    private func path(of appId: Data) -> String {
+        "/pub/pubky-dispatch/v1/apps/\(appId.hex).json"
+    }
+
+    private func authorizedApps(
+        _ host: FakeAppHost, _ grants: Grants = Grants(), secretKeyHex: String = String(repeating: "11", count: 32)
+    ) -> PaykitAuthorizedApps {
+        PaykitAuthorizedApps(
+            approval: host.approval(secretKeyHex: secretKeyHex),
+            records: PaykitAppRecords(defaults: defaults),
+            ownAppId: { self.ownAppId },
+            endGrants: { _, path in
+                host.record("grants")
+                if !grants.errors.isEmpty {
+                    throw grants.errors.removeFirst()
+                }
+                grants.ended.append(path)
+                grants.onEnd()
+            }
+        )
+    }
+
+    // MARK: - List
+
+    func testListShowsThisPhoneFirstAndEachAppWithItsState() async throws {
+        let now = Date(timeIntervalSince1970: 1000)
+        let host = FakeAppHost()
+        host.apps = [
+            summary(shopAppId, scopes: shopScopes, expiresAtMs: 1_001_000),
+            summary(otherAppId, expiresAtMs: 1_000_000),
+            summary(Data([4]), .revoking(atDispatch: false)),
+            summary(Data([5]), .removed),
+            summary(Data([6]), .unknown),
+            summary(ownAppId, expiresAtMs: 1),
+        ]
+        let apps = authorizedApps(host)
+        apps.records.setName("shop.test", of: shopAppId, identity: FakeAppHost.publicKey)
+
+        let list = try await apps.load(now: now)
+
+        XCTAssertEqual(list.map(\.appId), [ownAppId, shopAppId, otherAppId, Data([4]), Data([5]), Data([6])])
+        XCTAssertEqual(list.map(\.status), [.thisDevice, .connected, .expired, .disconnected, .disconnected, .connected])
+        XCTAssertEqual(list.map(\.name), [PubkySessionService.clientID, "shop.test", nil, nil, nil, nil])
+        XCTAssertEqual(list[1].scopes, shopScopes)
+        XCTAssertEqual(list[1].expiresAt, Date(timeIntervalSince1970: 1001))
+    }
+
+    func testFailedLoadIsNotAnEmptyList() async {
+        let host = FakeAppHost()
+        host.appsErrors = [WalletError.NotSigner]
+        do {
+            _ = try await authorizedApps(host).load()
+            XCTFail("Expected the failure")
+        } catch {
+            XCTAssertNotNil(error as? WalletError)
+        }
+
+        host.isOpen = false
+        host.opensWith = false
+        do {
+            _ = try await authorizedApps(host).load()
+            XCTFail("Expected the failure")
+        } catch {
+            XCTAssertEqual(error as? PaykitAppApprovalError, .walletUnavailable)
+        }
+    }
+
+    // MARK: - Disconnect
+
+    func testDisconnectRemovesTheAppAndThenEndsItsGrants() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId)]
+        let grants = Grants()
+        let apps = authorizedApps(host, grants)
+
+        try await apps.disconnect(shopAppId)
+
+        XCTAssertEqual(host.calls, ["revoke", "grants"])
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+        let list = try await apps.load()
+        XCTAssertEqual(list.map(\.appId), [ownAppId])
+        await apps.finishDisconnects()
+        XCTAssertEqual(host.calls, ["revoke", "grants"])
+    }
+
+    func testDisconnectThatSavedNothingLeavesTheAppConnected() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        host.standingAfterRevoke = nil
+        host.revokeErrors = [WalletError.Closed]
+        let apps = authorizedApps(host)
+
+        do {
+            try await apps.disconnect(shopAppId)
+            XCTFail("Expected the failure")
+        } catch WalletError.Closed {}
+
+        XCTAssertEqual(host.calls, ["revoke"])
+        let list = try await apps.load()
+        XCTAssertEqual(list.map(\.status), [.connected])
+        await apps.finishDisconnects()
+        XCTAssertEqual(host.calls, ["revoke"])
+    }
+
+    func testGrantsThatDidNotEndAreEndedTheNextTime() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        let grants = Grants()
+        grants.errors = [PubkyError.Transport(reason: ""), PubkyError.Transport(reason: "")]
+        let apps = authorizedApps(host, grants)
+
+        try await apps.disconnect(shopAppId)
+        var list = try await apps.load()
+        XCTAssertEqual(list.map(\.status), [.disconnected])
+
+        await apps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [])
+
+        await apps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+        list = try await apps.load()
+        XCTAssertEqual(list, [])
+    }
+
+    /// Paykit keeps a revocation it could not finish, and the app can write at the homeserver until its grants end.
+    func testGrantsEndAlsoWhileTheRemovalIsNotFinished() async throws {
+        let cases: [(standing: AppStandingView, errors: [Error])] = [
+            (.revoking(atDispatch: false), []),
+            (.revoking(atDispatch: true), [WalletError.Closed]),
+            (.removed, [WalletError.Closed]),
+        ]
+        for (standing, errors) in cases {
+            let host = FakeAppHost()
+            host.apps = [summary(shopAppId)]
+            host.standingAfterRevoke = standing
+            host.revokeErrors = errors
+            let grants = Grants()
+            let apps = authorizedApps(host, grants)
+
+            try await apps.disconnect(shopAppId)
+
+            XCTAssertEqual(grants.ended, [path(of: shopAppId)], "\(standing)")
+            var list = try await apps.load()
+            XCTAssertEqual(list.map(\.status), [.disconnected], "\(standing)")
+
+            host.standingAfterRevoke = .removed
+            await apps.finishDisconnects()
+            list = try await apps.load()
+            XCTAssertEqual(list, [], "\(standing)")
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+    }
+
+    func testFinishingDisconnectsTouchesOnlyWhatTheUserDisconnected() async {
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId, expiresAtMs: 1), summary(otherAppId, .unknown, expiresAtMs: 1)]
+        let grants = Grants()
+
+        await authorizedApps(host, grants).finishDisconnects()
+
+        XCTAssertEqual(host.calls, [])
+        XCTAssertEqual(grants.ended, [])
+    }
+
+    /// As after a sign-out or wipe. The next open wallet of the pubky goes on.
+    func testDisconnectEndsNothingMoreOnceThePaykitWalletCloses() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        host.onRevoke = { host.signOut() }
+        let grants = Grants()
+        let apps = authorizedApps(host, grants)
+
+        try await apps.disconnect(shopAppId)
+
+        XCTAssertEqual(host.calls, ["revoke"])
+        XCTAssertFalse(apps.records.isDisconnected(shopAppId, identity: FakeAppHost.publicKey))
+
+        host.onRevoke = {}
+        await authorizedApps(host, grants).finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+    }
+
+    /// A sign-out or wipe waits only so long for the homeserver.
+    func testDisconnectThatOutlastsItsWalletKeepsNothingOfTheApp() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        let grants = Grants()
+        grants.onEnd = { host.wallet?.close() }
+        let apps = authorizedApps(host, grants)
+
+        try await apps.disconnect(shopAppId)
+
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+        XCTAssertFalse(apps.records.isDisconnected(shopAppId, identity: FakeAppHost.publicKey))
+    }
+
+    // MARK: - One app with two pubkys
+
+    func testWhatIsKeptOfAnAppCountsOnlyForItsPubky() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        let apps = authorizedApps(host)
+        apps.records.setName("shop.test", of: shopAppId, identity: FakeAppHost.publicKey)
+        try await apps.disconnect(shopAppId)
+
+        let otherHost = FakeAppHost()
+        otherHost.apps = [summary(shopAppId)]
+        let grants = Grants()
+        let otherApps = authorizedApps(otherHost, grants, secretKeyHex: String(repeating: "22", count: 32))
+        var list = try await otherApps.load()
+        XCTAssertEqual(list.map(\.status), [.connected])
+        XCTAssertEqual(list.map(\.name), [nil])
+
+        otherHost.apps = [summary(shopAppId, .removed)]
+        await otherApps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+        list = try await otherApps.load()
+        XCTAssertEqual(list, [])
+    }
+
+    func testAnAppThatIsStillConnectedIsAlwaysListed() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId), summary(otherAppId, .revoking(atDispatch: false))]
+        let grants = Grants()
+        let apps = authorizedApps(host, grants)
+        for appId in [shopAppId, otherAppId] {
+            apps.records.setDisconnected(appId, identity: FakeAppHost.publicKey)
+        }
+
+        let list = try await apps.load()
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(list.map(\.status), [.connected, .disconnected])
+        XCTAssertEqual(grants.ended, [path(of: otherAppId)])
+    }
+
+    /// The real call, which checks the path before it signs in: `/` would name what every app may use.
+    func testGrantsAreEndedOnlyForAPathOfOneApp() async {
+        for path in ["/", "pub/pubky-dispatch/v1/apps/", "/pub/../apps.json"] {
+            do {
+                try await PaykitAuthorizedApps().endGrants(String(repeating: "11", count: 32), path)
+                XCTFail("Expected \(path) to be refused")
+            } catch let PubkyError.InvalidInput(reason) {
+                XCTAssertTrue(reason.contains("Pubky grant path"), reason)
+            } catch {
+                XCTFail("Unexpected error \(error)")
+            }
+        }
+    }
+
+    // MARK: - A pubky linked from Pubky Ring
+
+    /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
+    private func ringApps(_ host: FakeAppHost, _ grants: Grants = Grants(), sharedKey: String?) -> PaykitAuthorizedApps {
+        var apps = authorizedApps(host, grants, secretKeyHex: sharedKey ?? String(repeating: "22", count: 32))
+        apps.approval.secretKeyHex = {
+            PaykitWalletService.heldSecretKeyHex(
+                adopted: (SharedPubkyKeychain.ringSourceApp, "pubky"), storedKey: { String(repeating: "11", count: 32) },
+                sharedKey: { _, _ in sharedKey }
+            )
+        }
+        return apps
+    }
+
+    func testAppsOfAPubkyFromRingAreListedAndDisconnectedWithTheKeyRingShares() async throws {
+        let sharedKey = String(repeating: "22", count: 32)
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId)]
+        var grantKeys: [String] = []
+        var apps = ringApps(host, sharedKey: sharedKey)
+        apps.endGrants = { secretKeyHex, _ in grantKeys.append(secretKeyHex) }
+
+        var list = try await apps.load()
+        XCTAssertEqual(list.map(\.appId), [ownAppId, shopAppId])
+        try await apps.disconnect(shopAppId)
+        list = try await apps.load()
+
+        XCTAssertEqual(list.map(\.appId), [ownAppId])
+        XCTAssertEqual(Set(host.identitySecrets), [sharedKey.hexaData])
+        XCTAssertEqual(grantKeys, [sharedKey])
+    }
+
+    func testAppsOfAPubkyRingManagesAreNeitherListedNorDisconnectedHere() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        host.standingAfterRevoke = nil
+        host.appsErrors = [WalletError.NotSigner, WalletError.NotSigner, WalletError.NotSigner]
+        host.revokeErrors = [WalletError.NotSigner]
+        let grants = Grants()
+        let apps = ringApps(host, grants, sharedKey: String(repeating: "22", count: 32))
+
+        for call in [{ _ = try await apps.load() }, { try await apps.disconnect(self.shopAppId) }] {
+            do {
+                try await call()
+                XCTFail("Expected a refusal")
+            } catch {
+                XCTAssertEqual(AuthorizedAppsView.Content(error), .otherSigner)
+            }
+        }
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(host.calls, ["revoke"])
+        XCTAssertEqual(host.apps.map(\.standing), [.listed])
+        XCTAssertEqual(grants.ended, [])
+    }
+
+    func testNothingIsListedOrDisconnectedOnceRingSharesTheKeyNoMore() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId, .removed)]
+        let grants = Grants()
+        let apps = ringApps(host, grants, sharedKey: nil)
+
+        for call in [{ _ = try await apps.load() }, { try await apps.disconnect(self.shopAppId) }] {
+            do {
+                try await call()
+                XCTFail("Expected a refusal")
+            } catch {
+                XCTAssertEqual(error as? PaykitAppApprovalError, .walletUnavailable)
+            }
+        }
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(host.calls, [])
+        XCTAssertEqual(host.identitySecrets, [])
+        XCTAssertEqual(grants.ended, [])
+    }
+
+    // MARK: - The app's start
+
+    func testFinishingDisconnectsDoesNotOpenThePaykitWallet() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId, .removed)]
+        let apps = authorizedApps(host)
+        host.isOpen = false
+
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(host.calls, [])
+    }
+}

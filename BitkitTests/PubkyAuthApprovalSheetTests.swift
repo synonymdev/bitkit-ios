@@ -882,6 +882,11 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     func testShopApprovalFailuresSayWhatToDo() {
+        XCTAssertTrue(pubkyAuthEndsShopLink(PaykitAppApprovalError.labelTaken))
+        XCTAssertEqual(
+            pubkyAuthApprovalFailureDescription(PaykitAppApprovalError.labelTaken),
+            "A different app is already connected under this name. Disconnect it in Authorized Apps, then sign in from the service again."
+        )
         XCTAssertTrue(pubkyAuthEndsShopLink(WalletError.ApprovalRefused))
         XCTAssertEqual(pubkyAuthApprovalFailureDescription(WalletError.ApprovalRefused), t("pubky_auth__service_sign_in_again"))
         XCTAssertEqual(pubkyAuthApprovalFailureDescription(WalletError.NotSigner), t("pubky_auth__service_other_signer"))

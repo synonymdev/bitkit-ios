@@ -155,6 +155,17 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertTrue(manager.accounts.isEmpty)
     }
 
+    @MainActor
+    func testNoNameIsKeptOnceThePaykitWalletCloses() async {
+        let shop = FakeShopApproval(manager: makeManager())
+        shop.records.defaults.removePersistentDomain(forName: FakeShopApproval.recordsSuite)
+        shop.host.onApps = { [host = shop.host] in host.wallet?.close() }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl(claim: nil)) }
+
+        XCTAssertNil(shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey))
+    }
+
     /// As after a sign-out or wipe: another pubky's wallet can be open by then.
     @MainActor
     func testNothingIsSignedOrSentOnceThePaykitWalletCloses() async {
@@ -274,6 +285,54 @@ final class PaykitShopConnectionTests: XCTestCase {
 
         XCTAssertEqual(shop.host.calls.filter { $0 == "approve" }.count, 1)
         XCTAssertTrue(manager.accounts.isEmpty)
+    }
+
+    // MARK: - Two shops under one label
+
+    @MainActor
+    func testShopWithTheLabelOfAConnectedOneIsRefusedBeforeAnythingIsShared() async {
+        for claim in [PubkyAuthClaim.watchOnlyAccountV1, nil] {
+            let manager = makeManager()
+            let shop = FakeShopApproval(manager: manager) { _ in XCTFail("Nothing must be sent") }
+            shop.host.apps = [connectedShop(8, label: "shop-1")]
+
+            await assertThrows(PaykitAppApprovalError.labelTaken) { try await shop.connect(shopTestAuthUrl(claim: claim)) }
+
+            XCTAssertTrue(manager.accounts.isEmpty)
+            XCTAssertEqual(shop.host.calls, ["review"])
+        }
+    }
+
+    @MainActor
+    func testLabelIsFreeForItsOwnShopAndAfterADisconnect() async throws {
+        let others = [
+            connectedShop(7, label: "shop-1"),
+            connectedShop(8, label: "shop-2"),
+            connectedShop(8, label: "shop-1", .revoking(atDispatch: false)),
+            connectedShop(8, label: "shop-1", .removed),
+        ]
+        for other in others {
+            let shop = FakeShopApproval(manager: makeManager())
+            shop.host.apps = [other]
+
+            let outcome = try await shop.connect(shopTestAuthUrl())
+
+            XCTAssertEqual(outcome, .completed, "\(other.standing)")
+        }
+    }
+
+    @MainActor
+    func testApprovedShopKeepsTheNameItGaveItself() async throws {
+        let shop = FakeShopApproval(manager: makeManager())
+        try await shop.connect(shopTestAuthUrl())
+        XCTAssertEqual(shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey), "shop.test")
+    }
+
+    private func connectedShop(_ shop: UInt8, label: String, _ standing: AppStandingView = .listed) -> AppSummaryView {
+        AppSummaryView(
+            appId: Data(repeating: shop, count: 16), standing: standing,
+            scopes: [.requestLabel(label: label), .settlements, .contacts], expiresAtMs: 1, appRecordPath: "/pub/\(shop)"
+        )
     }
 
     // MARK: - Trying again
@@ -826,6 +885,8 @@ struct FakeShopApproval {
     var isUsdtEnabled: () -> Bool = { true }
     var sign: @MainActor (_ label: String, _ fields: [Data]) -> Data = { Data(SHA512.hash(data: signedBytes($0, $1))) }
     let host = FakeAppHost()
+    static let recordsSuite = "FakeShopApproval"
+    let records = PaykitAppRecords(defaults: UserDefaults(suiteName: recordsSuite) ?? .standard)
     private let deliver: @MainActor (Message) async throws -> Void
 
     init(
@@ -843,7 +904,7 @@ struct FakeShopApproval {
     private var connection: PaykitShopConnection {
         host.sign = { [sign] label, fields in await SignedStatement(signature: sign(label, fields), certificate: Self.certificate) }
         return PaykitShopConnection(
-            accountManager: manager, approval: host.approval(secretKeyHex: secretKeyHex),
+            accountManager: manager, approval: host.approval(secretKeyHex: secretKeyHex), records: records,
             deliver: { [deliver] _, claim, message in try await deliver(Message(claim: claim, bytes: message)) }
         )
     }
