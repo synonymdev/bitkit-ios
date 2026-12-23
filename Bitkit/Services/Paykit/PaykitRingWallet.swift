@@ -72,8 +72,7 @@ enum PaykitRingWallet {
 }
 
 extension PaykitRingSignInCalls {
-    /// `closeWallet` releases the wallet's store before the new one takes its place.
-    static func live(closeWallet: @escaping () async -> Void) -> Self {
+    static func live(closeWallet: @escaping (_ then: @escaping @Sendable () throws -> Void) async throws -> Void) -> Self {
         func enrollment() throws -> WalletEnrollment {
             try WalletEnrollment(store: PaykitWalletStore(directory: PaykitRingWallet.pendingStorage))
         }
@@ -99,8 +98,8 @@ extension PaykitRingSignInCalls {
                 let wallet = try await PaykitRingWallet.host(pubky: state.pubky, session: session, storage: pending)
                     .completeEnrollment(reference: state.reference)
                 try await wallet.shutdown()
-                await closeWallet()
             },
+            closeWallet: closeWallet,
             adoptStore: { try PaykitRingWallet.adoptStore(from: PaykitRingWallet.pendingStorage, to: Env.paykitStorage) },
             discardStore: { try? FileManager.default.removeItem(at: PaykitRingWallet.pendingStorage) },
             startGrant: { capabilities, clientSecretKey, authSecret in

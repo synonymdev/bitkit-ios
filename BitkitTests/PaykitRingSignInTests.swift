@@ -41,6 +41,7 @@ final class PaykitRingSignInTests: XCTestCase {
         var revoked: [String] = []
         var acceptedIdentities: [String] = []
         var installs = 0
+        var walletCloses = 0
         var whileInstalling: () async -> Void = {}
         var whileRevoking: () async -> Void = {}
         var acknowledged: [(receipt: DispatchApprovalReceipt, at: Date)] = []
@@ -170,6 +171,10 @@ final class PaykitRingSignInTests: XCTestCase {
                         }
                     }
                     await self.whileInstalling()
+                },
+                closeWallet: { then in
+                    self.lock.withLock { self.walletCloses += 1 }
+                    try then()
                 },
                 adoptStore: {
                     try self.step(.adoptStore, launch) {
@@ -487,17 +492,22 @@ final class PaykitRingSignInTests: XCTestCase {
     }
 
     func testAnInstallThatCouldNotFinishGoesOnLaterWithoutRing() async {
-        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
-        world.ring = { [world] url in world.approve(url) }
-        let signIn = PaykitRingSignIn(calls: world.calls())
+        let failures: [Error] = [WalletError.Storage(failure: .Unavailable), StorageError.Unavailable, CocoaError(.fileWriteUnknown)]
+        for failure in failures {
+            let world = World()
+            world.installFailures = [failure]
+            world.ring = { url in world.approve(url) }
+            let signIn = PaykitRingSignIn(calls: world.calls())
 
-        let failed = await signIn.signIn(pubky: Self.pubky)
-        let resumed = await signIn.resume()
+            let failed = await signIn.signIn(pubky: Self.pubky)
+            let resumed = await signIn.resume()
 
-        XCTAssertEqual(failed, .failed)
-        XCTAssertEqual(resumed?.ending, .signedIn)
-        XCTAssertEqual(world.openedLinks.count, 1)
-        XCTAssertEqual(world.acceptedIdentities.count, 1)
+            XCTAssertEqual(failed, .failed, "\(failure)")
+            XCTAssertEqual(resumed?.ending, .signedIn, "\(failure)")
+            XCTAssertEqual(world.openedLinks.count, 1, "\(failure)")
+            XCTAssertEqual(world.acceptedIdentities.count, 1, "\(failure)")
+            XCTAssertEqual(world.revoked, [], "\(failure)")
+        }
     }
 
     // MARK: - Return links
@@ -701,6 +711,7 @@ final class PaykitRingSignInTests: XCTestCase {
             let ending = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
 
             XCTAssertEqual(ending, .failed)
+            XCTAssertEqual(world.walletCloses, 0)
             XCTAssertEqual(world.installs, 0)
             XCTAssertNil(world.enrollment)
             XCTAssertNil(world.saved)
@@ -708,6 +719,46 @@ final class PaykitRingSignInTests: XCTestCase {
             await world.settle { !world.revoked.isEmpty }
             XCTAssertEqual(world.revoked, ["session-s1"])
         }
+    }
+
+    func testASignInThatEndsWhileItInstallsLeavesTheWalletOpen() async {
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        world.whileInstalling = { [world] in
+            Task { await signIn.stop() }
+            await world.settle { world.saved == nil }
+        }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertEqual(world.walletCloses, 0, "It may be the next identity's by now")
+        XCTAssertNil(world.enrollment)
+    }
+
+    /// A sign-out waits for the shutdown for five seconds, as long as the sign-in gets to end its session.
+    func testAShutdownClosesTheWalletWhileASignInStillEndsItsSession() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let (held, release) = AsyncStream<Void>.makeStream()
+        var calls = world.calls()
+        calls.revoke = { _ in for await _ in held {} }
+        let signIn = PaykitRingSignIn(calls: calls)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        let closed = expectation(description: "closed")
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" }, close: { _ in closed.fulfill() }, feed: { _ in }, removeStore: {}
+        ))
+        await lifecycle.start()
+
+        let shutdown = Task { await PaykitWalletService.shutDown(signIn, lifecycle) }
+        await fulfillment(of: [closed], timeout: 3)
+        await lifecycle.start()
+        release.finish()
+        await shutdown.value
+
+        let next = await lifecycle.wallet
+        XCTAssertNotNil(next, "The identity signed in next keeps its wallet")
     }
 
     func testASignInLeftOpenEndsOnceAnotherIdentityIsSetUp() async {
