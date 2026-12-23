@@ -1798,7 +1798,8 @@ class BackupService {
         case .metadata:
             let currentTime = UInt64(Date().timeIntervalSince1970 * 1000)
             var cache = await SettingsViewModel.shared.getAppCacheData()
-            cache.hwActivityContacts = try await CoreService.shared.activity.hardwareContacts()
+            let isWalletPaired = !HwKnownDeviceStorage.loadAll().isEmpty
+            cache.hwActivityContacts = try await CoreService.shared.activity.hardwareContacts(isWalletPaired: isWalletPaired)
             let pubkySession = try PubkyProfileManager.snapshotSessionBackupState()
 
             // Neither read may fall back to an empty list: this envelope is the only copy of the

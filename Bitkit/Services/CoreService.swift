@@ -92,10 +92,12 @@ class ActivityService {
     }
 
     /// The contacts of hardware wallets' payments for the metadata backup, as no backup holds their activities: those the
-    /// payments have, and those kept for payments a wallet has yet to show.
-    func hardwareContacts() async throws -> [String: String] {
+    /// payments have, and those kept for payments a wallet has yet to show. Without a hardware wallet there are only the
+    /// latter, so `isWalletPaired` spares reading every payment.
+    func hardwareContacts(isWalletPaired: Bool = true) async throws -> [String: String] {
         try await ServiceQueue.background(.core) {
             var contacts = Self.keptHardwareContacts
+            guard isWalletPaired else { return contacts }
             for walletId in try Self.storedWalletIds().subtracting([WalletScope.default]) {
                 for payment in try Self.storedOnchainActivities(walletId: walletId) where payment.contact != nil {
                     contacts["\(walletId):\(payment.id)"] = payment.contact

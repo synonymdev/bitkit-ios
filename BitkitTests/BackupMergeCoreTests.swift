@@ -682,6 +682,7 @@ final class BackupMergeCoreTests: XCTestCase {
         snapshotAppDefaults(hwContactKeys)
         hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         let activity = Bitkit.CoreService.shared.activity
+        pairHardwareWallet()
         for id in ["both", "assigned", "removed"] {
             try await activity.insert(hardwarePayment(id))
         }
@@ -708,6 +709,33 @@ final class BackupMergeCoreTests: XCTestCase {
         }
         let shown = try await contacts(of: ["both", "assigned", "removed"])
         XCTAssertEqual(shown, ["pubkyalice", "pubkybob", nil])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testWithoutAHardwareWalletAMetadataBackupReadsNoPaymentsForTheirContacts() async throws {
+        snapshotAppDefaults(hwContactKeys + [knownDevicesKey])
+        (hwContactKeys + [knownDevicesKey]).forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(hardwarePayment("shown"))
+        try await activity.setContact("pubkyalice", forActivity: "shown", walletId: hardwareWallet)
+        try await activity.keepHardwareContacts(["\(hardwareWallet):waiting": "pubkybob"])
+
+        let server = DigestStore()
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+        let written = {
+            let outcome = await service.triggerBackup(category: .metadata)
+            XCTAssertTrue(outcome == .completed)
+            let value = await server.value(BackupCategory.metadata.rawValue)
+            return try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(value)).cache.hwActivityContacts
+        }
+
+        let kept = try await written()
+        XCTAssertEqual(kept, ["\(hardwareWallet):waiting": "pubkybob"])
+
+        pairHardwareWallet()
+        let withPayments = try await written()
+        XCTAssertEqual(withPayments, ["\(hardwareWallet):waiting": "pubkybob", "\(hardwareWallet):shown": "pubkyalice"])
         service.setWiping(true)
         await service.stopObservingBackups()
     }
@@ -1041,6 +1069,15 @@ final class BackupMergeCoreTests: XCTestCase {
 
     private let hardwareWallet = "jade:wallet"
     private let hwContactKeys = ["hwActivityContacts", "activityDetachedContacts"]
+    private let knownDevicesKey = "trezor.knownDevices"
+
+    private func pairHardwareWallet() {
+        snapshotAppDefaults(knownDevicesKey)
+        HwKnownDeviceStorage.save(HwKnownDevice(
+            id: "jade:device", name: "Jade", path: "ble:jade", transportType: "bluetooth", lastConnectedAt: Date(timeIntervalSince1970: 0),
+            xpubs: ["nativeSegwit": "zpub"], walletId: hardwareWallet, vendor: .blockstream
+        ))
+    }
 
     private func hardwarePayment(_ id: String) -> Activity {
         .onchain(OnchainActivity(
