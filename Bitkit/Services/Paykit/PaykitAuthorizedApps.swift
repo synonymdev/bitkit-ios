@@ -158,12 +158,10 @@ struct PaykitAuthorizedApps {
             path = app.appRecordPath
         }
         do {
-            // The close of the wallet waits for both, so nothing is signed or kept for the identity after a sign-out or a wipe.
-            try await signer.wallet.run { _ in
-                try await endGrants(signer.secretKeyHex, path)
-                if isRemoved {
-                    records.setDisconnected(appId, identity: signer.wallet.publicKey)
-                }
+            // Each only while the wallet is open, so none starts for the identity after a sign-out or a wipe.
+            try await signer.wallet.run { _ in try await endGrants(signer.secretKeyHex, path) }
+            if isRemoved {
+                try await signer.wallet.run { _ in records.setDisconnected(appId, identity: signer.wallet.publicKey) }
             }
         } catch {
             Logger.warn("App grants did not end: \(String(describing: error).prefix { $0 != "(" })", context: Self.context)
