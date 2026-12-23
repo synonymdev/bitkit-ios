@@ -83,14 +83,17 @@ final class PaymentRequestPresenter {
         let identity = live.identity(session)
         guard PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity),
               let requests = try? await host.incomingRequests(),
-              let subscriptions = try? await host.subscriptions(),
-              !Task.isCancelled,
+              let subscriptions = try? await host.subscriptions()
+        else { return }
+        let listsEverything = await host.listsEverything()
+        guard !Task.isCancelled,
               live.session() == session,
               PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
         else { return }
-        // Only requests and proposals the wallet still lists are kept, as master prunes them.
+        // Only requests and proposals the wallet still lists are kept, as master prunes them. One it can't read for now would
+        // open again once it can.
         let stored = shown.load(identity)
-        let kept = stored.intersection(requests.map(\.id) + subscriptions.filter(\.isProposal).compactMap(\.shownId))
+        let kept = !listsEverything ? stored : stored.intersection(requests.map(\.id) + subscriptions.filter(\.isProposal).compactMap(\.shownId))
         if kept != stored {
             shown.save(kept, identity)
         }

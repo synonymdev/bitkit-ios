@@ -35,6 +35,8 @@ enum PaykitFeedReadEnd {
     case complete
     /// The next read goes on.
     case more
+    /// At the end of the feed, but a message in it waits for something it needs, so what it brings is missing until then.
+    case deferred
     /// Something still waits, so what the wallet's records lack may yet come.
     case incomplete
 }
@@ -54,14 +56,23 @@ extension PaykitFeedReadEnd {
                 false
             }
         }
+        let isDeferred = report.events.contains {
+            if case .inbox(.protocolDeferred) = $0.data {
+                true
+            } else {
+                false
+            }
+        }
         // Entries a refused certificate or a missing key holds back aren't in the records either. A key can come with the next
         // read, but an account that is gone shows nothing more.
         self = if report.stopped || report.certificateRefused != nil || report.accountGone {
             .incomplete
         } else if report.more {
             .more
+        } else if report.recordsUnlisted != nil || keepsBatches || report.scopeKeysAwaited {
+            .incomplete
         } else {
-            report.recordsUnlisted == nil && !keepsBatches && !report.scopeKeysAwaited ? .complete : .incomplete
+            isDeferred ? .deferred : .complete
         }
     }
 }
@@ -282,6 +293,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     // MARK: Payer
+
+    func listsEverything() async -> Bool {
+        lock.withLock { lastRequests.isWhole && lastSubscriptions.isWhole }
+    }
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
         let wallet = try await openWallet()
@@ -1040,7 +1055,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             case .complete:
                 let activity = try await wallet.payeeActivity()
                 return Activity(records: Self.own(activity), isWhole: activity.leftOut == 0)
-            case .incomplete: return nil
+            case .deferred, .incomplete: return nil
             case .more: continue
             }
         }

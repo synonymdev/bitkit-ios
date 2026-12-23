@@ -337,6 +337,23 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testARequestIsPaidThoughTheAnswerToItsAllowanceWaitedInTheFeed() async throws {
+        try await wallet.set(allowances: [allowance(status: .proposed)])
+        let request = try request()
+        await wallet.set(requests: [request])
+        let service = service()
+        await service.afterReceive(wallet, isReconciled: true, isDeferred: true).value
+        await service.appBecameActive()?.value
+        XCTAssertEqual(payer.payments, [])
+
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = request.createdAtMs - 1
+        await wallet.set(allowances: [accepted])
+        await service.afterReceive(wallet, isReconciled: true).value
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
+    }
+
     func testARequestThatIsTheUsersStaysTheirsWhileRecordsAreLeftOut() async throws {
         var other = try allowance(2)
         other.counterparty = try peer(4).bytes

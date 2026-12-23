@@ -111,6 +111,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// The wallet for which Paykit knows every payment made before it opened, as the feed settled after a restore or a loss of
     /// the service's data. Until then Paykit refuses to pay.
     private weak var reconciled: AnyObject?
+    /// Whether a message waits in the feed that may be the answer to an Allowance.
+    private var isAnswerDeferred = false
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
 
     init(
@@ -139,9 +141,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// After each `receive`. It runs beside the feed, which a payment that takes long would hold up. One pass at a time.
     @discardableResult
-    func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool) -> Task<Void, Never> {
+    func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, isDeferred: Bool = false) -> Task<Void, Never> {
         lock.withLock {
             reconciled = isReconciled ? wallet as AnyObject : nil
+            isAnswerDeferred = isDeferred
             if let pass {
                 isAnotherPassDue = true
                 return pass
@@ -157,7 +160,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     @discardableResult
     func appBecameActive() async -> Task<Void, Never>? {
         guard let wallet = await wallet(), lock.withLock({ reconciled === wallet as AnyObject }) else { return nil }
-        return afterReceive(wallet, isReconciled: true)
+        return afterReceive(wallet, isReconciled: true, isDeferred: lock.withLock { isAnswerDeferred })
     }
 
     /// The wallet closes: no further payment starts. One under way goes on, and the close waits for it.
@@ -221,7 +224,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let paying = try await payingAllowances(wallet)
         let requests = try await wallet.requests()
         guard !Task.isCancelled else { return }
-        try leaveOlderRequests(requests, paying: paying, isNow: false)
+        // An Allowance whose answer still waits may cover them.
+        if !lock.withLock({ isAnswerDeferred }) {
+            try leaveOlderRequests(requests, paying: paying, isNow: false)
+        }
         // Without the user in front of it, iOS could stop the app in the middle of a payment.
         let isAppActive = await isAppActive()
         var payable: [Candidate] = []

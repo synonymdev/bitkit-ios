@@ -1808,7 +1808,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAFeedNotReadToItsEndIsReadBeforeAPayment() async throws {
         let wallet = try XCTUnwrap(wallet)
-        for end in [PaykitFeedReadEnd.incomplete, .more] {
+        for end in [PaykitFeedReadEnd.incomplete, .deferred, .more] {
             let host = host()
             await host.afterReceive(wallet, end: end, returnedAt: Date())
             let before = await wallet.calls.count
@@ -2777,7 +2777,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         for isOffline in [true, false] {
             await wallet.set(catchUpError: isOffline ? URLError(.notConnectedToInternet) : nil)
-            await wallet.set(readEnds: [.incomplete])
+            await wallet.set(readEnds: [isOffline ? .incomplete : .deferred])
             let sent = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
             await host.afterReceive(wallet)
 
@@ -2934,7 +2934,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
         let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
 
+        let deferred = WalletEvent(
+            id: nil, owners: [], data: .inbox(event: .protocolDeferred(seq: 1, storedId: nil, protocol: "paykit", reason: "allowance"))
+        )
+
         XCTAssertEqual(end(), .complete)
+        XCTAssertEqual(end(events: [deferred]), .deferred, "A message still waits for what it needs")
+        XCTAssertEqual(end(more: true, events: [deferred]), .more)
+        XCTAssertEqual(end(events: [deferred, waiting]), .incomplete)
         XCTAssertEqual(end(more: true), .more)
         XCTAssertEqual(end(stopped: true, more: true), .incomplete)
         XCTAssertEqual(end(unlisted: "listing"), .incomplete)

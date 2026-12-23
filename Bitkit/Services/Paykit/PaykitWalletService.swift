@@ -678,11 +678,13 @@ final class PaykitWalletService: Sendable {
                     guard !Task.isCancelled else { return }
                     await PaykitWalletAllowances.shared.afterReceive(wallet)
                     guard !Task.isCancelled else { return }
-                    PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: hasReconciled)
+                    PaykitAutomaticPayments.shared.afterReceive(
+                        wallet, isReconciled: hasReconciled, isDeferred: PaykitFeedReadEnd(report) == .deferred
+                    )
                     await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
                     guard !Task.isCancelled else { return }
                 }
-                if PaykitFeedReadEnd(report) == .complete {
+                if [.complete, .deferred].contains(PaykitFeedReadEnd(report)) {
                     await PaykitContactLists.shared.afterReceive(wallet)
                 }
                 // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.

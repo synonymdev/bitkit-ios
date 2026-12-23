@@ -43,6 +43,16 @@ final class PaymentRequestPresenterTests: XCTestCase {
             return answer
         }
 
+        private var isWhole = true
+
+        func set(isWhole: Bool) {
+            self.isWhole = isWhole
+        }
+
+        func listsEverything() async -> Bool {
+            isWhole
+        }
+
         /// The subscriptions a contact proposed.
         var proposals: [PaykitSubscription] = []
 
@@ -274,6 +284,20 @@ final class PaymentRequestPresenterTests: XCTestCase {
         await presenter.presentIfReady(scene.live)?.value
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [request.id], "Once the wallet no longer listed it, the id was dropped as master does")
+    }
+
+    func testARequestTheWalletCantReadForNowDoesntOpenAgain() async {
+        store.requests.markShown(request.id, identity: identity)
+        let host = FakeHost(answers: [[], [request]])
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        await host.set(isWhole: false)
+        await presenter.presentIfReady(scene.live)?.value
+        await host.set(isWhole: true)
+        await presenter.presentIfReady(scene.live)?.value
+
+        XCTAssertEqual(scene.shown, [])
     }
 
     func testARequestWhoseSheetNeverAppearedOpensAtTheNextCheck() async {
