@@ -314,6 +314,33 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertEqual(contacts.preparedImports, 0)
     }
 
+    /// A PIN lock took the choice screen away while Ring was open.
+    func testASignInThatFinishedBehindThePinLeavesOnlyTheChoiceScreen() async {
+        clearAdoptionState()
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let navigation = NavigationViewModel()
+        func leave(_ path: [Route]) async -> [Route] {
+            navigation.path = path
+            await PubkyChoiceView.leaveAfterResumedSignIn(
+                navigation: navigation, pubkyProfile: profile, contactsManager: DiscoveryCountingContactsManager(), isContactsEnabled: true
+            )
+            return navigation.path
+        }
+
+        profile.profile = nil
+        let withoutProfile = await leave([.pubkyChoice])
+        XCTAssertEqual(withoutProfile, [.pubkyChoice], "Create Profile opens by itself")
+        profile.profile = makeContact(ownKey).profile
+        let waiting = await leave([.pubkyChoice])
+        XCTAssertEqual(waiting, [.payContacts], "As after a sign-in the screen waited for")
+        let elsewhere = await leave([.contacts])
+        XCTAssertEqual(elsewhere, [.contacts])
+        let home = await leave([])
+        XCTAssertEqual(home, [])
+    }
+
     func testAdoptionOfAKeyNoLongerSignedInAfterDiscoveryOpensNothing() async {
         clearAdoptionState()
         let profile = PubkyProfileManager()

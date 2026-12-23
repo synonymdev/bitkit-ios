@@ -103,6 +103,23 @@ struct PubkyChoiceView: View {
         return .payContacts
     }
 
+    /// Goes on from this screen as its own sign-in does, after one that finished while the screen didn't wait for it: a PIN
+    /// lock takes the screen away. Without a profile, Create Profile opens by itself.
+    @MainActor
+    static func leaveAfterResumedSignIn(
+        navigation: NavigationViewModel,
+        pubkyProfile: PubkyProfileManager,
+        contactsManager: ContactsManager,
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+    ) async {
+        guard navigation.currentRoute == .pubkyChoice, let adopted = pubkyProfile.profile,
+              let destination = await destinationAfterAdoption(
+                  of: adopted, pubkyProfile: pubkyProfile, contactsManager: contactsManager, isContactsEnabled: isContactsEnabled
+              )
+        else { return }
+        navigation.path = [destination]
+    }
+
     var body: some View {
         ZStack {
             backgroundIllustrations

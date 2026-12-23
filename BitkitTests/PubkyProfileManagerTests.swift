@@ -1890,7 +1890,10 @@ final class PubkyProfileManagerTests: XCTestCase {
         manager.isInitialized = true
         manager.publicKey = pubky
 
-        try await manager.resumeRingSignIn(resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") })
+        let isSignedInNow = try await manager.resumeRingSignIn(
+            resume: { (pubky, .signedIn) }, adopt: { _ in XCTFail("It is signed in already") }
+        )
+        XCTAssertFalse(isSignedInNow)
         XCTAssertEqual(starts, 1)
 
         do {
@@ -1908,7 +1911,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             manager.isInitialized = isInitialized
             manager.publicKey = signedIn
             var adopted: [String] = []
-            try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
+            let isSignedInNow = try await manager.resumeRingSignIn(resume: { ending.map { (pubky, $0) } }, adopt: { adopted.append($0) })
+            XCTAssertEqual(isSignedInNow, !adopted.isEmpty)
             return adopted
         }
 

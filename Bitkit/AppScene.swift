@@ -498,7 +498,10 @@ struct AppScene: View {
 
     private func resumeRingSignIn() async {
         do {
-            try await pubkyProfile.resumeRingSignIn()
+            guard try await pubkyProfile.resumeRingSignIn() else { return }
+            await PubkyChoiceView.leaveAfterResumedSignIn(
+                navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager
+            )
         } catch is CancellationError {
             return
         } catch {
