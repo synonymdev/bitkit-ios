@@ -112,23 +112,7 @@ class ActivityService {
     func keepHardwareContacts(_ contacts: [String: String], notify: Bool = true) async throws -> Bool {
         guard !contacts.isEmpty else { return false }
         return try await ServiceQueue.background(.core) {
-            let detached = self.detachedContactsBackupSnapshot()
-            let before = Self.keptHardwareContacts
-            let kept = before.merging(contacts.filter { !detached.contains($0.key) }) { own, _ in own }
-            guard kept != before else { return false }
-            Self.keptHardwareContacts = kept
-            var shown: [Activity] = []
-            for walletId in try Self.storedWalletIds().subtracting([WalletScope.default]) {
-                for var payment in try Self.storedOnchainActivities(walletId: walletId) where payment.contact == nil {
-                    guard let contact = kept["\(walletId):\(payment.id)"] else { continue }
-                    payment.contact = contact
-                    shown.append(.onchain(payment))
-                }
-            }
-            if !shown.isEmpty {
-                try upsertActivities(activities: shown)
-                self.activitiesChangedSubject.send()
-            }
+            guard try self.addHardwareContacts(contacts) else { return false }
             if notify {
                 self.metadataChangedSubject.send()
             }
@@ -136,15 +120,45 @@ class ActivityService {
         }
     }
 
-    /// Moves the contacts kept under a wallet's older id with its tags.
+    /// Runs on the core queue. Stored only once the payments shown have theirs, so what Core couldn't store is tried again
+    /// when it comes again.
+    private func addHardwareContacts(_ contacts: [String: String]) throws -> Bool {
+        let detached = detachedContactsBackupSnapshot()
+        let before = Self.keptHardwareContacts
+        var kept = before.merging(contacts.filter { !detached.contains($0.key) }) { own, _ in own }
+        guard kept != before else { return false }
+        var shown: [Activity] = []
+        for walletId in try Self.storedWalletIds().subtracting([WalletScope.default]) {
+            for var payment in try Self.storedOnchainActivities(walletId: walletId) {
+                let key = "\(walletId):\(payment.id)"
+                guard let contact = kept[key] else { continue }
+                if let own = payment.contact {
+                    kept[key] = own
+                } else {
+                    payment.contact = contact
+                    shown.append(.onchain(payment))
+                }
+            }
+        }
+        if !shown.isEmpty {
+            try upsertActivities(activities: shown)
+            activitiesChangedSubject.send()
+        }
+        Self.keptHardwareContacts = kept
+        return true
+    }
+
+    /// Moves the contacts kept under a wallet's older id with its tags, in one step, so one kept there meanwhile isn't lost.
     func moveHardwareContacts(fromWalletId: String, toWalletId: String) async throws {
-        let moving = Self.keptHardwareContacts.filter { $0.key.hasPrefix("\(fromWalletId):") }
-        guard fromWalletId != toWalletId, !moving.isEmpty else { return }
-        try await keepHardwareContacts(Dictionary(uniqueKeysWithValues: moving.map {
-            ("\(toWalletId):\($0.key.dropFirst(fromWalletId.count + 1))", $0.value)
-        }))
+        guard fromWalletId != toWalletId else { return }
         try await ServiceQueue.background(.core) {
-            Self.dropHardwareContacts(walletId: fromWalletId)
+            let moving = Self.keptHardwareContacts.filter { $0.key.hasPrefix("\(fromWalletId):") }
+            guard !moving.isEmpty else { return }
+            _ = try self.addHardwareContacts(Dictionary(uniqueKeysWithValues: moving.map {
+                ("\(toWalletId):\($0.key.dropFirst(fromWalletId.count + 1))", $0.value)
+            }))
+            Self.keptHardwareContacts = Self.keptHardwareContacts.filter { moving[$0.key] == nil }
+            self.metadataChangedSubject.send()
         }
     }
 
@@ -1926,6 +1940,11 @@ class ActivityService {
                     normalizedContact: normalizedContact,
                     walletId: walletId
                 )
+                // The contact kept for the payment follows, or it would come back once the payment is stored anew.
+                let key = "\(walletId):\(onchain.id)"
+                if Self.keptHardwareContacts[key] != nil {
+                    Self.keptHardwareContacts[key] = normalizedContact
+                }
                 if contactChanged || replacementContactChanged {
                     self.activitiesChangedSubject.send()
                     self.notifyHardwareMetadataChanged(walletId: walletId)

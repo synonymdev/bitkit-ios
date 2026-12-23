@@ -1,5 +1,7 @@
 @testable import Bitkit
 import BitkitCore
+import Combine
+import SQLite3
 import VssRustClientFfi
 import XCTest
 
@@ -737,6 +739,66 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(left, ["jade:other:paid": "pubkybob"], "Removing a wallet drops its payments' contacts")
     }
 
+    func testAKeptContactThatCoreCouldNotStoreIsSetWhenItComesAgain() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.insert(hardwarePayment("paid"))
+        let theirs = ["\(hardwareWallet):paid": "pubkyalice"]
+
+        try executeInCore("CREATE TRIGGER refuse BEFORE INSERT ON activities BEGIN SELECT RAISE(ABORT, 'refused'); END")
+        do {
+            try await activity.keepHardwareContacts(theirs)
+            XCTFail("Core refuses the write")
+        } catch {}
+        try executeInCore("DROP TRIGGER refuse")
+        let isChanged = try await activity.keepHardwareContacts(theirs)
+
+        XCTAssertTrue(isChanged)
+        let shown = try await contacts(of: ["paid"])
+        XCTAssertEqual(shown, ["pubkyalice"])
+    }
+
+    func testAPaymentThatShowsAgainHasTheContactTheUserSetLast() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        let show = { (ids: [String]) in
+            try await activity.replaceHwSnapshot(
+                walletId: self.hardwareWallet, activities: ids.map(self.hardwarePayment), transactionDetails: [], pruneMissing: true
+            )
+        }
+        try await activity.keepHardwareContacts(["\(hardwareWallet):kept": "pubkyalice"])
+        try await show(["kept", "own"])
+        for id in ["kept", "own"] {
+            try await activity.setContact("pubkybob", forActivity: id, walletId: hardwareWallet)
+        }
+        // Another phone has someone else on the payment.
+        try await activity.keepHardwareContacts(["\(hardwareWallet):own": "pubkyalice"])
+
+        try await show([])
+        try await show(["kept", "own"])
+
+        let shown = try await contacts(of: ["kept", "own"])
+        XCTAssertEqual(shown, ["pubkybob", "pubkybob"])
+    }
+
+    func testMovingContactsOntoOnesKeptAlreadyStillNeedsABackup() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.keepHardwareContacts(["jade:older:paid": "pubkyalice", "\(hardwareWallet):paid": "pubkybob"])
+        var changes = 0
+        let observing = activity.metadataChangedPublisher.sink { changes += 1 }
+        defer { observing.cancel() }
+
+        try await activity.moveHardwareContacts(fromWalletId: "jade:older", toWalletId: hardwareWallet)
+
+        let kept = try await activity.hardwareContacts()
+        XCTAssertEqual(kept, ["\(hardwareWallet):paid": "pubkybob"])
+        XCTAssertEqual(changes, 1)
+    }
+
     func testTheShopImportReadsTheDeletionsStoredNow() async throws {
         snapshotAppDefaults(DeletedContacts.key)
         UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
@@ -964,6 +1026,15 @@ final class BackupMergeCoreTests: XCTestCase {
             doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
             updatedAt: nil, seenAt: nil
         ))
+    }
+
+    private func executeInCore(_ statement: String) throws {
+        let files = try FileManager.default.contentsOfDirectory(at: database, includingPropertiesForKeys: nil)
+        let file = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("activity") && $0.pathExtension == "db" }, "\(files)")
+        var connection: OpaquePointer?
+        defer { sqlite3_close(connection) }
+        XCTAssertEqual(sqlite3_open(file.path, &connection), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(connection, statement, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(connection)))
     }
 
     private func contacts(of hardwarePayments: [String]) async throws -> [String?] {
