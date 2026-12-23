@@ -791,8 +791,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Every way to pay, the wallet's first choice first, each with what the review shows before the user approves it. That
-    /// it goes to a blocked payee is never approved, so such a payment has none.
+    /// Every way to pay whose review shows all that Paykit wants the user to have seen, the wallet's first choice first. That it
+    /// goes to a blocked payee is never shown, so such a payment has none.
     private func destinations(
         _ preview: PaykitPreview, isPublic: Bool = false, held: PaymentRefusal? = nil,
         _ ask: (PaymentOptions) async throws -> [ShownDestination]
@@ -804,15 +804,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 confirmedRefusals: confirmed
             ))
         }
-        let isBlocked = shown.flatMap(\.confirmations).contains {
-            if case .blocked = $0.kind() {
-                true
-            } else {
-                false
-            }
+        let reviewable = shown.filter { $0.confirmations.allSatisfy(PaykitDestination.isShownInReview) }
+        guard shown.isEmpty || !reviewable.isEmpty else {
+            throw PaykitSendRefused(reason: "blocked", message: t("wallet__contact_pay_refused"))
         }
-        guard !isBlocked else { throw PaykitSendRefused(reason: "blocked", message: t("wallet__contact_pay_refused")) }
-        let destinations = shown.map {
+        let destinations = reviewable.map {
             PaykitDestination(
                 appId: $0.appId, endpoint: $0.identifier, payload: $0.payload, payloadHash: $0.payloadHash, amount: $0.amount,
                 isPublic: isPublic, confirmations: confirmed + $0.confirmations

@@ -36,6 +36,15 @@ struct PaykitDestination {
     /// What Paykit wants the user to have seen before it pays this, such as the price a rate made.
     var confirmations: [PaymentRefusal] = []
 
+    /// Whether the review shows what `refusal` is about, by the exact amount. A blocked payee it doesn't show, nor anything else
+    /// Paykit may come to ask for.
+    static func isShownInReview(_ refusal: PaymentRefusal) -> Bool {
+        switch refusal.kind() {
+        case .pricedByRate, .transfer: true
+        default: false
+        }
+    }
+
     var kind: PaykitDestinationKind? {
         PaykitDestinationKind(endpoint: endpoint)
     }

@@ -1838,6 +1838,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(payment, .failure(messageKey: "wallet__contact_pay_refused"))
     }
 
+    func testAWayThatAsksForWhatTheReviewDoesntShowIsNotOffered() async throws {
+        let unseen = PaykitFakeRefusal(.divergent(records: []))
+        let lightning = destination(PaykitBitcoin.lightningBolt11, confirmations: [price(sats: 1500), unseen])
+        let savings = destination("btc-regtest-p2wpkh", confirmations: [price(sats: 1500)])
+
+        let offered = try await host(destinations: FakeDestinations([lightning, savings], plans: plans))
+            .destinations(of: requestId, held: nil)
+
+        XCTAssertEqual(offered.map(\.endpoint), ["btc-regtest-p2wpkh"])
+        do {
+            _ = try await host(destinations: FakeDestinations([lightning], plans: plans)).destinations(of: requestId, held: nil)
+            XCTFail("What the user didn't see is never confirmed")
+        } catch {
+            XCTAssertEqual(error as? PaykitSendRefused, PaykitSendRefused(reason: "blocked", message: t("wallet__contact_pay_refused")))
+        }
+    }
+
     private func price(sats: UInt64) -> PaykitFakeRefusal {
         PaykitFakeRefusal(.pricedByRate(
             request: requestId, period: nil, sourceHash: Data([1]), appId: Data([4]), endpoint: PaykitBitcoin.lightningBolt11,
@@ -4443,9 +4460,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let start = Date().paykitMs - dayMs / 2
         let held = PaykitFakeRefusal(.heldAfterRestore(record: Data([3])))
         try await wallet.set(recurring: [recurring(status: .held, payee: key(3).bytes, startsAt: start, acceptedAt: start, held: held)])
-        let stale = PaykitFakeRefusal(.deadlinePassed)
+        let priced = price(sats: 1500)
         let destinations = FakeDestinations(
-            [destination("btc-regtest-p2wpkh"), destination(PaykitBitcoin.lightningBolt11, confirmations: [stale])], plans: plans
+            [destination("btc-regtest-p2wpkh"), destination(PaykitBitcoin.lightningBolt11, confirmations: [priced])], plans: plans
         )
         let callsAtPreview = OSAllocatedUnfairLock(initialState: [String]())
         await destinations.set(beforePeriod: {
@@ -4476,7 +4493,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(options.expectedAmount, reviewed.amount)
         XCTAssertEqual(
             options.confirmedRefusals.compactMap { $0 as? PaykitFakeRefusal }.map(ObjectIdentifier.init),
-            [held, stale].map(ObjectIdentifier.init)
+            [held, priced].map(ObjectIdentifier.init)
         )
         XCTAssertFalse(options.publicEndpointsConfirmed)
     }
