@@ -3214,12 +3214,23 @@ final class PubkyProfileManagerTests: XCTestCase {
             manager.publicKey = ringKeyA
             await manager.loadProfile()
             XCTAssertTrue(manager.isProfileSetupPending)
+            let publish = PubkyProfileManager.publishPublicEndpoints
+            defer { PubkyProfileManager.publishPublicEndpoints = publish }
+            var endpointsPublished = 0
+            PubkyProfileManager.publishPublicEndpoints = {
+                XCTAssertFalse(PubkyProfileManager.isStoredProfileSetupPending)
+                endpointsPublished += 1
+            }
 
             try await manager.saveProfileForTesting(name: "Alice", bio: "bio", links: [], tags: ["friend"])
 
             XCTAssertEqual(manager.profile?.tags, ["friend"])
             XCTAssertFalse(manager.isProfileSetupPending)
             XCTAssertFalse(PubkyProfileManager().isProfileSetupPending, "Nor is setup pending after a relaunch")
+            XCTAssertEqual(endpointsPublished, 1, "Anyone can pay from now on")
+
+            try await manager.saveProfileForTesting(name: "Alice", bio: "bio", links: [], tags: [])
+            XCTAssertEqual(endpointsPublished, 1, "A later edit changes nothing about that")
         }
     }
 
