@@ -92,6 +92,7 @@ struct ActivityRowContent<Icon: View, Amount: View>: View {
     var subtitleLineHeight: CGFloat?
     var textSpacing: CGFloat = 2
     var stacked = false
+    var receiptPayment: String?
     @ViewBuilder var icon: () -> Icon
     @ViewBuilder var amount: () -> Amount
 
@@ -101,7 +102,22 @@ struct ActivityRowContent<Icon: View, Amount: View>: View {
             icon()
             VStack(alignment: .leading, spacing: textSpacing) {
                 BodyMSBText(title, kerning: textKerning, lineHeight: titleLineHeight).lineLimit(stacked ? nil : 1)
-                CaptionBText(subtitle, kerning: textKerning, lineHeight: subtitleLineHeight).lineLimit(stacked ? nil : 1)
+                if let receiptPayment, PaykitReceipts.shared.state(receiptPayment) != nil {
+                    // Side by side where both fit, else the receipt line whole below the date.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            subtitleText
+                            CaptionBText("·", kerning: textKerning)
+                            PaykitReceiptStatusLine(payment: receiptPayment)
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            subtitleText
+                            PaykitReceiptStatusLine(payment: receiptPayment)
+                        }
+                    }
+                } else {
+                    subtitleText
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             if !stacked {
@@ -110,6 +126,10 @@ struct ActivityRowContent<Icon: View, Amount: View>: View {
             amount()
         }
         .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
+    }
+
+    private var subtitleText: some View {
+        CaptionBText(subtitle, kerning: textKerning, lineHeight: subtitleLineHeight).lineLimit(stacked ? nil : 1)
     }
 }
 

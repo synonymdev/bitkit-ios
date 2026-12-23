@@ -756,28 +756,74 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    func receivedOnchain(address: String, sats: UInt64) async throws -> UInt64? {
+    func receivedOnchain(address: String, sats: UInt64) async throws -> PaykitOnchainReceived? {
         // The node's reads ignore cancellation, so it is checked after each.
         let payments = await onchainReads.history()
         try Task.checkCancellation()
         guard let payments else { throw PaykitRailUnavailable() }
-        var received: UInt64 = 0
+        var earlier: [OnchainPart] = []
         var hasUnreadable = false
-        for transaction in Self.confirmedTransactions(payments) {
-            let outputs = await onchainReads.outputs(transaction.txid)
-            try Task.checkCancellation()
-            guard let outputs else {
-                hasUnreadable = true
-                continue
+        for block in Self.confirmedBlocks(payments) {
+            var parts: [OnchainPart] = []
+            for txid in block.txids {
+                let outputs = await onchainReads.outputs(txid)
+                try Task.checkCancellation()
+                guard let outputs else {
+                    hasUnreadable = true
+                    continue
+                }
+                let paid = Self.paidSats(outputs, to: address)
+                if paid > 0 {
+                    parts.append(OnchainPart(txid: txid, sats: paid))
+                }
             }
-            let paid = Self.paidSats(outputs, to: address)
-            received = received.saturatingAdd(paid)
-            if paid > 0, received >= sats {
-                return transaction.confirmedAt * 1000
+            if Self.total(earlier + parts) >= sats {
+                let needed = Self.needed(sats, earlier: earlier, last: parts)
+                return PaykitOnchainReceived(confirmedAtMs: block.confirmedAt * 1000, txids: needed.map(\.txid))
             }
+            earlier += parts
         }
         guard !hasUnreadable else { throw PaykitRailUnavailable() }
         return nil
+    }
+
+    /// What one transaction paid to a request's address.
+    private struct OnchainPart: Equatable {
+        let txid: String
+        let sats: UInt64
+
+        static func isSmaller(_ one: OnchainPart, _ other: OnchainPart) -> Bool {
+            (one.sats, one.txid) < (other.sats, other.txid)
+        }
+
+        static func isLarger(_ one: OnchainPart, _ other: OnchainPart) -> Bool {
+            one.sats == other.sats ? one.txid < other.txid : one.sats > other.sats
+        }
+    }
+
+    private static func total(_ parts: [OnchainPart]) -> UInt64 {
+        parts.reduce(0) { $0.saturatingAdd($1.sats) }
+    }
+
+    /// The payments that covered `sats`, the same ones each time and none it doesn't need. Of `last`, the block that
+    /// reached it, that is the smallest one that covers what the `earlier` blocks left open, else its largest ones.
+    private static func needed(_ sats: UInt64, earlier: [OnchainPart], last: [OnchainPart]) -> [OnchainPart] {
+        let missing = sats - total(earlier)
+        var reached: [OnchainPart] = []
+        if let one = last.sorted(by: OnchainPart.isSmaller).first(where: { $0.sats >= missing }) {
+            reached = [one]
+        } else {
+            for part in last.sorted(by: OnchainPart.isLarger) where total(reached) < missing {
+                reached.append(part)
+            }
+        }
+        var surplus = total(earlier + reached) - sats
+        var kept = earlier
+        for part in earlier.sorted(by: OnchainPart.isSmaller) where part.sats <= surplus {
+            surplus -= part.sats
+            kept.removeAll { $0 == part }
+        }
+        return kept + reached
     }
 
     // MARK: Helpers
@@ -865,16 +911,18 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    /// The confirmed transactions the wallet received, each once, in the order of their blocks. One it sent, also to an
-    /// address of its own, is no payment received.
-    static func confirmedTransactions(_ payments: [LDKNode.PaymentDetails]) -> [(txid: String, confirmedAt: UInt64)] {
+    /// The blocks that confirmed what the wallet received, in their order, with each transaction once. One it sent, also to
+    /// an address of its own, is no payment received.
+    static func confirmedBlocks(_ payments: [LDKNode.PaymentDetails]) -> [(confirmedAt: UInt64, txids: [String])] {
         var confirmed: [String: (height: UInt32, at: UInt64)] = [:]
         for payment in payments where payment.direction == .inbound {
             if case let .onchain(txid, .confirmed(_, height, timestamp)) = payment.kind {
                 confirmed[txid.lowercased()] = (height, timestamp)
             }
         }
-        return confirmed.sorted { ($0.value.height, $0.key) < ($1.value.height, $1.key) }.map { ($0.key, $0.value.at) }
+        return Dictionary(grouping: confirmed) { $0.value.height }.sorted { $0.key < $1.key }.map { _, block in
+            (block[0].value.at, block.map(\.key).sorted())
+        }
     }
 
     static func requestId(_ attemptId: String) -> OnchainSendRequestID {

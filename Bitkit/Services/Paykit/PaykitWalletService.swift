@@ -261,7 +261,10 @@ final class PaykitWalletService: Sendable {
         let host = try WalletHost(
             store: store,
             homeserver: PaykitHomeserver.app(),
-            method: PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails.shared),
+            method: PaykitWalletPaymentMethod(
+                rails: PaykitLivePaymentRails.shared,
+                onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) }
+            ),
             declaration: PaykitWalletPaymentMethod.declaration,
             endpoints: PaykitWalletPaymentMethod.endpoints
         )

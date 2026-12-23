@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Paykit
 
 @MainActor
 final class TagManager: ObservableObject {
@@ -8,6 +9,7 @@ final class TagManager: ObservableObject {
 
     private let userDefaultsKey = "lastUsedTags"
     private let maxLastUsedTags = 10
+    private var preservedPaymentRequestId: RequestId?
 
     init() {
         reloadLastUsedTags()
@@ -32,6 +34,17 @@ final class TagManager: ObservableObject {
     /// Clear all selected tags
     func clearSelectedTags() {
         selectedTags.removeAll()
+        preservedPaymentRequestId = nil
+    }
+
+    /// Keeps the tags chosen on the request's details for the payment that opens next.
+    func preserveSelectedTags(for requestId: RequestId) {
+        preservedPaymentRequestId = requestId
+    }
+
+    func consumePreservedTags(for requestId: RequestId) -> Bool {
+        defer { preservedPaymentRequestId = nil }
+        return preservedPaymentRequestId == requestId
     }
 
     /// Get current selected tags as array

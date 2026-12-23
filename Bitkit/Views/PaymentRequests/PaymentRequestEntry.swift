@@ -1,0 +1,246 @@
+import Paykit
+import SwiftUI
+
+/// A payment request as the request screens list it, received or sent.
+enum PaymentRequestEntry: Identifiable {
+    enum ID: Hashable {
+        case incoming(RequestId)
+        case sent(UUID)
+    }
+
+    enum Direction {
+        case incoming, outgoing
+    }
+
+    /// `needsCheck`: a payment of it may already have gone out, so it is never offered again.
+    case incoming(PaykitIncomingRequest, needsCheck: Bool)
+    case sent(PaykitSentRequest)
+
+    var id: ID {
+        switch self {
+        case let .incoming(request, _): .incoming(request.id)
+        case let .sent(request): .sent(request.id)
+        }
+    }
+
+    var accessibilityId: String {
+        switch self {
+        case let .incoming(request, _): request.id.requestHash.hex
+        case let .sent(request): request.id.uuidString
+        }
+    }
+
+    var counterparty: String {
+        switch self {
+        case let .incoming(request, _): request.payee
+        case let .sent(request): request.payer
+        }
+    }
+
+    var amount: Amount {
+        switch self {
+        case let .incoming(request, _): request.amount
+        case let .sent(request): request.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: request.sats)
+        }
+    }
+
+    var note: String {
+        switch self {
+        case let .incoming(request, _): request.note
+        case let .sent(request): request.note
+        }
+    }
+
+    /// What the other side gave as its reason to reject or cancel, for display only.
+    var stopReason: String? {
+        switch self {
+        case let .incoming(request, _): request.stopReason
+        case let .sent(request): request.stopReason
+        }
+    }
+
+    var createdAt: Date? {
+        switch self {
+        case let .incoming(request, _): request.createdAt
+        case let .sent(request): request.createdAt
+        }
+    }
+
+    var expiresAt: Date? {
+        switch self {
+        case let .incoming(request, _): request.expiresAt
+        case let .sent(request): request.expiresAt
+        }
+    }
+
+    /// The request the user can still pay or dismiss, nil when it can be neither.
+    var actionable: PaykitIncomingRequest? {
+        guard case let .incoming(request, needsCheck) = self, request.isPayable, !needsCheck else { return nil }
+        return request
+    }
+
+    /// False for a USDT request on a build without USDT, which can only be dismissed.
+    var canPay: Bool {
+        actionable.map { !$0.isUsdt || Env.isUsdtEnabled } ?? false
+    }
+
+    /// Whether it still waits on someone: the user to pay an incoming one, the payer to pay a sent one.
+    var isActive: Bool {
+        switch self {
+        case let .incoming(request, needsCheck): PaymentRequestDisplay.isActive(request.status) || needsCheck
+        case let .sent(request): PaymentRequestDisplay.isActive(request.shownStatus())
+        }
+    }
+
+    /// The way the money moved, once a payment counts: a payer's proof alone moved none.
+    var paymentDirection: Direction? {
+        switch self {
+        case let .incoming(request, needsCheck): request.status == .paid && !needsCheck ? .incoming : nil
+        case let .sent(request): request.shownStatus() == .paid ? .outgoing : nil
+        }
+    }
+
+    var statusText: String {
+        switch self {
+        case let .incoming(request, needsCheck):
+            t(needsCheck ? "wallet__payment_request_needs_check" : PaymentRequestDisplay.statusKey(request.status))
+        case let .sent(request):
+            usdtReceiptText ?? t(PaymentRequestDisplay.statusKey(request.shownStatus()))
+        }
+    }
+
+    /// What a card shows under the amount.
+    var amountStatus: String? {
+        guard case let .sent(request) = self else { return nil }
+        if let usdtReceiptText {
+            return usdtReceiptText
+        }
+        switch request.shownStatus() {
+        case .sending: return t("wallet__payment_request_sending").localizedLowercase
+        case .requested, .accepted, .proofReceived: return t("wallet__payment_request_status_pending").localizedLowercase
+        default: return nil
+        }
+    }
+
+    private var usdtReceiptText: String? {
+        guard case let .sent(request) = self, let units = request.usdtUnits else { return nil }
+        switch request.status {
+        case .proofReceived: return t("wallet__payment_request_status_pending")
+        case .paid: return t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(units) + " USDT"
+        default: return nil
+        }
+    }
+
+    /// The balance the payment moved on, nil when what Paykit tells about the request doesn't say.
+    var paymentOption: PaykitPaymentOption? {
+        switch self {
+        case let .incoming(request, _):
+            if request.isUsdt {
+                return .usdt
+            }
+            return request.paidViaSpending ? .spending : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
+        case let .sent(request):
+            if request.usdtUnits != nil {
+                return .usdt
+            }
+            switch (request.invoice, request.address) {
+            case (_?, nil): return .spending
+            case (nil, _?): return .savings
+            default:
+                // Offered both ways, so the payment Paykit credited says which one the payer took.
+                guard let paid = request.receipt?.payments, let paymentHash = request.paymentHash else { return nil }
+                return paid.contains { $0.caseInsensitiveCompare(paymentHash) == .orderedSame } ? .spending : .savings
+            }
+        }
+    }
+
+    var paymentColors: (icon: Color, background: Color) {
+        switch paymentOption {
+        case .usdt: (.usdtAccent, .usdtAccent.opacity(0.16))
+        case .spending: (.purpleAccent, .purple16)
+        case .savings, nil: (.brandAccent, .brand16)
+        }
+    }
+}
+
+enum PaymentRequestDisplay {
+    /// The text for a payment Paykit refused with `code`; `otherwise` is for a refusal without a text of its own.
+    static func refusalKey(_ code: String, otherwise: String) -> String {
+        code == "identity_unconfirmed" ? "wallet__payment_request_identity_unconfirmed" : otherwise
+    }
+
+    static func statusKey(_ status: PaykitIncomingRequest.Status) -> String {
+        switch status {
+        case .payable, .held: "wallet__payment_request_waiting"
+        case .beingPaid, .handledElsewhere: "wallet__payment_request_status_pending"
+        case .mayBePaid: "wallet__payment_request_needs_check"
+        case .paid: "wallet__payment_request_status_paid"
+        case .declined: "wallet__payment_request_status_rejected"
+        case .cancelled: "wallet__payment_request_status_canceled"
+        case .expired: "wallet__payment_request_status_expired"
+        case .blocked, .unavailable: "wallet__payment_request_status_unavailable"
+        }
+    }
+
+    static func statusKey(_ status: PaykitSentRequest.Status) -> String {
+        switch status {
+        case .sending: "wallet__payment_request_sending"
+        case .requested: "wallet__payment_request_waiting"
+        case .accepted: "wallet__payment_request_status_pending"
+        case .declined: "wallet__payment_request_status_rejected"
+        case .cancelled: "wallet__payment_request_status_canceled"
+        case .proofReceived: "wallet__payment_request_status_proof_submitted"
+        case .paid: "wallet__payment_request_status_paid"
+        case .failed: "wallet__payment_request_status_unavailable"
+        case .expired: "wallet__payment_request_status_expired"
+        }
+    }
+
+    static func isActive(_ status: PaykitIncomingRequest.Status) -> Bool {
+        switch status {
+        case .payable, .mayBePaid, .beingPaid, .handledElsewhere, .held: true
+        case .paid, .declined, .cancelled, .expired, .blocked, .unavailable: false
+        }
+    }
+
+    static func isActive(_ status: PaykitSentRequest.Status) -> Bool {
+        switch status {
+        case .sending, .requested, .accepted: true
+        case .proofReceived, .declined, .cancelled, .paid, .failed, .expired: false
+        }
+    }
+}
+
+/// Why a request the user asked to pay doesn't open.
+enum PaymentRequestObstacle {
+    case alreadyPaid
+    case beingPaid
+    case expired
+    case unavailable
+    case waitingForDetails
+
+    @MainActor
+    func toast(in app: AppViewModel) {
+        switch self {
+        case .alreadyPaid:
+            app.toast(type: .info, title: t("subscriptions__allowance_request_already_paid"))
+        case .beingPaid:
+            app.toast(type: .info, title: t("subscriptions__allowance_payment_in_progress"))
+        case .expired:
+            app.toast(
+                type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_expired"),
+                accessibilityIdentifier: "PaymentRequestExpiredToast"
+            )
+        case .unavailable:
+            app.toast(
+                type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_unavailable"),
+                accessibilityIdentifier: "PaymentRequestUnavailableToast"
+            )
+        case .waitingForDetails:
+            app.toast(
+                type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_waiting_for_details"),
+                accessibilityIdentifier: "PaymentRequestWaitingForDetailsToast"
+            )
+        }
+    }
+}

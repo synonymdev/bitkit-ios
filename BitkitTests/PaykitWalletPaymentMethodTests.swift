@@ -377,13 +377,13 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             return locked { _receivedLightning[paymentHash].flatMap { msats <= $0.msats ? $0.at : nil } }
         }
 
-        func receivedOnchain(address: String, sats: UInt64) async throws -> UInt64? {
+        func receivedOnchain(address: String, sats: UInt64) async throws -> PaykitOnchainReceived? {
             if let error = locked({ _onchainLookupError }) {
                 throw error
             }
             return locked {
                 guard let received = _receivedOnchain, address == received.address, sats <= received.paidSats else { return nil }
-                return received.at
+                return PaykitOnchainReceived(confirmedAtMs: received.at, txids: ["aa"])
             }
         }
     }
@@ -2262,6 +2262,55 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(received.withLock { $0.last }, "a 0xab:17 1000000 1700000")
     }
 
+    func testVerifyTellsWhatThePaymentItConfirmsIsKnownByAndNothingWhileItConfirmsNone() async throws {
+        let usdt = FakeUsdt()
+        let verified = OSAllocatedUnfairLock<[String: [String]]>(initialState: [:])
+        let subject = PaykitWalletPaymentMethod(
+            rails: rails, usdt: usdt, journal: journal, now: { 1000 },
+            onVerified: { attemptId, payments in verified.withLock { $0[attemptId] = payments } }
+        )
+        let address = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+        let script = try XCTUnwrap(PaykitBitcoin.script(ofAddress: address))
+        let lightning = PaykitBitcoin.Proof.lightning(preimage: String(repeating: "07", count: 32))
+        let hash = try XCTUnwrap(lightning.settlementId?.hex)
+        let core = UsdtPaymentProof(chainId: PaykitUsdt.chainId, transactionHash: "0x" + txid, receiptLogIndex: "3", signature: "0xsig")
+        let proofs = [
+            MethodProof(
+                endpoint: PaykitBitcoin.lightningLnurl, payload: nil, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "lightning",
+                proofJson: lightning.json
+            ),
+            MethodProof(
+                endpoint: p2wpkh, payload: address, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "onchain",
+                proofJson: PaykitBitcoin.Proof.onchain(script: script, txid: nil).json
+            ),
+            MethodProof(
+                endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "usdt",
+                proofJson: PaykitUsdt.Proof(core).json
+            ),
+        ]
+        func pay(units: UInt64) async throws {
+            usdt.verifiedPayment = try await UsdtVerifiedPayment(
+                paymentId: "payment", transferId: "0xAB:17", sender: "0xpayer", recipient: usdt.ownAddress(), amount: units, timestamp: 1700
+            )
+        }
+
+        try await pay(units: 999_999)
+        for proof in proofs {
+            let answer = try await subject.verify(proof: proof)
+            XCTAssertNil(answer)
+        }
+        XCTAssertEqual(verified.withLock { $0 }, [:])
+
+        rails.setReceivedLightning(hash, at: 1)
+        rails.setReceivedOnchain(address: address, paidSats: 1500, at: 1)
+        try await pay(units: 1_000_000)
+        for proof in proofs {
+            let answer = try await subject.verify(proof: proof)
+            XCTAssertNotNil(answer)
+        }
+        XCTAssertEqual(verified.withLock { $0 }, ["lightning": [hash], "onchain": ["aa"], "usdt": ["0xab:17"]])
+    }
+
     func testAUsdtProofVerifiesOnlyAPaymentToThisWalletOfTheFullAmount() async throws {
         let usdt = FakeUsdt()
         let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
@@ -2984,7 +3033,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
     func testAnAddressCountsOnlyWhatPaidIt() async throws {
         func received(_ sats: Int64) async throws -> UInt64? {
             try await onchainRails([("aa", 123, [("bcrt1qrequest", sats), ("bcrt1qother", 7500)])])
-                .receivedOnchain(address: "bcrt1qrequest", sats: 1500)
+                .receivedOnchain(address: "bcrt1qrequest", sats: 1500)?.confirmedAtMs
         }
 
         let paid = try await received(1500)
@@ -3011,9 +3060,44 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let first = try await parts.receivedOnchain(address: address, sats: 1000)
         let onlyUnconfirmed = try await parts.receivedOnchain(address: address, sats: 6501)
 
-        XCTAssertEqual(both, 2_000_000, "Neither the later payment nor the order the node lists them in changes the time")
-        XCTAssertEqual(first, 1_000_000)
+        XCTAssertEqual(both?.confirmedAtMs, 2_000_000, "Neither the later payment nor the order the node lists them in changes the time")
+        XCTAssertEqual(both?.txids, ["aa", "bb"])
+        XCTAssertEqual(first, PaykitOnchainReceived(confirmedAtMs: 1_000_000, txids: ["aa"]), "A later payment there paid nothing")
         XCTAssertNil(onlyUnconfirmed, "Too little is confirmed so far")
+    }
+
+    func testAPaymentThatCoversTheAmountPaidItAlone() async throws {
+        let address = "bcrt1qrequest"
+        let (part, whole): (Int64, Int64) = (2222, 10000)
+        // The node lists a block's transactions in any order, and a part may be of an earlier block too.
+        for (partId, wholeId, partHeight) in [("aa", "bb", 200), ("bb", "aa", 200), ("aa", "bb", 100)] as [(String, String, UInt32)] {
+            let rails = onchainRails([(partId, partHeight, [(address, part)]), (wholeId, 200, [(address, whole)])])
+
+            let received = try await rails.receivedOnchain(address: address, sats: 10000)
+            let split = try await rails.receivedOnchain(address: address, sats: 12222)
+
+            XCTAssertEqual(received, PaykitOnchainReceived(confirmedAtMs: 2_000_000, txids: [wholeId]))
+            XCTAssertEqual(split?.txids.sorted(), ["aa", "bb"], "Only together do they pay this much")
+        }
+    }
+
+    func testOnlyThePaymentsTheAmountNeedsPaidIt() async throws {
+        let address = "bcrt1qrequest"
+        let cases: [(payments: [(txid: String, height: UInt32, sats: Int64)], paidBy: [String], why: String)] = [
+            ([("aa", 200, 1000), ("bb", 200, 4000), ("cc", 200, 6000)], ["cc", "bb"], "The largest of a block first"),
+            ([("aa", 200, 2222), ("bb", 200, 4000), ("cc", 100, 6000)], ["cc", "bb"], "The smallest that covers the rest"),
+            ([("aa", 200, 12222), ("bb", 200, 10000)], ["bb"], "The smallest that covers it all"),
+            ([("bb", 200, 10000), ("aa", 200, 10000)], ["aa"], "The lowest ID of equal ones"),
+            ([("aa", 100, 1000), ("bb", 100, 6000), ("cc", 200, 4000)], ["bb", "cc"], "Nor an earlier one it doesn't need"),
+        ]
+        for (payments, paidBy, why) in cases {
+            for listed in [payments, payments.reversed()] {
+                let received = try await onchainRails(listed.map { ($0.txid, $0.height, [(address, $0.sats)]) })
+                    .receivedOnchain(address: address, sats: 10000)
+
+                XCTAssertEqual(received, PaykitOnchainReceived(confirmedAtMs: 2_000_000, txids: paidBy), why)
+            }
+        }
     }
 
     func testAPaymentSpentSinceStillCounts() async throws {
@@ -3022,14 +3106,14 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
 
         let received = try await rails.receivedOnchain(address: "bcrt1qrequest", sats: 1500)
 
-        XCTAssertEqual(received, 1_000_000)
+        XCTAssertEqual(received?.confirmedAtMs, 1_000_000)
     }
 
     func testATransactionTheNodeCannotReadIsNoAnswerUnlessTheOthersReachTheAmount() async throws {
         let rails = onchainRails([("aa", 100, nil), ("bb", 200, [("bcrt1qrequest", 1500)])])
 
         let reached = try await rails.receivedOnchain(address: "bcrt1qrequest", sats: 1500)
-        XCTAssertEqual(reached, 2_000_000)
+        XCTAssertEqual(reached?.confirmedAtMs, 2_000_000)
         do {
             _ = try await rails.receivedOnchain(address: "bcrt1qrequest", sats: 1501)
             XCTFail("What can't be read is not a payment that isn't there")

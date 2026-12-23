@@ -100,7 +100,9 @@ struct AppScene: View {
     @State private var isSceneActive = false
     @State private var isSheetSlidingOut = false
     @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
+    @State private var paymentRequests = PaymentRequestsModel()
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
+    @State private var hasPendingExpiryToast = false
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -277,6 +279,7 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 updateHwQrOverlay()
                 if verified {
+                    showPendingExpiryToast()
                     showPendingProfileUpdateToast()
                     presentIfReady()
                     Task { await hwWalletManager.reconnectOnForeground() }
@@ -330,6 +333,7 @@ struct AppScene: View {
             .environment(hwWalletManager)
             .environment(wallet.usdtWallet)
             .environment(calculatorInputManager)
+            .environment(paymentRequests)
     }
 
     private var appEventContent: some View {
@@ -338,6 +342,7 @@ struct AppScene: View {
                 settings.protectUsdtFunds(hasFundsOrPendingTransfers)
             }
             .onChange(of: scenePhase) { _, phase in
+                showPendingExpiryToast()
                 showPendingProfileUpdateToast()
                 if phase == .active {
                     presentIfReady()
@@ -357,6 +362,25 @@ struct AppScene: View {
                 isSheetSlidingOut = false
                 presentIfReady()
             }
+            .task {
+                if PaykitFeatureFlags.isUIEnabled {
+                    await paymentRequests.follow()
+                }
+            }
+            .task {
+                if PaykitFeatureFlags.isUIEnabled {
+                    await PaykitReceipts.shared.follow()
+                }
+            }
+            .task {
+                guard PaykitFeatureFlags.isUIEnabled else { return }
+                let changes = CoreService.shared.activity.activitiesChangedPublisher
+                    .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
+                for await _ in changes.values {
+                    Task { await PaykitWalletRequests.shared.checkReceivedPayments() }
+                }
+            }
+            .onChange(of: paymentRequests.expirations) { queueExpiryToast() }
             .onChange(of: app.showDrawer) { _, isShowing in
                 if !isShowing {
                     presentIfReady()
@@ -1310,6 +1334,21 @@ struct AppScene: View {
             isReady: { canPresentPaymentRequest },
             present: { sheets.showSheet(.paymentRequest, data: $0) }
         ))
+    }
+
+    /// Says that a request expired before the user opened it. The review says so itself for the one it shows.
+    private func queueExpiryToast() {
+        let openRequestId = sheets.paymentRequestSheetItem?.request.id
+        guard paymentRequests.expired.contains(where: { $0 != openRequestId }) else { return }
+        hasPendingExpiryToast = true
+        showPendingExpiryToast()
+    }
+
+    /// Waits until the app is in front and unlocked, so the toast isn't shown, and lost, behind the PIN screen.
+    private func showPendingExpiryToast() {
+        guard hasPendingExpiryToast, scenePhase == .active, isPinVerified || !settings.pinEnabled else { return }
+        hasPendingExpiryToast = false
+        PaymentRequestObstacle.expired.toast(in: app)
     }
 
     private func showPendingProfileUpdateToast() {

@@ -329,6 +329,9 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let contacts = PaykitUsdtContacts(defaults: defaults)
         contacts.set("pk1", forTransfer: "quote-1")
         XCTAssertEqual(contacts.contact(forTransfer: "quote-1"), "pk1")
+
+        contacts.restore(["quote-1": "pk0", "quote-2": "pk2"])
+        XCTAssertEqual(contacts.all(), ["quote-1": "pk1", "quote-2": "pk2"], "A restore adds and never replaces")
     }
 }
 

@@ -31,6 +31,10 @@ struct PaykitIncomingRequest: Identifiable {
     let note: String
     let expiresAt: Date?
     private(set) var status: Status
+    /// The endpoint it was paid to, nil unless it is paid and this wallet's payments say.
+    var paidEndpoint: String?
+    /// Whether this wallet paid an on-chain endpoint from its spending balance.
+    var paidViaSpending = false
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 
@@ -46,12 +50,36 @@ struct PaykitIncomingRequest: Identifiable {
         isPayable || status == .blocked
     }
 
+    /// When the payee sent the request. Paykit doesn't tell yet, so the screens leave the date and time out.
+    var createdAt: Date? {
+        nil
+    }
+
+    /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
+    /// the request was paid. Paykit doesn't tell yet.
+    var stopReason: String? {
+        nil
+    }
+
     /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
-    /// call the request open right after one, so what it holds never offers a second payment.
-    func shown(beingPaid ids: Set<RequestId>) -> PaykitIncomingRequest {
-        guard isDeclinable, ids.contains(id) else { return self }
+    /// call the request open right after one, so what it holds never offers a second payment. One read earlier has expired
+    /// once its expiry passed.
+    func shown(beingPaid ids: Set<RequestId>, at date: Date = Date()) -> PaykitIncomingRequest {
+        guard isDeclinable else { return self }
         var request = self
-        request.status = .beingPaid
+        if ids.contains(id) {
+            request.status = .beingPaid
+        } else if isPayable, let expiresAt, expiresAt <= date {
+            request.status = .expired
+        }
+        return request
+    }
+
+    /// The request as shown once the user dismissed it here: Paykit reads it like one its payee cancelled.
+    func shownDismissed() -> PaykitIncomingRequest {
+        guard status == .cancelled else { return self }
+        var request = self
+        request.status = .declined
         return request
     }
 
@@ -100,8 +128,16 @@ struct PaykitIncomingRequest: Identifiable {
 /// A request's `paymentReference` carries the payee's note, but Paykit requires 1-256 characters, so a request without a
 /// note carries `bitkit-` and the order ID's first 8 hex digits, which both apps read back as no note.
 enum PaykitPaymentReference {
+    /// Paykit counts code points, of which one emoji can have several.
+    static func fits(_ note: String) -> Bool {
+        note.unicodeScalars.count <= 256
+    }
+
+    /// Paykit takes no control characters, so a line break becomes a space.
     static func make(note: String, orderId: UUID) -> String {
-        guard note.isEmpty else { return note }
+        guard note.isEmpty else {
+            return String(String.UnicodeScalarView(note.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
+        }
         let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         return "bitkit-\(hex.prefix(8))"
     }

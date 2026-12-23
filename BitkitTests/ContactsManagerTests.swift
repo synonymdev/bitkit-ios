@@ -751,6 +751,39 @@ final class ContactsManagerTests: XCTestCase {
         await assertCancelled(failedAdd)
     }
 
+    // MARK: - Payment requests
+
+    func testAContactAddedOrImportedIsCheckedForPaymentRequests() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: true)
+
+        try await manager.addContact(publicKey: aliceKey)
+        try await waitUntilOffered(manager, [aliceKey])
+
+        try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
+        try await waitUntilOffered(manager, [aliceKey, bobKey])
+    }
+
+    func testNoContactIsCheckedForPaymentRequestsWhilePaykitIsOff() async throws {
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile })
+
+        try await manager.addContact(publicKey: aliceKey)
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertTrue(manager.paymentRequestReach.isEmpty)
+    }
+
+    private func waitUntilOffered(
+        _ manager: ContactsManager,
+        _ publicKeys: [String],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        for _ in 0 ..< 300 where manager.paymentRequestTargets.map(\.publicKey) != publicKeys {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(manager.paymentRequestTargets.map(\.publicKey), publicKeys, file: file, line: line)
+    }
+
     // MARK: - Import
 
     func testImportSavesSelectedContactsSkippingDuplicates() async throws {
@@ -1807,18 +1840,21 @@ final class ContactsManagerTests: XCTestCase {
         clock: TestClock = TestClock(),
         identity: String = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
-        signIn: TestSignIn? = nil
+        signIn: TestSignIn? = nil,
+        isPaykitUIEnabled: Bool = false
     ) -> ContactsManager {
         let signIn = signIn ?? TestSignIn()
         return ContactsManager(
             contactsHost: host,
             fetchFollows: { _ in [] },
             fetchRemoteProfile: fetch,
+            hasDispatchApp: { _ in true },
             currentIdentity: { identity },
             currentDate: { clock.now() },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
             walletStarts: walletStarts ?? PaykitWalletStarts(),
-            currentSignIn: { signIn.current }
+            currentSignIn: { signIn.current },
+            isPaykitUIEnabled: isPaykitUIEnabled
         )
     }
 
