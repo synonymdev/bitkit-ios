@@ -3804,7 +3804,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testAPeriodCountsAsPaidOnlyOnceThisWalletConfirmedItsPayment() async throws {
         let hash = Data(repeating: 6, count: 32)
-        var order = sentOrder(to: key(2).publicKey)
+        var order = try sentOrder(to: key(2).publicKey)
         order.frequency = .monthly
         order.requestHash = hash
         try orders.save([order])
