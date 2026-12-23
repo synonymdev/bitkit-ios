@@ -3,6 +3,15 @@ import Foundation
 
 // MARK: - Backup Payload Models
 
+/// Nil for a value this build can't decode, so one entry doesn't take the others with it.
+struct Lenient<T: Decodable>: Decodable {
+    let value: T?
+
+    init(from decoder: Decoder) throws {
+        value = try? T(from: decoder)
+    }
+}
+
 struct WalletBackupV1: Codable {
     let version: Int
     let createdAt: UInt64
@@ -86,7 +95,8 @@ struct MetadataBackupV1: Codable {
 }
 
 extension MetadataBackupV1 {
-    /// An earlier exit address list this app can't read is left out, so it never fails the rest of the envelope.
+    /// An earlier exit address list this app can't read is left out, so it never fails the rest of the envelope. Of the
+    /// contact edits and Ring contacts only the entries it can't read are, as the next upload writes what was read.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decode(Int.self, forKey: .version)
@@ -95,8 +105,10 @@ extension MetadataBackupV1 {
         cache = try c.decode(AppCacheData.self, forKey: .cache)
         pubkySession = try c.decodeIfPresent(PubkySessionBackupV1.self, forKey: .pubkySession)
         pubkyContactProfileOverrides = try c.decodeIfPresent([String: PubkyProfileData].self, forKey: .pubkyContactProfileOverrides)
-        pubkyContactEdits = try? c.decodeIfPresent(PubkyContactEdits.self, forKey: .pubkyContactEdits)
-        pubkyRingContacts = try? c.decodeIfPresent([String: [RingContact]].self, forKey: .pubkyRingContacts)
+        pubkyContactEdits = (try? c.decodeIfPresent([String: Lenient<[String: Lenient<PubkyContactEdit>]>].self, forKey: .pubkyContactEdits))?
+            .compactMapValues { $0.value?.compactMapValues(\.value) }
+        pubkyRingContacts = (try? c.decodeIfPresent([String: Lenient<[Lenient<RingContact>]>].self, forKey: .pubkyRingContacts))?
+            .compactMapValues { $0.value?.compactMap(\.value) }
         pubkyDeletedContacts = try? c.decodeIfPresent([String: [String]].self, forKey: .pubkyDeletedContacts)
         hwWalletNames = try c.decodeIfPresent([String: String].self, forKey: .hwWalletNames)
         hwWalletRenames = try? c.decodeIfPresent([String: HwWalletRename].self, forKey: .hwWalletRenames)
