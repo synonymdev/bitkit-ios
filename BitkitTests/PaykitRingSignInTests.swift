@@ -747,7 +747,7 @@ final class PaykitRingSignInTests: XCTestCase {
         _ = await signIn.signIn(pubky: Self.pubky)
         let closed = expectation(description: "closed")
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
-            open: { _ in "wallet" }, close: { _ in closed.fulfill() }, feed: { _ in }, removeStore: {}
+            open: { _ in "wallet" }, close: { _ in closed.fulfill() }, feed: { _, _ in }, removeStore: {}
         ))
         await lifecycle.start()
 
