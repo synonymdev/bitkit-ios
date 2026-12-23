@@ -2061,7 +2061,10 @@ class BackupService {
             // Another device's removal of a Jade must hold here too, and survive this device's next upload.
             let marked = HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [], notify: false)
             let deleted = DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
-            let edited = ContactEdits().merge(Self.contactEdits(of: payload), deleted: DeletedContacts().all)
+            let edits = Self.contactEdits(of: payload)
+            // One of no known identity isn't the wallet's own, or it would be known.
+            let ownIdentity = edits[ContactEdits.unknownIdentity] == nil ? nil : try? PubkyProfileManager.walletSeedPublicKey()
+            let edited = ContactEdits().merge(edits, deleted: DeletedContacts().all, ownIdentity: ownIdentity)
             let ring = RingContacts().merge(
                 payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all, deletedThere: payload.pubkyDeletedContacts ?? [:]
             )
