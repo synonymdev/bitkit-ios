@@ -2312,7 +2312,7 @@ private actor FakeContactsHost: PaykitContactsHost {
         return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
-    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws {
+    func saveContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
         saveAttempts.append(publicKey)
         if isHoldingSaves {
             await withCheckedContinuation { heldSaveContinuations.append($0) }
@@ -2324,7 +2324,6 @@ private actor FakeContactsHost: PaykitContactsHost {
         if !savedKeys.contains(publicKey) {
             savedKeys.append(publicKey)
         }
-        await onSaved()
     }
 
     func saveContactUnlessBlocked(
@@ -2332,11 +2331,11 @@ private actor FakeContactsHost: PaykitContactsHost {
     ) async throws -> Bool {
         guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
         guard !isDeleted(), !blockedKeys.contains(publicKey) else { return false }
-        try await saveContact(publicKey: publicKey)
+        try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
         return true
     }
 
-    func removeContact(publicKey: String) async throws {
+    func removeContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
         if isHoldingRemovals {
             await withCheckedContinuation { heldRemovalContinuations.append($0) }
         }

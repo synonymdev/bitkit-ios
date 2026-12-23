@@ -4,6 +4,17 @@ import os
 import Paykit
 import XCTest
 
+/// Changes of a user who stays signed in.
+extension PaykitContactsHost {
+    func saveContact(publicKey: String) async throws {
+        try await saveContact(publicKey: publicKey) { true }
+    }
+
+    func removeContact(publicKey: String) async throws {
+        try await removeContact(publicKey: publicKey) { true }
+    }
+}
+
 final class PaykitWalletContactsTests: XCTestCase {
     private enum Call: Equatable {
         case allowList, keep(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data), withdrawList(Data)
@@ -80,27 +91,28 @@ final class PaykitWalletContactsTests: XCTestCase {
         ])
     }
 
-    func testABlockComesOnlyAfterASavedContactWasNoted() async throws {
+    func testASaveOrRemovalOverASignOutTouchesNoOtherWallet() async throws {
         let peer = try key(1)
-        let wallet = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: nil)])
-        let host = contacts(wallet)
-        let isNoted = OSAllocatedUnfairLock(initialState: false)
-        let asked = expectation(description: "The block came")
+        let other = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: reply)])
+        let isSignedIn = OSAllocatedUnfairLock(initialState: true)
+        let host = PaykitWalletContacts(wallet: {
+            isSignedIn.withLock { $0 = false }
+            return other
+        })
 
-        try await host.saveContact(publicKey: peer.publicKey) {
-            Task {
-                try? await host.blockContact(
-                    publicKey: peer.publicKey, evenIfSaved: { !isNoted.withLock { $0 } }, isStillCurrent: { true }
-                )
-                asked.fulfill()
-            }
-            try? await Task.sleep(for: .milliseconds(100))
-            isNoted.withLock { $0 = true }
+        for change in [
+            { try await host.saveContact(publicKey: peer.publicKey) { isSignedIn.withLock { $0 } } },
+            { try await host.removeContact(publicKey: peer.publicKey) { isSignedIn.withLock { $0 } } },
+        ] {
+            isSignedIn.withLock { $0 = true }
+            do {
+                try await change()
+                XCTFail("Another identity's wallet opened meanwhile")
+            } catch PubkyServiceError.identityChanged {}
         }
-        await fulfillment(of: [asked], timeout: 5)
 
-        let calls = await wallet.calls
-        XCTAssertEqual(calls, [.allowList, .keep(peer.bytes), .allowList], "The user's own contact isn't blocked")
+        let calls = await other.calls
+        XCTAssertEqual(calls, [])
     }
 
     func testASaveTheUserDidNotPickLeavesABlockedPeerBlocked() async throws {

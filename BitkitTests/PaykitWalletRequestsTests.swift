@@ -3775,7 +3775,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             []
         }
 
-        func saveContact(publicKey: String, onSaved _: @escaping @Sendable () async -> Void) async throws {
+        func saveContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
             save(publicKey)
         }
 
@@ -3786,7 +3786,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return true
         }
 
-        func removeContact(publicKey _: String) async throws {}
+        func removeContact(publicKey _: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {}
     }
 
     @MainActor

@@ -58,9 +58,8 @@
             []
         }
 
-        func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws {
+        func saveContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
             await manager?.save(publicKey)
-            await onSaved()
         }
 
         func saveContactUnlessBlocked(
@@ -69,7 +68,7 @@
             false
         }
 
-        func removeContact(publicKey _: String) async throws {}
+        func removeContact(publicKey _: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {}
     }
 
     @MainActor
