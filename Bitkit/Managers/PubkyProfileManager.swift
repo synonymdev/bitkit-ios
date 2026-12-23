@@ -220,6 +220,7 @@ class PubkyProfileManager: ObservableObject {
         cachedName = UserDefaults.standard.string(forKey: Self.cachedNameKey)
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
+        ContactEdits().moveOlderEdits()
         isProfileSetupPending = UserDefaults.standard.bool(forKey: Self.profileSetupPendingKey)
     }
 
@@ -1861,7 +1862,7 @@ class PubkyProfileManager: ObservableObject {
     // MARK: - Cached Profile Metadata
 
     private static let cachedNameKey = "pubky_profile_name"
-    private static let cachedIdentityKey = "pubky_profile_identity"
+    nonisolated static let cachedIdentityKey = "pubky_profile_identity"
     private static let cachedImageUriKey = "pubky_profile_image_uri"
     private static let cachedProfileOwnerKey = "pubky_profile_owner"
     private static let profileSetupPendingKey = "pubky_profile_setup_pending"
@@ -1954,7 +1955,6 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.removeObject(forKey: cachedNameKey)
         UserDefaults.standard.removeObject(forKey: cachedImageUriKey)
         UserDefaults.standard.removeObject(forKey: cachedProfileOwnerKey)
-        BackupService.restoreContactProfileOverrides(nil)
     }
 
     private func reloadCachedProfileMetadata() {
@@ -2216,8 +2216,7 @@ class PubkyProfileManager: ObservableObject {
                 let secretKeyHex = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
                 try persistKeychainString(.pubkySecretKey, secretKeyHex)
                 try? deleteKeychainValue(.paykitSession)
-                // The restored identity owns the cached metadata from here, so a sign-in deferred by a failure below keeps
-                // the contact overrides restored after this.
+                // The restored identity owns the cached metadata from here, also when the sign-in below fails and is deferred.
                 let publicKey = try publicKeyFromSecretKey(secretKeyHex)
                 await activateRestoredIdentity(publicKey)
                 _ = try await signInWithSecretKey(secretKeyHex)
@@ -2251,6 +2250,11 @@ class PubkyProfileManager: ObservableObject {
         }
 
         return try PubkyService.derivePubkySecretKey(mnemonic: mnemonic)
+    }
+
+    /// The identity this wallet's seed gives, whether or not it is signed in.
+    nonisolated static func walletSeedPublicKey() throws -> String {
+        try publicKeyFromSecretKey(deriveLocalSecretKeyFromWalletSeed())
     }
 
     nonisolated static func publicKeyFromSecretKey(_ secretKeyHex: String) throws -> String {

@@ -29,7 +29,15 @@ struct MetadataBackupV1: Codable {
     let tagMetadata: [PreActivityMetadata]
     let cache: AppCacheData
     let pubkySession: PubkySessionBackupV1?
+    /// The signed-in identity's contact edits and those of no known identity, for versions that kept them without their
+    /// identity and time. `pubkyContactEdits` holds every identity's.
     let pubkyContactProfileOverrides: [String: PubkyProfileData]?
+    /// The contacts' profiles as each identity edited them. Nil in envelopes written before this field. Shared with
+    /// bitkit-android, which spells the key the same way.
+    var pubkyContactEdits: PubkyContactEdits?
+    /// The contacts bitkit-android keeps for each Pubky Ring identity, keyed by its pubky. This app shows none of them and
+    /// only carries them on. Nil without any.
+    var pubkyRingContacts: [String: [RingContact]]?
     /// The contacts each identity deleted, keyed by its pubky, so the Shop import brings none back on another device. Nil in
     /// envelopes written before this field. Shared with bitkit-android, which spells the key the same way.
     var pubkyDeletedContacts: [String: [String]]?
@@ -55,6 +63,8 @@ struct MetadataBackupV1: Codable {
         cache: AppCacheData,
         pubkySession: PubkySessionBackupV1?,
         pubkyContactProfileOverrides: [String: PubkyProfileData]?,
+        pubkyContactEdits: PubkyContactEdits? = nil,
+        pubkyRingContacts: [String: [RingContact]]? = nil,
         pubkyDeletedContacts: [String: [String]]? = nil,
         hwWalletNames: [String: String]? = nil,
         hwWalletRenames: [String: HwWalletRename]? = nil,
@@ -67,6 +77,8 @@ struct MetadataBackupV1: Codable {
         self.cache = cache
         self.pubkySession = pubkySession
         self.pubkyContactProfileOverrides = pubkyContactProfileOverrides
+        self.pubkyContactEdits = pubkyContactEdits
+        self.pubkyRingContacts = pubkyRingContacts
         self.pubkyDeletedContacts = pubkyDeletedContacts
         self.hwWalletNames = hwWalletNames
         self.hwWalletRenames = hwWalletRenames
@@ -85,6 +97,8 @@ extension MetadataBackupV1 {
         cache = try c.decode(AppCacheData.self, forKey: .cache)
         pubkySession = try c.decodeIfPresent(PubkySessionBackupV1.self, forKey: .pubkySession)
         pubkyContactProfileOverrides = try c.decodeIfPresent([String: PubkyProfileData].self, forKey: .pubkyContactProfileOverrides)
+        pubkyContactEdits = try? c.decodeIfPresent(PubkyContactEdits.self, forKey: .pubkyContactEdits)
+        pubkyRingContacts = try? c.decodeIfPresent([String: [RingContact]].self, forKey: .pubkyRingContacts)
         pubkyDeletedContacts = try? c.decodeIfPresent([String: [String]].self, forKey: .pubkyDeletedContacts)
         hwWalletNames = try c.decodeIfPresent([String: String].self, forKey: .hwWalletNames)
         hwWalletRenames = try? c.decodeIfPresent([String: HwWalletRename].self, forKey: .hwWalletRenames)
@@ -140,6 +154,9 @@ struct AppCacheData: Codable {
     let lastUsedTags: [String]
     let quickPayLedger: QuickPayLedger?
     let detachedActivityContacts: Set<String>
+    /// The contacts of hardware wallets' payments, keyed `<wallet id>:<activity id>`, as no backup holds their activities.
+    /// Shared with bitkit-android, which spells the key the same way.
+    var hwActivityContacts: [String: String] = [:]
     /// Imported cache addresses may have been public; local snapshots do not export the live receive address.
     let onchainAddress: String?
     /// The funding key index each wallet's next Spark exit takes, keyed `<network>/wallet<n>` as bitkit-android keys
@@ -209,6 +226,7 @@ struct AppCacheData: Codable {
         lastUsedTags = try c.decodeIfPresent([String].self, forKey: .lastUsedTags) ?? []
         quickPayLedger = try c.decodeIfPresent(QuickPayLedger.self, forKey: .quickPayLedger)
         detachedActivityContacts = try c.decodeIfPresent(Set<String>.self, forKey: .detachedActivityContacts) ?? []
+        hwActivityContacts = try c.decodeIfPresent([String: String].self, forKey: .hwActivityContacts) ?? [:]
         onchainAddress = try c.decodeIfPresent(String.self, forKey: .onchainAddress)
         sparkExitNextFundingIndexes = try c.decodeIfPresent([String: Int].self, forKey: .sparkExitNextFundingIndexes)
     }
@@ -220,7 +238,7 @@ struct AppCacheData: Codable {
         case appUpdateIgnoreTimestamp, backupIgnoreTimestamp, highBalanceIgnoreCount, highBalanceIgnoreTimestamp
         case dismissedSuggestions, lastUsedTags
         case quickPayLedger
-        case detachedActivityContacts
+        case detachedActivityContacts, hwActivityContacts
         case onchainAddress
         case sparkExitNextFundingIndexes
     }

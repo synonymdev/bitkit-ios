@@ -84,6 +84,7 @@ final class HwWalletManagerTests: XCTestCase {
 
     /// The metadata a removal asked to keep, per wallet id, and whether reading it should fail.
     private var tagMetadataByWallet: [String: [PreActivityMetadata]] = [:]
+    private var paymentContacts: [String: String] = [:]
     private var tagMetadataReadError: Error?
     private var tagMetadataWriteError: Error?
 
@@ -92,6 +93,7 @@ final class HwWalletManagerTests: XCTestCase {
     private enum CoreOp: Equatable {
         case delete(String)
         case upsert([String])
+        case keepContacts([String: String])
     }
 
     private var coreOps: [CoreOp] = []
@@ -188,6 +190,8 @@ final class HwWalletManagerTests: XCTestCase {
                     throw error
                 }
             },
+            readPaymentContacts: { [weak self] in self?.paymentContacts ?? [:] },
+            keepPaymentContacts: { [weak self] in self?.coreOps.append(.keepContacts($0)) },
             keptTagMoves: keptTagMoves ?? SnapshotPersistQueue(),
             retainedSends: retainedSends
         )
@@ -1487,6 +1491,22 @@ final class HwWalletManagerTests: XCTestCase {
         await vm.drainPendingPersists()
 
         XCTAssertEqual(coreOps, [.delete(walletId), .upsert(["p1"])])
+    }
+
+    func testRemovingAWalletKeepsThePaymentContactsOnlyWithItsData() async throws {
+        let xpubs = ["nativeSegwit": "z"]
+        let walletId = try HwWalletId.derive(xpubs: xpubs)
+        paymentContacts = ["\(walletId):p1": "pubkyalice", "trezor:other:p1": "pubkybob"]
+        for keeps in [true, false] {
+            coreOps = []
+            let vm = makeViewModel(monitored: ["nativeSegwit"])
+            vm.updateDevices(knownDevices: [makeDevice(id: "dev1", xpubs: xpubs)], connectedDeviceId: nil)
+
+            try await vm.removeWallet(walletId: walletId, keepBackupData: keeps)
+            await vm.drainPendingPersists()
+
+            XCTAssertEqual(coreOps, [.delete(walletId)] + (keeps ? [.keepContacts(["\(walletId):p1": "pubkyalice"])] : []))
+        }
     }
 
     /// A wired connect queues the move of a Jade's tags kept under its older wallet id. A removal confirmed

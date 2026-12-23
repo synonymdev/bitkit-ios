@@ -12,10 +12,10 @@ protocol JadeKnownDeviceStoring {
     func setPendingName(walletId: String, name: String?)
     /// Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet.
     func keptWalletIds() -> Set<String>
-    /// Ids that tag rows are kept under, read on the Core queue.
+    /// Ids that tag rows and payment contacts are kept under, read on the Core queue.
     /// Nil when the read failed.
     func taggedWalletIds() async -> Set<String>?
-    /// Moves the tags kept under `fromWalletId` onto `toWalletId`.
+    /// Moves the tags and payment contacts kept under `fromWalletId` onto `toWalletId`.
     func moveKeptTags(fromWalletId: String, toWalletId: String) async
     /// Ids that Paykit payments are kept under.
     func paymentWalletIds() async -> Set<String>
@@ -26,7 +26,7 @@ protocol JadeKnownDeviceStoring {
     func markDataDropped(walletId: String)
     /// Forgets the mark of `walletId` once its wired connect dropped what was kept under its older ids.
     func clearDataDropped(walletId: String)
-    /// Deletes the tags kept under `walletId`, returning whether that succeeded.
+    /// Deletes the tags and payment contacts kept under `walletId`, returning whether that succeeded.
     func deleteKeptTags(walletId: String) async -> Bool
 }
 
@@ -84,12 +84,16 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
     }
 
     func taggedWalletIds() async -> Set<String>? {
-        guard let rows = await (try? CoreService.shared.activity.getAllPreActivityMetadata()) else { return nil }
-        return Set(rows.map(\.walletId).filter { !$0.isEmpty })
+        guard let rows = try? await CoreService.shared.activity.getAllPreActivityMetadata(),
+              let contacts = try? await CoreService.shared.activity.hardwareContacts()
+        else { return nil }
+        let assigned = contacts.keys.compactMap { key in key.lastIndex(of: ":").map { String(key[..<$0]) } }
+        return Set(rows.map(\.walletId).filter { !$0.isEmpty }).union(assigned)
     }
 
     func moveKeptTags(fromWalletId: String, toWalletId: String) async {
         do {
+            try await CoreService.shared.activity.moveHardwareContacts(fromWalletId: fromWalletId, toWalletId: toWalletId)
             try await CoreService.shared.activity.movePreActivityMetadata(fromWalletId: fromWalletId, toWalletId: toWalletId)
         } catch {
             Logger.error("Failed to move kept tags to the Jade's wallet id: \(error)", context: "JadeKnownDeviceStore")

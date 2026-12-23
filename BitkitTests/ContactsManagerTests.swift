@@ -5,11 +5,9 @@ import XCTest
 
 @MainActor
 final class ContactsManagerTests: XCTestCase {
-    private static let overridesKey = "pubkyContactProfileOverrides"
-
     override func setUp() {
         super.setUp()
-        for key in [Self.overridesKey, DeletedContacts.key] {
+        for key in [ContactEdits.key, ContactEdits.olderKey, DeletedContacts.key] {
             snapshotAppDefaults(key)
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -277,12 +275,12 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.first?.displayName, Bitkit.PubkyProfile.placeholder(publicKey: aliceKey).name)
     }
 
-    func testLoadShowsALocalOverrideWithoutLookingTheContactUp() async throws {
-        storeOverrides([aliceKey: PubkyProfileData(name: "My Alice", bio: "note", image: nil, links: [], tags: ["friend"])])
+    func testLoadShowsAnEditWithoutLookingTheContactUp() async throws {
+        storeEdits([aliceKey: PubkyProfileData(name: "My Alice", bio: "note", image: nil, links: [], tags: ["friend"])])
         let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
         let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: lookups)
 
-        try await manager.loadContacts(for: "owner")
+        try await manager.loadContacts(for: ownerKey)
         await manager.waitForProfileRefreshForTesting()
 
         XCTAssertEqual(manager.contacts.first?.profile.name, "My Alice")
@@ -1097,7 +1095,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
     }
 
-    func testEditsAfterARemovalWriteNoOverride() async throws {
+    func testEditsAfterARemovalWriteNothing() async throws {
         let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]))
         try await manager.loadContacts(for: "owner")
         let shown = try XCTUnwrap(manager.contacts.first?.profile)
@@ -1111,7 +1109,7 @@ final class ContactsManagerTests: XCTestCase {
         }
 
         XCTAssertNil(saved)
-        XCTAssertNil(BackupService.storedContactProfileOverrides(), "A removed contact's override stays gone")
+        XCTAssertNil(savedEdits, "A removed contact's edit stays gone")
     }
 
     func testAContactRemovedHereAndSavedAgainElsewhereTakesEditsOnceReloaded() async throws {
@@ -1158,7 +1156,7 @@ final class ContactsManagerTests: XCTestCase {
         _ = try? await change.value
 
         XCTAssertNil(saved)
-        XCTAssertNil(BackupService.storedContactProfileOverrides(), "Nothing from before the removal lands on the added-back contact")
+        XCTAssertNil(savedEdits, "Nothing from before the removal lands on the added-back contact")
     }
 
     func testAnEditOfARemovedContactNeverUploadsAndAFailedUploadAfterARemovalIsQuiet() async throws {
@@ -1197,21 +1195,21 @@ final class ContactsManagerTests: XCTestCase {
 
         XCTAssertNil(saved)
         XCTAssertEqual(uploads, 0, "Nothing uploads for a removed contact")
-        XCTAssertNil(BackupService.storedContactProfileOverrides(), "Nothing lands on the added-back contact")
+        XCTAssertNil(savedEdits, "Nothing lands on the added-back contact")
     }
 
-    func testRemovingAContactDropsItsOverride() async throws {
-        storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+    func testRemovingAContactDropsItsEdit() async throws {
+        storeEdits([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
-        try await manager.loadContacts(for: "owner")
+        try await manager.loadContacts(for: ownerKey)
 
         try await manager.removeContact(publicKey: aliceKey)
 
         XCTAssertEqual(manager.contacts.map(\.publicKey), [bobKey])
         let saved = await host.savedKeys
         XCTAssertEqual(saved, [bobKey])
-        XCTAssertNil(BackupService.storedContactProfileOverrides())
+        XCTAssertNil(savedEdits)
         XCTAssertFalse(manager.isRemoving(publicKey: aliceKey))
         await manager.waitForProfileRefreshForTesting()
     }
@@ -1359,12 +1357,12 @@ final class ContactsManagerTests: XCTestCase {
     }
 
     func testDeleteAllContactsRemovesEveryContactAndItsLocalData() async throws {
-        storeOverrides([bobKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+        storeEdits([bobKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
         let lookups = HeldProfileLookups(profiles: [aliceKey: "Alice"])
         await lookups.hold()
         let manager = makeManager(host: host, lookups: lookups)
-        try await manager.loadContacts(for: "owner")
+        try await manager.loadContacts(for: ownerKey)
 
         try await manager.deleteAllContacts()
         await lookups.release()
@@ -1372,7 +1370,7 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(manager.contacts.isEmpty)
         let saved = await host.savedKeys
         XCTAssertTrue(saved.isEmpty)
-        XCTAssertNil(BackupService.storedContactProfileOverrides())
+        XCTAssertNil(savedEdits)
     }
 
     func testAResetStopsDeletingAllContactsAndTurnsTheirWalletErrorsIntoCancellation() async throws {
@@ -1464,10 +1462,10 @@ final class ContactsManagerTests: XCTestCase {
     }
 
     func testBestEffortDeleteClearsLocalContactsWhenTheWalletIsUnavailable() async throws {
-        storeOverrides([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
+        storeEdits([aliceKey: PubkyProfileData(name: "Mine", bio: "", image: nil, links: [], tags: [])])
         let host = FakeContactsHost(saved: [aliceKey])
         let manager = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
-        try await manager.loadContacts(for: "owner")
+        try await manager.loadContacts(for: ownerKey)
         await host.failReads(with: PaykitContactsError.walletUnavailable)
 
         do {
@@ -1478,15 +1476,15 @@ final class ContactsManagerTests: XCTestCase {
 
         await manager.deleteAllContactsBestEffort()
         XCTAssertTrue(manager.contacts.isEmpty)
-        XCTAssertNil(BackupService.storedContactProfileOverrides())
+        XCTAssertNil(savedEdits)
     }
 
     // MARK: - Edit and tags
 
-    func testContactEditWritesALocalOverrideThatAReloadKeeps() async throws {
+    func testContactEditIsSavedInTheAppAndAReloadKeepsIt() async throws {
         let host = FakeContactsHost(saved: [aliceKey])
         let manager = makeManager(host: host, fetch: { _ in publishedContactProfile })
-        try await manager.loadContacts(for: "owner")
+        try await manager.loadContacts(for: ownerKey)
         await manager.waitForProfileRefreshForTesting()
 
         let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
@@ -1495,12 +1493,45 @@ final class ContactsManagerTests: XCTestCase {
 
         XCTAssertEqual(saved?.name, "Ally")
         XCTAssertEqual(manager.contacts.first?.profile.bio, "Met at a meetup")
-        XCTAssertEqual(BackupService.storedContactProfileOverrides()?[aliceKey]?.tags, ["friend"])
+        XCTAssertEqual(savedEdits?[aliceKey]?.tags, ["friend"])
         let hostSaves = await host.saveAttempts
         XCTAssertTrue(hostSaves.isEmpty, "An edit stays in the app")
 
-        try await manager.loadContacts(for: "owner")
+        try await manager.loadContacts(for: ownerKey)
         XCTAssertEqual(manager.contacts.first?.displayName, "Ally", "The edit wins over the remote profile")
+    }
+
+    func testAnIdentitysEditsOutlastItsSignOutAndNeverShowForAnotherOne() async throws {
+        snapshotAppDefaults("pubky_profile_identity", "pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_owner")
+        let host = FakeContactsHost(saved: [aliceKey])
+        let manager = makeManager(host: host, fetch: { _ in publishedContactProfile })
+        try await manager.loadContacts(for: ownerKey)
+        _ = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+            ContactEdit(name: "Ally", bio: "", imageUrl: nil, links: [], tags: [])
+        }
+
+        PubkyProfileManager.clearCachedIdentityMetadata()
+
+        for (identity, name) in [(bobKey, "Alice"), (ownerKey, "Ally")] {
+            let next = makeManager(host: host, fetch: { _ in publishedContactProfile }, identity: identity)
+            try await next.loadContacts(for: identity)
+            await next.waitForProfileRefreshForTesting()
+            XCTAssertEqual(next.contacts.map(\.displayName), [name])
+        }
+    }
+
+    func testAnEditOfNoKnownIdentityBecomesTheFirstOnesThatHasTheContact() async throws {
+        let edit = PubkyContactEdit(profile: PubkyProfileData(name: "Ally", bio: "", image: nil, links: [], tags: []))
+        ContactEdits().merge([ContactEdits.unknownIdentity: [aliceKey: edit]])
+
+        for (identity, saved, names) in [(bobKey, [carolKey], [placeholderName(carolKey)]), (ownerKey, [aliceKey], ["Ally"])] {
+            let manager = makeManager(host: FakeContactsHost(saved: saved), fetch: { _ in nil }, identity: identity)
+            try await manager.loadContacts(for: identity)
+            await manager.waitForProfileRefreshForTesting()
+            XCTAssertEqual(manager.contacts.map(\.displayName), names)
+        }
+
+        XCTAssertEqual(ContactEdits().all, [ownerKey: [aliceKey: edit]])
     }
 
     func testContactEditWaitsForTheContactsLookupAndSavesOverTheProfileItFinds() async throws {
@@ -1541,13 +1572,13 @@ final class ContactsManagerTests: XCTestCase {
         }
 
         XCTAssertNil(saved)
-        XCTAssertNil(BackupService.storedContactProfileOverrides())
+        XCTAssertNil(savedEdits)
         XCTAssertEqual(manager.contacts.first?.displayName, "Alice")
     }
 
     func testContactEditStopsOnceItsSessionEndsOrContactsReset() async throws {
         for resets in [false, true] {
-            UserDefaults.standard.removeObject(forKey: Self.overridesKey)
+            UserDefaults.standard.removeObject(forKey: ContactEdits.key)
             let session = TestPubkySession()
             let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in publishedContactProfile })
             try await manager.loadContacts(for: "owner")
@@ -1566,7 +1597,7 @@ final class ContactsManagerTests: XCTestCase {
 
             XCTAssertTrue(makeEditRan)
             XCTAssertNil(saved, "An edit whose session ended reports no error")
-            XCTAssertNil(BackupService.storedContactProfileOverrides())
+            XCTAssertNil(savedEdits)
         }
     }
 
@@ -1580,7 +1611,7 @@ final class ContactsManagerTests: XCTestCase {
         }
 
         XCTAssertNil(saved)
-        XCTAssertNil(BackupService.storedContactProfileOverrides())
+        XCTAssertNil(savedEdits)
     }
 
     func testTagChangesQueuedDuringTheContactsLookupKeepTheProfileItFindsAndEachOther() async throws {
@@ -1608,7 +1639,7 @@ final class ContactsManagerTests: XCTestCase {
         try await first.value
         try await second.value
 
-        let saved = try XCTUnwrap(BackupService.storedContactProfileOverrides()?[aliceKey])
+        let saved = try XCTUnwrap(savedEdits?[aliceKey])
         XCTAssertEqual(saved.tags, ["friend", "work"], "The second change saves over the first, so neither tag is lost")
         XCTAssertEqual(saved.name, "Alice", "The changes wait for the lookup, so they save over the profile it finds")
         XCTAssertEqual(saved.bio, "Hello")
@@ -1642,7 +1673,7 @@ final class ContactsManagerTests: XCTestCase {
         _ = try await edit.value
         try await change.value
 
-        let saved = try XCTUnwrap(BackupService.storedContactProfileOverrides()?[aliceKey])
+        let saved = try XCTUnwrap(savedEdits?[aliceKey])
         XCTAssertEqual(saved.name, "Ally", "The tag change saves over the edit")
         XCTAssertEqual(saved.tags, ["friend", "work"])
     }
@@ -1669,7 +1700,7 @@ final class ContactsManagerTests: XCTestCase {
         await screenLookup.value
         try await change.value
 
-        XCTAssertNil(BackupService.storedContactProfileOverrides(), "A change from before the reset writes nothing")
+        XCTAssertNil(savedEdits, "A change from before the reset writes nothing")
     }
 
     // MARK: - Profile lookup
@@ -1924,8 +1955,14 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
-    private func storeOverrides(_ overrides: [String: PubkyProfileData]) {
-        BackupService.restoreContactProfileOverrides(overrides)
+    /// The owner's stored edits, or nil when there is none of any identity.
+    private var savedEdits: [String: PubkyProfileData]? {
+        let edits = ContactEdits().all
+        return edits.isEmpty ? nil : (edits[ownerKey] ?? [:]).mapValues(\.profile)
+    }
+
+    private func storeEdits(_ profiles: [String: PubkyProfileData]) {
+        ContactEdits().merge([ownerKey: profiles.mapValues { PubkyContactEdit(profile: $0) }])
     }
 
     private func waitUntil(timeout: Duration = .seconds(2), _ condition: @MainActor () -> Bool) async throws {

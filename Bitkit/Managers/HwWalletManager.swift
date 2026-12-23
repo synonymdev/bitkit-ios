@@ -80,6 +80,8 @@ final class HwWalletManager: Sendable {
     private let deleteActivities: @MainActor (String) async throws -> Void
     private let readTagMetadata: @MainActor (String) async throws -> [PreActivityMetadata]
     private let writeTagMetadata: @MainActor ([PreActivityMetadata]) async throws -> Void
+    private let readPaymentContacts: @MainActor () async throws -> [String: String]
+    private let keepPaymentContacts: @MainActor ([String: String]) async throws -> Void
     private let retainedSends: HwRetainedSendService
 
     /// The live device sessions, one per vendor. Only the identity-aware operations need them; tile
@@ -134,6 +136,8 @@ final class HwWalletManager: Sendable {
     /// that re-added the wallet and then dropped it again, and re-applying is what keeps it from
     /// taking the rows with it.
     private var keptBackupMetadata: [String: [PreActivityMetadata]] = [:]
+    /// The contacts of a removed wallet's payments, kept with its tags.
+    private var keptPaymentContacts: [String: [String: String]] = [:]
 
     private var emittedReceivedTxIds: Set<String> = []
     private var listeners: [String: TrezorEventListener] = [:]
@@ -170,6 +174,12 @@ final class HwWalletManager: Sendable {
         deleteActivities: (@MainActor (String) async throws -> Void)? = nil,
         readTagMetadata: (@MainActor (String) async throws -> [PreActivityMetadata])? = nil,
         writeTagMetadata: (@MainActor ([PreActivityMetadata]) async throws -> Void)? = nil,
+        readPaymentContacts: @escaping @MainActor () async throws -> [String: String] = {
+            try await CoreService.shared.activity.hardwareContacts()
+        },
+        keepPaymentContacts: @escaping @MainActor ([String: String]) async throws -> Void = {
+            _ = try await CoreService.shared.activity.keepHardwareContacts($0)
+        },
         keptTagMoves: SnapshotPersistQueue? = nil,
         retainedSends: HwRetainedSendService = .shared
     ) {
@@ -204,6 +214,8 @@ final class HwWalletManager: Sendable {
         self.writeTagMetadata = writeTagMetadata ?? { records in
             try await CoreService.shared.activity.upsertPreActivityMetadata(records)
         }
+        self.readPaymentContacts = readPaymentContacts
+        self.keepPaymentContacts = keepPaymentContacts
         self.keptTagMoves = keptTagMoves ?? .keptTagMoves
         self.retainedSends = retainedSends
         // The transport publishes on its Bluetooth queue.
@@ -253,8 +265,9 @@ final class HwWalletManager: Sendable {
     /// - Parameter keptMetadata: tag metadata to re-apply after each delete of this wallet, or empty
     /// to keep nothing. Passed on every call so a removal that keeps nothing clears what an earlier
     /// one left behind.
-    func removeDevice(walletId: String, keptMetadata: [PreActivityMetadata] = []) {
+    func removeDevice(walletId: String, keptMetadata: [PreActivityMetadata] = [], keptContacts: [String: String] = [:]) {
         keptBackupMetadata[walletId] = keptMetadata.isEmpty ? nil : keptMetadata
+        keptPaymentContacts[walletId] = keptContacts.isEmpty ? nil : keptContacts
         for watcherId in activeWatchers where self.walletId(fromWatcherId: watcherId) == walletId {
             _ = stopActiveWatcher(watcherId)
         }
@@ -293,7 +306,7 @@ final class HwWalletManager: Sendable {
     /// Removes a hardware wallet and forgets every stored entry that belongs to its wallet identity.
     /// Other wallets of the same physical device stay paired.
     ///
-    /// - Parameter keepBackupData: whether to carry the wallet's name and tags in the backup, so
+    /// - Parameter keepBackupData: whether to carry the wallet's name, tags and contacts in the backup, so
     /// re-pairing the device restores them. Core deletes a wallet's activities, its activity tags and
     /// its pre-activity metadata in one cascade, which is both of the sources the metadata envelope
     /// draws hardware tags from, so without this a removal silently empties the backup of them.
@@ -301,6 +314,7 @@ final class HwWalletManager: Sendable {
         // Everything here reads; nothing has been deleted yet, so a failure leaves the wallet whole.
         var keptName: String?
         var keptMetadata: [PreActivityMetadata] = []
+        var keptContacts: [String: String] = [:]
         var queuedMoves: Int
         repeat {
             // A tag move a wired connect queued for this wallet lands first, so its tags follow the keep-or-drop
@@ -315,10 +329,11 @@ final class HwWalletManager: Sendable {
                     .first { !$0.isEmpty }
                 do {
                     keptMetadata = try await readTagMetadata(walletId)
+                    keptContacts = try await readPaymentContacts().filter { $0.key.hasPrefix("\(walletId):") }
                 } catch {
                     // Refused rather than reported as a failed removal: the wallet is untouched, so the
                     // choice stays with the user — retry, or remove it without keeping the data.
-                    Logger.error("Failed to read tag metadata of HW wallet '\(walletId)': \(error)", context: "HwWalletManager")
+                    Logger.error("Failed to read the tags and contacts of HW wallet '\(walletId)': \(error)", context: "HwWalletManager")
                     throw HwWalletRemovalError.backupDataUnreadable
                 }
             }
@@ -336,6 +351,10 @@ final class HwWalletManager: Sendable {
             return moved
         }
 
+        keptContacts = Dictionary(uniqueKeysWithValues: keptContacts.map {
+            ("\(keptWalletId):\($0.key.dropFirst(walletId.count + 1))", $0.value)
+        })
+
         // A Jade added by QR code leaves a name and tags an older version kept under its all-accounts id
         // there: that id is reached only by a wired connect. Keeping nothing drops them too, or they would
         // stay in backups and come back on the next Bluetooth pairing.
@@ -343,10 +362,11 @@ final class HwWalletManager: Sendable {
 
         // Read before the removal: without sessions the vendor comes from the entries it drops.
         let vendor = vendor(walletId: walletId)
-        removeDevice(walletId: walletId, keptMetadata: keptMetadata)
+        removeDevice(walletId: walletId, keptMetadata: keptMetadata, keptContacts: keptContacts)
         for olderId in olderJadeIds {
             // Tags an earlier removal kept for that id in this session would be written back after the delete.
             keptBackupMetadata[olderId] = nil
+            keptPaymentContacts[olderId] = nil
             delete(walletId: olderId)
         }
         // The name rides the same store write that forgets the entries carrying it. A nil name is
@@ -1141,6 +1161,7 @@ final class HwWalletManager: Sendable {
                 Logger.error("Failed to delete activities for HW wallet '\(walletId)': \(error)", context: "HwWalletManager")
             }
             await restoreKeptMetadata(walletId: walletId)
+            await restoreKeptContacts(walletId: walletId)
         }
     }
 
@@ -1157,6 +1178,16 @@ final class HwWalletManager: Sendable {
             // The activities are already gone and the watchers already stopped, so there is nothing
             // to roll back to and reporting a failed removal would be false. The tags are lost.
             Logger.error("Failed to keep tag metadata of HW wallet '\(walletId)': \(error)", context: "HwWalletManager")
+        }
+    }
+
+    /// Puts the contacts a removal asked to keep back, as the tags above.
+    private func restoreKeptContacts(walletId: String) async {
+        guard let kept = keptPaymentContacts[walletId] else { return }
+        do {
+            try await keepPaymentContacts(kept)
+        } catch {
+            Logger.error("Failed to keep the payment contacts of HW wallet '\(walletId)': \(error)", context: "HwWalletManager")
         }
     }
 
