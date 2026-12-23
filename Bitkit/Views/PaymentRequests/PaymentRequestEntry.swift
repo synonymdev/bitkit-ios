@@ -185,8 +185,8 @@ enum PaymentRequestEntry: Identifiable {
             let options: [PaykitPaymentOption?] = [
                 request.address == nil ? nil : .savings,
                 request.invoice == nil ? nil : .spending,
-                // `paidAtMs` is when bitcoin arrived.
-                request.usdtUnits == nil || request.paidAtMs != nil ? nil : .usdt,
+                // `paidAtMs` is when bitcoin arrived, but a receipt says what paid it.
+                request.usdtUnits == nil || request.paidAtMs != nil && request.receipt?.payments == nil ? nil : .usdt,
             ]
             let offered = options.compactMap { $0 }
             guard offered.count > 1 else { return offered.first }

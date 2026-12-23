@@ -374,7 +374,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 let payment = Task {
                     try await BackgroundTime.during("paykit automatic payment") {
                         try await pay(request, allowance.record, sats) {
-                            await self.isDue(request.id, under: allowance.record)
+                            await self.isDue(request.id, sats: sats, under: allowance.record)
                         }
                     }
                 }
@@ -406,8 +406,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
             return .notPaid
         }
-        // It can be over by now, or the user's own.
-        guard await isOpen(candidate.request.id) else { return .notPaid }
+        // Another Allowance that covers it can't be used just now, so it waits for that one. It can also be over by now, or
+        // the user's own.
+        guard candidate.usable.count == candidate.allowances.count, await isOpen(candidate.request.id) else { return .notPaid }
         reachLimit(candidate)
         return .notPaid
     }
@@ -425,10 +426,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         try Set(journal.attempts().compactMap(\.paysFor))
     }
 
-    /// Asked right before Paykit is told to pay, since a payment can wait for another one: whether the Allowance
-    /// `record` may still pay the request, as both are now.
-    private func isDue(_ id: RequestId, under record: Data) async -> Bool {
-        guard isEnabled(), await isAppActive(), let wallet = await wallet() else { return false }
+    /// Asked right before Paykit is told to pay, since a payment can wait for another one, which can spend what this one
+    /// needs: whether the Allowance `record` may still pay the request, as both are now, and the wallet can.
+    private func isDue(_ id: RequestId, sats: UInt64, under record: Data) async -> Bool {
+        guard isEnabled(), await isAppActive(), await canPay(sats), let wallet = await wallet() else { return false }
         do {
             let paying = try await allowances(wallet).paying
             let request = try await wallet.requests().filter { $0.id == id }

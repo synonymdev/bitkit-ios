@@ -2954,8 +2954,13 @@ extension LightningService {
 
     func listPayments() async -> [PaymentDetails]? {
         try? await ServiceQueue.background(.ldk) { [self] in
-            node?.listPayments()
+            nodePaymentsInQueue()
         }
+    }
+
+    /// The node's payment list for what already runs in its queue, as `onAdmitted` of a send over it does.
+    func nodePaymentsInQueue() -> [PaymentDetails]? {
+        node?.listPayments()
     }
 
     /// Whether the node ever synced its on-chain wallet. Until then, as right after a restore, it lists none of its

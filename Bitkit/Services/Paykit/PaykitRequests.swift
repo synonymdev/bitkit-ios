@@ -144,12 +144,13 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 
     /// How the USDT transfer fits it. That it paid the request only Paykit's receipt says: the same transfer may have paid
     /// something else. Until then the rules Paykit credits a payment by can say why it doesn't. Nil when neither says
-    /// anything, and once bitcoin paid it.
+    /// anything, and once bitcoin paid it without such a receipt.
     var usdtPaymentFit: UsdtPaymentFit? {
-        guard let usdtReceived, paidAtMs == nil else { return nil }
+        guard let usdtReceived else { return nil }
         guard status != .paid else {
             return receipt?.payments?.contains(usdtReceived.transfer) == true ? .verified : nil
         }
+        guard paidAtMs == nil else { return nil }
         let createdAtMs = UInt64(createdAt.timeIntervalSince1970 * 1000)
         if usdtReceived.receivedAtMs + PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs < createdAtMs {
             return .beforeRequest
