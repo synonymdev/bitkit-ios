@@ -51,7 +51,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                     }
                 )
             case let .usdt(transferId):
-                PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
+                try PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
             }
         },
         notify: { notice in
@@ -263,8 +263,11 @@ struct PaykitPaymentChecks: Sendable {
 }
 
 /// The contact each USDT transfer paid through Paykit went to or came from, by transfer ID; USDT transfers carry no contact.
+/// Kept by the identity that paid or was paid, its public key in lowercase hex, as another one signed in to this wallet has
+/// its own contacts.
 struct PaykitUsdtContacts: @unchecked Sendable {
     let defaults: UserDefaults
+    var identity: () throws -> Data? = PaykitBackedUpRecords.enrolledIdentity
     static let key = "paykitUsdtContacts"
     /// Held from the read to the write, as payments, a restore and an import can save at the same time.
     private static let lock = NSLock()
@@ -273,34 +276,38 @@ struct PaykitUsdtContacts: @unchecked Sendable {
         PaykitUsdtContacts(defaults: .standard)
     }
 
-    func contact(forTransfer transferId: String) -> String? {
-        (defaults.dictionary(forKey: Self.key) as? [String: String])?[transferId]
+    /// Nil too for a transfer of another identity than `publicKey`, and while there is none.
+    func contact(forTransfer transferId: String, of publicKey: String?) -> String? {
+        guard let publicKey, let identity = try? PaykitWalletContacts.peer(publicKey) else { return nil }
+        return all()[identity.hex]?[transferId]
     }
 
-    /// The contact's name, or its shortened key, while Paykit's UI is on.
-    static func displayName(forTransfer transferId: String, in contacts: [PubkyContact]) -> String? {
-        guard PaykitFeatureFlags.isUIEnabled, let key = live.contact(forTransfer: transferId) else { return nil }
+    /// The contact's name, or its shortened key, while Paykit's UI is on, for a transfer of the identity `publicKey`.
+    static func displayName(forTransfer transferId: String, of publicKey: String?, in contacts: [PubkyContact]) -> String? {
+        guard PaykitFeatureFlags.isUIEnabled, let key = live.contact(forTransfer: transferId, of: publicKey) else { return nil }
         return contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }?.displayName ?? PubkyPublicKeyFormat.displayTruncated(key)
     }
 
-    func set(_ publicKey: String, forTransfer transferId: String) {
-        guard update({ $0[transferId] = publicKey }) else { return }
+    /// Throws without an enrollment, as nothing says then whose transfer it is.
+    func set(_ publicKey: String, forTransfer transferId: String) throws {
+        guard let identity = try identity() else { throw PaykitContactsError.walletUnavailable }
+        guard update({ $0[identity.hex, default: [:]][transferId] = publicKey }) else { return }
         PaykitWalletBackupStore.recordsChanged()
     }
 
-    /// Every transfer's contact, for the wallet backup.
-    func all() -> [String: String] {
-        defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+    /// Every identity's contacts, for the wallet backup.
+    func all() -> [String: [String: String]] {
+        defaults.dictionary(forKey: Self.key) as? [String: [String: String]] ?? [:]
     }
 
     /// Adds a backup's contacts and keeps the one a transfer already has here.
-    func restore(_ contacts: [String: String]) {
-        update { $0.merge(contacts) { here, _ in here } }
+    func restore(_ contacts: [String: [String: String]]) {
+        update { $0.merge(contacts.filter { !$0.value.isEmpty }) { $0.merging($1) { here, _ in here } } }
     }
 
     /// Returns whether `change` changed anything, which alone is saved.
     @discardableResult
-    private func update(_ change: (inout [String: String]) -> Void) -> Bool {
+    private func update(_ change: (inout [String: [String: String]]) -> Void) -> Bool {
         Self.lock.withLock {
             let saved = all()
             var contacts = saved

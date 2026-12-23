@@ -56,11 +56,13 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
         try await turns.run {
-            if try await wallet.allowList().deny.contains(peer) {
+            let isBlocked = try await wallet.allowList().deny.contains(peer)
+            // The block goes last, so a save cut short leaves it as it was.
+            try await wallet.keepPeer(peer: peer)
+            if isBlocked {
                 try await wallet.unblock(peer: peer)
                 denyListChanged()
             }
-            try await wallet.keepPeer(peer: peer)
             await lists.contactSaved(publicKey)
             await onSaved()
         }

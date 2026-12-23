@@ -357,8 +357,11 @@ final class PaykitWalletService: Sendable {
                     if let attemptId {
                         PaykitWalletRequests.shared.usdtReceived(attemptId: attemptId, payment)
                     }
-                    guard let publicKey = try? PaykitWalletContacts.publicKey(payer) else { return }
-                    PaykitUsdtContacts.live.set(publicKey, forTransfer: payment.transfer)
+                    do {
+                        try PaykitUsdtContacts.live.set(PaykitWalletContacts.publicKey(payer), forTransfer: payment.transfer)
+                    } catch {
+                        Logger.warn("The contact of a received USDT payment not saved: \(describe(error))", context: context)
+                    }
                 },
                 onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) },
                 isWalletOpen: isWalletOpen

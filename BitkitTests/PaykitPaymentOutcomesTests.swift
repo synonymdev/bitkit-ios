@@ -335,12 +335,17 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let contacts = PaykitUsdtContacts(defaults: defaults)
-        contacts.set("pk1", forTransfer: "quote-1")
-        XCTAssertEqual(contacts.contact(forTransfer: "quote-1"), "pk1")
+        let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let identity = try PaykitWalletContacts.peer(publicKey)
+        let contacts = PaykitUsdtContacts(defaults: defaults, identity: { identity })
+        try contacts.set("pk1", forTransfer: "quote-1")
+        XCTAssertEqual(contacts.contact(forTransfer: "quote-1", of: publicKey), "pk1")
 
-        contacts.restore(["quote-1": "pk0", "quote-2": "pk2"])
-        XCTAssertEqual(contacts.all(), ["quote-1": "pk1", "quote-2": "pk2"], "A restore adds and never replaces")
+        contacts.restore([identity.hex: ["quote-1": "pk0", "quote-2": "pk2"], "other": ["quote-1": "pk3"], "none": [:]])
+        let expected = [identity.hex: ["quote-1": "pk1", "quote-2": "pk2"], "other": ["quote-1": "pk3"]]
+        XCTAssertEqual(contacts.all(), expected, "A restore adds and never replaces")
+        XCTAssertThrowsError(try PaykitUsdtContacts(defaults: defaults, identity: { nil }).set("pk", forTransfer: "quote-3"))
+        XCTAssertEqual(contacts.all(), expected, "Nothing says whose it is")
     }
 
     func testContactsOfUsdtTransfersSavedAtOnceAreAllKept() throws {
@@ -349,15 +354,15 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         DispatchQueue.concurrentPerform(iterations: 200) { index in
-            let contacts = PaykitUsdtContacts(defaults: defaults)
+            let contacts = PaykitUsdtContacts(defaults: defaults, identity: { Data([4]) })
             if index.isMultiple(of: 2) {
-                contacts.set("pk", forTransfer: "sent-\(index)")
+                try? contacts.set("pk", forTransfer: "sent-\(index)")
             } else {
-                contacts.restore(["restored-\(index)": "pk"])
+                contacts.restore(["04": ["restored-\(index)": "pk"]])
             }
         }
 
-        XCTAssertEqual(PaykitUsdtContacts(defaults: defaults).all().count, 200)
+        XCTAssertEqual(PaykitUsdtContacts(defaults: defaults).all()["04"]?.count, 200)
     }
 }
 
