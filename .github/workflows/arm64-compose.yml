@@ -51,6 +51,21 @@ jobs:
               command: ["sh", "-ec", "test \"$$(uname -m)\" = aarch64"]
           YAML
 
+      - name: Keep writable LND data off Colima's SSHFS mount
+        run: |
+          ./scripts/local-backend prepare
+          cd "$(./scripts/local-backend path)"
+          cat > docker-compose.override.yml <<'YAML'
+          services:
+            lnd:
+              volumes: !override
+                - lnd_data:/home/lnd/.lnd
+          volumes:
+            lnd_data: {}
+          YAML
+          docker compose config --format json lnd |
+            jq -e '.services.lnd.volumes | any(.target == "/home/lnd/.lnd" and .type == "volume")'
+
       - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
         id: backend
         timeout-minutes: 25
