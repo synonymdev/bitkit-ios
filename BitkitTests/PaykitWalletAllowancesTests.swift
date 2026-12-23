@@ -85,6 +85,11 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         private var proposeError: Error?
+        private var proposalDelay: Duration?
+
+        func set(proposalDelay: Duration) {
+            self.proposalDelay = proposalDelay
+        }
 
         func failProposals(with error: Error) {
             proposeError = error
@@ -96,6 +101,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func proposeExecutableAllowance(to: Data, terms: AllowanceTerms, userConfirmed: Bool) async throws -> SentAllowance {
             proposals.append((to, terms, userConfirmed))
+            if let proposalDelay {
+                try await Task.sleep(for: proposalDelay)
+            }
             if let proposeError {
                 throw proposeError
             }
@@ -343,6 +351,19 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(try walletBackup.current().parts, ["allowances": .object([identity.hex: .object([
             "01": .object(["limits": .object(["perPaymentUsd": .int(5), "monthlyUsd": .int(50)])]),
         ])])], "The wallet backup carries them")
+    }
+
+    func testAClosingWalletWaitsForAProposalUnderWay() async throws {
+        await wallet.set(proposalDelay: .milliseconds(100))
+        let (host, payer) = try (host(), counterparty().publicKey)
+        let proposing = Task { try await host.propose(to: payer, terms: Self.terms, limits: Self.limits) }
+        try await Task.sleep(for: .milliseconds(20))
+
+        await host.proposalsSettled()
+
+        let kept = try walletBackup.current().allowanceLimits(of: identity)
+        XCTAssertEqual(kept, ["01": Self.limits], "Written before a wipe clears them, and not into the next wallet's backup")
+        try await proposing.value
     }
 
     func testARestoredWalletShowsThePickedDollarsAndNeitherAsksNorDoesAnythingAgain() async throws {

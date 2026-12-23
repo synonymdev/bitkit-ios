@@ -225,6 +225,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private var alarm: DispatchAlarm?
     /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
     private var announcedOffers: Set<String> = []
+    private let pendingProposals = PaykitPendingWork()
 
     init(
         wallet: @escaping @Sendable () async -> PaykitAllowancesWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -265,6 +266,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
     /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
     func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+        try await pendingProposals.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
+    }
+
+    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
         let identity = identity()
@@ -291,6 +296,11 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             Logger.warn("Allowance limits not kept: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         notifyChanged()
+    }
+
+    /// Returns once no proposal is under way, whose limits would else be kept after the wallet closed.
+    func proposalsSettled() async {
+        await pendingProposals.settled()
     }
 
     /// An Allowance a contact asks this wallet to pay under, whose review didn't open by itself yet.

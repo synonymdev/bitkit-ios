@@ -213,8 +213,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var outcomesTail: Task<Void, Error>?
     /// Payments, request sends and cancels under way, which a closing wallet waits for, so none writes its journals, outcomes
     /// or orders after a wipe.
-    private var orderWorkCount = 0
-    private var orderWorkWaiters: [CheckedContinuation<Void, Never>] = []
+    private let pendingOrders = PaykitPendingWork()
     /// Orders whose send hasn't returned yet: only the send sets their status, from its delivery, so the feed matching
     /// the payee's record meanwhile never reads them as requested before the payer's inbox has them.
     private var sendsInFlight: Set<UUID> = []
@@ -1302,30 +1301,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Returns once no payment, request send or cancel is under way.
     func ordersSettled() async {
-        await withCheckedContinuation { (settled: CheckedContinuation<Void, Never>) in
-            let isIdle = lock.withLock {
-                guard orderWorkCount > 0 else { return true }
-                orderWorkWaiters.append(settled)
-                return false
-            }
-            if isIdle {
-                settled.resume()
-            }
-        }
+        await pendingOrders.settled()
     }
 
     private func orderWork<T>(_ body: () async throws -> T) async rethrows -> T {
-        lock.withLock { orderWorkCount += 1 }
-        defer {
-            let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
-                orderWorkCount -= 1
-                guard orderWorkCount == 0 else { return [] }
-                defer { orderWorkWaiters = [] }
-                return orderWorkWaiters
-            }
-            waiters.forEach { $0.resume() }
-        }
-        return try await body()
+        try await pendingOrders.run(body)
     }
 
     /// Returns once every batch handed to `handleOutcomes` ended, a batch chained while it waits included, so a closing
