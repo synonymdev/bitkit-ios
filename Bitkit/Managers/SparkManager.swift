@@ -184,11 +184,13 @@ final class SparkManager: ChannelFreeLightningRail {
         SparkExitManager.shared.isExiting
     }
 
-    /// Takes Spark off the Lightning rail for an emergency exit, so no payment moves leaves the exit is spending.
+    /// Takes Spark off the Lightning rail for an emergency exit, so no payment moves leaves the exit is spending. A rail
+    /// invoice is withdrawn even when Spark was not attached yet, as for an exit found at launch.
     func detachForExit() {
         if LightningService.shared.channelFreeRail === self {
             LightningService.shared.channelFreeRail = nil
         }
+        PaykitPublicEndpoints.railDetachedForExit()
     }
 
     /// Saves the kept balance as an exit starts, before a refresh reads Spark as exiting and drops it: a cancelled
@@ -435,7 +437,13 @@ final class SparkManager: ChannelFreeLightningRail {
             LightningService.shared.channelFreePaymentHistory = self
             LightningService.shared.railSendExpired = { [weak self] hash in await self?.recordExpiredSend(paymentHash: hash) }
             if !isExiting {
+                // A reattach a failed exit reconnect left to this start finds Spark still ready, so no readiness change
+                // replaces the node's public invoice: it rotates here.
+                let rotates = isReady && LightningService.shared.channelFreeRail !== self
                 LightningService.shared.channelFreeRail = self
+                if rotates {
+                    PaykitPublicEndpoints.republishInvoice()
+                }
             }
             activitiesSynced = try await Self.startConnected(
                 activitiesSynced: activitiesSynced,

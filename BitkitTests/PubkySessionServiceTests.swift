@@ -927,6 +927,25 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAWipeStopsThePaykitWalletWhileHeldAndBeforeTheSessionGoes() async throws {
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
+        _ = try await service.signIn(secretKeyHex: "secret-key")
+
+        let events = TeardownEvents()
+        try await AppReset.withPubkySessionsHeld(service, contacts: nil, stopPaykitWallet: {
+            // Stopping withdraws the public endpoints, which signs with the session.
+            let session = await service.session
+            let isHeld = await service.isTeardownRunning
+            events.record("stop held=\(isHeld) session=\(session != nil)")
+        }) {
+            let session = await service.session
+            events.record("body session=\(session != nil)")
+        }
+
+        XCTAssertEqual(events.take(), ["stop held=true session=true", "body session=false"])
+    }
+
     func testASignOutEndsOnThisPhoneWhenTheServerCannotEndTheSession() async throws {
         let service = PubkySessionService(backend: .stub(
             signIn: { _ in Self.grantSession(secret: "secret") },

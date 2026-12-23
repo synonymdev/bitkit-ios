@@ -102,6 +102,14 @@ class ActivityService {
     private var privateInvoiceContactResolver: (@Sendable (String) async -> String?)?
     private var privateOnchainAddressContactResolver: (@Sendable (String, [String]) async -> String?)?
 
+    /// Runs once a sync stored a new inbound on-chain payment, so whatever reads address usage sees it. Set from the main
+    /// actor and read on the core queue.
+    private let onchainActivitiesSynced = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+
+    func setOnchainActivitiesSynced(_ hook: (@Sendable () async -> Void)?) {
+        onchainActivitiesSynced.withLock { $0 = hook }
+    }
+
     func setPrivatePaykitContactResolvers(
         invoice: (@Sendable (String) async -> String?)?,
         onchainAddresses: (@Sendable (String, [String]) async -> String?)?
@@ -1202,16 +1210,20 @@ class ActivityService {
             var addedCount = 0
             var updatedCount = 0
             var latestCaughtError: Error?
+            var storedInboundOnchainPayment = false
 
             for payment in payments {
                 if case let .onchain(txid, _) = payment.kind {
                     do {
+                        // By txid too, as processOnchainPayment finds a migrated activity stored under another id.
                         let hadExistingActivity = try getActivityById(walletId: WalletScope.default, activityId: payment.id) != nil
+                            || BitkitCore.getActivityByTxId(walletId: WalletScope.default, txId: txid) != nil
                         try await self.processOnchainPayment(payment, transactionDetails: nil)
                         if hadExistingActivity {
                             updatedCount += 1
                         } else {
                             addedCount += 1
+                            storedInboundOnchainPayment = storedInboundOnchainPayment || payment.direction == .inbound
                         }
                     } catch {
                         Logger.error("Error processing onchain payment \(txid): \(error)", context: "CoreService.syncLdkNodePayments")
@@ -1231,6 +1243,10 @@ class ActivityService {
                         latestCaughtError = error
                     }
                 }
+            }
+
+            if storedInboundOnchainPayment, let hook = self.onchainActivitiesSynced.withLock({ $0 }) {
+                await hook()
             }
 
             // If any of the inserts failed, we want to throw the error up

@@ -1215,7 +1215,11 @@ struct AppScene: View {
             }
             BackupService.shared.startObservingBackups()
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
-            Task.detached { await PaykitWalletService.shared.nodeStarted() }
+            Task.detached {
+                // The node can now take the public invoice and address a stopped node left out.
+                await PaykitPublicEndpoints.shared.markStale()
+                await PaykitWalletService.shared.nodeStarted()
+            }
             Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
         } else {
             BackupService.shared.requestStopObservingBackups()

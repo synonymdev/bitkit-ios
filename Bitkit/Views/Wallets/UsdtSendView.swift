@@ -242,7 +242,7 @@ struct UsdtSendView: View {
                     } else {
                         dismiss()
                     }
-                }, onEnable: { settings.usdtPreference = .enabled })
+                }, onEnable: { settings.setUsdtPreference(.enabled) })
             } else if embedded || hosted {
                 content
             } else {

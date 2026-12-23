@@ -13,7 +13,7 @@ final class ChannelFreeRailTests: XCTestCase {
     private var rail: FakeRail!
     private var previousRail: Bitkit.ChannelFreeLightningRail?
     private var previousAttemptsStore: UserDefaults!
-    private var previousRailSupported: (() async -> Bool)!
+    private var previousRailSupported: (@Sendable () async -> Bool)!
     private var previousNow: (() -> Date)!
 
     override func setUp() {
@@ -750,8 +750,8 @@ extension ChannelFreeRailTests {
         let previousRecord = service.railSendExpired
         defer { service.railSendExpired = previousRecord }
         service.railSendExpired = { hash in
-            XCTAssertTrue(service.beginRailSend(paymentHash: hash))
-            service.endRailSend(paymentHash: hash)
+            XCTAssertTrue(Bitkit.LightningService.shared.beginRailSend(paymentHash: hash))
+            Bitkit.LightningService.shared.endRailSend(paymentHash: hash)
             return .failed
         }
         final class Failures: @unchecked Sendable { var hashes: [String] = [] }
@@ -1935,10 +1935,12 @@ extension ChannelFreeRailTests {
         // Spark's last sync came after the expiry but before the retry, so only a lost hold lets the invoice go out again.
         rail.syncedAfter = { seconds in seconds.map { $0 <= UInt64(expiresAt) } ?? true }
         // While the expired send's row is written, its own failure ends it and a retry of the invoice goes to Spark.
-        service.railSendExpired = { [self] _ in
-            service.railSendExpired = nil
-            service.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: nil), paymentCreatedAt: Self.sparkNow())
-            service.now = { Date(timeIntervalSince1970: expiresAt + 5) }
+        service.railSendExpired = { @MainActor [self] _ in
+            Bitkit.LightningService.shared.railSendExpired = nil
+            Bitkit.LightningService.shared.emitChannelFreeRailEvent(
+                .paymentFailed(paymentId: hash, paymentHash: hash, reason: nil), paymentCreatedAt: Self.sparkNow()
+            )
+            Bitkit.LightningService.shared.now = { Date(timeIntervalSince1970: expiresAt + 5) }
             try? await sendOverSpark()
             return .failed
         }
@@ -2166,10 +2168,12 @@ extension ChannelFreeRailTests {
         final class Written: @unchecked Sendable { var attempt: Payment?; var calls = 0 }
         let written = Written()
         service.railSendExpired = { hash in
-            written.calls += 1
-            written.attempt = SparkManager.expiredSendAttempt(
-                [Self.sparkPayment(hash: hash, status: .failed, timestamp: startedAt - 5)], paymentHash: hash
-            ) { service.isEarlierRailAttempt(paymentHash: $0, createdAt: $1) }
+            await MainActor.run {
+                written.calls += 1
+                written.attempt = SparkManager.expiredSendAttempt(
+                    [Self.sparkPayment(hash: hash, status: .failed, timestamp: startedAt - 5)], paymentHash: hash
+                ) { Bitkit.LightningService.shared.isEarlierRailAttempt(paymentHash: $0, createdAt: $1) }
+            }
             return .failed
         }
         let expiresAt = try Self.invoiceExpiresAt()
@@ -2895,6 +2899,15 @@ extension ChannelFreeRailTests {
         ))
 
         XCTAssertEqual(QuickPaySpendStore.ledgerMatch(record: record, rows: [ldkFailed, sparkPaid])?.status, .succeeded)
+    }
+
+    func testAPaykitEndpointsSideIsJudgedOnlyWithTheNodeRunningAndSparkReady() {
+        let judge = Bitkit.LightningService.paykitEndpointGoesToRail
+        XCTAssertNil(judge(true, false, 50000), "LDK started before Spark keeps a valid Spark invoice")
+        XCTAssertEqual(judge(true, false, 1_000_000), false, "Channels this large take it with Spark down")
+        XCTAssertNil(judge(false, true, nil), "Before the node runs nothing is judged")
+        XCTAssertEqual(judge(true, true, 50000), true)
+        XCTAssertEqual(judge(true, true, 1_000_000), false)
     }
 
     func testAmountlessPaykitEndpointGoesToSparkBelowAMillionInbound() {
