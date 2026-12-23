@@ -33,6 +33,7 @@ struct PaykitAllowance: Identifiable, Hashable {
         case awaitingMyAnswer
         case declined
         case ended
+        /// It pays nothing until the user ends it: both sides hold another one, or this wallet can't pay under it any more.
         case conflicted
     }
 
@@ -42,6 +43,8 @@ struct PaykitAllowance: Identifiable, Hashable {
     private let recordedStatus: Status
     /// Accepted, and on hold while Paykit checks its record for a conflict, which may never settle.
     private let isHeldForCheck: Bool
+    /// This wallet never pays under it again, as one that was restored: only a new one pays.
+    private let needsNewOne: Bool
     let perPaymentMaxSats: UInt64?
     let monthlyLimitSats: UInt64?
     /// The dollar limits the user picked when setting it.
@@ -84,6 +87,9 @@ struct PaykitAllowance: Identifiable, Hashable {
         if let expiresAt, now >= expiresAt {
             return .expired
         }
+        if needsNewOne {
+            return .conflicted
+        }
         if let activeFrom, now < activeFrom {
             return .notYetActive
         }
@@ -91,8 +97,8 @@ struct PaykitAllowance: Identifiable, Hashable {
     }
 
     /// Nil for one Bitkit can't show truly: without bitcoin terms, or where this wallet would pay within other limits than
-    /// Bitkit's own.
-    init?(_ view: AllowanceView, limits picked: PaykitAllowanceLimits? = nil) {
+    /// Bitkit's own. `canPayHere` unless another app of the identity pays under it or its payments can't resume.
+    init?(_ view: AllowanceView, limits picked: PaykitAllowanceLimits? = nil, canPayHere: Bool = true) {
         guard let counterparty = try? PaykitWalletContacts.publicKey(view.counterparty), let role = view.role, role != .other,
               let terms = view.terms, terms.asset == PaykitBitcoin.asset
         else { return nil }
@@ -103,6 +109,7 @@ struct PaykitAllowance: Identifiable, Hashable {
         self.role = role
         recordedStatus = Self.status(view.status, proposedHere: view.proposedHere)
         isHeldForCheck = view.status == .awaitingConflictCheck && view.acceptanceCreatedAtMs != nil
+        needsNewOne = role == .allower && !canPayHere && !PaykitWalletAllowances.isPaused(view)
         perPaymentMaxSats = bitkitLimits?.perPayment
         monthlyLimitSats = bitkitLimits?.monthly
         limits = picked
@@ -231,9 +238,15 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     func allowances() async throws -> [PaykitAllowance] {
-        let views = try await openWallet().allowances()
+        let wallet = try await openWallet()
+        let views = try await wallet.allowances()
+        let appId = try await wallet.appId()
         let limits = storedState().limits
-        return views.compactMap { PaykitAllowance($0, limits: limits[$0.record.hex]) }
+        return views.compactMap {
+            PaykitAllowance(
+                $0, limits: limits[$0.record.hex], canPayHere: $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
+            )
+        }
     }
 
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
@@ -387,7 +400,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
     }
 
-    private static func isPaused(_ allowance: AllowanceView) -> Bool {
+    fileprivate static func isPaused(_ allowance: AllowanceView) -> Bool {
         allowance.isPayable && (allowance.resumeNeeded || allowance.confirmationNeeded)
     }
 

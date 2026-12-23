@@ -441,6 +441,28 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(resumed, [Data([1])])
     }
 
+    func testAnAllowanceThisWalletCantPayUnderNeedsAttentionAndCanBeEnded() async throws {
+        var other = try view(2)
+        other.executorAppId = Data([8])
+        var paused = try view(3, confirmationNeeded: true)
+        paused.executorAppId = Data([8])
+        var ended = try view(4, status: .ended)
+        ended.executorAppId = Data([8])
+        var paidByThem = try view(5, role: .allowee)
+        paidByThem.executorAppId = Data([8])
+        try await wallet.set(
+            views: [view(1), other, paused, ended, paidByThem, view(6)],
+            resumeErrors: [Data([6]): WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed"))]
+        )
+        let host = host()
+        await host.afterReceive(wallet)
+
+        let allowances = try await host.allowances()
+
+        XCTAssertEqual(allowances.map { $0.status(at: Self.now) }, [.active, .conflicted, .active, .ended, .active, .conflicted])
+        XCTAssertEqual(allowances.map(\.canEnd), [true, true, true, false, true, true])
+    }
+
     func testAnExecutorRefusedForGoodIsNotAskedAgain() async throws {
         for (error, asked) in [
             (WalletError.Permanent(failure: PaykitFakeFailure(code: "not_automatic")), 1),
