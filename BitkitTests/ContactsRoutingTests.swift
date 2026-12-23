@@ -560,8 +560,7 @@ final class ContactsRoutingTests: XCTestCase {
     }
 
     func testAdoptionOfARingIdentityOffersItsFollowsForImport() async {
-        let savedReference = AdoptedPubkyReference.current
-        defer { AdoptedPubkyReference.current = savedReference }
+        clearAdoptionState()
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
         let profile = PubkyProfileManager()
         profile.publicKey = ownKey

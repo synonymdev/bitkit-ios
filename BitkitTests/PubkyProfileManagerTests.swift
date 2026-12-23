@@ -1999,6 +1999,8 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testASignInThroughRingLeftOpenSignsInOnceRingApprovedBitkit() async throws {
+        TeardownSeams.stub()
+        defer { TeardownSeams.restore() }
         let (pubky, other) = ("pubky" + String(repeating: "y", count: 52), "pubky" + String(repeating: "b", count: 52))
         func adopted(_ ending: PaykitRingSignIn.Ending?, signedIn: String? = nil, isInitialized: Bool = true) async throws -> [String] {
             let manager = PubkyProfileManager()
