@@ -196,7 +196,10 @@ final class PaykitWalletService: Sendable {
         },
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
-        feedEnded: { feedReads.closed() },
+        feedEnded: {
+            feedReads.closed()
+            PaykitStoreBackups.shared.closed()
+        },
         drain: {
             await PaykitWalletRequests.shared.outcomesHandled()
             await PaykitWalletRequests.shared.ordersSettled()
@@ -374,6 +377,7 @@ final class PaykitWalletService: Sendable {
             Logger.warn("The backed up Paykit records not restored: \(describe(error))", context: context)
         }
         var hasResumedPayments = false
+        var isKeyRotated = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled {
             do {
@@ -384,6 +388,9 @@ final class PaykitWalletService: Sendable {
                 }
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
+                    if case .key(event: .rotated) = event.data {
+                        isKeyRotated = true
+                    }
                 }
                 try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
@@ -414,6 +421,10 @@ final class PaykitWalletService: Sendable {
                     continue
                 }
                 guard !Task.isCancelled else { return }
+                try await PaykitStoreBackups.shared.received(
+                    wallet, cursor: .init(generation: report.generation, sequence: report.sequence), isKeyRotated: isKeyRotated
+                )
+                isKeyRotated = false
                 switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
                 case nil, .ready, .quiet, .readNow:
                     continue

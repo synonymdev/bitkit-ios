@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import Paykit
 
 /// Paykit's own backup of each identity's wallet, as the wallet backup keeps it under a key of its own, in the format both
 /// apps share. A wallet restored from it is the same Paykit app as before, so its Allowances go on. It holds that wallet's
@@ -80,5 +82,161 @@ struct PaykitStoreBackup: Codable, Equatable {
         let data = try JSONEncoder().encode(self)
         guard data.count <= Self.maxSize else { throw Refusal.tooLarge }
         return data
+    }
+}
+
+/// What a backup needs of the open wallet.
+protocol PaykitBackupWallet: AnyObject, Sendable {
+    func appId() async throws -> Data
+    func identity() async throws -> Data
+    func backup() async throws -> Data
+    func unacknowledgedEvents() async throws -> [WalletEvent]
+    func acknowledgeEvents(through: Data) async throws
+}
+
+extension NativeWallet: PaykitBackupWallet {}
+
+/// Tells when Paykit's store needs a backup, and takes it from the open wallet.
+final class PaykitStoreBackups: @unchecked Sendable {
+    static let shared = PaykitStoreBackups()
+
+    /// Taking the backup failed for now, or has to wait.
+    enum Unavailable: Error {
+        /// A payment would have to wait for it. The payment asks for a backup of its own.
+        case payScreenOpen
+        case notTaken
+    }
+
+    struct Taken {
+        let identity: Data
+        let store: PaykitStoreBackup.Store
+        fileprivate let changes: UInt64
+    }
+
+    private struct Open {
+        let wallet: any PaykitBackupWallet
+        let identity: Data
+        let appId: Data
+        var cursor: PaykitStoreBackup.Cursor
+    }
+
+    /// Which state of which Paykit app the wallet backup holds.
+    private struct Saved: Codable, Equatable {
+        let appId: Data
+        let cursor: PaykitStoreBackup.Cursor
+    }
+
+    private static let context = "PaykitStoreBackups"
+    private static let savedKey = "paykitStoreBackedUp"
+
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var open: Open?
+    private var changes: UInt64 = 0
+    private var isPaying = false
+    private let changedSubject = PassthroughSubject<Void, Never>()
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    /// Asks for a backup of the store.
+    var changedPublisher: AnyPublisher<Void, Never> {
+        changedSubject.eraseToAnyPublisher()
+    }
+
+    /// Whether a wallet is open whose feed was read to its end, so its state is one to go back to.
+    var isReady: Bool {
+        lock.withLock { open != nil }
+    }
+
+    /// Whether the open wallet's state isn't the one the wallet backup holds.
+    var needsBackup: Bool {
+        lock.withLock { open.map { saved != Saved(appId: $0.appId, cursor: $0.cursor) } ?? false }
+    }
+
+    var isPayScreenOpen: Bool {
+        get { lock.withLock { isPaying } }
+        set { lock.withLock { isPaying = newValue } }
+    }
+
+    /// The open wallet's feed was read to its end, up to `cursor`.
+    func received(_ wallet: any PaykitBackupWallet, cursor: PaykitStoreBackup.Cursor, isKeyRotated: Bool) async throws {
+        let known = lock.withLock { open }.flatMap { $0.wallet === wallet ? $0 : nil }
+        var current: Open
+        if let known {
+            current = known
+            current.cursor = cursor
+        } else {
+            current = try await Open(wallet: wallet, identity: wallet.identity(), appId: wallet.appId(), cursor: cursor)
+        }
+        lock.withLock { open = current }
+        // Told once: a state still waiting for its backup keeps the time it waits since.
+        if isKeyRotated || known?.cursor != cursor && needsBackup {
+            changed()
+        }
+    }
+
+    /// This wallet changed something itself, which its feed doesn't always tell.
+    func changed() {
+        lock.withLock {
+            changes &+= 1
+            // Kept across launches: a change whose backup the app was closed before is backed up after the next opening.
+            saved = nil
+        }
+        changedSubject.send()
+    }
+
+    func closed() {
+        lock.withLock {
+            open = nil
+            // A reset takes the screens down with the wallet, without telling that the pay screen closed.
+            isPaying = false
+        }
+    }
+
+    /// The open wallet's state now, or nil when Paykit has none to give any more.
+    func take() async throws -> Taken? {
+        guard let (current, changes) = lock.withLock({ open.map { ($0, changes) } }) else { throw CancellationError() }
+        guard !isPayScreenOpen else { throw Unavailable.payScreenOpen }
+        do {
+            let data = try await Self.backup(of: current.wallet)
+            return Taken(
+                identity: current.identity, store: .init(appId: current.appId, cursor: current.cursor, data: data), changes: changes
+            )
+        } catch let error as WalletError {
+            Logger.warn("Paykit's store not backed up: \(PaykitWalletService.describe(error))", context: Self.context)
+            // The app left its identity or stopped: what is backed up stays.
+            if case .Recovery = error {
+                return nil
+            }
+            throw Unavailable.notTaken
+        }
+    }
+
+    /// `taken` needs no further backup, unless something changed since.
+    func settled(_ taken: Taken) {
+        lock.withLock {
+            guard changes == taken.changes, let appId = open?.appId, appId.hex == taken.store.appId else { return }
+            saved = Saved(appId: appId, cursor: taken.store.cursor)
+        }
+    }
+
+    private static func backup(of wallet: any PaykitBackupWallet) async throws -> Data {
+        do {
+            return try await wallet.backup()
+        } catch let WalletError.NotSent(failure) where failure.code() == "duties_too_large" {
+            guard let through = try await PaykitWalletService.lastHandledId(wallet.unacknowledgedEvents()) else {
+                throw WalletError.NotSent(failure: failure)
+            }
+            try await wallet.acknowledgeEvents(through: through)
+            return try await wallet.backup()
+        }
+    }
+
+    /// Read and written under the lock.
+    private var saved: Saved? {
+        get { defaults.data(forKey: Self.savedKey).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } }
+        set { defaults.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.savedKey) }
     }
 }
