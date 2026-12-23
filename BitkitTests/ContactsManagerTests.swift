@@ -89,6 +89,39 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(other.contacts.isEmpty, "Never another identity's contacts")
     }
 
+    func testNoRequestIsOfferedToTheContactsLastListedUntilTheWalletAnswers() async throws {
+        let host = FakeContactsHost(saved: [aliceKey])
+        try await makeManager(host: host, fetch: { _ in publishedContactProfile }).loadContacts(for: ownerKey)
+
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        let starts = PaykitWalletStarts()
+        starts.begin()
+        let manager = makeManager(host: host, fetch: { _ in publishedContactProfile }, walletStarts: starts)
+        try? await manager.loadContacts(for: ownerKey)
+
+        XCTAssertEqual(manager.contacts.map(\.publicKey), [aliceKey])
+        XCTAssertNil(manager.listLoadError)
+        XCTAssertEqual(manager.paymentRequestTargetsStatus, .loading, "The contacts to request from are still to come")
+        manager.refreshPaymentRequestReach()
+        for _ in 0 ..< 300 where manager.paymentRequestReach[aliceKey] == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(manager.paymentRequestReach[aliceKey], .reachable)
+        XCTAssertEqual(manager.paymentRequestTargets, [])
+
+        starts.end()
+        let ended = expectation(description: "The start ended")
+        RunLoop.main.perform { ended.fulfill() }
+        await fulfillment(of: [ended], timeout: 2)
+        XCTAssertNotNil(manager.listLoadError)
+        XCTAssertEqual(manager.paymentRequestTargetsStatus, .failed)
+
+        await host.failReads(with: nil)
+        try await manager.loadContacts(for: ownerKey)
+        XCTAssertEqual(manager.paymentRequestTargetsStatus, .loaded)
+        XCTAssertEqual(manager.paymentRequestTargets.map(\.publicKey), [aliceKey])
+    }
+
     func testTheLastNamesSeenAreOfOneIdentityAndEndWithItsSignOut() async throws {
         snapshotAppDefaults("pubky_profile_identity", "pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_owner")
         let host = FakeContactsHost(saved: [aliceKey])
@@ -847,6 +880,7 @@ final class ContactsManagerTests: XCTestCase {
 
     func testAContactAddedOrImportedIsCheckedForPaymentRequests() async throws {
         let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: true)
+        try await manager.loadContacts(for: ownerKey)
 
         try await manager.addContact(publicKey: aliceKey)
         try await waitUntilOffered(manager, [aliceKey])
