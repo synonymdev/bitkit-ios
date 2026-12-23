@@ -127,20 +127,20 @@ enum PaykitRequestsError: LocalizedError {
     case unknownRequest
     /// The payment names no destination the user reviewed.
     case unnamedDestination
-    case contactCantReceive
-    case noteTooLong
     case requestUnavailable
     case requestExpired
+    case contactCantReceive
+    case noteTooLong
     case subscriptionTooLong
 
     var errorDescription: String? {
         switch self {
         case .walletUnavailable: t("contacts__error_unavailable")
         case .invalidPublicKey, .unknownRequest, .unnamedDestination: t("common__error")
-        case .contactCantReceive: t("wallet__payment_request_recipient_unavailable")
-        case .noteTooLong: t("wallet__payment_request_note_too_long")
         case .requestUnavailable: t("wallet__payment_request_unavailable")
         case .requestExpired: t("wallet__payment_request_expired")
+        case .contactCantReceive: t("wallet__payment_request_recipient_unavailable")
+        case .noteTooLong: t("wallet__payment_request_note_too_long")
         case .subscriptionTooLong: t("subscriptions__content_too_long")
         }
     }
@@ -244,6 +244,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var isReceivedCheckOwed = true
     /// Orders whose money was looked for since launch, so one long over isn't looked for again.
     private var receivedChecked: Set<UUID> = []
+    /// USDT transfers verified for a payer's attempt, until they are kept with their order.
+    private var usdtTransfers: [String: PaykitUsdtReceived] = [:]
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -444,7 +446,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination] {
         let payer = try await openDestinations()
-        return try await destinations(held: held) {
+        let request = try await openWallet().requests().first { $0.id == id }
+        return try await destinations(PaykitPreview(hasRates: request?.conversion != nil), held: held) {
             try await payer.requestDestinationPreview(id: id, options: $0)
         }
     }
@@ -453,8 +456,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func periodDestinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination] {
         guard let period = request.period else { throw PaykitRequestsError.unknownRequest }
         let payer = try await openDestinations()
-        try await readFeedUnlessFresh(openWallet())
-        return try await destinations(held: request.held) {
+        let wallet = try await openWallet()
+        await readFeedUnlessFresh(wallet)
+        let recurring = try await wallet.recurringRequests().first { $0.id == request.requestId }
+        return try await destinations(PaykitPreview(hasRates: recurring?.conversion != nil), held: request.held) {
             try await payer.periodDestinationPreview(id: request.requestId, period: period, options: $0)
         }
     }
@@ -589,7 +594,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async throws -> [PaykitDestination] {
         let payee = try Self.peer(publicKey)
         let payer = try await openContactPay()
-        return try await destinations(judgesAmount: isEntered, isPublic: isPublic) {
+        return try await destinations(PaykitPreview(judgesAmount: isEntered), isPublic: isPublic) {
             try await payer.contactDestinationPreview(payee: payee, amount: amount, options: $0)
         }
     }
@@ -641,11 +646,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Every way to pay, the wallet's first choice first, each with what the review shows before the user approves it. That
     /// it goes to a blocked payee is never approved, so such a payment has none.
     private func destinations(
-        judgesAmount: Bool = true, isPublic: Bool = false, held: PaymentRefusal? = nil,
+        _ preview: PaykitPreview, isPublic: Bool = false, held: PaymentRefusal? = nil,
         _ ask: (PaymentOptions) async throws -> [ShownDestination]
     ) async throws -> [PaykitDestination] {
         let confirmed = held.map { [$0] } ?? []
-        let shown = try await plans.previewing(PaykitPreview(judgesAmount: judgesAmount)) {
+        let shown = try await plans.previewing(preview) {
             try await ask(PaymentOptions(
                 endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false,
                 confirmedRefusals: confirmed
@@ -665,7 +670,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 isPublic: isPublic, confirmations: confirmed + $0.confirmations
             )
         }
-        return await withoutRefusingLnurls(destinations, judgesAmount: judgesAmount)
+        return await withoutRefusingLnurls(destinations, judgesAmount: preview.judgesAmount)
     }
 
     /// Leaves out an LNURL that can't be read or doesn't take the amount, while there is another way to pay.
@@ -863,19 +868,22 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     // MARK: Payee
 
-    func sendRequest(
-        to payer: String,
-        sats: UInt64,
-        note: String,
-        expiresAt: Date?,
-        endpoints: [ListEndpoint]
-    ) async throws -> PaykitSentRequest {
-        let invoice = endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload
-        let address = endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload
-        let order = PaykitSentRequest(
-            id: UUID(), payer: payer, sats: sats, note: note, createdAt: Date(), expiresAt: expiresAt, invoice: invoice, address: address
+    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?) async throws -> PaykitSentRequest {
+        let price = offer.price
+        guard price.atomic > 0, !offer.endpoints.isEmpty, offer.hasEveryRate else { throw PaykitRequestsError.requestUnavailable }
+        if let expiresAt, expiresAt <= now() {
+            throw PaykitRequestsError.requestExpired
+        }
+        var order = PaykitSentRequest(
+            id: UUID(), payer: payer, sats: price.asset == .btc ? price.atomic : offer.sats, note: note, createdAt: now(), expiresAt: expiresAt,
+            invoice: offer.endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload,
+            address: offer.endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload
         )
-        return try await send(order, amount: PaykitBitcoin.amount(sats: sats), endpoints: endpoints)
+        order.usdCents = price.asset == .usd ? price.atomic : nil
+        order.usdtUnits = offer.usdtUnits
+        return try await send(
+            order, amount: price.wire, endpoints: offer.endpoints, conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
+        )
     }
 
     /// Its terms name no address: the payer pays each period to what this wallet's private list for it has then.
@@ -928,7 +936,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             destination: endpoints.map { .endpoints(endpoints: $0) } ?? .any,
             paymentReference: PaykitPaymentReference.make(note: order.note, orderId: order.id),
             proposalExpiresAtMs: order.expiresAt.map { UInt64($0.timeIntervalSince1970 * 1000) },
-            paymentDeadlineMs: nil,
+            paymentDeadlineMs: order.paymentDeadlineMs,
             acceptedEndpointIdentifiers: acceptedEndpointIdentifiers,
             conversion: conversion,
             recurrence: recurrence,
@@ -1234,6 +1242,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    /// Takes a USDT transfer the payment method verified for a payer's attempt. It can tell of the same one again.
+    func usdtReceived(attemptId: String, _ payment: PaykitUsdtReceived) {
+        lock.withLock { usdtTransfers[attemptId] = payment }
+    }
+
     private func setCancelled(_ id: UUID) throws {
         try mutateOrders { orders in
             if let index = orders.firstIndex(where: { $0.id == id }) {
@@ -1269,6 +1282,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             paidRequests = []
             failedAttempts = []
             receiptsAskedAt = [:]
+            verifiedPayments = [:]
+            usdtTransfers = [:]
         }
     }
 
@@ -1371,22 +1386,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { verifiedPayments[attemptId] = payments }
     }
 
-    /// For the receipt of that payment alone: another one to the same address was not credited.
-    private func takeVerifiedPayments(of record: PayeeRequest) -> [String]? {
-        guard let attemptId = record.attemptId else { return nil }
-        return lock.withLock { verifiedPayments.removeValue(forKey: attemptId) }
-    }
-
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         let records = try await ownActivity(wallet)
         var changed = false
         for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil {
             do {
-                let msgId = try await wallet.confirmPayment(record: record.record, details: nil)
+                try await confirmPayment(of: record, wallet)
                 changed = true
-                if let msgId {
-                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
-                }
             } catch {
                 Logger.warn("Paykit payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
@@ -1430,23 +1436,57 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await followReceipts(wallet)
     }
 
-    /// Saved as soon as Paykit credited the payment, as the activity may not be readable after it.
-    private func keepReceipt(_ receipt: PaykitSentReceipt, of record: PayeeRequest) {
+    /// Has Paykit check the payment the proof of `record` names, and keeps with its order what that found.
+    private func confirmPayment(of record: PayeeRequest, _ wallet: PaykitRequestsWallet) async throws {
+        var receiptMsgId: String?
+        // Also when Paykit refuses the payment: the order then says why its USDT transfer doesn't pay it.
+        defer { keepFound(receiptMsgId, of: record) }
+        receiptMsgId = try await wallet.confirmPayment(record: record.record, details: nil)
+    }
+
+    /// Keeps the receipt Paykit sent for the payment of `record` and the USDT transfer found for it in one save, before the
+    /// activity is read again, as that may fail.
+    private func keepFound(_ receiptMsgId: String?, of record: PayeeRequest) {
+        let payments = record.attemptId.flatMap { id in lock.withLock { verifiedPayments.removeValue(forKey: id) } }
+        let transfer = record.attemptId.flatMap { id in lock.withLock { usdtTransfers.removeValue(forKey: id) } }
         do {
-            try mutateOrders { orders in
-                if let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }) {
-                    orders[index].receipt = receipt
-                } else if let index = orders.firstIndex(where: {
-                    // The end of its send is still unclear, but what was paid was requested.
-                    $0.requestHash == nil && !sendsInFlight.contains($0.id) && Self.record(of: $0, in: [record], orders: orders) != nil
-                }) {
-                    orders[index].link(record)
-                    orders[index].receipt = receipt
+            if let receiptMsgId {
+                let receipt = PaykitSentReceipt(msgId: receiptMsgId, payments: payments)
+                try mutateOrders { credit(receipt, transfer, for: record, in: &$0) }
+            } else if let transfer {
+                try mutateOrders { orders in
+                    // One transfer shows with one order only.
+                    guard let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }),
+                          !orders.contains(where: { $0.requestHash != record.requestHash && $0.usdtReceived?.transfer == transfer.transfer })
+                    else { return }
+                    orders[index].usdtReceived = transfer
                 }
             }
         } catch {
-            Logger.warn("A Paykit receipt not kept: \(error)", context: Self.context)
+            Logger.warn("What was found for a Paykit payment not kept: \(error)", context: Self.context)
         }
+    }
+
+    /// The order keeps only what paid it. No other order keeps that USDT transfer, as one that Paykit refused it for may.
+    private func credit(
+        _ receipt: PaykitSentReceipt, _ transfer: PaykitUsdtReceived?, for record: PayeeRequest, in orders: inout [PaykitSentRequest]
+    ) {
+        if !orders.contains(where: { $0.requestHash == record.requestHash }), let index = orders.firstIndex(where: {
+            // The end of its send is still unclear, but what was paid was requested.
+            $0.requestHash == nil && !sendsInFlight.contains($0.id) && Self.record(of: $0, in: [record], orders: orders) != nil
+        }) {
+            orders[index].link(record)
+        }
+        // Of two checks at once only one has what was found.
+        guard let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }),
+              receipt.payments != nil || orders[index].receipt == nil else { return }
+        if let transfer {
+            for other in orders.indices where orders[other].usdtReceived?.transfer == transfer.transfer {
+                orders[other].usdtReceived = nil
+            }
+        }
+        orders[index].receipt = receipt
+        orders[index].usdtReceived = transfer
     }
 
     /// A receipt is sent before it is kept, so one its order couldn't take then is asked for again: Paykit checks the
@@ -1469,9 +1509,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         notifyChanged()
         for record in asked {
             do {
-                if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
-                    keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
-                }
+                try await confirmPayment(of: record, wallet)
             } catch {
                 Logger.warn("A Paykit receipt not read again: \(PaykitWalletService.describe(error))", context: Self.context)
             }
@@ -1504,8 +1542,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The record of an order's request, by the payment reference it was sent with. A note is the reference of every request
-    /// that carries it, so the payer, the amount and the order's own invoice or address must be the record's too, and one
-    /// that another order holds is not this one's.
+    /// that carries it, so the payer, the amount and the ways to pay must be the record's too, and one that another order
+    /// holds is not this one's.
     static func record(of order: PaykitSentRequest, in records: [PayeeRequest], orders: [PaykitSentRequest]) -> PayeeRequest? {
         guard let peer = try? PaykitWalletContacts.peer(order.payer) else { return nil }
         let reference = PaykitPaymentReference.make(note: order.note, orderId: order.id)
@@ -1518,7 +1556,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 return record.recurrence == frequency.recurrence(startingAt: order.createdAt)
             }
             guard !record.recurring, case let .endpoints(endpoints) = record.destination else { return false }
-            return Set([order.invoice, order.address].compactMap { $0 }).isSubset(of: endpoints.map(\.payload))
+            let bitcoin = endpoints.filter { $0.identifier != PaykitUsdt.identifier }
+            return Set(bitcoin.map(\.payload)) == Set([order.invoice, order.address].compactMap { $0 }) &&
+                (bitcoin.count < endpoints.count) == (order.usdtUnits != nil)
         }
     }
 

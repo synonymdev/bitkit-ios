@@ -31,6 +31,62 @@ final class PaykitRequestPricingTests: XCTestCase {
         XCTAssertTrue(PaykitRequestPricing.subscriptionEndpoints(requested: .usdt, available: available).isEmpty)
     }
 
+    func testADollarRequestAsksForTheSameWholeSatsOnEveryBitcoinRail() throws {
+        for price in ["100000", "97123.45", "63871.37", "12.5"] {
+            let market = PaykitExchangeRate(price: price, timestamp: now)
+            for cents: UInt64 in [1, 7, 99, 500, 1234, 999_999, 123_456_789] {
+                let amount = PaykitAmount(asset: .usd, atomic: cents)
+                let sats = try PaykitRequestPricing.sats(for: amount, market: market, at: now)
+                let rates = try PaykitRequestPricing.rates(for: amount, sats: sats, endpoints: [savings, spending, usdt], market: market, at: now)
+                XCTAssertEqual(rates.map(\.asset), ["btc", "usdt"])
+                XCTAssertEqual(rates.last?.value, "1")
+                let value = try XCTUnwrap(rates.first?.value)
+                XCTAssertLessThanOrEqual(value.split(separator: ".").last?.count ?? 0, 18)
+                XCTAssertEqual(try amount.quoted(to: .btc, multiplier: value).atomic, sats, "On-chain, \(cents) cents at \(price)")
+                let rate = try XCTUnwrap(Decimal(string: value, locale: Locale(identifier: "en_US_POSIX")))
+                var msats = Decimal(cents) * rate * 1_000_000_000
+                var rounded = Decimal()
+                NSDecimalRound(&rounded, &msats, 0, .up)
+                XCTAssertEqual(rounded, Decimal(sats) * 1000, "Lightning, \(cents) cents at \(price)")
+            }
+        }
+    }
+
+    func testABitcoinRequestPricesOnlyUsdtAtTheMarketRate() throws {
+        let market = PaykitExchangeRate(price: "97123.45", timestamp: now)
+        let amount = PaykitAmount(asset: .btc, atomic: 1500)
+        XCTAssertEqual(try PaykitRequestPricing.sats(for: amount, market: nil, at: now), 1500)
+        XCTAssertEqual(try PaykitRequestPricing.rates(for: amount, sats: 1500, endpoints: [savings, spending], market: nil, at: now), [])
+        XCTAssertEqual(
+            try PaykitRequestPricing.rates(for: amount, sats: 1500, endpoints: [savings, spending, usdt], market: market, at: now),
+            [ConversionRate(asset: "usdt", value: "97123.45")]
+        )
+    }
+
+    func testADollarRequestWithoutARateTakesOnlyUsdt() throws {
+        let amount = PaykitAmount(asset: .usd, atomic: 500)
+        let stale = PaykitExchangeRate(price: "100000", timestamp: now.addingTimeInterval(-601))
+        for market in [nil, stale] {
+            XCTAssertThrowsError(try PaykitRequestPricing.sats(for: amount, market: market, at: now)) {
+                XCTAssertEqual($0 as? PaykitAmountError, .rateUnavailable)
+            }
+            XCTAssertEqual(try PaykitRequestPricing.rates(for: amount, sats: 0, endpoints: [usdt], market: market, at: now),
+                           [ConversionRate(asset: "usdt", value: "1")])
+        }
+    }
+
+    func testARequestOffersTheMethodsItsAmountAllows() {
+        func options(sats: UInt64?, lightning: Bool = true, usdt: Bool = true) -> [PaykitPaymentOption] {
+            PaymentRequestEndpoints.available(sats: sats, canReceiveLightning: lightning, isUsdtEnabled: usdt)
+        }
+        let dust = UInt64(Env.dustLimit)
+        XCTAssertEqual(options(sats: dust), [.savings, .spending, .usdt])
+        XCTAssertEqual(options(sats: dust - 1), [.spending, .usdt])
+        XCTAssertEqual(options(sats: dust, lightning: false), [.savings, .usdt])
+        XCTAssertEqual(options(sats: dust, usdt: false), [.savings, .spending])
+        XCTAssertEqual(options(sats: nil), [.savings, .spending, .usdt])
+    }
+
     func testRatesAreRequiredOnlyWhenIssuingBitcoinConversions() throws {
         XCTAssertEqual(try PaykitRequestPricing.rates(requested: .usd, endpoints: [usdt], market: nil, at: now),
                        [ConversionRate(asset: "usdt", value: "1")])

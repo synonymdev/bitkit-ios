@@ -161,12 +161,8 @@ enum PaymentRequestEntry: Identifiable {
     }
 
     private var usdtReceiptText: String? {
-        guard case let .sent(request) = self, let units = request.usdtUnits else { return nil }
-        switch request.status {
-        case .proofReceived: return t("wallet__payment_request_status_pending")
-        case .paid: return t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(units) + " USDT"
-        default: return nil
-        }
+        guard case let .sent(request) = self, let received = request.usdtReceived, let fit = request.usdtPaymentFit else { return nil }
+        return t(PaymentRequestDisplay.statusKey(fit)) + " · " + usdtExactAmount(received.units) + " USDT"
     }
 
     /// The balance the payment moved on, nil when what Paykit tells about the request doesn't say.
@@ -178,17 +174,21 @@ enum PaymentRequestEntry: Identifiable {
             }
             return request.paidViaSpending ? .spending : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
         case let .sent(request):
-            if request.price.asset != .btc {
-                return .usdt
+            guard request.usdtPaymentFit == nil else { return .usdt }
+            let options: [PaykitPaymentOption?] = [
+                request.address == nil ? nil : .savings,
+                request.invoice == nil ? nil : .spending,
+                // `paidAtMs` is when bitcoin arrived.
+                request.usdtUnits == nil || request.paidAtMs != nil ? nil : .usdt,
+            ]
+            let offered = options.compactMap { $0 }
+            guard offered.count > 1 else { return offered.first }
+            // Offered several ways, so the payment Paykit credited says which one the payer took.
+            guard let paid = request.receipt?.payments else { return nil }
+            if let paymentHash = request.paymentHash, paid.contains(where: { $0.caseInsensitiveCompare(paymentHash) == .orderedSame }) {
+                return .spending
             }
-            switch (request.invoice, request.address) {
-            case (_?, nil): return .spending
-            case (nil, _?): return .savings
-            default:
-                // Offered both ways, so the payment Paykit credited says which one the payer took.
-                guard let paid = request.receipt?.payments, let paymentHash = request.paymentHash else { return nil }
-                return paid.contains { $0.caseInsensitiveCompare(paymentHash) == .orderedSame } ? .spending : .savings
-            }
+            return request.address == nil ? .usdt : .savings
         case .legacy: return nil
         }
     }
@@ -236,6 +236,15 @@ enum PaymentRequestDisplay {
         case .paid: "wallet__payment_request_status_paid"
         case .failed: "wallet__payment_request_status_unavailable"
         case .expired: "wallet__payment_request_status_expired"
+        }
+    }
+
+    static func statusKey(_ fit: PaykitSentRequest.UsdtPaymentFit) -> String {
+        switch fit {
+        case .beforeRequest: "wallet__payment_request_before_request"
+        case .underpaid: "wallet__payment_request_underpaid"
+        case .afterExpiry: "wallet__payment_request_after_expiry"
+        case .verified: "wallet__payment_request_payment_verified"
         }
     }
 

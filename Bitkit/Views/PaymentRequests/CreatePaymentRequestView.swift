@@ -42,17 +42,19 @@ enum PaymentRequestEndpoints {
     static let maxInvoiceDescriptionBytes = 639
 
     /// The rails a request for `sats` can offer. On-chain needs at least the dust limit, which payers refuse to go below.
-    static func available(sats: UInt64, canReceiveLightning: Bool) -> [PaykitPaymentOption] {
+    /// `sats` is nil while no exchange rate tells them.
+    static func available(sats: UInt64?, canReceiveLightning: Bool, isUsdtEnabled: Bool) -> [PaykitPaymentOption] {
         PaykitPaymentOption.allCases.filter { option in
             switch option {
-            case .savings: sats >= UInt64(Env.dustLimit)
+            case .savings: sats.map { $0 >= UInt64(Env.dustLimit) } ?? true
             case .spending: canReceiveLightning
-            case .usdt: false
+            case .usdt: isUsdtEnabled
             }
         }
     }
 
-    /// An invoice for exactly `sats` that lives as long as the request, and a fresh on-chain address, for the chosen rails.
+    /// An invoice for exactly `sats` that lives as long as the request, a fresh on-chain address and this wallet's USDT address,
+    /// for the chosen rails.
     static func build(
         sats: UInt64,
         note: String,
@@ -60,7 +62,8 @@ enum PaymentRequestEndpoints {
         rails: [PaykitPaymentOption],
         now: Date = Date(),
         invoice: (_ sats: UInt64, _ description: String, _ expirySecs: UInt32) async throws -> String,
-        address: () async throws -> String
+        address: () async throws -> String,
+        usdtAddress: () async throws -> String
     ) async throws -> [ListEndpoint] {
         var endpoints: [ListEndpoint] = []
         if rails.contains(.spending) {
@@ -76,6 +79,9 @@ enum PaymentRequestEndpoints {
             } else {
                 Logger.warn("New address has no Paykit endpoint identifier", context: "PaymentRequestEndpoints")
             }
+        }
+        if rails.contains(.usdt) {
+            try await endpoints.append(ListEndpoint(identifier: PaykitUsdt.identifier, payload: usdtAddress()))
         }
         return endpoints
     }
@@ -634,6 +640,7 @@ struct PaymentRequestAmountView: View {
 struct PaymentRequestDetailsView: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var wallet: WalletViewModel
 
     let initialDraft: PaykitPaymentRequestDraft
@@ -725,18 +732,20 @@ struct PaymentRequestDetailsView: View {
     }
 
     private var enabledOptions: [PaykitPaymentOption] {
-        let sats = initialDraft.amount.atomic
+        let sats = try? PaykitRequestPricing.sats(for: initialDraft.amount, market: currency.paykitRate, at: Date())
         // As Receive decides: Spark makes the invoice when it can now, else the channels must take `sats` in.
         let canReceiveLightning = wallet.canReceiveWithSpark || ReceiveLiquidityDecision.canCreateLightningInvoice(
             hasReadyChannels: wallet.hasReadyChannels,
             inboundCapacitySats: wallet.totalReadyInboundLightningSats,
-            invoiceAmountSats: sats > 0 ? sats : nil
+            invoiceAmountSats: sats.flatMap { $0 > 0 ? $0 : nil }
         )
-        return PaymentRequestEndpoints.available(sats: sats, canReceiveLightning: canReceiveLightning)
+        return PaymentRequestEndpoints.available(
+            sats: sats, canReceiveLightning: canReceiveLightning, isUsdtEnabled: Env.isUsdtEnabled && UsdtPreference.isEnabled()
+        )
     }
 
     private var enabledEndpoints: [String] {
-        let all = PaykitPaymentRequestService.acceptedPaymentEndpointIdentifiers(canReceiveLightning: true, isUsdtEnabled: false)
+        let all = PaykitPaymentRequestService.acceptedPaymentEndpointIdentifiers(canReceiveLightning: true, isUsdtEnabled: true)
         return enabledOptions.flatMap { $0.endpoints(in: all) }
     }
 
@@ -826,15 +835,24 @@ struct PaymentRequestDetailsView: View {
         let draft = currentDraft
         let selected = selectedEnabledEndpoints
         do {
+            let rails = enabledOptions.filter { !$0.endpoints(in: selected).isEmpty }
+            // One rate and one time for the invoice and the terms, so that both ask for the same sats.
+            let market = currency.paykitRate
+            let quotedAt = Date()
+            let sats = rails.contains(where: { $0 != .usdt })
+                ? try PaykitRequestPricing.sats(for: draft.amount, market: market, at: quotedAt)
+                : 0
+            let rates = try PaykitRequestPricing.rates(for: draft.amount, sats: sats, endpoints: selected, market: market, at: quotedAt)
             let endpoints = try await PaymentRequestEndpoints.build(
-                sats: draft.amount.atomic,
+                sats: sats,
                 note: draft.note,
                 expiresAt: draft.expiresAt,
-                rails: enabledOptions.filter { !$0.endpoints(in: selected).isEmpty },
+                rails: rails,
                 invoice: { sats, description, expirySecs in
                     try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
                 },
-                address: { try await ReceiveAddressReservationStore.shared.requestAddress() }
+                address: { try await ReceiveAddressReservationStore.shared.requestAddress() },
+                usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() }
             )
             guard !endpoints.isEmpty else {
                 app.toast(type: .error, title: t("common__error"))
@@ -843,7 +861,10 @@ struct PaymentRequestDetailsView: View {
             // The user left while the invoice or address was made: nothing is sent.
             guard isShown, !Task.isCancelled else { return }
             let request = try await host.sendRequest(
-                to: target.publicKey, sats: draft.amount.atomic, note: draft.note, expiresAt: draft.expiresAt, endpoints: endpoints
+                to: target.publicKey,
+                offer: PaykitRequestOffer(price: draft.amount, sats: sats, endpoints: endpoints, rates: rates),
+                note: draft.note,
+                expiresAt: draft.expiresAt
             )
             // A screen closed meanwhile, as by a wipe or a sign-out, moves on no more.
             guard isShown else { return }

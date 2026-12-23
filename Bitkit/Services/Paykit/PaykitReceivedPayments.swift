@@ -15,19 +15,23 @@ struct PaykitReceivedPayments: Sendable {
 
     init(rails: PaykitPaymentRails) {
         self.init { order in
-            // Only a bitcoin price: every request paid in USDT names the same address, so a payment there doesn't say which
+            // Only one that takes bitcoin: every request names the same USDT address, so a payment there doesn't say which
             // one it was for.
             guard order.sats > 0 else { return nil }
+            // As Paykit, a late payment doesn't pay a request at its fixed rate.
+            func inTime(_ atMs: UInt64?) -> UInt64? {
+                atMs.flatMap { order.isPastDeadline($0) ? nil : $0 }
+            }
             var unanswered: Error?
             do {
-                if let hash = order.paymentHash, let at = try await rails.receivedLightning(paymentHash: hash, msats: order.sats * 1000) {
+                if let hash = order.paymentHash, let at = try await inTime(rails.receivedLightning(paymentHash: hash, msats: order.sats * 1000)) {
                     return at
                 }
             } catch {
                 unanswered = error
             }
-            if let address = order.address, let payment = try await rails.receivedOnchain(address: address, sats: order.sats) {
-                return payment.confirmedAtMs
+            if let address = order.address, let at = try await inTime(rails.receivedOnchain(address: address, sats: order.sats)?.confirmedAtMs) {
+                return at
             }
             if let unanswered {
                 throw unanswered
