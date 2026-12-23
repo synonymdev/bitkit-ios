@@ -288,11 +288,11 @@ final class PaymentRequestsModelTests: XCTestCase {
     }
 
     func testAUsdtPaymentOfASentRequestSaysHowItFitsTheRequest() {
-        let day: TimeInterval = 24 * 60 * 60
-        func status(units: UInt64, receivedAfter delay: TimeInterval) -> String {
+        let (hour, day): (TimeInterval, TimeInterval) = (60 * 60, 24 * 60 * 60)
+        func status(units: UInt64, receivedAfter delay: TimeInterval, usdCents: UInt64? = 500) -> String {
             let order = PaykitSentRequest(
                 id: UUID(), payer: "pubkypayer", sats: 5000, note: "", createdAt: start, expiresAt: start.addingTimeInterval(day),
-                invoice: "lnbcrt1", address: nil, status: .proofReceived, usdtUnits: 5_000_000, usdCents: 500,
+                invoice: "lnbcrt1", address: nil, status: .proofReceived, usdtUnits: 5_000_000, usdCents: usdCents,
                 usdtReceived: PaykitUsdtReceived(
                     transfer: "0xab:7", units: units, receivedAtMs: UInt64(start.addingTimeInterval(delay).timeIntervalSince1970 * 1000)
                 )
@@ -306,11 +306,12 @@ final class PaymentRequestsModelTests: XCTestCase {
             (5_000_000, 60, "wallet__payment_request_payment_verified"),
             (6_000_000, 60, "wallet__payment_request_payment_verified"),
             (4_000_000, 60, "wallet__payment_request_underpaid"),
-            (5_000_000, day + 60, "wallet__payment_request_after_expiry"),
-            (4_000_000, day + 60, "wallet__payment_request_underpaid"),
-            (5_000_000, 60 - day, "wallet__payment_request_payment_verified"),
-            (5_000_000, -day - 60, "wallet__payment_request_before_request"),
-            (4_000_000, -day - 60, "wallet__payment_request_before_request"),
+            (5_000_000, 2 * day, "wallet__payment_request_payment_verified"),
+            (5_000_000, 2 * day + 60, "wallet__payment_request_after_expiry"),
+            (4_000_000, 2 * day + 60, "wallet__payment_request_underpaid"),
+            (5_000_000, 60 - 2 * hour, "wallet__payment_request_payment_verified"),
+            (5_000_000, -2 * hour - 60, "wallet__payment_request_before_request"),
+            (4_000_000, -2 * hour - 60, "wallet__payment_request_before_request"),
         ]
         for testCase in cases {
             XCTAssertEqual(
@@ -318,6 +319,10 @@ final class PaymentRequestsModelTests: XCTestCase {
                 t(testCase.key) + " · " + usdtExactAmount(testCase.units) + " USDT", "\(testCase)"
             )
         }
+        XCTAssertEqual(
+            status(units: 5_000_000, receivedAfter: 3 * day, usdCents: nil),
+            t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT", "A bitcoin request has no deadline"
+        )
     }
 
     func testTheExpiryChoiceClosestToADraftsDateIsPreselected() {

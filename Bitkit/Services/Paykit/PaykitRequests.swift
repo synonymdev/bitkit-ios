@@ -106,23 +106,17 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         paymentDeadlineMs.map { arrivedAtMs > $0 } ?? false
     }
 
-    /// Arbitrum may set a block's time up to a day behind real time.
-    private static let transferTimeTolerance: TimeInterval = 24 * 60 * 60
-
-    /// nil until a USDT transfer was verified for it.
+    /// How the USDT transfer fits it, by the rules Paykit credits a payment by. Nil without one.
     var usdtPaymentFit: UsdtPaymentFit? {
         guard let usdtReceived else { return nil }
-        let receivedAt = Date(timeIntervalSince1970: TimeInterval(usdtReceived.receivedAtMs) / 1000)
-        if receivedAt < createdAt.addingTimeInterval(-Self.transferTimeTolerance) {
+        let createdAtMs = UInt64(createdAt.timeIntervalSince1970 * 1000)
+        if usdtReceived.receivedAtMs + PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs < createdAtMs {
             return .beforeRequest
         }
         if let usdtUnits, usdtReceived.units < usdtUnits {
             return .underpaid
         }
-        if let expiresAt, receivedAt > expiresAt {
-            return .afterExpiry
-        }
-        return .verified
+        return isPastDeadline(usdtReceived.receivedAtMs) ? .afterExpiry : .verified
     }
 
     /// The payment hash of its invoice.
