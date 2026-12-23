@@ -584,6 +584,27 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertEqual(manager.accounts.map(\.shop), try [shopTestOwner(shop: 8), nil])
     }
 
+    @MainActor
+    func testACanceledDeliveryLeavesTheAccountsWithTheirShops() async throws {
+        let manager = makeManager()
+        for shop: UInt8 in [7, 8] {
+            try await FakeShopApproval(manager: manager).connect(shopTestAuthUrl(shop: shop))
+        }
+        let accounts = manager.accounts
+        let shop = FakeShopApproval(manager: manager) { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            try Task.checkCancellation()
+        }
+
+        let result = await Task {
+            try await shop.connect(shopTestAuthUrl(secret: otherSecret, shop: 8), accountId: accounts.first?.id)
+        }.result
+
+        XCTAssertThrowsError(try result.get())
+        XCTAssertEqual(manager.accounts, accounts)
+        XCTAssertEqual(try Bitkit.WatchOnlyAccountStore.load(defaults: defaults), accounts)
+    }
+
     /// The shop may have it, so its next link goes on with it.
     @MainActor
     func testANewAccountKeepsItsShopAfterAFailedDelivery() async throws {
