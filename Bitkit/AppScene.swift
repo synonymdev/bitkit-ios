@@ -283,7 +283,7 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 updateHwQrOverlay()
                 if verified {
-                    continueRingShopApproval(ringAnswerBehindLock, afterLock: true)
+                    continueRingShopApproval(ringAnswerBehindLock)
                     ringAnswerBehindLock = nil
                     showPendingExpiryToast()
                     showPendingProfileUpdateToast()
@@ -504,13 +504,13 @@ struct AppScene: View {
         }
     }
 
-    private func continueRingShopApproval(_ answer: (link: String, ending: PaykitRingShopApproval.Ending)?, afterLock: Bool = false) {
+    private func continueRingShopApproval(_ answer: (link: String, ending: PaykitRingShopApproval.Ending)?) {
         guard let answer else { return }
         guard !isLockedForDeepLinks else {
             ringAnswerBehindLock = answer
             return
         }
-        app.continueShopApproval(link: answer.link, after: answer.ending, afterLock: afterLock)
+        app.continueShopApproval(link: answer.link, after: answer.ending, approvedByRing: PaykitRingShopApproval.shared.approvedLink)
     }
 
     private func resumeRingSignIn() async {

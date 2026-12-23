@@ -914,6 +914,58 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertTrue(PubkyAuthApprovalSheet.ApprovalState.signingIn.canDismiss)
     }
 
+    /// A sign-in through Ring ends the turn itself, and keeps it when a lock interrupts it.
+    @MainActor
+    func testApprovalThatFailsEndsTheShopsTurn() async {
+        let failure = PubkyError.Transport(reason: "")
+        let approvals: [([Error], signInFails: Bool, turnsEnded: Int)] = [
+            ([failure], false, 1), ([WalletError.NotSigner, failure], false, 0), ([WalletError.NotSigner], true, 0),
+        ]
+        for (errors, signInFails, turnsEnded) in approvals {
+            var errors = errors
+            var ended = 0
+            do {
+                try await PubkyAuthShopAuthorization(
+                    approve: { throw errors.removeFirst() },
+                    signIn: {
+                        if signInFails {
+                            throw CancellationError()
+                        }
+                    },
+                    endTurn: { ended += 1 },
+                    show: { _ in }
+                ).run()
+                XCTFail("Expected the approval to fail")
+            } catch {}
+
+            XCTAssertEqual(ended, turnsEnded)
+        }
+    }
+
+    /// The user was told that Bitkit finishes it by itself.
+    @MainActor
+    func testApprovalTheUserLeftBeforeRingOpenedIsToldToHaveFailed() async {
+        for isSlow in [true, false] {
+            let (finishing, finishingShown) = AsyncStream<Void>.makeStream()
+            do {
+                try await PubkyAuthShopAuthorization(
+                    patience: isSlow ? .zero : .seconds(60),
+                    approve: {
+                        if isSlow {
+                            for await _ in finishing {}
+                        }
+                        throw CancellationError()
+                    },
+                    show: { _ in finishingShown.finish() }
+                ).run()
+                XCTFail("Expected the approval to end")
+            } catch {
+                XCTAssertEqual(error as? PaykitRingShopApproval.Ending, isSlow ? .failed : nil)
+                XCTAssertEqual(error is CancellationError, !isSlow)
+            }
+        }
+    }
+
     @MainActor
     func testRingSignInTheUserLeavesEndsTheApproval() async throws {
         var approvals = 0
@@ -946,7 +998,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
             (.unusable, "pubky_auth__service_sign_in_again", true, false),
         ]
         for (ending, toast, closes, opens) in answers {
-            for (isOpen, isLocked) in [(true, false), (true, true), (false, false)] {
+            for (isOpen, isUsedUp) in [(true, false), (false, false), (false, true)] {
                 ToastWindowManager.shared.hideToast()
                 let sheets = SheetViewModel()
                 let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
@@ -954,12 +1006,12 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
                     sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
                 }
 
-                app.continueShopApproval(link: link, after: ending, afterLock: isLocked)
+                app.continueShopApproval(link: link, after: ending, approvedByRing: isUsedUp ? nil : link)
 
                 XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, toast.map { t($0) }, "\(ending)")
                 XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem != nil, isOpen && !closes, "\(ending)")
-                // An open sheet goes on by itself; whether it is still open after a lock shows once the link is routed.
-                XCTAssertEqual(app.pendingDeepLinkURL?.absoluteString, opens && (!isOpen || isLocked) ? link : nil, "\(ending)")
+                // An open sheet goes on by itself, also once it shows again after a lock.
+                XCTAssertEqual(app.pendingDeepLinkURL?.absoluteString, opens && !isOpen && !isUsedUp ? link : nil, "\(ending)")
             }
         }
     }
