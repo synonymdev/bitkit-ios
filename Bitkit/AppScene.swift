@@ -101,6 +101,8 @@ struct AppScene: View {
     @State private var isSceneActive = false
     @State private var isSheetSlidingOut = false
     @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
+    /// The Paykit wallet's shutdown the Dev Settings switch asked for last.
+    @State private var paykitShutdown: Task<Void, Never>?
     @State private var paymentRequests = PaymentRequestsModel()
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
@@ -1179,14 +1181,18 @@ struct AppScene: View {
         guard isEnabled else {
             contactsManager.reset()
             paymentRequestPresenter.reset()
-            Task {
+            paykitShutdown = Task {
                 await PaykitWalletService.shared.shutdown()
                 // Without its wallet the list is empty, so nothing more expires.
                 await paymentRequests.load()
             }
             return
         }
-        PubkyProfileManager.startPaykitWalletIfNodeRunning()
+        Task {
+            // Switched on again at once, the wallet must not open before the shutdown closes it.
+            await paykitShutdown?.value
+            PubkyProfileManager.startPaykitWalletIfNodeRunning()
+        }
     }
 
     /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list

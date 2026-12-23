@@ -754,13 +754,25 @@ final class ContactsManagerTests: XCTestCase {
     // MARK: - Payment requests
 
     func testAContactAddedOrImportedIsCheckedForPaymentRequests() async throws {
-        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: true)
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: { true })
 
         try await manager.addContact(publicKey: aliceKey)
         try await waitUntilOffered(manager, [aliceKey])
 
         try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
         try await waitUntilOffered(manager, [aliceKey, bobKey])
+    }
+
+    func testContactsAreCheckedForPaymentRequestsOncePaykitIsSwitchedOn() async throws {
+        nonisolated(unsafe) var isOn = false
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: { isOn })
+        try await manager.loadContacts(for: ownerKey)
+        XCTAssertTrue(manager.paymentRequestReach.isEmpty)
+
+        isOn = true
+        try await manager.loadContacts(for: ownerKey)
+
+        try await waitUntilOffered(manager, [aliceKey])
     }
 
     func testNoContactIsCheckedForPaymentRequestsWhilePaykitIsOff() async throws {
@@ -1841,7 +1853,7 @@ final class ContactsManagerTests: XCTestCase {
         identity: String = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
         signIn: TestSignIn? = nil,
-        isPaykitUIEnabled: Bool = false
+        isPaykitUIEnabled: @escaping () -> Bool = { false }
     ) -> ContactsManager {
         let signIn = signIn ?? TestSignIn()
         return ContactsManager(
