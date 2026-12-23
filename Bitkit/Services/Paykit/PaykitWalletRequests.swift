@@ -2,9 +2,16 @@ import Combine
 import Foundation
 import Paykit
 
-/// The `NativeWallet` calls the request flows make, so the mapping can run against a fake.
-protocol PaykitRequestsWallet: Sendable {
+/// Whose wallet this is and whom that identity blocks.
+protocol PaykitIdentityWallet: Sendable {
+    /// The identity's public key.
     func identity() async throws -> Data
+    /// The peers the user blocked, in this or another app, from the wallet's own copy: nothing asks the server.
+    func blockedCounterparties() async throws -> [Data]
+}
+
+/// The `NativeWallet` calls the request flows make, so the mapping can run against a fake.
+protocol PaykitRequestsWallet: PaykitIdentityWallet {
     func requests() async throws -> [OneTimeRequest]
     func recurringRequests() async throws -> [RecurringRequest]
     func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult
@@ -24,8 +31,6 @@ protocol PaykitRequestsWallet: Sendable {
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
-    /// The peers the user blocked, in this or another app, from the wallet's own copy: nothing asks the server.
-    func blockedCounterparties() async throws -> [Data]
     /// Reads the feed once.
     @discardableResult
     func catchUp() async throws -> PaykitFeedReadEnd
@@ -223,6 +228,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let openIdentity: @Sendable () -> String?
     /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
     private let storeChanged: @Sendable () -> Void
+    private let locksReaders: @Sendable () -> PaykitLocksReaders
+    private let namePayers: @Sendable () async -> Void
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -261,6 +268,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var receivedChecked: Set<UUID> = []
     /// USDT transfers verified for a payer's attempt, until they are kept with their order.
     private var usdtTransfers: [String: PaykitUsdtReceived] = [:]
+    /// The requests that the identity's connected services sent, as last read, and what each asks for and where.
+    private var serviceRecords: [PayeeRequest] = []
+    private var serviceRequests: [PaykitSentRequest] = []
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -288,12 +298,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         walletBackup: PaykitWalletBackupStore = .keychain,
         openIdentity: @escaping @Sendable () -> String? = { PaykitWalletService.openWalletIdentity },
         storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
+        locksReaders: @escaping @Sendable () -> PaykitLocksReaders = { .shared },
+        namePayers: @escaping @Sendable () async -> Void = { await PaykitWalletRequests.nameReceivedPayments() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
         self.walletBackup = walletBackup
         self.openIdentity = openIdentity
         self.storeChanged = storeChanged
+        self.locksReaders = locksReaders
+        self.namePayers = namePayers
         self.now = now
         self.destinationWallet = destinationWallet
         self.canPayWithoutRequest = canPayWithoutRequest
@@ -1190,9 +1204,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    /// Whether the last read got to the end of the feed. The caller holds `lock`.
+    private func isWholeRead(of wallet: PaykitRequestsWallet) -> Bool {
+        lastRead?.wallet === wallet as AnyObject && lastRead?.end == .complete
+    }
+
     /// Runs after each `receive` and after payments resume: acts on and acknowledges payment outcomes, follows the
     /// orders' records and credits each proof that arrived.
     func afterReceive(_ wallet: PaykitRequestsWallet) async {
+        let isWhole = lock.withLock { isWholeRead(of: wallet) }
         // What arrived shows even when a step below fails.
         defer { notifyChanged() }
         do {
@@ -1223,6 +1243,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             await checkReceivedPayments()
         }
         await cancelPaidOutsidePaykit(wallet)
+        if isWhole {
+            locksReaders().check(lock.withLock { serviceRecords }, wallet: wallet)
+        }
     }
 
     /// Marks the sent requests whose money arrived, with or without a proof. Runs when this wallet's payments change, and
@@ -1344,6 +1367,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             receiptsAskedAt = [:]
             verifiedPayments = [:]
             usdtTransfers = [:]
+            serviceRecords = []
+            serviceRequests = []
         }
     }
 
@@ -1358,6 +1383,28 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             if isIdle {
                 settled.resume()
             }
+        }
+    }
+
+    /// The wallet closed. Returns once no work with it writes any more, and what was learned for it counts no longer.
+    func walletClosed() async {
+        await outcomesHandled()
+        await ordersSettled()
+        locksReaders().walletClosed()
+    }
+
+    /// The people that Bitkit 3.2 left `seller` are in, which the readers of locked posts waited for.
+    func legacyContactsTakenOver(for seller: String) async {
+        guard locksReaders().allowSaving(for: seller), let wallet = await wallet() else { return }
+        let records = lock.withLock { isWholeRead(of: wallet) ? serviceRecords : [] }
+        locksReaders().check(records, wallet: wallet)
+    }
+
+    /// Runs `body` only while `wallet` is still the open one, whose close then waits for it.
+    func whileOpen(_ wallet: PaykitIdentityWallet, _ body: () async throws -> Void) async throws {
+        try await orderWork {
+            guard let open = await self.wallet(), open as AnyObject === wallet as AnyObject else { throw PaykitRequestsError.walletUnavailable }
+            try await body()
         }
     }
 
@@ -1409,9 +1456,42 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         notifyChanged()
     }
 
-    /// What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit their own payments.
+    /// What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit their own payments;
+    /// their requests are kept for the names of their payers.
     private func ownActivity(_ wallet: PaykitRequestsWallet) async throws -> [PayeeRequest] {
-        try await wallet.payeeActivity().filter { $0.label == nil }
+        let records = try await wallet.payeeActivity()
+        keepServiceRecords(records.filter { $0.label != nil }, wallet)
+        return records.filter { $0.label == nil }
+    }
+
+    private func keepServiceRecords(_ records: [PayeeRequest], _ wallet: PaykitRequestsWallet) {
+        guard records != lock.withLock({ serviceRecords }) else { return }
+        let requests = records.compactMap(PaykitSentRequest.init(service:))
+        let hasNew = lock.withLock {
+            let known = Set(serviceRequests.map(\.requestHash))
+            serviceRecords = records
+            serviceRequests = requests
+            return requests.contains { !known.contains($0.requestHash) }
+        }
+        guard hasNew else { return }
+        // A payment can be in the activity list before its request is read here, as after the app's launch. The wallet's close
+        // waits for it, or it would write a wiped wallet's payments into the next one.
+        Task { try? await whileOpen(wallet) { await namePayers() } }
+    }
+
+    /// Every request whose address or invoice tells who paid: those this wallet sent and those of the connected services.
+    func requestsWithPayers() -> [PaykitSentRequest] {
+        lock.withLock { ((try? orders.load()) ?? []) + serviceRequests }
+    }
+
+    /// Syncs the activity list, which looks up the payer of each received payment that shows none.
+    private static func nameReceivedPayments() async {
+        guard let payments = await LightningService.shared.listPayments() else { return }
+        do {
+            try await CoreService.shared.activity.syncLdkNodePayments(payments)
+        } catch {
+            Logger.warn("Received payments not looked up in the new requests: \(error)", context: context)
+        }
     }
 
     /// Decides the requests whose send ended without an answer, also when the app was closed during it: one with a record

@@ -11,6 +11,7 @@ struct PaykitWalletBackup: Codable, Equatable {
         static let receipts = "receipts"
         static let sentRequests = "sentRequests"
         static let legacyImport = "legacyImport"
+        static let locksReaders = "locksReaders"
     }
 
     private(set) var parts: [String: JSONValue]
@@ -170,6 +171,16 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.legacyImport] = imports.isEmpty ? nil : .object(imports)
     }
 
+    /// The readers of `seller`'s locked posts that were looked at once and never are again, by their public keys.
+    func locksReaders(of seller: Data) -> Set<Data> {
+        Set((parts[Part.locksReaders]?.object?[seller.hex]?.object ?? [:]).keys.map(\.hexaData))
+    }
+
+    mutating func addLocksReader(_ reader: Data, of seller: Data) {
+        let added = JSONValue.object([seller.hex: .object([reader.hex: .bool(true)])])
+        parts[Part.locksReaders] = (parts[Part.locksReaders] ?? .null).addingMissing(from: added)
+    }
+
     /// When a signer ID was saved, in Unix milliseconds; 0 for one saved without its time.
     private static func savedAt(_ signerId: JSONValue) -> Int64 {
         if signerId == .null {
@@ -180,9 +191,9 @@ struct PaykitWalletBackup: Codable, Equatable {
     }
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
-    /// one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added entry by entry
-    /// and field by field, where a payment ends as the one that knows more of it says, and a part this version doesn't know as
-    /// a whole.
+    /// one saved later stays. USDT contacts, sent requests, Locks readers and what was taken over from Bitkit 3.2 are added
+    /// entry by entry and field by field, where a payment ends as the one that knows more of it says, and a part this version
+    /// doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -191,7 +202,7 @@ struct PaykitWalletBackup: Codable, Equatable {
                 .object(own.merging(theirs) { Self.savedAt($1) > Self.savedAt($0) ? $1 : $0 })
             case let (Part.receipts, .array(own), .array(theirs)):
                 .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
-            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _):
+            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _), (Part.locksReaders, _, _):
                 own.addingMissing(from: theirs)
             case (Part.legacyImport, _, _):
                 Self.settlingPayments(in: own.addingMissing(from: theirs), from: theirs)
