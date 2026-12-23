@@ -15,9 +15,13 @@ final class ChannelFreeRailTests: XCTestCase {
     private var previousAttemptsStore: UserDefaults!
     private var previousRailSupported: (@Sendable () async -> Bool)!
     private var previousNow: (() -> Date)!
+    /// The host app's saved attempts, put back after each test.
+    private var savedAttempts: Data?
 
     override func setUp() {
         super.setUp()
+        savedAttempts = UserDefaults.standard.data(forKey: "sparkSendAttempts")
+        SparkSendAttempts.clear()
         rail = FakeRail()
         let service = Bitkit.LightningService.shared
         previousRail = service.channelFreeRail
@@ -43,6 +47,7 @@ final class ChannelFreeRailTests: XCTestCase {
         service.clearEventCallback()
         service.channelFreeRail = previousRail
         rail = nil
+        UserDefaults.standard.set(savedAttempts, forKey: "sparkSendAttempts")
         super.tearDown()
     }
 
@@ -743,7 +748,6 @@ extension ChannelFreeRailTests {
 
     func testPayingAgainWithAnotherAmountDoesNotShowTheEarlierPayment() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
-        defer { SparkSendAttempts.clear() }
         try await sendInDoubtAfterALeafFailure()
         SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: 1000, expiresAt: 2, now: 1)
         // Spark would return the earlier payment under the same key, so another amount is refused.
