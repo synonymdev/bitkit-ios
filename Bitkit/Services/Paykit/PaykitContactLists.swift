@@ -59,11 +59,14 @@ struct PaykitContactListRecords: Codable, Equatable {
 
     var identity: String?
     var lists: [String: List] = [:]
+    /// Removed contacts whose list Paykit still has to take back.
+    var withdrawing: Set<String> = []
     /// By contact, the newest last. A list that was replaced or withdrawn can still be paid until its invoice expires.
     var paymentHashes: [String: [String]] = [:]
 
     mutating func give(_ list: List, to contact: String) {
         lists[contact] = list
+        withdrawing.remove(contact)
         if let hash = list.invoice?.paymentHash {
             paymentHashes[contact] = (paymentHashes[contact, default: []] + [hash]).suffix(Self.keptPaymentHashes)
         }
@@ -285,6 +288,7 @@ actor PaykitContactLists {
 
     func contactSaved(_ publicKey: String) {
         removed.remove(Self.key(publicKey))
+        retries[Self.key(publicKey)] = nil
         contactsChanged()
         startPass()
     }
@@ -307,10 +311,18 @@ actor PaykitContactLists {
         removed.insert(contact)
         endedRemovals.remove(contact)
         contactsChanged()
-        _ = await sending[contact]?.result
+        if let send = sending[contact] {
+            let attempt = attempt
+            _ = await send.result
+            // The wallet closed meanwhile, so the lists kept here are the next one's.
+            guard attempt.isCurrent else { return }
+        }
         retries[contact] = nil
         // Before the withdrawal, so a removal cut short leaves a contact without a list, who gets a new one.
-        try? file.update { $0.lists[contact] = nil }
+        try? file.update {
+            $0.lists[contact] = nil
+            $0.withdrawing.insert(contact)
+        }
         await withdrawList(of: contact, wallet)
     }
 
@@ -335,20 +347,44 @@ actor PaykitContactLists {
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires.
     func withdrawAll(_ wallet: PaykitContactsWallet) async {
         walletClosed()
-        let contacts = (try? file.load().lists.keys.sorted()) ?? []
-        try? file.update { $0.lists = [:] }
+        try? file.update {
+            $0.withdrawing.formUnion($0.lists.keys)
+            $0.lists = [:]
+        }
+        let contacts = (try? file.load().withdrawing.sorted()) ?? []
         await passEnded()
         for contact in contacts where !Task.isCancelled {
             await withdrawList(of: contact, wallet)
         }
     }
 
-    private func withdrawList(of contact: String, _ wallet: PaykitContactsWallet) async {
+    /// Forgets the withdrawal once Paykit kept it and delivers it by itself. False while it has to be tried again.
+    @discardableResult
+    private func withdrawList(of contact: String, _ wallet: PaykitContactsWallet) async -> Bool {
         do {
             try await wallet.withdrawListFrom(recipient: PaykitWalletContacts.peer(contact))
         } catch {
             Logger.warn("Private payment list not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
+            // Kept before, and Paykit can't tell whether the contact got it.
+            guard Self.refusalCode(error) == "list_delivery_unknown" else { return false }
         }
+        try? file.update { $0.withdrawing.remove(contact) }
+        return true
+    }
+
+    /// Tries again to take back the lists of removed contacts, who could pay them until they expire.
+    private func repeatWithdrawals(except contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
+        for contact in try file.load().withdrawing.subtracting(contacts).sorted() {
+            // Saved or removed meanwhile, or tried a moment ago.
+            guard try file.load().withdrawing.contains(contact), !removed.contains(contact), canTry(contact) else { continue }
+            let isKept = await withdrawList(of: contact, wallet)
+            try attempt.check()
+            retries[contact] = isKept ? nil : Retry(after: retries[contact], now: sources.now())
+        }
+    }
+
+    private func canTry(_ contact: String) -> Bool {
+        retries[contact].map { $0.at <= sources.now() } ?? true
     }
 
     /// Returns once no pass runs, so nothing is written after it.
@@ -400,10 +436,10 @@ actor PaykitContactLists {
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
         let outdated = try await renewLists(contacts, waiting: waiting, attempt)
-        let now = sources.now()
-        let ready = contacts.filter { contact in !outdated.contains(contact) && retries[contact].map { $0.at <= now } ?? true }
+        let ready = contacts.filter { !outdated.contains($0) && canTry($0) }
         try await backUpLists(of: ready, attempt)
         try await sendLists(to: ready, wallet, attempt)
+        try await repeatWithdrawals(except: contacts, wallet, attempt)
     }
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
@@ -647,8 +683,12 @@ actor PaykitContactLists {
     }
 
     private static func isEndpointReused(_ error: Error) -> Bool {
-        guard case let WalletError.NotSent(failure) = error else { return false }
-        return failure.code() == "endpoint_reused"
+        guard case WalletError.NotSent = error else { return false }
+        return refusalCode(error) == "endpoint_reused"
+    }
+
+    private static func refusalCode(_ error: Error) -> String? {
+        (error as? WalletError).flatMap(PaykitWalletRequests.failure)?.code()
     }
 }
 
