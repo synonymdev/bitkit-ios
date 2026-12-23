@@ -373,8 +373,13 @@ struct OnchainSendAttempt: Codable, Equatable {
         guard status == .pending || status == .unknown || status == .rejected, let recovery = recoveryContext,
               !recovery.inputs.isEmpty, let txid, recovery.candidateTxids.contains(txid)
         else { return false }
-        // A request's send is never paid again: v0.1 requests can no longer be paid, and v0.2 retries through Paykit.
-        return requestId == nil
+        // A v0.1 request can no longer be paid.
+        return requestId == nil || paykitAttemptId != nil
+    }
+
+    /// The Paykit v0.2 payment this send is, nil for any other send.
+    var paykitAttemptId: String? {
+        requestId.flatMap { $0.counterparty == PaykitLivePaymentRails.requestCounterparty ? $0.paymentRequestId : nil }
     }
 }
 
@@ -859,6 +864,7 @@ actor OnchainSendAttemptService {
 
     func retrySamePayment(
         using sender: any OnchainSending, context: OnchainSendPendingContext, satsPerVbyte: UInt32? = nil,
+        beforeSubmission: @escaping () throws -> Void = {},
         approvePrepared: (PreparedOnchainSendDispatch) async throws -> Void = { _ in },
         authorize: (OnchainSendAttempt, UInt32) async throws -> Void
     ) async throws -> OnchainSendResult {
@@ -959,7 +965,7 @@ actor OnchainSendAttemptService {
             throw error
         }
         let result: OnchainSendResult
-        do { result = try await normalized(prepared.broadcast {}, candidate: prepared.txid) }
+        do { result = try await normalized(prepared.broadcast(beforeSubmission), candidate: prepared.txid) }
         catch let failure as PreparedOnchainSendNotSubmitted {
             do {
                 try discardUnsubmittedRetryCandidate(prepared.txid, attemptId: original.id, wasAdded: addedCandidate)

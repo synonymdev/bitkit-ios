@@ -576,6 +576,8 @@ final class HwSendCoordinator {
         }
     }
 
+    /// `broadcast` sends the signed transaction in the signer's place, and throws `PreparedOnchainSendNotSubmitted` when it
+    /// never went out.
     func signAndBroadcast(
         manager: HwWalletManager,
         address: String,
@@ -583,6 +585,7 @@ final class HwSendCoordinator {
         satsPerVByte: UInt64,
         beforeFirstBroadcast: @escaping (HwFundingSignedTx) async throws -> Void = { _ in },
         beforeBroadcastAttempt: @escaping () async throws -> Void = {},
+        broadcast: ((HwFundingSignedTx) async throws -> HwFundingBroadcastResult)? = nil,
         afterBroadcast: @escaping (HwFundingBroadcastResult) async -> Void = { _ in }
     ) async throws -> HwFundingBroadcastResult {
         guard let walletId else {
@@ -757,9 +760,16 @@ final class HwSendCoordinator {
                 pendingPayment?.hasBroadcastAttempted = true
                 pendingPayment?.replacementOverRestoredRecord = nil
                 do {
-                    let result = try await signer.broadcastSignedFunding(signed) { [self] in
+                    @MainActor func checkCurrent() throws {
                         try Task.checkCancellation()
                         guard signingAttempt == attempt else { throw CancellationError() }
+                    }
+                    let result: HwFundingBroadcastResult
+                    if let broadcast {
+                        do { try checkCurrent() } catch { throw PreparedOnchainSendNotSubmitted(underlying: error) }
+                        result = try await broadcast(signed)
+                    } else {
+                        result = try await signer.broadcastSignedFunding(signed) { try checkCurrent() }
                     }
                     await releaseRetainedSend(walletId: walletId)
                     await afterBroadcast(result)

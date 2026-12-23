@@ -28,9 +28,13 @@ final class AddContactViewTests: XCTestCase {
         profile.publicKey = "pubky" + String(repeating: "y", count: 52)
         let view = AddContactView(publicKey: PreviewContactsManager.publicKey)
             .environmentObject(AppViewModel())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
             .environmentObject(NavigationViewModel())
             .environmentObject(manager as ContactsManager)
             .environmentObject(profile)
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(SheetViewModel())
+            .environment(HwWalletManager())
             .preferredColorScheme(.dark)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }

@@ -82,14 +82,27 @@ enum PaymentRequestEndpoints {
 }
 
 struct RequestOrPayView: View {
+    @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
+    @EnvironmentObject private var currency: CurrencyViewModel
+    @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var sheets: SheetViewModel
+    @Environment(HwWalletManager.self) private var hwWalletManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     let publicKey: String
+    let presentationID: UUID
+    let isCurrentRoute: () -> Bool
     let onRequest: (PaykitPaymentRequestTarget) -> Void
 
     private static let minIllustrationHeight: CGFloat = 72
+
+    @State private var dismissalProbe = RequestOrPayDismissalProbe()
+    @State private var payTask: Task<Void, Never>?
+
+    private var isPayLoading: Bool {
+        payTask != nil
+    }
 
     private var target: PaykitPaymentRequestTarget? {
         contactsManager.paymentRequestTarget(publicKey: publicKey)
@@ -134,19 +147,22 @@ struct RequestOrPayView: View {
                     title: t("common__pay"),
                     variant: .secondary,
                     icon: Image("arrow-up").resizable().frame(width: 16, height: 16),
-                    isDisabled: !PaykitFeatureFlags.canPayWithoutRequest
+                    isDisabled: !PaykitFeatureFlags.canPayWithoutRequest,
+                    isLoading: isPayLoading
                 ) {
-                    sheets.hideSheetBeforePerforming(reason: "Opening contact payment") {
-                        sheets.showSheet(.contactPayment, data: ContactPaymentSheetItem(publicKey: publicKey))
-                    }
+                    guard payTask == nil else { return }
+                    let task = Task { await payContact() }
+                    payTask = task
+                    await task.value
+                    payTask = nil
                 }
                 .accessibilityIdentifier("RequestOrPayPay")
                 CustomButton(
                     title: t("wallet__payment_request_request"),
                     icon: Image("arrow-down").resizable().frame(width: 16, height: 16),
-                    isDisabled: target == nil
+                    isDisabled: target == nil || isPayLoading
                 ) {
-                    if let target {
+                    if !isPayLoading, let target {
                         onRequest(target)
                     }
                 }
@@ -158,7 +174,15 @@ struct RequestOrPayView: View {
         .navigationBarHidden(true)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("RequestOrPaySheet")
+        .background {
+            RequestOrPayPresentationObserver(controller: dismissalProbe)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .task { contactsManager.refreshPaymentRequestReach() }
+        .onDisappear {
+            payTask?.cancel()
+        }
     }
 
     private var illustration: some View {
@@ -184,6 +208,51 @@ struct RequestOrPayView: View {
         }
         .padding(.top, 24)
         .padding(.bottom, 24)
+    }
+
+    private func payContact() async {
+        let isBeforeLock = app.lockCheck()
+        let presentationID = presentationID
+        let isCurrentRoute = isCurrentRoute
+        await PaymentNavigationHelper.openPrivateContactPayment(
+            publicKey: publicKey,
+            app: app,
+            currency: currency,
+            settings: settings,
+            alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats,
+            isCurrent: { [weak sheets, weak dismissalProbe] in
+                guard let sheets, let dismissalProbe else { return false }
+                return isBeforeLock() && isCurrentRoute() && dismissalProbe.canOpenPayment(in: sheets, presentationID: presentationID)
+            },
+            resolvePayment: { try await PaykitContactPayment.resolve(publicKey, includesUsdt: settings.isUsdtEnabled) }
+        ) { route, context in
+            let discard = { app.discardContactPaymentPreparation(id: context.id) }
+            sheets.hideSheetBeforePerforming(reason: "Opening contact payment", onDiscard: discard) {
+                guard isBeforeLock(), app.ownsContactPaymentContext(context) else {
+                    discard()
+                    return
+                }
+                sheets.showSheet(.send, data: SendConfig(view: route))
+            }
+        }
+    }
+}
+
+private struct RequestOrPayPresentationObserver: UIViewControllerRepresentable {
+    let controller: RequestOrPayDismissalProbe
+
+    func makeUIViewController(context _: Context) -> RequestOrPayDismissalProbe {
+        controller
+    }
+
+    func updateUIViewController(_: RequestOrPayDismissalProbe, context _: Context) {}
+}
+
+final class RequestOrPayDismissalProbe: UIViewController {
+    /// The host can already be dismissing while SwiftUI still has the sheet item and hasn't called onDisappear.
+    func canOpenPayment(in sheets: SheetViewModel, presentationID: UUID) -> Bool {
+        guard sheets.activeSheetConfiguration?.presentationID == presentationID, viewIfLoaded?.window != nil else { return false }
+        return !sequence(first: self as UIViewController, next: { $0.parent }).contains { $0.isBeingDismissed }
     }
 }
 

@@ -2,7 +2,7 @@
   <description>
     Proves that paying a Paykit v0.2 request whose only endpoint is on-chain, from a wallet whose spending balance is
     held on Spark, goes through a Spark withdrawal straight to the payee's address within the withdrawal fee the
-    sheet showed, without the user picking a route, and that the address receives the exact amount on chain.
+    review showed, without the user picking a route, and that the address receives the exact amount on chain.
 
     Preconditions: two Debug builds with SWIFT_ACTIVE_COMPILATION_CONDITIONS including E2E_BUILD, E2E_BACKEND=local,
     E2E_NETWORK=regtest and E2E_HOMESERVER_PUBKY set to the local homeserver, and Paykit UI enabled;
@@ -18,10 +18,10 @@
     <action>On the payee, open the payer's contact, tap Pay (tag "ContactPay"), then Request (tag "RequestOrPayRequest"), enter 20000 and continue (tag "PaymentRequestAmountContinue")</action>
     <action>On the details step, turn off Spending (tag "PaymentRequestAccept-spending") so only Savings (tag "PaymentRequestAccept-savings") is accepted, and send the request (tag "PaymentRequestSend")</action>
     <action>On the payer, verify the savings balance (tag "ActivitySavings") shows 0 and the spending balance (tag "ActivitySpending") is above 25 000</action>
-    <action>Verify the incoming request sheet (tag "PaymentRequestSheet") opens by itself, or open it from the Home bell (tag "PaymentRequestsBell") and the request's Pay (tag "PaymentRequestPay-" followed by its request hash)</action>
-    <action>Verify Spending (tag "PaymentRequestPayFrom-spending") is selected and the Spending on-chain fee (tag "PaymentRequestSpendingOnchainFee") shows a fee</action>
-    <action>Tap Pay (tag "PaymentRequestConfirmPay") and complete any PIN check</action>
-    <action>Verify the sheet closes and the toast "Your payment went through." (tag "PaymentRequestPaidToast") appears, or "Your payment is on its way." followed by it</action>
+    <action>Verify the incoming request's review (tag "PaymentRequestConfirm") opens by itself, or open it from the Home bell (tag "PaymentRequestsBell") and the request's Pay (tag "PaymentRequestPay-" followed by its request hash)</action>
+    <action>Tap Show Details (tag "SendConfirmToggleDetails") and verify From (tag "SendConfirmAssetButton") is Spending and "Speed and fee" shows a fee</action>
+    <action>Swipe to pay (tag "GRAB") and complete any PIN check</action>
+    <action>Verify the Sent screen (tag "SendSuccess") appears, after "Payment Pending" if the withdrawal takes long, and tap Close (tag "Close")</action>
     <action>Verify Lightspark's regtest mempool shows the withdrawal transaction with an output of exactly 20 000 sats, and the spending balance dropped by 20 000 plus at most the fee shown</action>
   </actions>
 </journey>

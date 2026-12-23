@@ -1,0 +1,100 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// How an endpoint is paid.
+enum PaykitDestinationKind: Hashable {
+    case bolt11, lnurl, onchain, usdt
+
+    init?(endpoint: String) {
+        switch endpoint {
+        case PaykitBitcoin.lightningBolt11: self = .bolt11
+        case PaykitBitcoin.lightningLnurl: self = .lnurl
+        case PaykitUsdt.identifier: self = .usdt
+        default:
+            guard PaykitBitcoin.isOnchain(endpoint) else { return nil }
+            self = .onchain
+        }
+    }
+
+    var isLightning: Bool {
+        self == .bolt11 || self == .lnurl
+    }
+}
+
+/// One way to pay a request or a contact, as Paykit offers it. The review shows it, and the payment names exactly it, so
+/// nothing else is paid.
+struct PaykitDestination {
+    /// The payee's app whose payment list names the endpoint.
+    let appId: Data
+    let endpoint: String
+    let payload: String
+    let payloadHash: Data
+    var amount: Amount
+    /// One of the contact's public endpoints, which the review says.
+    var isPublic = false
+    /// What Paykit wants the user to have seen before it pays this, such as the price a rate made.
+    var confirmations: [PaymentRefusal] = []
+
+    var kind: PaykitDestinationKind? {
+        PaykitDestinationKind(endpoint: endpoint)
+    }
+
+    /// The invoice, LNURL or address the payload names.
+    var value: String {
+        guard kind == .usdt else { return payload }
+        return PaykitUsdt.address(payload: payload) ?? payload
+    }
+
+    /// The amount in the asset's smallest unit, whole sats rounded up.
+    var units: UInt64? {
+        kind == .usdt ? PaykitUsdt.units(amount) : PaykitBitcoin.satsRoundedUp(amount)
+    }
+
+    /// The amount as the review shows it, in the asset it is paid in.
+    var price: PaykitAmount? {
+        units.map { PaykitAmount(asset: kind == .usdt ? .usdt : .btc, atomic: $0) }
+    }
+
+    /// The same destination for the amount the user entered.
+    func paying(_ amount: Amount) -> PaykitDestination {
+        var destination = self
+        destination.amount = amount
+        return destination
+    }
+
+    func isAmount(_ other: Amount) -> Bool {
+        guard amount.asset == other.asset else { return false }
+        return kind == .usdt ? PaykitUsdt.units(amount) == PaykitUsdt.units(other) : PaykitBitcoin.msats(amount) == PaykitBitcoin.msats(other)
+    }
+
+    /// Whether `payment` is this destination's.
+    func isPaid(by payment: MethodPayment) -> Bool {
+        payment.endpoint == endpoint && payment.payload == payload
+    }
+
+    /// The payment request the scanner reads the destinations from: an address with its invoice, else the first one.
+    static func paymentRequest(from destinations: [PaykitDestination]) -> String {
+        let onchain = destinations.first { $0.kind == .onchain }
+        guard let onchain, let bolt11 = destinations.first(where: { $0.kind == .bolt11 }) else {
+            return destinations.first?.value ?? ""
+        }
+        var allowedCharacters = CharacterSet.urlQueryAllowed
+        allowedCharacters.remove(charactersIn: "?&=")
+        let invoice = bolt11.value.addingPercentEncoding(withAllowedCharacters: allowedCharacters) ?? bolt11.value
+        return "bitcoin:\(onchain.value)?lightning=\(invoice)"
+    }
+}
+
+extension PaykitDestination: Hashable {
+    static func == (lhs: PaykitDestination, rhs: PaykitDestination) -> Bool {
+        lhs.appId == rhs.appId && lhs.endpoint == rhs.endpoint && lhs.payload == rhs.payload && lhs.payloadHash == rhs.payloadHash &&
+            lhs.amount == rhs.amount && lhs.isPublic == rhs.isPublic
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(appId)
+        hasher.combine(endpoint)
+        hasher.combine(payloadHash)
+    }
+}

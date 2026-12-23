@@ -36,6 +36,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var viaSpending = false
     /// The most an on-chain payment from spending may pay in fees, as the user reviewed it.
     var spendingFeeCapSats: UInt64?
+    /// The provider of the Pubky Swap that pays it from spending, as the user reviewed it; nil when Spark withdraws it.
+    var swapProvider: String?
     /// The most an on-chain payment from savings may pay in mining fees, as the user reviewed it.
     var savingsFeeCapSats: UInt64?
     /// The most a Lightning payment may pay in routing fees; nil when it has no limit of its own.

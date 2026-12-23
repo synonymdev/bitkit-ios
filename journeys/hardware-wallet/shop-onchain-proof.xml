@@ -1,0 +1,16 @@
+<journey name="Hardware Shop On-chain Proof">
+  <description>
+    Pays a one-time on-chain request from a contact with the paired, funded Bridge Trezor emulator. Requires the hardware-wallet Bridge setup (see README.md in this folder) and two Bitkit instances saved as each other's contacts, built with Paykit UI enabled (see ../payment-requests/README.md); the payer's Savings is empty and its hardware native-segwit account covers 100,000 sats plus fees. Observe the exact returned transaction in the original hardware account. This journey does not inject broadcast faults or prove physical USB/BLE behavior. iOS adaptation: the request comes from a second Bitkit instead of the Android issuer fixture, so the delivered proof is checked through the requester's request status instead of the issuer's record. The file keeps its name for comparison with Android.
+  </description>
+  <actions>
+    <action>On the requester, send the payer a Payment Request for 100,000 sats that accepts only Savings: turn off Spending (id "PaymentRequestAccept-spending")</action>
+    <action>On the payer, verify the Payment Request review (id "PaymentRequestConfirm") shows 100,000 sats, and the requester's contact under Show details (id "SendConfirmToggleDetails")</action>
+    <action>If From (id "SendConfirmAssetButton") does not show the paired hardware wallet, tap it, waiting for balance loading between taps, until it does</action>
+    <action>Swipe to confirm (id "GRAB"); verify the hardware sign screen (id "HardwareSendSign") shows the request's destination under "To address (confirm on device)" and 100,000 sats (id "HardwareSendSignAmount")</action>
+    <action>Tap Open Trezor Connect (id "HardwareSendOpenTrezorConnect") once and approve the Bridge emulator's transaction prompts</action>
+    <action>While signing or proof observation is running, verify another tap cannot start another payment; wait for the success screen (id "SendSuccess") or "Payment Pending"</action>
+    <action>If Pending is shown, verify there is no resend action, then close the sheet and verify the request cannot start a fresh hardware payment</action>
+    <action>Open the hardware wallet's activity, record the new transaction ID, and read that transaction from the regtest backend: it pays 100,000 sats to the request's destination from that hardware account's inputs, and it is the only one</action>
+    <action>On the requester, verify the request's details show status "Paid" (id "PaymentRequestDetailsStatus")</action>
+  </actions>
+</journey>

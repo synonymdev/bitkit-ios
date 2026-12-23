@@ -189,13 +189,13 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         )
         attempt.paymentHash = "abcd"
 
-        try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: attempt)
+        try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: attempt, isShown: false)
         XCTAssertEqual(checks.check(activityId: "ABCD")?.attemptId, "a1")
 
-        try await effects.apply(.paidOutcomeUnwritten(attemptId: "a1"), payment: nil, attempt: attempt)
+        try await effects.apply(.paidOutcomeUnwritten(attemptId: "a1"), payment: nil, attempt: attempt, isShown: false)
         XCTAssertEqual(checks.check(activityId: "ABCD")?.attemptId, "a1", "Its outcome isn't written yet")
 
-        try await effects.apply(paid, payment: nil, attempt: attempt)
+        try await effects.apply(paid, payment: nil, attempt: attempt, isShown: false)
         XCTAssertTrue(checks.all().isEmpty)
         XCTAssertEqual(notices.notices, [.needsCheck, .needsCheck, .paid])
     }
@@ -206,8 +206,8 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
         let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
 
-        try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: nil)
-        try await effects.apply(failed, payment: nil, attempt: nil)
+        try await effects.apply(.uncertain(attemptId: "a1"), payment: nil, attempt: nil, isShown: false)
+        try await effects.apply(failed, payment: nil, attempt: nil, isShown: false)
 
         XCTAssertTrue(checks.all().isEmpty)
     }
@@ -221,12 +221,12 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         )
 
         attempt.failureReason = PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue
-        try await effects.apply(failed, payment: nil, attempt: attempt)
+        try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
         attempt.failureReason = "no route"
-        try await effects.apply(failed, payment: nil, attempt: attempt)
+        try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
         attempt.failureReason = PaykitPaymentRefusal.belowMinimum.rawValue
         attempt.minimumSats = 2001
-        try await effects.apply(failed, payment: nil, attempt: attempt)
+        try await effects.apply(failed, payment: nil, attempt: attempt, isShown: false)
 
         XCTAssertEqual(notices.notices, [.refused(.invoiceAlreadyPaid), .failed, .refused(.belowMinimum, minimumSats: 2001)])
         XCTAssertEqual(PaykitPaymentRefusal.invoiceAlreadyPaid.messageKey, "wallet__send_quickpay__already_paid")
@@ -262,7 +262,7 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
 
         XCTAssertEqual(effects.activity(of: swap), .wallet(id: "feed"), "The contact link goes on the row the activity shows")
         XCTAssertEqual(effects.activity(of: savings), .wallet(id: "tx"))
-        try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap)
+        try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap, isShown: false)
         XCTAssertEqual(checks.check(activityId: "feed")?.attemptId, "swap")
         XCTAssertNil(checks.check(activityId: "claim"))
     }
@@ -289,9 +289,9 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
             endpoint: "bitcoin-p2wpkh", stage: .finished, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
 
-        try await effects.apply(failed, payment: entry, attempt: signed)
+        try await effects.apply(failed, payment: entry, attempt: signed, isShown: false)
         XCTAssertTrue(recorded.withLock { $0.isEmpty })
-        try await effects.apply(.paid(attemptId: "a1", proofMessageId: nil), payment: entry, attempt: signed)
+        try await effects.apply(.paid(attemptId: "a1", proofMessageId: nil), payment: entry, attempt: signed, isShown: false)
 
         XCTAssertEqual(recorded.withLock { $0.map(\.attemptId) }, ["a1"])
         XCTAssertEqual(recorded.withLock { $0.first?.publicKey }, try PaykitWalletContacts.publicKey(entry.payee))

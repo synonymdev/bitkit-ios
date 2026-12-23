@@ -69,6 +69,8 @@ struct OnchainSendAttemptBackup: Codable, Equatable {
     let transfer: Transfer?
     /// A transfer to Spark's deposit address pays no order, so only this keeps it a transfer through a restore.
     let sparkFunding: Bool?
+    /// How Bitkit Android writes the Paykit payment a send is, which this app writes as `requestId`.
+    var paykitAttemptId: String?
 
     init(_ attempt: OnchainSendAttempt, wallet: Wallet) throws {
         guard attempt.walletId == wallet.originalWalletId else { throw Self.invalidBackup("On-chain attempt belongs to another backup wallet") }
@@ -131,7 +133,7 @@ struct OnchainSendAttemptBackup: Codable, Equatable {
               wallet.originalWalletId != nil, let destinationWalletId = destination.originalWalletId,
               let id = UUID(uuidString: attemptId), id.uuidString.lowercased() == attemptId,
               let state = OnchainSendAttempt.Status(rawValue: status), !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              requestId == nil || orderId == nil
+              requestId == nil && paykitAttemptId == nil || orderId == nil
         else { throw Self.invalidBackup("On-chain backup wallet or operation mismatch") }
         let amount: UInt64 = try Self.number(amountSats)
         guard amount > 0 else { throw Self.invalidBackup("Invalid on-chain backup amount") }
@@ -177,7 +179,7 @@ struct OnchainSendAttemptBackup: Codable, Equatable {
             }
             return OnchainSendRequestID(paymentRequestId: value.paymentRequestId, counterparty: value.counterparty,
                                         billingPeriodStartsAt: startsAt)
-        }
+        } ?? paykitAttemptId.map(PaykitLivePaymentRails.requestId)
         let context = try followup.map { value -> OnchainSendFollowupContext in
             let milliseconds: UInt64 = try Self.number(value.createdAtMillis)
             return try OnchainSendFollowupContext(feeSats: Self.number(value.feeSats), feeRate: rate, tags: value.tags,

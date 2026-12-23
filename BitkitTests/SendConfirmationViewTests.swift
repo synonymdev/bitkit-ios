@@ -223,6 +223,32 @@ final class SendConfirmationViewTests: XCTestCase {
         )
     }
 
+    func testARouteRefusedWhenConfirmOpensKeepsTheSwipeOff() {
+        // Confirm's first routing call keeps a refusal the way a source switch does.
+        let refused = SendConfirmationView.refusedRouteSource(after: .refused, on: .lightning, previous: nil)
+
+        XCTAssertTrue(SendConfirmationView.isSwipeDisabled(
+            walletType: .lightning,
+            isHardwarePayment: false,
+            isHardwareConfirmationUnavailable: false,
+            feeRate: 5,
+            isRouteRefused: refused == .lightning
+        ))
+    }
+
+    func testSwapRouteWarningsReadTheQuoteDebitPaidFromSpending() {
+        let endpoint = PaykitEndpoint(methodId: "bitcoin", value: "bcrt1qcontact")
+        var route = PaykitSwapRoute(endpoint: endpoint)
+        XCTAssertEqual(SendConfirmationView.swapRouteWarningAmountSats(route, sendAmountSats: 50000), 50000)
+        XCTAssertEqual(SendConfirmationView.swapRouteWarningAmountSats(route, sendAmountSats: nil), 0)
+        route.quote = PubkySwapRouteQuote(
+            providerPubky: "provider", quoteId: "quote", endpoint: endpoint, deliveredSat: 50000, lockSat: 50300, debitSat: 51200,
+            serviceFeeSat: 500, providerOnchainFeeSat: 400, claimFeeSat: 300, totalFeeSat: 1200, atomicity: "hold_invoice",
+            validUntilUnix: 0, providersQuoted: 1
+        )
+        XCTAssertEqual(SendConfirmationView.swapRouteWarningAmountSats(route, sendAmountSats: 50000), 51200)
+    }
+
     func testASwipeEndsWithItsScreenStayOrAChangedPayment() {
         let visit = ConfirmScreenVisit()
         XCTAssertFalse(visit.isLeft)
@@ -230,10 +256,10 @@ final class SendConfirmationViewTests: XCTestCase {
         XCTAssertTrue(visit.isLeft, "Leaving the screen ends its swipe even when the next stay shows an equal payment")
 
         let swipe = SwipedPayment(
-            walletType: .lightning, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000
+            walletType: .lightning, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000, hasServiceLeg: false, hasSwapRoute: false
         )
         XCTAssertNotEqual(swipe, SwipedPayment(
-            walletType: .onchain, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000
+            walletType: .onchain, bolt11: "lnbc1", onchainAddress: nil, amountSats: 1000, hasServiceLeg: false, hasSwapRoute: false
         ))
     }
 }

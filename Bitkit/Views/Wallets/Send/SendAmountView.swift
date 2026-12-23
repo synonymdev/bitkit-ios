@@ -9,7 +9,9 @@ enum SendFundingSource: Equatable {
 }
 
 struct SendAmountView: View {
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var app: AppViewModel
+    @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var settings: SettingsViewModel
     @EnvironmentObject var wallet: WalletViewModel
@@ -25,6 +27,9 @@ struct SendAmountView: View {
     @State private var availableTapSats: UInt64?
     @State private var routingFee: UInt64 = 0
     @State private var isContinuing = false
+    @State private var usdtAmount = ""
+    @State private var amountConversion = PaykitAmountEntryConversion()
+    @State private var conversionError: String?
     @State private var showingFundingSources = false
     @State private var retainedRetrySats: UInt64?
 
@@ -39,12 +44,16 @@ struct SendAmountView: View {
     }
 
     private var canEditAmount: Bool {
-        app.fixedLightningAmountSats == nil
+        app.contactPaymentContext?.incomingPaymentRequest == nil && app.fixedLightningAmountSats == nil
     }
 
     private var fundingSources: [SendFundingSource] {
+        if app.paykitSwapRoute != nil {
+            return [.spending]
+        }
         var sources: [SendFundingSource] = []
-        if app.scannedLightningInvoice != nil || app.lnurlPayData != nil {
+        // A Spark leg can carry an on-chain contact payment from Spending.
+        if app.scannedLightningInvoice != nil || app.lnurlPayData != nil || app.paykitRoute?.offersSparkLeg == true {
             sources.append(.spending)
         }
         if app.scannedOnchainInvoice != nil {
@@ -56,10 +65,16 @@ struct SendAmountView: View {
                 return .hardware(walletId: hardwareWallet.walletId)
             })
         }
+        if settings.isUsdtEnabled, app.contactPaymentContext?.destination(.usdt) != nil {
+            sources.append(.usdt)
+        }
         return sources
     }
 
     private var selectedFundingSource: SendFundingSource {
+        if app.paykitUsesUsdt {
+            return .usdt
+        }
         if let walletId = hwSend.walletId {
             return .hardware(walletId: walletId)
         }
@@ -106,8 +121,14 @@ struct SendAmountView: View {
     }
 
     private var isValidAmount: Bool {
+        if app.paykitUsesUsdt {
+            return (try? parsePaykitAmountInput(asset: .usdt, value: usdtAmount)).map { $0.atomic > 0 && $0.atomic <= (usdt.balance ?? 0) } ?? false
+        }
         let minAmount = app.selectedWalletToPayFrom == .lightning ? 1 : Env.dustLimit
 
+        if !hwSend.isActive, app.selectedWalletToPayFrom == .lightning, let valid = sparkWithdrawalValidity {
+            return valid
+        }
         if app.selectedWalletToPayFrom == .lightning, let data = app.lnurlPayData,
            !data.accepts(amountSats: amountSats)
         {
@@ -130,45 +151,93 @@ struct SendAmountView: View {
         return cap > 0 ? cap : nil
     }
 
+    /// Spark's whole balance pays a withdrawal to the contact, so Lightning's limit never caps it.
+    private var sparkWithdrawalBalanceSats: UInt64 {
+        guard app.contactPaymentContext != nil, app.paykitRoute?.offersSparkLeg == true, SparkManager.shared.isReady else { return 0 }
+        return SparkManager.shared.balanceSats
+    }
+
+    private var sparkWithdrawalValidity: Bool? {
+        PaykitRouteService.sparkWithdrawalValidity(
+            route: app.paykitRoute,
+            amountSats: amountSats,
+            sparkBalanceSats: sparkWithdrawalBalanceSats
+        )
+    }
+
+    /// The pad's cap: what Spending can send, or Spark's whole balance when a withdrawal can carry more.
+    private var inputCapSats: UInt64 {
+        guard !hwSend.isActive, app.selectedWalletToPayFrom == .lightning else { return availableAmount }
+        return max(availableAmount, sparkWithdrawalBalanceSats)
+    }
+
     /// Determines if the current amount is a max amount send
     var isMaxAmountSend: Bool {
-        guard app.selectedWalletToPayFrom == .onchain else { return false }
+        guard app.selectedWalletToPayFrom == .onchain, app.contactPaymentContext?.incomingPaymentRequest == nil else { return false }
         return amountSats == availableAmount && amountSats > 0
     }
 
     var body: some View {
+        if app.paykitUsesUsdt, !settings.isUsdtEnabled {
+            UsdtIntroContent(isEnablePrompt: true, onDecline: { dismiss() },
+                             onEnable: { settings.usdtPreference = .enabled })
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             SheetHeader(
-                title: t("wallet__send_amount"),
+                title: t(app.paykitUsesUsdt ? "usdt__amount" : "wallet__send_amount"),
                 showBackButton: true,
-                topPadding: 32,
-                bottomPadding: 24
+                action: AnyView(SendContactHeaderAvatar()),
+                topPadding: app.paykitUsesUsdt ? 28 : 32,
+                bottomPadding: app.paykitUsesUsdt ? 22 : 24,
+                dragIndicatorTopPadding: app.paykitUsesUsdt ? 8 : nil
             )
 
             VStack(alignment: .leading, spacing: 0) {
-                NumberPadTextField(viewModel: amountViewModel, testIdentifier: "SendNumberField")
-                    .onTapGesture { amountViewModel.togglePrimaryDisplay(currency: currency) }
+                if app.paykitUsesUsdt {
+                    UsdtAmountHeader(amount: usdtAmount.isEmpty ? "0" : usdtAmount)
+                        .accessibilityIdentifier("SendNumberField")
+                } else {
+                    NumberPadTextField(viewModel: amountViewModel, testIdentifier: "SendNumberField")
+                        .onTapGesture { amountViewModel.togglePrimaryDisplay(currency: currency) }
+                }
+                if let conversionError {
+                    BodySText(conversionError, textColor: .brandAccent).padding(.top, 12)
+                }
 
                 Spacer()
 
                 // Available balance section
                 HStack(alignment: .bottom) {
-                    AvailableAmount(
-                        label: t("wallet__send_available"),
-                        amount: Int(availableAmount),
-                        testIdentifier: "AvailableAmount"
-                    )
-                    .onTapGesture {
-                        guard canEditAmount else { return }
-                        amountViewModel.updateFromSats(availableAmount, currency: currency)
-                        availableTapSats = app.selectedWalletToPayFrom == .onchain && !hwSend.isActive ? availableAmount : nil
+                    if app.paykitUsesUsdt {
+                        VStack(alignment: .leading, spacing: 4) {
+                            CaptionMText(t("wallet__send_available"), kerning: 1, lineHeight: 18)
+                            BodySSBText(settings.hideBalance ? "•••••" : "<accent>$</accent> " + (usdt.balance.map { usdtOverviewAmount($0) } ?? "—"),
+                                        accentColor: .textSecondary, kerning: 0, lineHeight: 20)
+                        }
+                    } else {
+                        AvailableAmount(
+                            label: t("wallet__send_available"),
+                            amount: Int(availableAmount),
+                            testIdentifier: "AvailableAmount"
+                        )
+                        .onTapGesture {
+                            guard canEditAmount else { return }
+                            amountConversion.reset()
+                            amountViewModel.updateFromSats(availableAmount, currency: currency)
+                            availableTapSats = app.selectedWalletToPayFrom == .onchain && !hwSend.isActive ? availableAmount : nil
 
-                        if app.selectedWalletToPayFrom == .lightning {
-                            app.toast(
-                                type: .info,
-                                title: t("wallet__send_max_spending__title"),
-                                description: t("wallet__send_max_spending__description")
-                            )
+                            if app.selectedWalletToPayFrom == .lightning {
+                                app.toast(
+                                    type: .info,
+                                    title: t("wallet__send_max_spending__title"),
+                                    description: t("wallet__send_max_spending__description")
+                                )
+                            }
                         }
                     }
                     Spacer()
@@ -176,7 +245,8 @@ struct SendAmountView: View {
                     NumberPadActionButton(
                         text: selectedSourceLabel,
                         trailingImageName: canSwitchFundingSource ? "chevron-down" : nil,
-                        titleKerning: 0.8,
+                        titleKerning: app.paykitUsesUsdt ? 1 : 0.8,
+                        titleLineHeight: app.paykitUsesUsdt ? 18 : nil,
                         color: selectedSourceColor,
                         variant: .secondary,
                         disabled: isContinuing,
@@ -191,34 +261,47 @@ struct SendAmountView: View {
                             .presentationBackground(Color.gray6)
                     }
 
-                    NumberPadActionButton(
-                        text: currency.primaryDisplay == .bitcoin ? "Bitcoin" : currency.selectedCurrency,
-                        imageName: "arrow-up-down",
-                        color: .brandAccent
-                    ) {
-                        withAnimation {
-                            amountViewModel.togglePrimaryDisplay(currency: currency)
+                    if !app.paykitUsesUsdt {
+                        NumberPadActionButton(
+                            text: currency.primaryDisplay == .bitcoin ? "Bitcoin" : currency.selectedCurrency,
+                            imageName: "arrow-up-down",
+                            color: .brandAccent
+                        ) {
+                            withAnimation {
+                                amountViewModel.togglePrimaryDisplay(currency: currency)
+                            }
                         }
+                        .accessibilityIdentifier("SendNumberPadUnit")
                     }
-                    .accessibilityIdentifier("SendNumberPadUnit")
                 }
-                .padding(.bottom, 12)
+                .padding(.bottom, app.paykitUsesUsdt ? 16 : 12)
 
                 Divider()
 
                 NumberPad(
-                    type: amountViewModel.getNumberPadType(currency: currency),
+                    type: app.paykitUsesUsdt ? .decimal : amountViewModel.getNumberPadType(currency: currency),
                     errorKey: amountViewModel.errorKey,
                     isDisabled: !canEditAmount
                 ) { key in
-                    amountViewModel.handleNumberPadInput(key, currency: currency)
+                    amountConversion.reset()
+                    if app.paykitUsesUsdt {
+                        usdtAmount = NumberPadInputHandler.handleInput(
+                            key: key,
+                            current: usdtAmount,
+                            maxLength: 21,
+                            maxDecimals: 6
+                        )
+                    } else {
+                        amountViewModel.handleNumberPadInput(key, currency: currency)
+                    }
                 }
 
                 CustomButton(
                     title: t("common__continue"),
-                    isDisabled: !isValidAmount || hwSend.isFundingSourceLoading,
+                    isDisabled: !isValidAmount || conversionError != nil || hwSend.isFundingSourceLoading,
                     isLoading: isContinuing,
-                    titleKerning: 0.4
+                    titleKerning: app.paykitUsesUsdt ? 0 : 0.4,
+                    titleLineHeight: app.paykitUsesUsdt ? 20 : nil
                 ) {
                     await onContinue()
                 }
@@ -229,7 +312,8 @@ struct SendAmountView: View {
         .accessibilityIdentifier("SendAmount")
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
-        .sheetBackground()
+        .modifier(SheetBackgroundModifier(base: app.paykitUsesUsdt ? .gray7 : .black, applyGradient: !app.paykitUsesUsdt))
+        .preference(key: SheetBackgroundPreferenceKey.self, value: app.paykitUsesUsdt ? .gray7 : nil)
         .onAppear {
             if !fundingSources.contains(selectedFundingSource), let firstSource = fundingSources.first {
                 selectFundingSource(firstSource)
@@ -246,7 +330,8 @@ struct SendAmountView: View {
             if amountViewModel.isSeeded {
                 // The kept keypad's text may be in the unit shown before, such as after a switch to fiat on the signer
                 amountViewModel.refreshDisplay(currency: currency)
-            } else {
+            }
+            if app.contactPaymentContext?.incomingPaymentRequest == nil, !amountViewModel.isSeeded {
                 amountViewModel.isSeeded = true
                 if Self.keepsDraft(draftGeneration: wallet.sendAmountDraftGeneration, sendGeneration: app.sendStateGeneration) {
                     // A draft saved by a funding switch outlives the view, a cleared one too; a scanned amount was only
@@ -269,6 +354,7 @@ struct SendAmountView: View {
                 }
             }
 
+            updateRequestAmount()
             updateFixedLightningAmount()
 
             // Calculate max sendable amount for onchain transactions
@@ -332,7 +418,7 @@ struct SendAmountView: View {
         .task(id: [hwSend.walletId, app.scannedOnchainInvoice?.address]) {
             await loadRetainedRetrySats()
         }
-        .onChange(of: availableAmount, initial: true) { updateInputCap() }
+        .onChange(of: inputCapSats, initial: true) { updateInputCap() }
         .onChange(of: retainedRetrySats) { updateInputCap() }
         .onChange(of: amountViewModel.maxExceededCount) { showMaxExceededToast() }
     }
@@ -357,6 +443,27 @@ struct SendAmountView: View {
         ) }
 
         do {
+            if app.contactPaymentContext?.incomingPaymentRequest != nil {
+                guard let terms = app.paykitDestination, let expected = terms.price else { throw PaykitAmountError.rateUnavailable }
+                let entered = app.paykitUsesUsdt ? try parsePaykitAmountInput(asset: .usdt, value: usdtAmount) : PaykitAmount(
+                    asset: .btc,
+                    atomic: amountSats
+                )
+                guard expected == entered else { updateRequestAmount(); return }
+                app.paykitPaymentTerms = terms
+            }
+            if app.contactPaymentContext != nil {
+                app.paykitReviewedAmount = app.paykitUsesUsdt ? try parsePaykitAmountInput(asset: .usdt, value: usdtAmount) : PaykitAmount(
+                    asset: .btc,
+                    atomic: amountSats
+                )
+            }
+            if app.paykitUsesUsdt {
+                guard let recipient = app.contactPaymentContext?.destination(.usdt)?.value else { return }
+                let amount = try parsePaykitAmountInput(asset: .usdt, value: usdtAmount)
+                navigationPath.append(.usdt(recipient: recipient, amount: amount.inputValue))
+                return
+            }
             wallet.sendAmountSats = amountSats
             wallet.isMaxAmountSend = isMaxAmountSend
 
@@ -384,6 +491,31 @@ struct SendAmountView: View {
                 return
             }
 
+            // A swap route alone is quoted below; next to a Spark route, the router goes first and the swap covers what
+            // Spark can't pay, so a smaller amount entered later goes back to Spark.
+            if !app.paykitUsesUsdt, app.paykitSwapRoute == nil || app.paykitRoute != nil, let context = app.contactPaymentContext,
+               let route = app.paykitRoute ?? PaykitRouteService.routeUi(for: context, canRouteThroughSpark: PaykitRouteService.canRouteThroughSpark)
+            {
+                let swapFallback = route.offersSparkLeg && app.selectedWalletToPayFrom == .lightning ? swapRouteFallback(context) : nil
+                let routedAmountSats = amountSats
+                let outcome = await routePaykitPayment(route, request: context.incomingPaymentRequest, hasSwapFallback: swapFallback != nil)
+                // An amount edited while the router answered no longer matches the saved send amount, so the answer is
+                // dropped and the next Continue routes the new amount.
+                guard amountSats == routedAmountSats else { return }
+                switch outcome {
+                case .leg:
+                    app.paykitSwapRoute = nil
+                    navigationPath.append(.confirm)
+                    return
+                case .refused, .stale:
+                    return
+                case .direct:
+                    app.paykitSwapRoute = nil
+                case .swapFallback:
+                    app.paykitSwapRoute = swapFallback
+                }
+            }
+
             // Lightning payment
             if app.selectedWalletToPayFrom == .lightning {
                 if UInt64(max(0, wallet.maxSendLightningSats)) < amountSats {
@@ -395,7 +527,15 @@ struct SendAmountView: View {
                     return
                 }
 
-                navigationPath.append(app.lnurlPayData != nil && app.scannedLightningInvoice == nil ? .lnurlPayConfirm : .confirm)
+                if let route = app.paykitSwapRoute {
+                    guard await quoteSwapRoute(route) else { return }
+                    navigationPath.append(.confirm)
+                    return
+                }
+
+                let paysLnurl = app.lnurlPayData != nil && app.scannedLightningInvoice == nil
+                guard !paysLnurl || app.validateRoutedLnurlAmount(amountSats: amountSats) else { return }
+                navigationPath.append(paysLnurl ? .lnurlPayConfirm : .confirm)
                 return
             }
 
@@ -489,8 +629,74 @@ struct SendAmountView: View {
         generation == currentGeneration && path == pathAtContinue && amountSats == continuedAmountSats
     }
 
+    private func quoteSwapRoute(_ route: PaykitSwapRoute) async -> Bool {
+        let generation = app.sendStateGeneration
+        let context = app.contactPaymentContext
+        let quotedAmountSats = amountSats
+        do {
+            let paykitRoute = try await PubkySwapsRouteService.quote(
+                amountSats: quotedAmountSats,
+                endpoint: route.endpoint,
+                lightningSpendableSats: UInt64(max(0, wallet.maxSendLightningSats)),
+                onchainSpendableSats: UInt64(wallet.spendableOnchainBalanceSats),
+                contacts: contactsManager.contacts.map(\.publicKey)
+            )
+            // A quote for a replaced send, another contact or an edited amount is dropped.
+            guard app.sendStateGeneration == generation, app.contactPaymentContext == context,
+                  app.paykitSwapRoute == route, amountSats == quotedAmountSats
+            else { return false }
+            switch paykitRoute {
+            case let .swap(quote):
+                app.paykitSwapRoute = route.quoted(quote, contacts: contactsManager.contacts)
+                return true
+            case let .none(reason):
+                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: reason)
+            case let .service(leg):
+                Logger.error("Unexpected service route \(leg.service)", context: "SendAmountView")
+                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("common__error_body"))
+            case .direct:
+                // Savings now covers the payment, so it goes on-chain directly.
+                app.paykitSwapRoute = nil
+                selectFundingSource(.savings)
+                app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("common__error_body"))
+            }
+        } catch {
+            Logger.error("Failed to route Paykit payment through Pubky Swaps: \(error)", context: "SendAmountView")
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+        }
+        return false
+    }
+
+    /// The Pubky Swaps route that pays an on-chain contact from Spending when Spark can't, or nil when no swap can.
+    private func swapRouteFallback(_ context: ContactPaymentContext) -> PaykitSwapRoute? {
+        guard let address = app.scannedOnchainInvoice?.address else { return nil }
+        return PubkySwapsRouteService.route(
+            for: context,
+            address: address,
+            onchainBalanceSats: UInt64(max(0, wallet.spendableOnchainBalanceSats)),
+            lightningBalanceSats: UInt64(max(0, wallet.maxSendLightningSats))
+        )
+    }
+
+    private func routePaykitPayment(
+        _ route: PaykitRouteUi,
+        request: PaykitIncomingRequest?,
+        hasSwapFallback: Bool = false
+    ) async -> PaykitRouteOutcome {
+        let source: PaykitRouteService.Source = app.selectedWalletToPayFrom == .lightning ? .spending : .savings
+        return await app.routeContactPayment(
+            route,
+            amountSats: amountSats,
+            source: source,
+            lightningSpendableSats: PaykitRouteService.lightningSpendableSats(source: source, maxSendLightningSats: wallet.maxSendLightningSats),
+            onchainSpendableSats: source == .savings ? maxSendableAmount ?? UInt64(max(0, wallet.spendableOnchainBalanceSats)) : 0,
+            request: request,
+            hasSwapFallback: hasSwapFallback
+        )
+    }
+
     private func updateInputCap() {
-        amountViewModel.maxAmountOverride = Self.amountInputCap(availableSats: availableAmount, retainedRetrySats: retainedRetrySats)
+        amountViewModel.maxAmountOverride = Self.amountInputCap(availableSats: inputCapSats, retainedRetrySats: retainedRetrySats)
     }
 
     private func loadRetainedRetrySats() async {
@@ -506,7 +712,7 @@ struct SendAmountView: View {
     private var fundingSourceMenu: some View {
         let sources: [SendFundingSource] = [.savings, .spending] + hwWalletManager.wallets.map {
             .hardware(walletId: $0.walletId)
-        } + (settings.isUsdtEnabled ? [.usdt] : [])
+        } + (settings.isUsdtEnabled || app.paykitUsesUsdt ? [.usdt] : [])
         return SendFundingSourceMenu(
             options: sources.map { source in
                 var isConnected: Bool?
@@ -573,6 +779,32 @@ struct SendAmountView: View {
 
     private func selectFundingSource(_ source: SendFundingSource) {
         guard source != selectedFundingSource, fundingSources.contains(source) else { return }
+        let target: PaykitAsset = source == .usdt ? .usdt : .btc
+        let selectsFixedLightning = source == .spending &&
+            ((app.scannedLightningInvoice?.amountSatoshis ?? 0) > 0 || app.lnurlPayData?.isFixedAmount == true)
+        if app.contactPaymentContext?.incomingPaymentRequest != nil || (!selectsFixedLightning && app.paykitUsesUsdt != (source == .usdt)) {
+            do {
+                let converted: PaykitAmount
+                if app.contactPaymentContext?.incomingPaymentRequest != nil {
+                    let method = source == .usdt ? .usdt : app.paykitBitcoinMethod(for: source == .spending ? .lightning : .onchain)
+                    guard let price = app.paykitDestination(for: method)?.price else { throw PaykitAmountError.rateUnavailable }
+                    converted = price
+                } else {
+                    let value = app.paykitUsesUsdt ? try? parsePaykitAmountInput(asset: .usdt, value: usdtAmount) : PaykitAmount(
+                        asset: .btc,
+                        atomic: amountSats
+                    )
+                    converted = try amountConversion.converted(value, to: target, rate: currency.paykitRate, at: Date())
+                }
+                if target == .usdt {
+                    usdtAmount = converted.atomic == 0 ? "" : converted.inputValue
+                } else {
+                    amountViewModel.updateFromSats(converted.atomic, currency: currency)
+                }
+            } catch { conversionError = t("wallet__payment_request_rate_unavailable"); return }
+        }
+        conversionError = nil
+        app.paykitUsesUsdt = source == .usdt
         switch source {
         case .usdt, .spending, .savings:
             hwSend.selectWallet(nil)
@@ -589,10 +821,17 @@ struct SendAmountView: View {
             )
         }
         // Switching to Savings before the node runs swaps Amount for the sync screen, which drops this view's draft
-        wallet.sendAmountSats = amountSats > 0 ? amountSats : nil
-        wallet.sendAmountDraftGeneration = app.sendStateGeneration
+        if let draft = Self.draftToKeep(amountSats: amountSats, usesUsdt: app.paykitUsesUsdt) {
+            wallet.sendAmountSats = draft > 0 ? draft : nil
+            wallet.sendAmountDraftGeneration = app.sendStateGeneration
+        }
         Self.selectWallet(of: source, app: app)
         updateFixedLightningAmount()
+    }
+
+    /// The typed bitcoin amount to keep across a funding-source switch, which can replace this view before Continue.
+    static func draftToKeep(amountSats: UInt64, usesUsdt: Bool) -> UInt64? {
+        usesUsdt ? nil : amountSats
     }
 
     /// Whether Amount restores the draft a funding switch saved: only within the send that saved it, so another
@@ -601,7 +840,8 @@ struct SendAmountView: View {
         draftGeneration == sendGeneration
     }
 
-    /// Points the send at the wallet `source` pays from.
+    /// Points the send at the wallet `source` pays from. A hardware wallet skips the router on Continue, so a Spark leg
+    /// routed for Spending is dropped here, as Confirm's own switch does.
     static func selectWallet(of source: SendFundingSource, app: AppViewModel) {
         switch source {
         case .usdt:
@@ -611,14 +851,29 @@ struct SendAmountView: View {
         case .savings:
             app.selectedWalletToPayFrom = .onchain
         case .hardware:
+            app.paykitRoute = SendConfirmationView.route(app.paykitRoute, afterSelecting: source)
             app.selectedWalletToPayFrom = .onchain
         }
     }
 
     private func updateFixedLightningAmount() {
-        guard let amount = app.fixedLightningAmountSats else { return }
+        guard app.contactPaymentContext?.incomingPaymentRequest == nil, let amount = app.fixedLightningAmountSats else { return }
         amountViewModel.updateFromSats(amount, currency: currency)
         wallet.sendAmountSats = amount
+    }
+
+    private func updateRequestAmount() {
+        guard app.contactPaymentContext?.incomingPaymentRequest != nil else { return }
+        guard let price = app.paykitDestination?.price else {
+            conversionError = t("wallet__payment_request_rate_unavailable")
+            return
+        }
+        if app.paykitUsesUsdt {
+            usdtAmount = price.inputValue
+        } else {
+            amountViewModel.updateFromSats(price.atomic, currency: currency)
+        }
+        conversionError = nil
     }
 
     private func showMaxExceededToast() {

@@ -28,6 +28,13 @@ struct HourglassLoadingView: View {
 }
 
 struct SendPendingScreen: View {
+    /// A Paykit payment a hardware wallet signed, which its Paykit attempt settles.
+    struct HardwarePayment: Equatable {
+        let attemptId: String
+        let walletId: String
+        let transactionId: String
+    }
+
     let paymentHash: String?
     let retryRoute: SendRetryRoute
     let paymentRequest: String?
@@ -36,7 +43,11 @@ struct SendPendingScreen: View {
     var ordinaryPendingContext: OnchainSendPendingContext?
     /// The Spark withdrawal this screen waits on, whose journal settles it.
     var sparkWithdrawal: SparkWithdrawalAttempt?
+    var hardware: HardwarePayment?
+    /// A payment that may have gone out with nothing to follow it by, so the screen only says that.
+    var isUnclear = false
     var releaseService: OnchainFundingReleaseService = .shared
+    var paykitRetry = PaykitSavingsRetry()
     var requestPinCheck: () async -> Bool = { false }
     @Binding var navigationPath: [SendRoute]
 
@@ -62,6 +73,7 @@ struct SendPendingScreen: View {
     @State private var retryApprovalContinuation: CheckedContinuation<Bool, Never>?
     @State private var abandonableAttempt: OnchainSendAttempt?
     @State private var isSparkExitFunding = false
+    @State private var isPaykitRetryOffered = false
     @State private var showingAbandonConfirmation = false
     @State private var abandoningOnchain = false
     @State private var isAuthenticatingRecovery = false
@@ -71,6 +83,10 @@ struct SendPendingScreen: View {
             return sparkWithdrawal.amountSats
         }
         return onchainAttempt?.amountSats ?? wallet.sendAmountSats
+    }
+
+    private var readsNodeOnchainAttempts: Bool {
+        paymentHash == nil && !isUnclear && Self.readsNodeOnchainAttempts(sparkWithdrawal: sparkWithdrawal, hardware: hardware)
     }
 
     var body: some View {
@@ -89,7 +105,7 @@ struct SendPendingScreen: View {
             if paymentHash == nil {
                 BodyMText(onchainPendingMessage)
                     .fixedSize(horizontal: false, vertical: true)
-                if let txid = onchainAttempt?.txid {
+                if let txid = hardware?.transactionId ?? onchainAttempt?.txid {
                     BodyMText(t("wallet__onchain_transaction_id", variables: ["txid": txid]))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -105,9 +121,10 @@ struct SendPendingScreen: View {
 
             Spacer()
 
-            if Self.offersRetry(onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil),
-               !ordinarySendResolved, !onchainStateUnavailable
-            {
+            if Self.offersRetry(
+                onchainAttempt, isSparkExitFunding: isSparkExitFunding, releaseOffered: abandonableAttempt != nil,
+                isPaykitRetryOffered: isPaykitRetryOffered
+            ), !ordinarySendResolved, !onchainStateUnavailable {
                 CustomButton(
                     title: t("wallet__onchain_retry_original"), variant: .secondary, isDisabled: retryingOnchain || abandoningOnchain
                 ) {
@@ -158,7 +175,12 @@ struct SendPendingScreen: View {
                     app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
                     return
                 }
-                Task { await retryOriginalPayment(feeRate: rate) }
+                Task {
+                    await retryOriginalPayment(feeRate: rate)
+                    // The transaction may be out now, so the button waits for a new check.
+                    isPaykitRetryOffered = false
+                    await checkPaykitRetry()
+                }
             }
             .disabled(UInt32(retryFeeRate).map { $0 > 0 && $0 <= 999 } != true)
         } message: {
@@ -198,7 +220,7 @@ struct SendPendingScreen: View {
         .sheetBackground()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            if paymentHash == nil, Self.readsNodeOnchainAttempts(sparkWithdrawal: sparkWithdrawal) {
+            if readsNodeOnchainAttempts {
                 do {
                     let loaded = try await Self.loadOrdinaryPending(
                         using: attemptService, context: ordinaryPendingContext,
@@ -221,28 +243,43 @@ struct SendPendingScreen: View {
                     }
                 } catch { onchainStateUnavailable = true }
             }
-            applyPendingResolutionIfNeeded(app.sendSheetPendingResolution)
+            applyPendingResolutionIfNeeded()
             await searchForActivity()
             // Completion events are one-shot. Keep the visible original operation in sync
             // with its durable result even when an event preceded subscription or initialization.
-            while paymentHash == nil, sparkWithdrawal == nil, !ordinarySendResolved, !Task.isCancelled {
+            while readsNodeOnchainAttempts, !ordinarySendResolved, !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) }
                 catch { return }
                 await refreshVisibleOrdinaryOutcome()
             }
         }
         .task {
+            while let hardware, !ordinarySendResolved, !Task.isCancelled {
+                applyHardwareOutcome(of: hardware)
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { return }
+            }
+        }
+        .task(id: onchainAttempt?.paykitAttemptId) {
+            // The request can end, or the network drop the payment, while this screen stays open.
+            while onchainAttempt?.paykitAttemptId != nil, !ordinarySendResolved, !Task.isCancelled {
+                if !retryingOnchain {
+                    await checkPaykitRetry()
+                }
+                do { try await Task.sleep(for: .seconds(30)) }
+                catch { return }
+            }
+        }
+        .task {
             // The request can end, or a failed check recover, while this screen stays open.
-            while paymentHash == nil, abandonableAttempt == nil, Self.readsNodeOnchainAttempts(sparkWithdrawal: sparkWithdrawal),
-                  !Task.isCancelled
-            {
+            while readsNodeOnchainAttempts, abandonableAttempt == nil, !Task.isCancelled {
                 guard await loadAbandonableAttempt(), abandonableAttempt == nil else { return }
                 do { try await Task.sleep(for: .seconds(30)) }
                 catch { return }
             }
         }
-        .onChange(of: app.sendSheetPendingResolution) { _, resolution in
-            applyPendingResolutionIfNeeded(resolution)
+        .onChange(of: paymentHash.flatMap { app.sendSheetPendingResolutions[$0] }) {
+            applyPendingResolutionIfNeeded()
         }
         .onReceive(activityList.activitiesChangedPublisher.receive(on: DispatchQueue.main)) { _ in
             Task { await refreshVisibleOrdinaryOutcome() }
@@ -262,9 +299,34 @@ struct SendPendingScreen: View {
         }
     }
 
+    private func checkPaykitRetry() async {
+        guard let attempt = onchainAttempt, attempt.paykitAttemptId != nil else { return }
+        isPaykitRetryOffered = await paykitRetry.isOffered(attempt)
+    }
+
+    private func applyHardwareOutcome(of payment: HardwarePayment) {
+        guard let route = Self.hardwareRoute(
+            for: try? PaykitMethodJournal.live.attempt(payment.attemptId), payment: payment, context: app.contactPaymentContext
+        ) else { return }
+        ordinarySendResolved = true
+        navigationPath.append(route)
+    }
+
+    /// Where the end of a signed payment takes the screen that waits on it; nil while it is open.
+    static func hardwareRoute(for attempt: PaykitMethodAttempt?, payment: HardwarePayment, context: ContactPaymentContext?) -> SendRoute? {
+        switch attempt?.state {
+        case .paid:
+            .recoveredSuccess(paymentId: payment.transactionId, walletId: payment.walletId)
+        case .failed:
+            .failure(SendFailureContext(error: AppError(paymentFailureReason: nil), retryRoute: .confirm, contactPaymentContext: context))
+        case .submitting, nil:
+            nil
+        }
+    }
+
     private func applySparkWithdrawalResolution(_ resolution: SparkContactWithdrawalResolution) {
         guard !ordinarySendResolved, let attempt = sparkWithdrawal,
-              let route = Self.sparkWithdrawalRoute(for: resolution, attempt: attempt)
+              let route = Self.sparkWithdrawalRoute(for: resolution, attempt: attempt, context: app.contactPaymentContext)
         else { return }
         ordinarySendResolved = true
         navigationPath.append(route)
@@ -272,8 +334,12 @@ struct SendPendingScreen: View {
 
     /// Whether "Retry original payment" shows: for a Spark exit's funding only while its release is not offered, so the
     /// exit no longer needing it shows the release in its place. The retry itself checks the exit again before dispatch.
-    static func offersRetry(_ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool) -> Bool {
-        attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true))
+    /// A Paykit payment's shows once `PaykitSavingsRetry` offers it.
+    static func offersRetry(
+        _ attempt: OnchainSendAttempt?, isSparkExitFunding: Bool, releaseOffered: Bool, isPaykitRetryOffered: Bool = false
+    ) -> Bool {
+        attempt?.canRetrySamePayment == true && !(isSparkExitFunding && (releaseOffered || attempt?.releaseApproved == true)) &&
+            (attempt?.paykitAttemptId == nil || isPaykitRetryOffered)
     }
 
     static func abandonNoteKey(_ attempt: OnchainSendAttempt?) -> String {
@@ -283,22 +349,26 @@ struct SendPendingScreen: View {
         return attempt?.mayFundSparkExit == true ? "wallet__onchain_abandon_exit_note" : "wallet__onchain_abandon_note"
     }
 
-    /// Whether the screen reads the node wallet's on-chain send attempts: never for a Spark withdrawal, which creates
-    /// none, so an unrelated unresolved send never shows as this one; its journal settles it instead.
-    static func readsNodeOnchainAttempts(sparkWithdrawal: SparkWithdrawalAttempt?) -> Bool {
-        sparkWithdrawal == nil
+    /// Whether the screen reads the node wallet's on-chain send attempts: never for a Spark withdrawal or a hardware
+    /// wallet's payment, which create none, so an unrelated unresolved send never shows as this one; their own records
+    /// settle them instead.
+    static func readsNodeOnchainAttempts(sparkWithdrawal: SparkWithdrawalAttempt?, hardware: HardwarePayment? = nil) -> Bool {
+        sparkWithdrawal == nil && hardware == nil
     }
 
     /// Where the journal's close takes the screen waiting on `attempt`: a success once Spark sent it, a failure that can
     /// be tried again once it never did, and nowhere for another withdrawal.
-    static func sparkWithdrawalRoute(for resolution: SparkContactWithdrawalResolution, attempt: SparkWithdrawalAttempt) -> SendRoute? {
+    static func sparkWithdrawalRoute(
+        for resolution: SparkContactWithdrawalResolution, attempt: SparkWithdrawalAttempt, context: ContactPaymentContext? = nil
+    ) -> SendRoute? {
         guard resolution.attempt == attempt else { return nil }
         if let txId = resolution.txId {
             return .success(paymentId: txId)
         }
         return .failure(SendFailureContext(
             error: AppError(message: "wallet__payment_failed_description", debugMessage: "Spark never sent the contact withdrawal"),
-            retryRoute: .confirm
+            retryRoute: .confirm,
+            contactPaymentContext: context
         ))
     }
 
@@ -320,8 +390,9 @@ struct SendPendingScreen: View {
                 app.toast(type: .warning, title: t("wallet__onchain_retry_invalid_fee"))
                 return
             }
+            let beforeSubmission = try await paykitRetry.submissionCheck(original)
             _ = try await attemptService.retrySamePayment(
-                using: LightningService.shared, context: context, satsPerVbyte: feeRate,
+                using: LightningService.shared, context: context, satsPerVbyte: feeRate, beforeSubmission: beforeSubmission,
                 approvePrepared: { prepared in
                     guard let fee = prepared.miningFeeSats else { throw OnchainSendAttemptError.retryUnavailable }
                     let message = original.address + "\n" + CurrencyFormatter.formatSats(original.amountSats) + "\n" +
@@ -346,9 +417,8 @@ struct SendPendingScreen: View {
                     }
                     // Read right before dispatch: a Spark exit's funding is paid again only while the exit still asks for it.
                     try await SparkExitFundingRelease.authorizePayAgain(attempt)
-                    // A Paykit v0.1 request can no longer be paid, so its send is only released.
                     if attempt.requestId != nil {
-                        throw OnchainSendAttemptError.retryUnavailable
+                        try await paykitRetry.authorize(attempt)
                     }
                 }
             )
@@ -447,7 +517,10 @@ struct SendPendingScreen: View {
     }
 
     private var onchainPendingMessage: String {
-        if sparkWithdrawal != nil {
+        if hardware != nil {
+            return t("wallet__onchain_hardware_pending")
+        }
+        if sparkWithdrawal != nil || isUnclear {
             return t("wallet__onchain_unknown_pending")
         }
         if onchainStateUnavailable {
@@ -525,6 +598,10 @@ struct SendPendingScreen: View {
         foundActivity = .onchain(resolution.activity)
         onchainAttempt?.status = .accepted
         onchainAttempt?.localFollowupComplete = true
+        if let attempt = onchainAttempt, paykitRetry.paysRequest(attempt) {
+            navigationPath.append(.recoveredSuccess(paymentId: resolution.txid, walletId: WalletScope.default))
+            return
+        }
         if resolution.isSparkFunding {
             sheets.hideSheet(reason: "Recovered Spark funding")
             // An open Spending Confirm follows it at the chosen speed; otherwise leave the funding flow for home.
@@ -546,9 +623,8 @@ struct SendPendingScreen: View {
         return true
     }
 
-    private func applyPendingResolutionIfNeeded(_ resolution: SendSheetPendingResolution?) {
-        guard let paymentHash, let resolution, resolution.paymentHash == paymentHash else { return }
-        app.consumeSendSheetPendingResolution(paymentHash: paymentHash)
+    private func applyPendingResolutionIfNeeded() {
+        guard let paymentHash, let resolution = app.consumeSendSheetPendingResolution(paymentHash: paymentHash) else { return }
         if resolution.success {
             Task { @MainActor in
                 if retryRoute == .quickpay, let feePaidSats = resolution.feePaidSats, let amountSats = wallet.sendAmountSats {
@@ -564,7 +640,8 @@ struct SendPendingScreen: View {
                 error: AppError(paymentFailureReason: resolution.failureReason),
                 retryRoute: retryRoute,
                 routingCacheResetAttempted: routingCacheResetAttempted,
-                paymentRequest: paymentRequest
+                paymentRequest: paymentRequest,
+                contactPaymentContext: app.contactPaymentContext
             )))
         }
     }

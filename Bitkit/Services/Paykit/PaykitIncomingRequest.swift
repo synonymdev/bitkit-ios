@@ -31,6 +31,8 @@ struct PaykitIncomingRequest: Identifiable {
     let note: String
     let expiresAt: Date?
     private(set) var status: Status
+    /// Whether a shop sent it, which Bitkit's own requests say by carrying no label.
+    let isMerchantRequest: Bool
     /// The endpoint it was paid to, nil unless it is paid and this wallet's payments say.
     var paidEndpoint: String?
     /// Whether this wallet paid an on-chain endpoint from its spending balance.
@@ -69,10 +71,18 @@ struct PaykitIncomingRequest: Identifiable {
         var request = self
         if ids.contains(id) {
             request.status = .beingPaid
-        } else if isPayable, let expiresAt, expiresAt <= date {
+        } else if isPayable, isExpired(at: date) {
             request.status = .expired
         }
         return request
+    }
+
+    var expiresAtMs: UInt64? {
+        expiresAt.map { UInt64(($0.timeIntervalSince1970 * 1000).rounded()) }
+    }
+
+    func isExpired(at date: Date) -> Bool {
+        expiresAt.map { $0 <= date } ?? false
     }
 
     /// The request as shown once the user dismissed it here: Paykit reads it like one its payee cancelled.
@@ -100,6 +110,7 @@ struct PaykitIncomingRequest: Identifiable {
         usdtUnits = PaykitUsdt.units(request.amount)
         note = PaykitPaymentReference.note(request.paymentReference)
         expiresAt = request.proposalExpiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+        isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
         held = request.held
         status = Self.status(request.status, receipted: request.receipt != nil)

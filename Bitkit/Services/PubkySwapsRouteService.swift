@@ -3,6 +3,27 @@ import Foundation
 import LDKNode
 import os
 
+/// A Paykit payment routed through a Pubky Swaps provider: the endpoint, the route once quoted, and its provider.
+struct PaykitSwapRoute: Equatable {
+    let endpoint: BitkitCore.PaykitEndpoint
+    var quote: PubkySwapRouteQuote?
+    var providerName: String?
+
+    /// The most the quoted swap can cost, its hold invoice's routing included: the fee the user reviews and the payment
+    /// keeps to.
+    var reviewedFeeSats: UInt64? {
+        quote.map { PubkySwapsRouteService.reviewedFeeSats(sats: $0.deliveredSat, debitSats: $0.debitSat) }
+    }
+
+    /// The route as `quote` pays it, its provider named when it is one of `contacts`.
+    func quoted(_ quote: PubkySwapRouteQuote, contacts: [PubkyContact]) -> PaykitSwapRoute {
+        PaykitSwapRoute(
+            endpoint: endpoint, quote: quote,
+            providerName: contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, quote.providerPubky) }?.displayName
+        )
+    }
+}
+
 /// How a swap's claim wait ended without a claim: bitkit-core failed the swap, or the wait ran out with the outcome
 /// still open, when the provider may yet settle the hold invoice.
 enum PubkySwapClaimError: Error {
@@ -26,6 +47,18 @@ enum PubkySwapsRouteService {
         Env.isPubkySwapsRouteEnabled
     }
 
+    /// A contact whose only endpoints are on-chain, paid when savings cannot cover it but spending can.
+    static func route(for context: ContactPaymentContext, address: String, onchainBalanceSats: UInt64,
+                      lightningBalanceSats: UInt64) -> PaykitSwapRoute?
+    {
+        guard isEnabled, context.incomingPaymentRequest == nil, !address.isEmpty,
+              context.destinations.allSatisfy({ $0.kind == .onchain }),
+              onchainBalanceSats <= UInt64(Env.dustLimit), lightningBalanceSats > 0,
+              let endpoint = context.destinations.first?.endpoint
+        else { return nil }
+        return PaykitSwapRoute(endpoint: BitkitCore.PaykitEndpoint(methodId: endpoint, value: address))
+    }
+
     /// The fee the user reviews for a swap that delivers `sats` for a hold invoice of `debitSats`: the swap's own fee
     /// and the most the hold invoice's routing may cost, which a send's own limit allows.
     static func reviewedFeeSats(sats: UInt64, debitSats: UInt64) -> UInt64 {
@@ -43,15 +76,17 @@ enum PubkySwapsRouteService {
         )
     }
 
+    /// Quotes a swap by any of the user's providers, or only by `provider`.
     static func quote(
         amountSats: UInt64,
         endpoint: BitkitCore.PaykitEndpoint,
         lightningSpendableSats: UInt64,
         onchainSpendableSats: UInt64,
         contacts: [String],
+        provider: String? = nil,
         serviceLegs: [ServiceRouteLeg] = []
     ) async throws -> BitkitCore.PaykitRoute {
-        let candidates = Self.candidates(contacts: contacts)
+        let candidates = provider.map { [$0] } ?? Self.candidates(contacts: contacts)
         Logger.debug("Routing Paykit payment via \(candidates.map(PubkyPublicKeyFormat.redacted))", context: "PubkySwapsRoute")
         let (mnemonic, passphrase) = try secrets()
         return try await pubkySwapsRoutePaykitPayment(

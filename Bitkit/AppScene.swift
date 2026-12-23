@@ -1,5 +1,6 @@
 import Combine
 import LDKNode
+import Paykit
 import SwiftUI
 import UserNotifications
 
@@ -102,6 +103,7 @@ struct AppScene: View {
     @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
     @State private var paymentRequests = PaymentRequestsModel()
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
+    @State private var paymentRequestPreparation: PaymentRequestPreparation?
     @State private var hasPendingExpiryToast = false
 
     private var nodeRestarter: NodeRestarter {
@@ -387,6 +389,14 @@ struct AppScene: View {
                 }
             }
             .onChange(of: pubkyProfile.automaticPaykitSession) { presentIfReady() }
+            .onChange(of: paymentRequests.opening?.id) {
+                guard let opening = paymentRequests.opening else { return }
+                openPaymentRequest(opening.request)
+            }
+            .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
+                guard isInvalid, let paymentRequestPreparation else { return }
+                endPaymentRequestPreparation(paymentRequestPreparation)
+            }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
                     pubkyProfile.sessionRestorationFailed = false
@@ -1237,6 +1247,7 @@ struct AppScene: View {
             failedStartRetry.appEnteredBackground()
             if settings.pinEnabled {
                 // If PIN is enabled, lock the app when the app goes to the background
+                paymentRequestPreparation?.suspendForAppLock(sheets: sheets)
                 scannerManager.invalidateScansForAppLock()
                 app.noteAppLocked()
                 isPinVerified = false
@@ -1332,13 +1343,120 @@ struct AppScene: View {
             identity: { $0.publicKey },
             lastFeedReadIdentity: { PaykitWalletService.lastFeedReadIdentity },
             isReady: { canPresentPaymentRequest },
-            present: { sheets.showSheet(.paymentRequest, data: $0) }
+            present: { openPaymentRequest($0, destinations: $1) }
         ))
     }
 
-    /// Says that a request expired before the user opened it. The review says so itself for the one it shows.
+    /// Shows the request in Send at once, which turns into its review once the ways to pay it are known. Only one the user
+    /// opened, so without `destinations`, says why it can't be paid now; one that opened by itself tries again later.
+    private func openPaymentRequest(_ request: PaykitIncomingRequest, destinations: [PaykitDestination]? = nil) {
+        guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return }
+        if let obstacle = paymentRequests.obstacle(toPaying: request.id) {
+            if destinations == nil {
+                obstacle.toast(in: app)
+            }
+            return
+        }
+        let preparation = PaymentRequestPreparation(request: request, session: pubkyProfile.currentSession)
+        paymentRequestPreparation = preparation
+        sheets.showSheet(.send, data: SendConfig(
+            view: .confirm,
+            preparation: preparation,
+            onDismiss: { preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed) }
+        ))
+        Task {
+            let obstacle = await prepare(request, for: preparation, destinations: destinations)
+            guard preparation.resolvedRoute == nil else { return }
+            let wasCurrent = isCurrent(preparation)
+            endPaymentRequestPreparation(preparation)
+            if wasCurrent, destinations == nil {
+                obstacle?.toast(in: app)
+            }
+        }
+    }
+
+    /// Resolves the request to its review. Returns why it can't be paid now, or nil when it can or the user was told already.
+    private func prepare(
+        _ request: PaykitIncomingRequest, for preparation: PaymentRequestPreparation, destinations known: [PaykitDestination]?
+    ) async -> PaymentRequestObstacle? {
+        do {
+            let destinations = if let known {
+                known
+            } else {
+                try await PaykitWalletRequests.shared.destinations(of: request.id, held: request.held)
+            }
+            guard isCurrent(preparation) else { return nil }
+            let context = ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: destinations)
+            guard !destinations.isEmpty, app.claimContactPaymentContext(context) else { return .unavailable }
+            preparation.paymentContext = context
+            try await app.handleScannedData(
+                PaykitDestination.paymentRequest(from: destinations),
+                claimedContactPaymentContext: context,
+                alternativeOnchainBalanceSats: hwWalletManager.maximumFundingBalanceSats
+            )
+            guard isCurrent(preparation), app.ownsContactPaymentContext(context) else { return nil }
+            guard PaymentNavigationHelper.appropriateSendRoute(app: app, currency: currency, settings: settings) != nil,
+                  let route = PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings)
+            else {
+                guard app.didRejectScannedPayment else { return .unavailable }
+                markPaymentRequestShown(request)
+                return nil
+            }
+            _ = preparation.complete(route: route, session: pubkyProfile.currentSession, app: app, sheets: sheets)
+            return nil
+        } catch let error as PaykitAmountError {
+            guard isCurrent(preparation) else { return nil }
+            markPaymentRequestShown(request)
+            app.toast(error)
+            return nil
+        } catch let error as WalletError {
+            return PaymentRequestObstacle(refusal: PaykitWalletRequests.failure(of: error)?.code())
+        } catch is CancellationError {
+            return nil
+        } catch {
+            return .unavailable
+        }
+    }
+
+    private func markPaymentRequestShown(_ request: PaykitIncomingRequest) {
+        guard let identity = pubkyProfile.publicKey else { return }
+        PaykitShownRequests.keychain.markShown(request.id, identity: identity)
+    }
+
+    private func isCurrent(_ preparation: PaymentRequestPreparation) -> Bool {
+        scenePhase == .active && (isPinVerified || !settings.pinEnabled) && PaykitFeatureFlags.isUIEnabled &&
+            !app.showDrawer && preparation.ownsSheet(sheets) &&
+            preparation.visibleRequest(session: pubkyProfile.currentSession, paymentContext: app.contactPaymentContext) != nil
+    }
+
+    private var isPaymentRequestPreparationInvalid: Bool {
+        guard let paymentRequestPreparation else { return false }
+        if paymentRequestPreparation.resolvedRoute != nil {
+            return !paymentRequestPreparation.ownsSheet(sheets) ||
+                (paymentRequestPreparation.isSuspendedForAppLock &&
+                    !paymentRequestPreparation.ownsResolvedContext(session: pubkyProfile.currentSession, app: app, sheets: sheets))
+        }
+        return !isCurrent(paymentRequestPreparation)
+    }
+
+    private func endPaymentRequestPreparation(_ preparation: PaymentRequestPreparation) {
+        let context = preparation.paymentContext
+        preparation.clear()
+        if let context, app.ownsContactPaymentContext(context) {
+            app.resetSendState()
+            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
+        }
+        if preparation.ownsSheet(sheets) {
+            sheets.hideSheet(reason: "Incoming payment request preparation ended")
+        }
+        if paymentRequestPreparation === preparation {
+            paymentRequestPreparation = nil
+        }
+    }
+
+    /// Says that a request expired before the user opened it.
     private func queueExpiryToast() {
-        let openRequestId = sheets.paymentRequestSheetItem?.request.id
+        let openRequestId = app.contactPaymentContext?.incomingPaymentRequest?.id
         guard paymentRequests.expired.contains(where: { $0 != openRequestId }) else { return }
         hasPendingExpiryToast = true
         showPendingExpiryToast()

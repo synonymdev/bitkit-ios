@@ -1,19 +1,22 @@
 <journey name="Contact Request Or Pay">
   <description>
-    Verifies that Pay on a contact offers Request or Pay, that Request opens the Payment Request amount screen for that contact, and that Pay opens the contact payment sheet, which pays the contact's private list first. Requires two Bitkit instances saved as each other's contacts, built with Paykit UI enabled, with the payer funded; see README.md. Paying needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true and a Paykit release that carries pay-without-request (pubky/paykit-rs#956); with the flag off, as in every release build today, the sheet's Pay is disabled: verify that instead and skip the steps after it. Open the contact with xcrun simctl openurl booted "bitkit://contact?pubky=&lt;requester-public-key&gt;".
+    Verifies that Pay on a contact offers Request or Pay, that paying shows progress on the sheet until the Send amount screen opens, that closing the sheet meanwhile pays nothing, and that Request opens the Payment Request amount screen. Requires two Bitkit instances saved as each other's contacts, built with Paykit UI enabled, with the payer funded and no Spark balance; see README.md. Also save a third contact that publishes no payment endpoints, for the failure check. Paying needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to true and a Paykit release that carries pay-without-request (pubky/paykit-rs#956); with the flag off, as in every build today, the sheet's Pay is disabled: verify that instead and skip the Pay steps. Let the payer run for a minute after launch before starting, so start-up Paykit work does not dominate the timings. Open the contact with xcrun simctl openurl booted "bitkit://contact?pubky=&lt;requester-public-key&gt;".
   </description>
   <actions>
     <action>Open bitkit://contact?pubky=&lt;requester-public-key&gt; on the payer</action>
     <action>Verify Contact Detail opens with the requester's name (id "ContactViewName")</action>
     <action>Tap Pay (id "ContactPay")</action>
     <action>Verify the Request or Pay sheet (id "RequestOrPaySheet") appears with a Pay (id "RequestOrPayPay") and a Request (id "RequestOrPayRequest") button</action>
-    <action>Tap Request on the sheet</action>
-    <action>Verify the Payment Request amount screen (id "PaymentRequestAmount") opens for that contact, then close the sheet</action>
-    <action>Verify Contact Detail is visible and tap Pay (id "ContactPay") again</action>
-    <action>With canPayWithoutRequest off, verify Pay on the sheet is disabled and stop here</action>
-    <action>Tap Pay on the sheet and verify the contact payment sheet (id "ContactPaymentSheet") opens on its amount step and the Request or Pay sheet is gone</action>
-    <action>Enter 1000 and continue; verify the review shows the amount (id "ContactPaymentReviewAmount") and Spending selected (id "ContactPaymentPayFrom-spending")</action>
-    <action>Tap Pay (id "ContactPaymentPay") and verify the payment completes: the sheet closes and the requester's wallet shows 1000 received</action>
-    <action>Open Send and choose Contact; verify the contact picker lists the requester (id "SendContact-" followed by its pubky), tap it and verify the contact payment sheet opens; close it without paying</action>
+    <action>Tap Request on the sheet and verify the Payment Request amount screen (id "PaymentRequestAmount") opens for that contact, then close the sheet</action>
+    <action>Tap Pay (id "ContactPay") again. With canPayWithoutRequest off, verify Pay on the sheet is disabled and stop here</action>
+    <action>Tap Pay on the sheet and immediately swipe down from the grabber while it is loading. Verify the sheet closes and Contact Detail stays visible for 10 seconds without opening the Send amount screen (id "SendAmount"). If it opens before the swipe starts, close it and repeat</action>
+    <action>Tap Pay (id "ContactPay") again and verify the sheet reopens with Pay enabled</action>
+    <action>Tap Pay on the sheet and verify the sheet stays open, its Pay button shows a loading spinner and Request is disabled</action>
+    <action>Verify the Send amount screen (id "SendAmount") opens within 3 seconds and the Request or Pay sheet is gone</action>
+    <action>Enter 1000 and tap Continue (id "ContinueAmount"); verify the Confirm screen (id "SendConfirm") shows 1000, and under Show details (id "SendConfirmToggleDetails") that From is Spending and the recipient (id "ReviewContactRecipient") is the requester</action>
+    <action>Swipe to pay (id "GRAB"), verify the success screen (id "SendSuccess") appears and the requester's wallet shows 1000 received, then tap Close (id "Close")</action>
+    <action>Open Send and choose Contact. Tap a saved contact and verify only its row shows loading while its payment details are read and all rows are disabled meanwhile. When that finishes, verify the Send amount screen opens; close it without paying</action>
+    <action>Open Send, choose Contact and tap the contact with no payment endpoints (id "SendContact-" followed by its pubky). Verify an error toast appears, no amount screen opens and a contact can be picked again</action>
+    <action>Tap the requester, verify the Send amount screen opens, and close it without paying</action>
   </actions>
 </journey>

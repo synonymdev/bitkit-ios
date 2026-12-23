@@ -30,6 +30,10 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
     /// The hold invoice hash of a swap-routed on-chain attempt, nil for others.
     var swapHoldHash: @Sendable (_ attemptId: String) -> String? = { PaykitRailOnchainSends.shared.send($0)?.holdHash }
+    /// Whether the app itself tells how an attempt it follows ended, so a notice would tell it twice.
+    var isToldByApp: @Sendable (_ attemptId: String, _ isPaid: Bool) async -> Bool = { attemptId, isPaid in
+        await AppViewModel.followingPayments?.tellsEnd(ofAttempt: attemptId, isPaid: isPaid) ?? false
+    }
 
     static let live = PaykitAppOutcomeEffects(
         checks: .live,
@@ -81,16 +85,24 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         contacts.forget(payment: id)
     }
 
-    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async throws {
+    /// What the user is told about `outcome`; nil while it can still change on its own.
+    static func notice(for outcome: PaymentOutcome, attempt: PaykitMethodAttempt?) -> Notice? {
+        switch PaykitOutcomeRank(outcome) {
+        case .paid: .paid
+        case .failed: attempt?.refusal.map { .refused($0, minimumSats: attempt?.minimumSats) } ?? .failed
+        case .needsCheck: .needsCheck
+        case .open: nil
+        }
+    }
+
+    func apply(_ outcome: PaymentOutcome, payment: PaymentEntry?, attempt: PaykitMethodAttempt?, isShown: Bool) async throws {
         let attemptId = PaykitOutcomeRank.attemptId(outcome)
         switch PaykitOutcomeRank(outcome) {
         case .paid:
             try checks.clear(attemptId: attemptId)
             await link(payment: payment, attempt: attempt)
-            await notify(.paid)
         case .failed:
             try checks.clear(attemptId: attemptId)
-            await notify(attempt?.refusal.map { .refused($0, minimumSats: attempt?.minimumSats) } ?? .failed)
         case .needsCheck:
             // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
             try checks.save(PaykitPaymentCheck(
@@ -98,10 +110,15 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 requestHash: payment?.requestHash,
                 activity: attempt.flatMap(activity(of:))
             ))
-            await notify(.needsCheck)
         case .open:
             break
         }
+        guard !isShown, let notice = Self.notice(for: outcome, attempt: attempt) else { return }
+        // A payment that needs a check is always told, whatever the app told before.
+        if notice != .needsCheck, await isToldByApp(attemptId, notice == .paid) {
+            return
+        }
+        await notify(notice)
     }
 
     func keepUnanswered(_ attempt: PaykitMethodAttempt, requestHash: Data?) throws {
