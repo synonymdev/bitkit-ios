@@ -902,9 +902,10 @@ struct PubkyAuthApprovalSheet: View {
         let isStillUnlocked = app.lockCheck()
         do {
             try await PubkyAuthShopAuthorization(
-                approve: { [request = config.request, usdt, settings] in
+                approve: { [request = config.request, shownPublicKey, usdt, settings] in
                     try await PaykitShopConnection(visit: visit).connect(
-                        request, choice: choice, usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
+                        request, shownPublicKey: shownPublicKey, choice: choice,
+                        usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
                     )
                 },
                 signIn: ringSignIn(link: link, choice: choice, visit: visit),
@@ -976,8 +977,12 @@ struct PubkyAuthApprovalSheet: View {
         } ?? t("pubky_auth__watch_only_account_fallback_name")
     }
 
+    private var shownPublicKey: String? {
+        pubkyProfile.publicKey ?? pubkyProfile.profile?.publicKey
+    }
+
     private var truncatedPublicKey: String {
-        pubkyAuthDisplayPublicKey(pubkyProfile.publicKey ?? pubkyProfile.profile?.publicKey)
+        pubkyAuthDisplayPublicKey(shownPublicKey)
     }
 
     private func onBack() {

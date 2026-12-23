@@ -1042,7 +1042,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     @MainActor
     func testApprovalThatGoesThroughAfterItsSheetWasClosedIsTold() throws {
         defer { ToastWindowManager.shared.hideToast() }
-        let request = try PubkyAuthRequest.parse(url: approvalTestAuthUrl())
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
         for (isClosed, isLockedSince) in [(false, false), (true, false), (false, true)] {
             ToastWindowManager.shared.hideToast()
             let sheets = SheetViewModel()

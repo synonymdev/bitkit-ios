@@ -38,9 +38,11 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         "/pub/pubky-dispatch/v1/apps/\(appId.hex).json"
     }
 
-    private func authorizedApps(_ host: FakeAppHost, _ grants: Grants = Grants()) -> PaykitAuthorizedApps {
+    private func authorizedApps(
+        _ host: FakeAppHost, _ grants: Grants = Grants(), secretKeyHex: String = String(repeating: "11", count: 32)
+    ) -> PaykitAuthorizedApps {
         PaykitAuthorizedApps(
-            approval: host.approval(secretKeyHex: String(repeating: "11", count: 32)),
+            approval: host.approval(secretKeyHex: secretKeyHex),
             records: PaykitAppRecords(defaults: defaults),
             ownAppId: { self.ownAppId },
             endGrants: { _, path in
@@ -67,7 +69,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
             summary(ownAppId, expiresAtMs: 1),
         ]
         let apps = authorizedApps(host)
-        apps.records.setName("shop.test", of: shopAppId)
+        apps.records.setName("shop.test", of: shopAppId, identity: FakeAppHost.publicKey)
 
         let list = try await apps.load(now: now)
 
@@ -195,6 +197,64 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(grants.ended, [])
     }
 
+    /// As after a sign-out or wipe. The next open wallet of the pubky goes on.
+    func testDisconnectEndsNothingMoreOnceThePaykitWalletCloses() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        host.onRevoke = { host.wallet?.close() }
+        let grants = Grants()
+        let apps = authorizedApps(host, grants)
+
+        try await apps.disconnect(shopAppId)
+
+        XCTAssertEqual(host.calls, ["revoke"])
+        XCTAssertFalse(apps.records.isDisconnected(shopAppId, identity: FakeAppHost.publicKey))
+
+        host.onRevoke = {}
+        await authorizedApps(host, grants).finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+    }
+
+    // MARK: - One app with two pubkys
+
+    func testWhatIsKeptOfAnAppCountsOnlyForItsPubky() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId)]
+        let apps = authorizedApps(host)
+        apps.records.setName("shop.test", of: shopAppId, identity: FakeAppHost.publicKey)
+        try await apps.disconnect(shopAppId)
+
+        let otherHost = FakeAppHost()
+        otherHost.apps = [summary(shopAppId)]
+        let grants = Grants()
+        let otherApps = authorizedApps(otherHost, grants, secretKeyHex: String(repeating: "22", count: 32))
+        var list = try await otherApps.load()
+        XCTAssertEqual(list.map(\.status), [.connected])
+        XCTAssertEqual(list.map(\.name), [nil])
+
+        otherHost.apps = [summary(shopAppId, .removed)]
+        await otherApps.finishDisconnects()
+        XCTAssertEqual(grants.ended, [path(of: shopAppId)])
+        list = try await otherApps.load()
+        XCTAssertEqual(list, [])
+    }
+
+    func testAnAppThatIsStillConnectedIsAlwaysListed() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId), summary(otherAppId, .revoking(atDispatch: false))]
+        let grants = Grants()
+        let apps = authorizedApps(host, grants)
+        for appId in [shopAppId, otherAppId] {
+            apps.records.setDisconnected(appId, identity: FakeAppHost.publicKey)
+        }
+
+        let list = try await apps.load()
+        await apps.finishDisconnects()
+
+        XCTAssertEqual(list.map(\.status), [.connected, .disconnected])
+        XCTAssertEqual(grants.ended, [path(of: otherAppId)])
+    }
+
     /// The real call, which checks the path before it signs in: `/` would name what every app may use.
     func testGrantsAreEndedOnlyForAPathOfOneApp() async {
         for path in ["/", "pub/pubky-dispatch/v1/apps/", "/pub/../apps.json"] {
@@ -213,7 +273,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
 
     /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
     private func ringApps(_ host: FakeAppHost, _ grants: Grants = Grants(), sharedKey: String?) -> PaykitAuthorizedApps {
-        var apps = authorizedApps(host, grants)
+        var apps = authorizedApps(host, grants, secretKeyHex: sharedKey ?? String(repeating: "22", count: 32))
         apps.approval.secretKeyHex = {
             PaykitWalletService.heldSecretKeyHex(
                 adopted: (SharedPubkyKeychain.ringSourceApp, "pubky"), storedKey: { String(repeating: "11", count: 32) },
