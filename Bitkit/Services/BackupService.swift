@@ -971,7 +971,8 @@ class BackupService {
             try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
         }
         let addressTypes = await reservations.newlyReservedAddressTypes(
-            in: additions.reservedReceiveIndexCeilings, givenAddresses: additions.givenAddresses
+            in: additions.reservedReceiveIndexCeilings, givenAddresses: additions.givenAddresses,
+            legacyPublicAddresses: additions.legacyPublicAddresses
         )
         // Before the reservations are saved, so a stop in between can't leave a type unwatched for good.
         await SettingsViewModel.shared.ensureMonitoring(addressTypes)
