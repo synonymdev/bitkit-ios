@@ -3931,7 +3931,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return PaykitAutomaticPayments(
             wallet: { wallet }, file: PaykitStateFile(url: url), journal: PaykitMethodJournal(store: journalStore),
             isAppActive: { true }, canPay: { _ in canPay },
-            pay: { try await host.payAutomatically($0, allowance: $1, sats: $2) }, tell: { _ in }, now: now
+            pay: { try await host.payAutomatically($0, allowance: $1, sats: $2) }, tell: { _ in },
+            now: now, sleep: { _ in }
         )
     }
 

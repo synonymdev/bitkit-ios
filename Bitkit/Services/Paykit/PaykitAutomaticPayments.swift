@@ -85,6 +85,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let pay: Pay
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     private let now: @Sendable () -> Date
+    private let sleep: @Sendable (Duration) async -> Void
     private let lock = NSLock()
     /// Requests handed to the user, by `RequestId.key`, each with every Allowance this wallet paid under then: once these
     /// change or the app starts again, one that isn't the user's for good is tried once more.
@@ -110,7 +111,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         pay: @escaping Pay = { try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2) },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
         self.wallet = wallet
         self.file = file
@@ -121,6 +123,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.pay = pay
         self.tell = tell
         self.now = now
+        self.sleep = sleep
     }
 
     // MARK: Feed
@@ -243,13 +246,25 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             let key = candidate.request.id.key
             let end = await payCandidate(candidate)
             hasBegun = hasBegun || end == .begun
-            lock.withLock {
+            let beganToWait = lock.withLock {
                 due.remove(key)
-                deferred[key] = end == .deferred ? deferred[key] ?? now() : nil
+                defer { deferred[key] = end == .deferred ? deferred[key] ?? now() : nil }
+                return end == .deferred && deferred[key] == nil
             }
             Self.notifyRequestsChanged()
+            if beganToWait {
+                notifyAfterHiddenWait()
+            }
         }
         return hasBegun
+    }
+
+    /// Nothing else tells the lists that a request has waited long enough to show, as while no read goes through.
+    private func notifyAfterHiddenWait() {
+        Task { [sleep] in
+            await sleep(.seconds(Self.hiddenWait))
+            Self.notifyRequestsChanged()
+        }
     }
 
     /// Whether Paykit knows every payment made before this wallet opened. It can take several reads, and until then Paykit

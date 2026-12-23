@@ -192,7 +192,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     /// A new one on the same files is the app after a restart.
-    private func service(canPay ready: (@Sendable (UInt64) async -> Bool)? = nil) -> PaykitAutomaticPayments {
+    private func service(
+        canPay ready: (@Sendable (UInt64) async -> Bool)? = nil,
+        sleep: @escaping @Sendable (Duration) async -> Void = { _ in }
+    ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
         return PaykitAutomaticPayments(
             wallet: { wallet },
@@ -203,7 +206,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             canPay: ready ?? { _ in canPay.withLock { $0 } },
             pay: { try await payer.pay($0, $1, $2) },
             tell: { event in told.withLock { $0.append(event) } },
-            now: { date.withLock { $0 } }
+            now: { date.withLock { $0 } },
+            sleep: sleep
         )
     }
 
@@ -659,6 +663,30 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         await read([request], by: service)
         XCTAssertEqual(try store.load().map(\.state), [.paid], "The list came")
+    }
+
+    func testTheListsLearnThatARequestWaitedAMinuteWithoutAnotherRead() async throws {
+        payer.answer(.success(.refused(code: "read_again")), .success(.refused(code: "read_again")))
+        let waits = OSAllocatedUnfairLock(initialState: [Duration]())
+        let minute = AsyncStream<Void>.makeStream()
+        let service = service(sleep: { duration in
+            waits.withLock { $0.append(duration) }
+            for await _ in minute.stream {}
+        })
+        try await wallet.set(allowances: [allowance()])
+        await service.afterReceive(wallet).value
+        let request = try request()
+        await read([request], by: service)
+        await read([request], by: service)
+
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+        date.withLock { $0 += PaykitAutomaticPayments.hiddenWait }
+        minute.continuation.finish()
+        await fulfillment(of: [told], timeout: 5)
+
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered, .init(waiting: [request.id]))
+        XCTAssertEqual(waits.withLock { $0 }, [.seconds(60)], "Once, from when it began to wait")
     }
 
     func testAWaitingRequestThatShowsDoesNotHideWhileItIsTriedAgain() async throws {
