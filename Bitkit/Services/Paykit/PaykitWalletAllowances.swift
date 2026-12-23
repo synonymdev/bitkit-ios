@@ -39,6 +39,8 @@ struct PaykitAllowance: Identifiable, Hashable {
     let counterparty: String
     let role: AllowanceRole
     private let recordedStatus: Status
+    /// Accepted, and on hold while Paykit checks its record for a conflict, which may never settle.
+    private let isHeldForCheck: Bool
     let perPaymentMaxSats: UInt64?
     let monthlyLimitSats: UInt64?
     /// The dollar limits the user picked when setting it.
@@ -58,7 +60,7 @@ struct PaykitAllowance: Identifiable, Hashable {
     }
 
     var canEnd: Bool {
-        recordedStatus == .active || recordedStatus == .awaitingAnswer
+        recordedStatus == .active || recordedStatus == .awaitingAnswer || isHeldForCheck
     }
 
     /// Proposed by this wallet and not answered yet.
@@ -99,6 +101,7 @@ struct PaykitAllowance: Identifiable, Hashable {
         self.counterparty = counterparty
         self.role = role
         recordedStatus = Self.status(view.status, proposedHere: view.proposedHere)
+        isHeldForCheck = view.status == .awaitingConflictCheck && view.acceptanceCreatedAtMs != nil
         perPaymentMaxSats = bitkitLimits?.perPayment
         monthlyLimitSats = bitkitLimits?.monthly
         limits = picked

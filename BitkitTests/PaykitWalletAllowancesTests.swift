@@ -336,6 +336,16 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
+    func testAnAllowanceStillCheckedForAConflictCanBeEndedOnceItWasAccepted() throws {
+        var checked = try view(1, status: .awaitingConflictCheck)
+        XCTAssertFalse(try XCTUnwrap(PaykitAllowance(checked)).canEnd, "Nothing was accepted")
+
+        checked.acceptanceCreatedAtMs = 1
+        let accepted = try XCTUnwrap(PaykitAllowance(checked))
+        XCTAssertTrue(accepted.canEnd, "The check may never settle")
+        XCTAssertEqual(accepted.status(at: Self.now), .conflicted)
+    }
+
     func testAnAskFromTheAlloweeOpensItsReviewOnceAndAnOfferNever() async throws {
         try await wallet.set(views: [
             view(1, role: .allowee, status: .proposed, proposedHere: false),
