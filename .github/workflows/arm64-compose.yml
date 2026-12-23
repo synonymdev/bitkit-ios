@@ -1,0 +1,82 @@
+name: Bitkit Compose on hosted ARM64 macOS
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/arm64-compose.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-compose-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regtest:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Check out the Bitkit E2E backend launcher
+        uses: actions/checkout@v7
+        with:
+          repository: synonymdev/bitkit-e2e-tests
+          ref: 0ff5003ebf198d5da97d018da1cd3642c51913dd
+          persist-credentials: false
+
+      - name: Install Colima, QEMU and Docker Compose
+        run: |
+          uname -m
+          test "$(uname -m)" = arm64
+          brew install colima qemu docker docker-compose
+          mkdir -p "$HOME/.docker/cli-plugins"
+          ln -sf "$(brew --prefix)/bin/docker-compose" "$HOME/.docker/cli-plugins/docker-compose"
+          docker compose version
+
+      - name: Start ARM64 Docker with QEMU software emulation
+        id: engine
+        timeout-minutes: 20
+        run: |
+          colima start --verbose --vm-type qemu --arch aarch64 --cpu 3 --memory 6 --disk 30
+          docker info
+          test "$(docker info --format '{{.Architecture}}')" = aarch64
+
+      - name: Verify Compose can run an ARM64 container
+        run: |
+          docker compose -p smoke -f - run --rm probe <<'YAML'
+          services:
+            probe:
+              image: busybox:1.37
+              command: ["sh", "-ec", "test \"$$(uname -m)\" = aarch64"]
+          YAML
+
+      - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
+        id: backend
+        timeout-minutes: 25
+        run: ./scripts/local-backend up
+
+      - name: Verify the macOS host can read the mounted fee fixture
+        run: |
+          stack="$(./scripts/local-backend path)"
+          curl --fail --show-error --retry 5 --retry-connrefused --max-time 10 \
+            http://127.0.0.1:23080/btc-fee-estimates.json | cmp - "$stack/btc-fee-estimates.json"
+
+      - name: Diagnose failures
+        if: failure()
+        timeout-minutes: 2
+        run: |
+          colima status || true
+          docker ps -a || true
+          df -h
+          vm_stat
+
+      - name: Remove regtest containers and volumes
+        if: always() && steps.backend.outcome != 'skipped'
+        timeout-minutes: 3
+        run: ./scripts/local-backend down --volumes --remove-orphans
+
+      - name: Stop Colima
+        if: always() && steps.engine.outcome != 'skipped'
+        timeout-minutes: 2
+        run: colima stop
