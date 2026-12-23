@@ -518,14 +518,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private func candidates(_ requests: [OneTimeRequest], allowances: [AllowanceView]) throws -> [Candidate] {
         guard !allowances.isEmpty else { return [] }
-        let (state, handedBackKeys, leftForGood) = try lock.withLock { try (file.load(), handedBack, leftForGood) }
+        let (state, handedBackKeys, leftKeys) = try lock.withLock { try (file.load(), handedBack, leftForGood) }
         let records = Set(allowances.map(\.record.hex))
         // One a payment was ever started for isn't tried again, whatever became of it.
         let attempted = try Set(journal.attempts().compactMap(\.paysFor))
         return requests.compactMap { request in
             let covering = allowances.filter { Self.covers($0, request, in: state) }
             guard !covering.isEmpty, request.status == .open, request.held == nil, !request.manualOnly,
-                  !state.manualRequests.contains(request.id.key), !leftForGood.contains(request.id.key),
+                  !state.manualRequests.contains(request.id.key), !leftKeys.contains(request.id.key),
                   handedBackKeys[request.id.key] != records,
                   !attempted.contains(PaykitIncomingRequest.ID(request: request.id).journalKey),
                   let sats = PaykitBitcoin.sats(request.amount), sats > 0
