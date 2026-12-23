@@ -343,7 +343,13 @@ struct PubkyAuthApprovalSheet: View {
             let tap = AuthorizeTap(publicKey: shownPublicKey, isStillUnlocked: app.lockCheck())
             Task { await authorizeShop(tap, approvedChoice: choice) }
         }
-        .onDisappear(perform: leaveRing)
+        .onDisappear {
+            leaveRing()
+            // A lock closes the sheet too, and it would open again at its start.
+            if state == .finishing {
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop approval goes on")
+            }
+        }
         .interactiveDismissDisabled(!state.canDismiss)
         .fullScreenCover(item: $tapToCheck) { tap in
             AuthCheck(
@@ -924,6 +930,8 @@ struct PubkyAuthApprovalSheet: View {
                     state = $0 == .authorize ? authorizeAgain(approvedChoice) : $0
                     if $0 == .success {
                         app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
+                    } else if $0 == .finishing {
+                        app.shopApprovalGoesOn(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
                     }
                 }
             ).run()

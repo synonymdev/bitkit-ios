@@ -2,6 +2,7 @@ import BitkitCore
 import Combine
 import LDKNode
 import os
+import Paykit
 import SwiftUI
 
 /// Published when a payment shown on the pending screen succeeds or fails.
@@ -1660,6 +1661,21 @@ extension AppViewModel {
         guard sheetViewModel.pubkyAuthApprovalSheetItem?.presentationID != presentationID || isLockedSince else { return }
         sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approved")
         toastResumedShopApproval(.completed)
+    }
+
+    /// Tells of an approval that Bitkit finished by itself. The shop's open sheet shows the success, so it isn't told twice.
+    func tellResumedShopApproval(_ approval: ResumedAppApproval) {
+        if approval.outcome == .completed, sheetViewModel.pubkyAuthApprovalSheetItem?.request.shop?.appId == approval.appId {
+            return
+        }
+        toastResumedShopApproval(approval.outcome)
+    }
+
+    /// Closes the sheet of a shop's approval that takes long when the app locked meanwhile, for the same reason. How it ends is
+    /// told then.
+    func shopApprovalGoesOn(presentationID: UUID, isLockedSince: Bool) {
+        guard isLockedSince else { return }
+        sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approval goes on")
     }
 
     /// Goes on with a shop's link Pubky Ring had. One that isn't finished needs its sheet, which asks Ring for the shop or

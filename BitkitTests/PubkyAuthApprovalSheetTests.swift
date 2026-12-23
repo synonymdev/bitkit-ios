@@ -1040,6 +1040,46 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
+    func testAnOpenSheetShowsTheSuccessOfItsShopWithoutAToast() throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        let appId = try XCTUnwrap(request.shop?.appId)
+        let ended: [(appId: Data, AppApprovalOutcome, isOpen: Bool, isTold: Bool)] = [
+            (appId, .completed, true, false), (appId, .completed, false, true), (appId, .unconfirmed, true, true),
+            (Data(repeating: 1, count: 16), .completed, true, true),
+        ]
+        for (appId, outcome, isOpen, isTold) in ended {
+            ToastWindowManager.shared.hideToast()
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            if isOpen {
+                sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            }
+
+            app.tellResumedShopApproval(ResumedAppApproval(appId: appId, outcome: outcome))
+
+            XCTAssertEqual(ToastWindowManager.shared.currentToast != nil, isTold, "\(outcome)")
+        }
+    }
+
+    /// Behind the lock the sheet would start over, though the approval goes on.
+    @MainActor
+    func testSheetOfAnApprovalThatGoesOnClosesWithTheLock() throws {
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        for isLockedSince in [false, true] {
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            let sheet = try XCTUnwrap(sheets.pubkyAuthApprovalSheetItem?.presentationID)
+
+            app.shopApprovalGoesOn(presentationID: UUID(), isLockedSince: isLockedSince)
+            XCTAssertNotNil(sheets.pubkyAuthApprovalSheetItem)
+            app.shopApprovalGoesOn(presentationID: sheet, isLockedSince: isLockedSince)
+            XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem == nil, isLockedSince)
+        }
+    }
+
+    @MainActor
     func testApprovalThatGoesThroughAfterItsSheetWasClosedIsTold() throws {
         defer { ToastWindowManager.shared.hideToast() }
         let request = try parseShopTestUrl(approvalTestAuthUrl())

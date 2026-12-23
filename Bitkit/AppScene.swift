@@ -415,7 +415,7 @@ struct AppScene: View {
                 // The session becomes active as its last change ends, which no published value may show.
                 presentIfReady()
             }
-            .onReceive(PaykitAppApproval.ended) { app.toastResumedShopApproval($0.outcome) }
+            .onReceive(PaykitAppApproval.ended) { app.tellResumedShopApproval($0) }
             // A read got through to the Dispatch, so an approval that couldn't may now.
             .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppChanges(onlyPendingApprovals: true) }
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
