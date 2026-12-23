@@ -707,6 +707,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(allSent.count, 2)
     }
 
+    func testNothingARestoreHoldsForABlockedContactIsListed() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try key(1)
+        // Paykit keeps the status of what a restore holds, whoever the payee is.
+        await wallet.set(requests: [oneTime(payee: contact.bytes, status: .held)])
+        await wallet.set(recurring: [recurring(status: .held, payee: contact.bytes, acceptedAt: startMs)])
+        let host = host(now: { [startMs] in Date(paykitMs: startMs + 1000) })
+        let held = try await host.incomingRequests()
+        XCTAssertEqual(held.map(\.status), [.held, .held])
+
+        await wallet.set(blocked: [contact.bytes])
+
+        let requests = try await host.incomingRequests()
+        XCTAssertTrue(requests.isEmpty)
+    }
+
     func testNoSubscriptionWithABlockedContactIsListed() async throws {
         let wallet = try XCTUnwrap(wallet)
         let contact = try key(1)
