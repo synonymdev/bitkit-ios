@@ -74,7 +74,10 @@ struct PaykitMethodAttempt: Codable, Equatable {
     /// How many attempts of the invoice Spark listed just before this attempt's send, nil when Spark couldn't be read:
     /// a Spark failure is this send's only once Spark lists more.
     var sparkAttemptsBefore: Int?
-    /// The rail this attempt's send went out on, saved once the send returned.
+    /// When the node last changed its record of the invoice before this attempt's send, 0 without a record and once the
+    /// send returned, nil when the node couldn't be read: a node failure is this send's only once the record changed.
+    var nodeRecordMsBefore: UInt64?
+    /// The rail that admitted this attempt's send, saved just before the send goes out on it.
     var lightningSentOn: PaykitLightningRail?
     /// Why the attempt failed.
     var failureReason: String?
@@ -160,7 +163,8 @@ final class PaykitMethodJournal: @unchecked Sendable {
         _ attemptId: String,
         bolt11: String,
         paymentHash: String,
-        sparkAttemptsBefore: Int?
+        sparkAttemptsBefore: Int?,
+        nodeRecordMsBefore: UInt64?
     ) throws -> PaykitMethodAttempt? {
         try lock.withLock {
             var attempts = try store.load()
@@ -179,6 +183,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
             attempts[index].paymentHash = paymentHash
             attempts[index].lightningSendOrder = latest.map { $0 + 1 } ?? 0
             attempts[index].sparkAttemptsBefore = sparkAttemptsBefore
+            attempts[index].nodeRecordMsBefore = nodeRecordMsBefore
             attempts[index].awaitsLightningAdmission = true
             attempts[index].lightningSentOn = nil
             try store.save(attempts)
@@ -186,12 +191,13 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
-    /// Saves that a rail admitted `attemptId`'s send. Throws, so nothing goes out, when that can't be saved or the attempt
+    /// Saves that `rail` admitted `attemptId`'s send. Throws, so nothing goes out, when that can't be saved or the attempt
     /// was closed or removed meanwhile.
-    func admitLightningSend(_ attemptId: String) throws {
+    func admitLightningSend(_ attemptId: String, on rail: PaykitLightningRail) throws {
         let admitted = try update(attemptId) {
             if $0.state == .submitting {
                 $0.awaitsLightningAdmission = nil
+                $0.lightningSentOn = rail
             }
         }
         guard admitted?.state == .submitting else { throw PaykitRailError.notSent("attempt closed") }
@@ -243,7 +249,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
-    /// Whether `attempt` is the latest to send its invoice: its send returned, and no attempt sent the invoice after it.
+    /// Whether `attempt` is the latest to send its invoice: a rail admitted it, and no attempt sent the invoice after it.
     func isLatestLightningSender(_ attempt: PaykitMethodAttempt) throws -> Bool {
         guard attempt.lightningSentOn != nil, let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else {
             return false
