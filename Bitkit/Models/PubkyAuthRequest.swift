@@ -2,65 +2,16 @@ import BitkitCore
 import Foundation
 import Paykit
 
-/// A Bitkit claim an app asks for with its Pubky auth request. Paykit v0.1's Paykit access and USDT address claims are
-/// not supported: Paykit v0.2 has no identity-wide Paykit key, and its endpoints come back with their flow.
-struct PubkyAuthClaim: Equatable {
-    private enum Item: String {
-        case watchOnlyAccountV1 = "watch-only-account-v1"
-    }
-
-    static let watchOnlyAccountV1 = Self(items: [.watchOnlyAccountV1])
-
-    private let items: [Item]
-
-    private init(items: [Item]) {
-        self.items = items
-    }
-
-    init?(rawValue: String) {
-        let values = rawValue.split(separator: ".", omittingEmptySubsequences: false)
-        let items = values.compactMap { Item(rawValue: String($0)) }
-        guard !items.isEmpty, items.count == values.count, Set(items).count == items.count else { return nil }
-        self.items = items
-    }
-
-    var rawValue: String {
-        // Preserve the requested order because bitkit-core binds this value into the signature and relay channel.
-        items.map(\.rawValue).joined(separator: ".")
-    }
+/// What a shop asks the seller to share with its sign-in. The raw value is the link's exact text, order included, because the
+/// relay channel the answer goes to depends on it.
+enum PubkyAuthClaim: String {
+    case watchOnlyAccountV1 = "watch-only-account-v1"
+    case bitcoinAndUsdt = "watch-only-account-v1.usdt-address-v1"
 
     static let queryParameter = "x-bitkit-claim"
-    /// The scope a claim request asks for, as Paykit v0.1 apps send it.
-    static let requiredCapabilities = "/pub/paykit/:rw"
 
-    var includesWatchOnlyAccount: Bool {
-        items.contains(.watchOnlyAccountV1)
-    }
-
-    var sharesBitcoin: Bool {
-        includesWatchOnlyAccount
-    }
-
-    func unsignedPayload(account: WatchOnlyAccountRecord?) throws -> Data? {
-        try account.map { try WatchOnlyAccountClaimCodec.encode(record: $0) }
-    }
-
-    func encode(accountPayload: Data?) throws -> Data {
-        guard includesWatchOnlyAccount == (accountPayload != nil) else {
-            throw PubkyAuthRequestError.invalidUrl
-        }
-        if let accountPayload,
-           accountPayload.count != WatchOnlyAccountClaimCodec.payloadLength || accountPayload.first != 1
-        {
-            throw WatchOnlyAccountError.invalidExtendedPublicKey
-        }
-        return accountPayload ?? Data([1])
-    }
-
-    static func matchesRequiredCapabilities(_ capabilities: String) -> Bool {
-        capabilities
-            .split(separator: ",", omittingEmptySubsequences: false)
-            .allSatisfy { $0.trimmingCharacters(in: .whitespaces) == requiredCapabilities }
+    var sharesUsdt: Bool {
+        self == .bitcoinAndUsdt
     }
 }
 
@@ -72,9 +23,8 @@ enum PubkyAuthRequestError: Error, Equatable {
     case duplicateRelay
     case duplicateSecret
     case unsupportedBitkitClaim(String)
-    case invalidBitkitClaimCapabilities
     case signerMismatch(expectedSigner: String)
-    /// A Pubky Dispatch app request that can't be read, or that isn't a shop's.
+    /// A Pubky Dispatch app request that can't be read or isn't a shop's, or a claim without one.
     case unsupportedAppRequest
 }
 
@@ -263,9 +213,7 @@ struct PubkyAuthRequest {
         try rejectDuplicateRelayAndSecret(in: normalizedURL)
 
         if requiresBitkitClaim {
-            let capabilities = URLComponents(string: normalizedURL)?.queryItems?
-                .first { $0.name == "caps" }?.value ?? ""
-            _ = try parseBitkitClaim(url: normalizedURL, capabilities: capabilities, requiresBitkitClaim: true)
+            _ = try parseBitkitClaim(url: normalizedURL, requiresBitkitClaim: true)
         }
         let shop = try parseShop(url: normalizedURL, readRequest: readRequest)
 
@@ -347,7 +295,7 @@ struct PubkyAuthRequest {
         } catch {
             throw PubkyAuthRequestError.invalidUrl
         }
-        let request = try makeRequest(
+        return try makeRequest(
             url: url,
             kind: .signup,
             clientID: "",
@@ -357,10 +305,6 @@ struct PubkyAuthRequest {
             signupToken: optionalQueryValue("st", from: values),
             authorizationUrl: authorizationUrl
         )
-        guard request.bitkitClaim == nil else {
-            throw PubkyAuthRequestError.invalidUrl
-        }
-        return request
     }
 
     private static func makeRequest(
@@ -380,7 +324,8 @@ struct PubkyAuthRequest {
         let serviceNames = permissions
             .compactMap { extractServiceName($0.path) }
             .filter { seenServiceNames.insert($0).inserted }
-        let bitkitClaim = try parseBitkitClaim(url: url, capabilities: capabilities, requiresBitkitClaim: requiresBitkitClaim)
+        let bitkitClaim = try parseBitkitClaim(url: url, requiresBitkitClaim: requiresBitkitClaim)
+        guard bitkitClaim == nil || shop != nil else { throw PubkyAuthRequestError.unsupportedAppRequest }
         guard relay.isEmpty || displayRelay(relay) != nil else {
             throw PubkyAuthRequestError.invalidUrl
         }
@@ -486,7 +431,7 @@ struct PubkyAuthRequest {
         }
     }
 
-    static func parseBitkitClaim(url: String, capabilities: String, requiresBitkitClaim: Bool = false) throws -> PubkyAuthClaim? {
+    static func parseBitkitClaim(url: String, requiresBitkitClaim: Bool = false) throws -> PubkyAuthClaim? {
         guard let components = URLComponents(string: url) else {
             throw PubkyAuthRequestError.invalidUrl
         }
@@ -506,9 +451,6 @@ struct PubkyAuthRequest {
         }
         guard let claim = PubkyAuthClaim(rawValue: claimValue) else {
             throw PubkyAuthRequestError.unsupportedBitkitClaim(claimValue)
-        }
-        guard PubkyAuthClaim.matchesRequiredCapabilities(capabilities) else {
-            throw PubkyAuthRequestError.invalidBitkitClaimCapabilities
         }
 
         return claim

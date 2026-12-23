@@ -25,16 +25,16 @@ final class PubkyAuthRequestTests: XCTestCase {
     }
 
     func testProtocolUrlNormalizesBitkitSpecificSetupHandoff() throws {
-        let url = "bitkit://pubky-auth/setup?caps=\(PubkyAuthClaim.requiredCapabilities)" +
-            "&relay=\(relay)&secret=\(secret)&cid=paykit.test&cpk=\(publicKey)&x-bitkit-claim=watch-only-account-v1"
+        let url = "bitkit://pubky-auth/setup?caps=\(shopCapabilities)" +
+            "&relay=\(relay)&secret=\(secret)&cid=paykit.test&cpk=\(publicKey)&x-bitkit-claim=watch-only-account-v1&\(appRequest)"
 
         XCTAssertTrue(PubkyAuthRequest.isProtocolURL(url))
 
-        let request = try PubkyAuthRequest.parse(url: url)
+        let request = try PubkyAuthRequest.parse(url: url) { _ in self.appRequestView(self.shopScopes) }
 
         XCTAssertTrue(request.rawUrl.hasPrefix("pubkyauth://signin_grant?"))
         XCTAssertEqual(request.bitkitClaim, .watchOnlyAccountV1)
-        XCTAssertEqual(request.capabilities, PubkyAuthClaim.requiredCapabilities)
+        XCTAssertEqual(request.capabilities, shopCapabilities)
     }
 
     func testProtocolUrlNormalizesBitkitSigninHandoffWithoutClaimMarker() throws {
@@ -53,14 +53,15 @@ final class PubkyAuthRequestTests: XCTestCase {
     }
 
     func testProtocolUrlValidatesOptionalClaimOnBitkitSigninHandoff() throws {
-        let base = "bitkit://pubky-auth/signin?caps=\(PubkyAuthClaim.requiredCapabilities)" +
-            "&relay=\(relay)&secret=\(secret)&cid=paykit.test&cpk=\(publicKey)"
+        let base = "bitkit://pubky-auth/signin?caps=\(shopCapabilities)" +
+            "&relay=\(relay)&secret=\(secret)&cid=paykit.test&cpk=\(publicKey)&\(appRequest)"
+        let parse = { url in try PubkyAuthRequest.parse(url: url) { _ in self.appRequestView(self.shopScopes) } }
 
-        XCTAssertEqual(try PubkyAuthRequest.parse(url: base + "&x-bitkit-claim=watch-only-account-v1").bitkitClaim, .watchOnlyAccountV1)
-        XCTAssertThrowsError(try PubkyAuthRequest.parse(url: base + "&x-bitkit-claim=unknown-v1")) {
+        XCTAssertEqual(try parse(base + "&x-bitkit-claim=watch-only-account-v1").bitkitClaim, .watchOnlyAccountV1)
+        XCTAssertThrowsError(try parse(base + "&x-bitkit-claim=unknown-v1")) {
             XCTAssertEqual($0 as? PubkyAuthRequestError, .unsupportedBitkitClaim("unknown-v1"))
         }
-        XCTAssertThrowsError(try PubkyAuthRequest.parse(url: base.replacingOccurrences(of: "secret=", with: "secret=a&secret="))) {
+        XCTAssertThrowsError(try parse(base.replacingOccurrences(of: "secret=", with: "secret=a&secret="))) {
             XCTAssertEqual($0 as? PubkyAuthRequestError, .duplicateSecret)
         }
     }
@@ -85,11 +86,11 @@ final class PubkyAuthRequestTests: XCTestCase {
     }
 
     func testRelayDisplayUrlKeepsThePathAndDropsUserInfoAndFragment() throws {
-        let url = "bitkit://pubky-auth/setup?caps=\(PubkyAuthClaim.requiredCapabilities)" +
+        let url = "bitkit://pubky-auth/setup?caps=\(shopCapabilities)" +
             "&relay=https%3A%2F%2FRelay.Example%3A8443%2Finbox%2F&secret=\(secret)" +
-            "&cid=paykit.test&cpk=\(publicKey)&x-bitkit-claim=watch-only-account-v1"
+            "&cid=paykit.test&cpk=\(publicKey)&x-bitkit-claim=watch-only-account-v1&\(appRequest)"
 
-        let request = try PubkyAuthRequest.parse(url: url)
+        let request = try PubkyAuthRequest.parse(url: url) { _ in self.appRequestView(self.shopScopes) }
 
         XCTAssertEqual(request.relayDisplayUrl, "https://relay.example:8443/inbox/")
 
@@ -224,8 +225,8 @@ final class PubkyAuthRequestTests: XCTestCase {
     }
 
     func testProtocolUrlRejectsBitkitSpecificSetupHandoffWithoutClaimMarker() {
-        let url = "bitkit://pubky-auth/setup?caps=\(PubkyAuthClaim.requiredCapabilities)" +
-            "&relay=\(relay)&secret=\(secret)&cid=paykit.test&cpk=\(publicKey)"
+        let url = "bitkit://pubky-auth/setup?caps=\(shopCapabilities)" +
+            "&relay=\(relay)&secret=\(secret)&cid=paykit.test&cpk=\(publicKey)&\(appRequest)"
 
         XCTAssertThrowsError(try PubkyAuthRequest.parse(url: url)) {
             XCTAssertEqual($0 as? PubkyAuthRequestError, .missingBitkitClaim)
@@ -410,12 +411,17 @@ final class PubkyAuthRequestTests: XCTestCase {
     }
 
     func testParseUrlRecognizesWatchOnlyAccountClaim() throws {
-        let capabilities = PubkyAuthClaim.requiredCapabilities
-        let url = authUrl(capabilities: capabilities, claimValues: [PubkyAuthClaim.watchOnlyAccountV1.rawValue])
-
-        let request = try PubkyAuthRequest.parse(url: url)
+        let request = try parseAppRequest(scopes: shopScopes, query: "&x-bitkit-claim=watch-only-account-v1")
 
         XCTAssertEqual(request.bitkitClaim, .watchOnlyAccountV1)
+        XCTAssertEqual(request.bitkitClaim?.sharesUsdt, false)
+    }
+
+    func testParseUrlRecognizesTheAccountAndUsdtClaim() throws {
+        let request = try parseAppRequest(scopes: shopScopes, query: "&x-bitkit-claim=watch-only-account-v1.usdt-address-v1")
+
+        XCTAssertEqual(request.bitkitClaim, .bitcoinAndUsdt)
+        XCTAssertEqual(request.bitkitClaim?.sharesUsdt, true)
     }
 
     func testParseUrlRejectsInvalidClaimItems() {
@@ -429,28 +435,28 @@ final class PubkyAuthRequestTests: XCTestCase {
             "paykit-access-v1",
             "paykit-access-v1.watch-only-account-v1",
             "watch-only-account-v1.paykit-access-v1",
-            // The removed USDT address claim, alone or combined.
-            "usdt-address-v1",
-            "watch-only-account-v1.usdt-address-v1",
             "paykit-access-v1.watch-only-account-v1.usdt-address-v1",
+            // USDT is only shared together with an account, which comes first.
+            "usdt-address-v1",
+            "usdt-address-v1.watch-only-account-v1",
         ] {
-            XCTAssertThrowsError(try PubkyAuthRequest.parse(url: authUrl(
-                capabilities: PubkyAuthClaim.requiredCapabilities,
-                claimValues: [value]
-            )), value)
+            XCTAssertThrowsError(try parseAppRequest(scopes: shopScopes, query: "&x-bitkit-claim=\(value)"), value)
         }
     }
 
-    func testWatchOnlyCapabilityMatcherAllowsRepeatedRequiredCapability() {
-        let capabilities = "\(PubkyAuthClaim.requiredCapabilities), \(PubkyAuthClaim.requiredCapabilities)"
-
-        XCTAssertTrue(PubkyAuthClaim.matchesRequiredCapabilities(capabilities))
-    }
-
-    func testWatchOnlyCapabilityMatcherAllowsWhitespace() {
-        let capabilities = " \(PubkyAuthClaim.requiredCapabilities) "
-
-        XCTAssertTrue(PubkyAuthClaim.matchesRequiredCapabilities(capabilities))
+    func testClaimWithoutAShopIsRefused() {
+        for claim in [PubkyAuthClaim.watchOnlyAccountV1, .bitcoinAndUsdt] {
+            for url in [
+                grantSigninUrl("&x-bitkit-claim=\(claim.rawValue)"),
+                authUrl(capabilities: "/pub/paykit/:rw", claimValues: [claim.rawValue]),
+                grantSigninUrl("&x-bitkit-claim=\(claim.rawValue)")
+                    .replacingOccurrences(of: "pubkyauth://signin_grant", with: "bitkit://pubky-auth/setup"),
+            ] {
+                XCTAssertThrowsError(try PubkyAuthRequest.parse(url: url), url) {
+                    XCTAssertEqual($0 as? PubkyAuthRequestError, .unsupportedAppRequest, url)
+                }
+            }
+        }
     }
 
     func testParseUrlWithoutBitkitClaimPreservesNormalAuth() throws {
@@ -460,7 +466,7 @@ final class PubkyAuthRequestTests: XCTestCase {
     }
 
     func testParseUrlAllowsPaykitSessionWithoutCompanionClaim() throws {
-        let url = authUrl(capabilities: PubkyAuthClaim.requiredCapabilities)
+        let url = authUrl(capabilities: "/pub/paykit/:rw")
 
         XCTAssertNil(try PubkyAuthRequest.parse(url: url).bitkitClaim)
     }
@@ -567,7 +573,7 @@ final class PubkyAuthRequestTests: XCTestCase {
 
     func testParseUrlRejectsDuplicateBitkitClaim() {
         let url = authUrl(
-            capabilities: PubkyAuthClaim.requiredCapabilities,
+            capabilities: "/pub/paykit/:rw",
             claimValues: [PubkyAuthClaim.watchOnlyAccountV1.rawValue, PubkyAuthClaim.watchOnlyAccountV1.rawValue]
         )
 
@@ -593,33 +599,10 @@ final class PubkyAuthRequestTests: XCTestCase {
     }
 
     func testParseUrlRejectsUnknownBitkitClaim() {
-        let url = authUrl(capabilities: PubkyAuthClaim.requiredCapabilities, claimValues: ["unknown-v1"])
+        let url = authUrl(capabilities: "/pub/paykit/:rw", claimValues: ["unknown-v1"])
 
         XCTAssertThrowsError(try PubkyAuthRequest.parse(url: url)) {
             XCTAssertEqual($0 as? PubkyAuthRequestError, .unsupportedBitkitClaim("unknown-v1"))
-        }
-    }
-
-    func testParseUrlRejectsWatchOnlyClaimWithOtherCapabilities() {
-        let url = authUrl(capabilities: "/pub/paykit/v0/:rw", claimValues: [PubkyAuthClaim.watchOnlyAccountV1.rawValue])
-
-        XCTAssertThrowsError(try PubkyAuthRequest.parse(url: url)) {
-            XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidBitkitClaimCapabilities)
-        }
-    }
-
-    func testParseUrlRejectsWatchOnlyClaimWithoutWriteCapability() {
-        let capabilities = "/pub/paykit/:r"
-        let url = authUrl(capabilities: capabilities, claimValues: [PubkyAuthClaim.watchOnlyAccountV1.rawValue])
-
-        XCTAssertThrowsError(try PubkyAuthRequest.parse(url: url)) {
-            XCTAssertEqual($0 as? PubkyAuthRequestError, .invalidBitkitClaimCapabilities)
-        }
-    }
-
-    func testWatchOnlyCapabilityMatcherRejectsEmptyCapability() {
-        for capabilities in ["", " ", "\(PubkyAuthClaim.requiredCapabilities),"] {
-            XCTAssertFalse(PubkyAuthClaim.matchesRequiredCapabilities(capabilities))
         }
     }
 
@@ -651,6 +634,7 @@ final class PubkyAuthRequestTests: XCTestCase {
                 }
 
                 XCTAssertEqual(request.shop?.appId, Data(repeating: 7, count: 16))
+                XCTAssertEqual(request.shop?.requestHash, Data(repeating: 8, count: 32))
                 XCTAssertEqual(request.shop?.label, "shop-1")
                 XCTAssertNil(request.bitkitClaim)
             }
@@ -697,7 +681,6 @@ final class PubkyAuthRequestTests: XCTestCase {
             ("&secret=\(secret)", .duplicateSecret),
             ("&x-bitkit-claim=unknown-v1", .unsupportedBitkitClaim("unknown-v1")),
             ("&x-bitkit-claim=usdt-address-v1", .unsupportedBitkitClaim("usdt-address-v1")),
-            ("&x-bitkit-claim=watch-only-account-v1", .invalidBitkitClaimCapabilities),
         ]
         for (query, error) in refused {
             XCTAssertThrowsError(try parseAppRequest(scopes: shopScopes, query: query), query) {
@@ -717,6 +700,7 @@ final class PubkyAuthRequestTests: XCTestCase {
     }
 
     private let appRequest = "x-pubky-dispatch-claim=pubky-dispatch.v1.approval&x-pubky-dispatch-request=e30"
+    private let shopCapabilities = "/pub/pubky-dispatch/v1/apps/yyyyyyyyyyyyyyyyyyyyyyyyyy.json:rw"
     private let shopScopes: [AppScope] = [.requestLabel(label: "shop-1"), .settlements, .contacts]
 
     private func parseAppRequest(scopes: [AppScope], query: String = "") throws -> PubkyAuthRequest {

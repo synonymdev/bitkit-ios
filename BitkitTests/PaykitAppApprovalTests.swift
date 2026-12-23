@@ -22,24 +22,13 @@ final class PaykitAppApprovalTests: XCTestCase {
     private func wallet(
         _ host: FakeAppHost, publicKey: String = FakeAppHost.publicKey, revokeStore: @escaping @Sendable () -> Void = {}
     ) -> PaykitSigningWallet {
-        PaykitSigningWallet(host: host, publicKey: publicKey, revokeStore: revokeStore)
+        PaykitSigningWallet(host: host, publicKey: publicKey, sign: host.sign, revokeStore: revokeStore)
     }
 
     private func approval(_ host: FakeAppHost, opensWith: Bool = true, isOpen: Bool = true) -> PaykitAppApproval {
         host.isOpen = isOpen
-        var approval = PaykitAppApproval()
-        approval.secretKeyHex = { [secretKeyHex] in secretKeyHex }
-        approval.wallet = { [wallet = wallet(host)] in host.isOpen ? wallet : nil }
-        approval.openWallet = {
-            host.record("open")
-            host.isOpen = opensWith
-            return host.openFailure
-        }
-        approval.prepareGrants = { _ in host.record("prepare") }
-        approval.approveReviewed = { app, identitySecret, _ in try host.approve(app, identitySecret: identitySecret) }
-        approval.approveGrant = { _, _, _, _ in host.record("grant") }
-        approval.progress = PaykitAppApprovalProgress()
-        return approval
+        host.opensWith = opensWith
+        return host.approval(secretKeyHex: secretKeyHex)
     }
 
     // MARK: - approve
@@ -128,7 +117,8 @@ final class PaykitAppApprovalTests: XCTestCase {
                 let answered = try await approval(host).approve(shop, link: link())
 
                 XCTAssertEqual(answered, outcome)
-                XCTAssertEqual(host.calls, ["review", "prepare", "approve", "resume", "resume"])
+                let finish = outcome == .completed ? ["finish"] : []
+                XCTAssertEqual(host.calls, ["review", "prepare", "approve", "resume", "resume"] + finish)
             }
         }
     }
@@ -469,6 +459,28 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(host.calls, [])
     }
 
+    func testResumeTellsOnlyOfTheShopsThatAreNowApproved() async {
+        let host = FakeAppHost()
+        host.resumed = [AppApprovalOutcome.completed, .pending, .unconfirmed, .dropped].enumerated().map {
+            ResumedAppApproval(appId: Data(repeating: UInt8($0.offset), count: 16), outcome: $0.element)
+        }
+
+        await approval(host).resume()
+
+        XCTAssertEqual(host.calls, ["prepare", "resume", "finish"])
+    }
+
+    func testAnAccountWhoseSetupCantBeSavedDoesntHideHowTheApprovalEnded() async {
+        let host = FakeAppHost()
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+        var approval = approval(host)
+        approval.onResumed = { _ in throw WatchOnlyAccountError.authorizationAccountMissing }
+
+        let resumed = await approval.resume()
+
+        XCTAssertEqual(resumed.map(\.outcome), [.completed])
+    }
+
     // MARK: - A pubky linked from Pubky Ring
 
     /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
@@ -630,11 +642,19 @@ private extension PaykitAppApproval {
     }
 }
 
-private final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
+/// Paykit's side of an approval; it records the calls and answers what the test sets.
+final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     /// Of the key the tests sign with.
-    static let publicKey = (try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "11", count: 32))) ?? ""
+    static let publicKey = publicKey(String(repeating: "11", count: 32)) ?? ""
 
+    static func publicKey(_ secretKeyHex: String?) -> String? {
+        secretKeyHex.flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
+    }
+
+    /// The wallet of the approvals made here, until it signs out or another pubky approves.
+    private(set) var wallet: PaykitSigningWallet?
     var isOpen = true
+    var opensWith = true
     var openFailure: Error?
     var reviewErrors: [Error] = []
     var resumeErrors: [Error] = []
@@ -645,12 +665,43 @@ private final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     /// What the approvals answer, one after the other.
     var answers: [Result<AppApprovalOutcome, Error>] = [.success(.completed)]
     var onReview: () -> Void = {}
+    var sign: PaykitSigningWallet.Sign = { _, _ in throw WalletError.Closed }
     /// The reviews that were approved, by number.
     private(set) var approvedReviews: [Int] = []
     private var reviews = 0
 
     func record(_ call: String) {
         calls.append(call)
+    }
+
+    /// The next approval opens the wallet anew.
+    func signOut() {
+        wallet?.close()
+        wallet = nil
+    }
+
+    func approval(secretKeyHex: String?) -> PaykitAppApproval {
+        var approval = PaykitAppApproval()
+        approval.secretKeyHex = { secretKeyHex }
+        let publicKey = Self.publicKey(secretKeyHex) ?? ""
+        let wallet = if let open = self.wallet, open.publicKey == publicKey {
+            open
+        } else {
+            PaykitSigningWallet(host: self, publicKey: publicKey, sign: { try await self.sign($0, $1) }, revokeStore: {})
+        }
+        self.wallet = wallet
+        approval.wallet = { self.isOpen ? wallet : nil }
+        approval.openWallet = {
+            self.record("open")
+            self.isOpen = self.opensWith
+            return self.openFailure
+        }
+        approval.prepareGrants = { _ in self.record("prepare") }
+        approval.approveReviewed = { app, identitySecret, _ in try self.approve(app, identitySecret: identitySecret) }
+        approval.approveGrant = { _, _, _, _ in self.record("grant") }
+        approval.onResumed = { _ in self.record("finish") }
+        approval.progress = PaykitAppApprovalProgress()
+        return approval
     }
 
     func reviewApp(identitySecret: Data, link: String) async throws -> ReviewedApp {

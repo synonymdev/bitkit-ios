@@ -2089,10 +2089,7 @@
 "wallet__payment_request_underpaid" = "Ontvangen · Onderbetaald";
 "wallet__payment_request_after_expiry" = "Ontvangen · Na vervaldatum";
 "wallet__payment_request_before_request" = "Ontvangen · Vóór het verzoek";
-"pubky_auth__usdt_intro_description" = "Om te verdienen, moet u uw USDT-adres delen met Paykit. Dit kan verkoopactiviteit zien, maar kan geen geld uitgeven.";
-"pubky_auth__usdt_intro_optional" = "U kunt uw USDT-adres delen met Paykit om inkomsten te ontvangen. Dit kan verkoopactiviteit zien, maar kan geen geld uitgeven.";
 "pubky_auth__usdt_unavailable" = "Uw USDT-adres is niet beschikbaar. Probeer het opnieuw.";
-"pubky_auth__shared_usdt" = "U heeft ook een USDT-adres gedeeld met Paykit.";
 "pubky_auth__shared_bitcoin" = "U heeft ook een alleen-bekijken Bitcoin-account gedeeld met Paykit.";
 "pubky_auth__shared_both" = "U heeft ook een alleen-bekijken Bitcoin-account en een USDT-adres gedeeld met Paykit.";
 "usdt__deposit_batch" = "Omgezette batch";
@@ -2106,7 +2103,6 @@
 "usdt__bridge_reference" = "Bridge-referentie";
 "usdt__copy_details" = "Details kopiëren";
 "pubky_auth__share_usdt_optional" = "Ook mijn USDT-adres delen";
-"pubky_auth__share_usdt" = "Mijn USDT-adres delen";
 "usdt__receive_network_title" = "USDT-netwerk";
 "usdt__receive_estimate" = "Ontvangst (ca.)";
 "usdt__receive_fee" = "Vergoedingen";

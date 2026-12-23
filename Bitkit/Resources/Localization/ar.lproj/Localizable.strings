@@ -1514,10 +1514,7 @@
 "wallet__payment_request_underpaid" = "مستلم · دفع ناقص";
 "wallet__payment_request_after_expiry" = "مستلم · بعد انتهاء الصلاحية";
 "wallet__payment_request_before_request" = "مستلم · قبل الطلب";
-"pubky_auth__usdt_intro_description" = "لتربح، تحتاج إلى مشاركة عنوان USDT الخاص بك مع Paykit. يمكنه عرض نشاط المبيعات، لكنه لا يستطيع إنفاق الأموال.";
-"pubky_auth__usdt_intro_optional" = "يمكنك مشاركة عنوان USDT الخاص بك مع Paykit لاستلام الأرباح. يمكنه عرض نشاط المبيعات، لكنه لا يستطيع إنفاق الأموال.";
 "pubky_auth__usdt_unavailable" = "عنوان USDT الخاص بك غير متاح. يرجى المحاولة مرة أخرى.";
-"pubky_auth__shared_usdt" = "كما شاركت عنوان USDT مع Paykit.";
 "pubky_auth__shared_bitcoin" = "كما شاركت حساب Bitcoin للمراقبة فقط مع Paykit.";
 "pubky_auth__shared_both" = "كما شاركت حساب Bitcoin للمراقبة فقط وعنوان USDT مع Paykit.";
 "usdt__deposit_batch" = "الدفعة المحوّلة";
@@ -1531,7 +1528,6 @@
 "usdt__bridge_reference" = "مرجع الجسر";
 "usdt__copy_details" = "نسخ التفاصيل";
 "pubky_auth__share_usdt_optional" = "مشاركة عنوان USDT الخاص بي أيضًا";
-"pubky_auth__share_usdt" = "مشاركة عنوان USDT الخاص بي";
 "usdt__receive_network_title" = "شبكة USDT";
 "usdt__receive_estimate" = "الاستلام (تقديري)";
 "usdt__receive_fee" = "الرسوم";

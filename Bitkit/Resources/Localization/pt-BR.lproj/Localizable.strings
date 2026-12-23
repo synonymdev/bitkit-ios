@@ -2095,10 +2095,7 @@
 "wallet__payment_request_underpaid" = "Recebido · Pago a menor";
 "wallet__payment_request_after_expiry" = "Recebido · Após o vencimento";
 "wallet__payment_request_before_request" = "Recebido · Antes da solicitação";
-"pubky_auth__usdt_intro_description" = "Para ganhar, você precisa compartilhar seu endereço USDT com o Paykit. Ele pode ver a atividade de vendas, mas não pode gastar fundos.";
-"pubky_auth__usdt_intro_optional" = "Você pode compartilhar seu endereço USDT com o Paykit para receber ganhos. Ele pode ver a atividade de vendas, mas não pode gastar fundos.";
 "pubky_auth__usdt_unavailable" = "Seu endereço USDT não está disponível. Tente novamente.";
-"pubky_auth__shared_usdt" = "Você também compartilhou um endereço USDT com o Paykit.";
 "pubky_auth__shared_bitcoin" = "Você também compartilhou uma conta Bitcoin somente leitura com o Paykit.";
 "pubky_auth__shared_both" = "Você também compartilhou uma conta Bitcoin somente leitura e um endereço USDT com o Paykit.";
 "usdt__deposit_batch" = "Lote convertido";
@@ -2112,7 +2109,6 @@
 "usdt__bridge_reference" = "Referência da ponte";
 "usdt__copy_details" = "Copiar Detalhes";
 "pubky_auth__share_usdt_optional" = "Compartilhar também meu endereço USDT";
-"pubky_auth__share_usdt" = "Compartilhar endereço USDT";
 "usdt__receive_network_title" = "Rede USDT";
 "usdt__receive_estimate" = "Receber (est.)";
 "usdt__receive_fee" = "Taxas";

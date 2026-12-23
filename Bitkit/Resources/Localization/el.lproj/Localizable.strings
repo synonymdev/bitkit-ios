@@ -1816,10 +1816,7 @@
 "wallet__payment_request_underpaid" = "Ελήφθη · Ελλιπής πληρωμή";
 "wallet__payment_request_after_expiry" = "Ελήφθη · Μετά τη λήξη";
 "wallet__payment_request_before_request" = "Ελήφθη · Πριν από το αίτημα";
-"pubky_auth__usdt_intro_description" = "Για να κερδίζετε, πρέπει να μοιραστείτε τη διεύθυνση USDT σας με το Paykit. Μπορεί να βλέπει τη δραστηριότητα πωλήσεων, αλλά δεν μπορεί να ξοδέψει κεφάλαια.";
-"pubky_auth__usdt_intro_optional" = "Μπορείτε να μοιραστείτε τη διεύθυνση USDT σας με το Paykit για να λαμβάνετε τα κέρδη σας. Μπορεί να βλέπει τη δραστηριότητα πωλήσεων, αλλά δεν μπορεί να ξοδέψει κεφάλαια.";
 "pubky_auth__usdt_unavailable" = "Η διεύθυνση USDT σας δεν είναι διαθέσιμη. Δοκιμάστε ξανά.";
-"pubky_auth__shared_usdt" = "Επίσης, μοιραστήκατε μια διεύθυνση USDT με το Paykit.";
 "pubky_auth__shared_bitcoin" = "Επίσης, μοιραστήκατε έναν λογαριασμό Bitcoin μόνο για παρακολούθηση με το Paykit.";
 "pubky_auth__shared_both" = "Επίσης, μοιραστήκατε έναν λογαριασμό Bitcoin μόνο για παρακολούθηση και μια διεύθυνση USDT με το Paykit.";
 "usdt__deposit_batch" = "Μετατρεμμένη παρτίδα";
@@ -1833,7 +1830,6 @@
 "usdt__bridge_reference" = "Αναφορά γέφυρας";
 "usdt__copy_details" = "Αντιγραφή λεπτομερειών";
 "pubky_auth__share_usdt_optional" = "Κοινοποίηση και διεύθυνσης USDT";
-"pubky_auth__share_usdt" = "Κοινοποίηση διεύθυνσης USDT";
 "usdt__receive_network_title" = "Δίκτυο USDT";
 "usdt__receive_estimate" = "Λήψη (εκτίμ.)";
 "usdt__receive_fee" = "Τέλη";

@@ -10,11 +10,10 @@ private let approvalTestXpub =
 private let approvalTestClientPublicKey = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
 private let approvalTestSignerPublicKey = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
 
+private let approvalTestUsdtAddress = "0x1111111111111111111111111111111111111111"
+
 private func approvalTestAuthUrl(secret: String = "e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s") -> String {
-    "pubkyauth://signin_grant?caps=\(PubkyAuthClaim.requiredCapabilities)" +
-        "&relay=https://httprelay.pubky.app/inbox/&secret=\(secret)" +
-        "&cid=paykit.test&cpk=\(approvalTestClientPublicKey)" +
-        "&x-bitkit-claim=watch-only-account-v1"
+    shopTestAuthUrl(secret: secret)
 }
 
 private func ordinaryApprovalTestAuthUrl() -> String {
@@ -53,20 +52,25 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "ExpectedSigner.\(UUID().uuidString)"))
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: ApprovalFakeWatchOnlyAccountNode())
         let other = approvalTestClientPublicKey
-        for url in [ordinaryApprovalTestAuthUrl(), approvalTestAuthUrl()].map({ "\($0)&spk=\(other)" }) {
-            let request = try PubkyAuthRequest.parse(url: url)
-            XCTAssertEqual(request.expectedSigner, other)
-            do {
-                try await PubkyService.approveAuthRequest(
-                    request: request, authUrl: url, accountName: "Earn", secretKeyHex: "secret", accountManager: manager,
-                    signerPublicKey: { _ in approvalTestSignerPublicKey },
-                    ordinaryApproval: { _, _, _, _ in XCTFail("A request for another pubky must not be signed") },
-                    companionApproval: { _, _, _, _, _ in XCTFail("A request for another pubky must not be signed") }
-                )
-                XCTFail("Expected the request to be refused")
-            } catch {
-                XCTAssertEqual(error as? PubkyAuthRequestError, .signerMismatch(expectedSigner: other))
-            }
+        let url = "\(ordinaryApprovalTestAuthUrl())&spk=\(other)"
+        let request = try PubkyAuthRequest.parse(url: url)
+        XCTAssertEqual(request.expectedSigner, other)
+        do {
+            try await PubkyService.approveAuthRequest(
+                request: request, authUrl: url, secretKeyHex: "secret",
+                signerPublicKey: { _ in approvalTestSignerPublicKey },
+                ordinaryApproval: { _, _, _, _ in XCTFail("A request for another pubky must not be signed") }
+            )
+            XCTFail("Expected the request to be refused")
+        } catch {
+            XCTAssertEqual(error as? PubkyAuthRequestError, .signerMismatch(expectedSigner: other))
+        }
+        do {
+            try await FakeShopApproval(manager: manager, deliver: { _ in XCTFail("A request for another pubky must not be answered") })
+                .connect("\(approvalTestAuthUrl())&spk=\(other)")
+            XCTFail("Expected the request to be refused")
+        } catch {
+            XCTAssertEqual(error as? PubkyAuthRequestError, .signerMismatch(expectedSigner: other))
         }
         XCTAssertTrue(manager.accounts.isEmpty)
     }
@@ -77,7 +81,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         var approved = false
 
         try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: url), authUrl: url, accountName: "", secretKeyHex: "secret",
+            request: PubkyAuthRequest.parse(url: url), authUrl: url, secretKeyHex: "secret",
             signerPublicKey: { _ in "pubky\(approvalTestSignerPublicKey)" },
             ordinaryApproval: { authUrl, _, _, _ in
                 XCTAssertEqual(authUrl, url)
@@ -94,20 +98,10 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let other = approvalTestClientPublicKey
         XCTAssertFalse(PubkyAuthRequest.isExpectedSigner(other, publicKey: own))
         let ordinaryUrl = "\(ordinaryApprovalTestAuthUrl())&spk=\(other)"
-        let companionUrl = "\(approvalTestAuthUrl())&spk=\(other)"
 
         do {
             try await PubkyService.approveAuth(
                 authUrl: ordinaryUrl, expectedCapabilities: "/pub/example/:rw", approvedClientID: "paykit.test",
-                secretKeyHex: secretKeyHex
-            )
-            XCTFail("Expected the request to be refused")
-        } catch {
-            XCTAssertEqual(error as? PubkyAuthRequestError, .signerMismatch(expectedSigner: other))
-        }
-        do {
-            try await PubkyService.approveAuthWithCompanionClaim(
-                authUrl: companionUrl, approvedClientID: "paykit.test", claim: .watchOnlyAccountV1, accountPayload: nil,
                 secretKeyHex: secretKeyHex
             )
             XCTFail("Expected the request to be refused")
@@ -168,7 +162,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
             var approved = false
 
             try await PubkyService.approveAuthRequest(
-                request: request, authUrl: url, accountName: "", secretKeyHex: "secret",
+                request: request, authUrl: url, secretKeyHex: "secret",
                 signerPublicKey: { _ in approvalTestSignerPublicKey },
                 ordinaryApproval: { authUrl, _, _, _ in
                     XCTAssertEqual(authUrl, url)
@@ -219,20 +213,114 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
-    func testBitcoinOnlyApprovalSharesTheNewAccount() async throws {
+    func testReceivingDetailsShareExactlyTheRequestedAssets() async throws {
+        for claim in [PubkyAuthClaim.watchOnlyAccountV1, .bitcoinAndUsdt] {
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "EarnSharing.\(UUID().uuidString)"))
+            let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: ApprovalFakeWatchOnlyAccountNode())
+            let url = shopTestAuthUrl(claim: claim)
+            XCTAssertEqual(try PubkyAuthApprovalSheet.initialState(for: parseShopTestUrl(url)), .watchOnlyConsent)
+            var shared: FakeShopApproval.Message?
+            try await FakeShopApproval(manager: manager, usdtAddress: approvalTestUsdtAddress, deliver: { shared = $0 }).connect(url)
+
+            XCTAssertEqual(shared?.claim, claim)
+            XCTAssertEqual(shared?.usdtAddress, claim.sharesUsdt ? approvalTestUsdtAddress.dropFirst(2).hexaData : nil)
+            XCTAssertEqual(manager.accounts.count, 1)
+            XCTAssertEqual(shared?.account, try Bitkit.WatchOnlyAccountClaimCodec.encode(record: XCTUnwrap(manager.accounts.first)))
+            XCTAssertEqual(manager.accounts.first?.setupState, .active)
+        }
+    }
+
+    @MainActor
+    func testReceivingDetailsRequireTheReviewedAddress() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: ApprovalFakeWatchOnlyAccountNode())
-        let url = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: url)
-        var shared: Data?
-        try await PubkyService.approveAuthRequest(
-            request: request, authUrl: url, accountName: "Earn", secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, payload, _ in
-                shared = payload
-            }
-        )
-        XCTAssertEqual(shared, try Bitkit.WatchOnlyAccountClaimCodec.encode(record: XCTUnwrap(manager.accounts.first)))
+        var shop = FakeShopApproval(manager: manager, usdtAddress: "0x2222222222222222222222222222222222222222") { _ in
+            XCTFail("Unapproved details must not be sent")
+        }
+        shop.currentUsdtAddress = { approvalTestUsdtAddress }
+        do {
+            try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
+            XCTFail("Expected approval to require the reviewed address")
+        } catch {
+            XCTAssertEqual(error as? PubkyAuthRequestError, .invalidPaymentDetails)
+        }
+        XCTAssertTrue(manager.accounts.isEmpty)
+    }
+
+    @MainActor
+    func testOptionalUsdtCanBeDeclinedWithoutLoadingAnAddress() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: ApprovalFakeWatchOnlyAccountNode())
+        var shared: FakeShopApproval.Message?
+        var shop = FakeShopApproval(manager: manager) { shared = $0 }
+        shop.currentUsdtAddress = {
+            XCTFail("Declined permission must not read the wallet")
+            throw PubkyAuthRequestError.invalidPaymentDetails
+        }
+
+        try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
+
+        XCTAssertNotNil(shared?.account)
+        XCTAssertNil(shared?.usdtAddress)
+    }
+
+    @MainActor
+    func testDisabledUsdtIsOmittedFromCombinedReceivingDetails() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: ApprovalFakeWatchOnlyAccountNode())
+        var shared: FakeShopApproval.Message?
+        var shop = FakeShopApproval(manager: manager, usdtAddress: approvalTestUsdtAddress) { shared = $0 }
+        shop.isUsdtEnabled = { false }
+        shop.currentUsdtAddress = {
+            XCTFail("Disabled USDT must not load its address")
+            throw PubkyAuthRequestError.invalidPaymentDetails
+        }
+
+        try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
+
+        XCTAssertNotNil(shared?.account)
+        XCTAssertNil(shared?.usdtAddress)
         XCTAssertEqual(manager.accounts.first?.setupState, .active)
+    }
+
+    @MainActor
+    func testApprovalRechecksUsdtPreferenceAfterLoadingReceivingDetails() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: ApprovalFakeWatchOnlyAccountNode())
+        var enabled = true
+        var shared: FakeShopApproval.Message?
+        var shop = FakeShopApproval(manager: manager, usdtAddress: approvalTestUsdtAddress) { shared = $0 }
+        shop.isUsdtEnabled = { enabled }
+        shop.currentUsdtAddress = {
+            enabled = false
+            return approvalTestUsdtAddress
+        }
+
+        try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
+
+        XCTAssertNotNil(shared?.account)
+        XCTAssertNil(shared?.usdtAddress)
+        XCTAssertEqual(manager.accounts.first?.setupState, .active)
+    }
+
+    @MainActor
+    func testBitcoinOnlyApprovalIsIndependentOfUsdtPreference() async throws {
+        for enabled in [false, true] {
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: UUID().uuidString))
+            let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: ApprovalFakeWatchOnlyAccountNode())
+            var shared: FakeShopApproval.Message?
+            var shop = FakeShopApproval(manager: manager) { shared = $0 }
+            shop.isUsdtEnabled = { enabled }
+            shop.currentUsdtAddress = {
+                XCTFail("Bitcoin authorization must not read USDT")
+                throw PubkyAuthRequestError.invalidPaymentDetails
+            }
+
+            try await shop.connect(approvalTestAuthUrl())
+
+            XCTAssertEqual(shared?.account, try Bitkit.WatchOnlyAccountClaimCodec.encode(record: XCTUnwrap(manager.accounts.first)))
+            XCTAssertEqual(manager.accounts.first?.setupState, .active)
+        }
     }
 
     func testApprovalFailureExplainsARejectedSignupCodeAndAFailedConnection() {
@@ -263,8 +351,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
 
     @MainActor
     func testWatchOnlyRequestStartsWithSeparateConsentBeforeAuthorization() throws {
-        let authUrl = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: authUrl)
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
         var state = PubkyAuthApprovalSheet.initialState(for: request)
 
         XCTAssertEqual(state, .watchOnlyConsent)
@@ -288,21 +375,14 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         let firstUrl = approvalTestAuthUrl()
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
-            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        try await FakeShopApproval(manager: manager).connect(firstUrl)
         let original = try XCTUnwrap(manager.accounts.first)
         try await manager.setTrackingEnabled(id: original.id, enabled: false)
 
         let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         var deliveredPayload: Data?
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
-            accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, payload, _ in deliveredPayload = payload }
-        )
+        try await FakeShopApproval(manager: manager, deliver: { deliveredPayload = $0.account })
+            .connect(againUrl, accountId: original.id)
 
         XCTAssertEqual(deliveredPayload, try Bitkit.WatchOnlyAccountClaimCodec.encode(record: original))
         XCTAssertEqual(manager.accounts.map(\.id), [original.id])
@@ -318,19 +398,11 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         let firstUrl = approvalTestAuthUrl()
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
-            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        try await FakeShopApproval(manager: manager).connect(firstUrl)
         let original = try XCTUnwrap(manager.accounts.first)
 
         let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
-            accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        try await FakeShopApproval(manager: manager).connect(againUrl, accountId: original.id)
 
         XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
         XCTAssertEqual(node.trackingChanges, [true, true])
@@ -344,21 +416,14 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         let url = approvalTestAuthUrl()
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: url), authUrl: url,
-            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        try await FakeShopApproval(manager: manager).connect(url)
         let original = try XCTUnwrap(manager.accounts.first)
         node.currentWalletIndex = 1
 
         for id in [original.id, UUID()] {
             await XCTAssertThrowsErrorAsync {
-                try await PubkyService.approveAuthRequest(
-                    request: PubkyAuthRequest.parse(url: url), authUrl: url,
-                    accountName: "paykit account", reusedAccountId: id, secretKeyHex: "secret", accountManager: manager,
-                    companionApproval: { _, _, _, _, _ in XCTFail("A missing account must not be delivered") }
-                )
+                try await FakeShopApproval(manager: manager, deliver: { _ in XCTFail("A missing account must not be delivered") })
+                    .connect(url, accountId: id)
             }
         }
         XCTAssertEqual(manager.accounts.count, 1)
@@ -372,23 +437,14 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         let firstUrl = approvalTestAuthUrl()
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
-            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        try await FakeShopApproval(manager: manager).connect(firstUrl)
         let original = try XCTUnwrap(manager.accounts.first)
         try await manager.setTrackingEnabled(id: original.id, enabled: false)
 
         let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         await XCTAssertThrowsErrorAsync {
-            try await PubkyService.approveAuthRequest(
-                request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
-                accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
-                companionApproval: { _, _, _, _, _ in
-                    throw PubkyCompanionClaimError.AuthorizationFailure(reason: "normal auth failed")
-                }
-            )
+            try await FakeShopApproval(manager: manager, outcome: .failure(ApprovalFakeError.approvalFailed))
+                .connect(againUrl, accountId: original.id)
         }
 
         XCTAssertEqual(manager.accounts.map(\.id), [original.id])
@@ -403,21 +459,14 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         let firstUrl = approvalTestAuthUrl()
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
-            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        try await FakeShopApproval(manager: manager).connect(firstUrl)
         let original = try XCTUnwrap(manager.accounts.first)
         try await manager.setTrackingEnabled(id: original.id, enabled: false)
 
         let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         await XCTAssertThrowsErrorAsync {
-            try await PubkyService.approveAuthRequest(
-                request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
-                accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
-                companionApproval: { _, _, _, _, _ in throw URLError(.notConnectedToInternet) }
-            )
+            try await FakeShopApproval(manager: manager, deliver: { _ in throw URLError(.notConnectedToInternet) })
+                .connect(againUrl, accountId: original.id)
         }
 
         XCTAssertEqual(manager.accounts.map(\.id), [original.id])
@@ -432,41 +481,29 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         let firstUrl = approvalTestAuthUrl()
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: firstUrl), authUrl: firstUrl,
-            accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        try await FakeShopApproval(manager: manager).connect(firstUrl)
         let original = try XCTUnwrap(manager.accounts.first)
         let againUrl = approvalTestAuthUrl(secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         await XCTAssertThrowsErrorAsync {
-            try await PubkyService.approveAuthRequest(
-                request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
-                accountName: "paykit account", secretKeyHex: "secret", accountManager: manager,
-                companionApproval: { _, _, _, _, _ in
-                    throw PubkyCompanionClaimError.AuthorizationFailure(reason: "normal auth failed")
-                }
-            )
+            try await FakeShopApproval(manager: manager, outcome: .failure(ApprovalFakeError.approvalFailed)).connect(againUrl)
         }
         let unfinished = try XCTUnwrap(manager.accounts.first { $0.id != original.id })
-        XCTAssertTrue(manager.hasIncompleteSetup(authUrl: againUrl))
+        let shop = try XCTUnwrap(unfinished.shop)
+        XCTAssertEqual(manager.unfinishedAccount(authUrl: againUrl, shop: shop)?.id, unfinished.id)
 
         var deliveredPayload: Data?
-        try await PubkyService.approveAuthRequest(
-            request: PubkyAuthRequest.parse(url: againUrl), authUrl: againUrl,
-            accountName: "paykit account", reusedAccountId: original.id, secretKeyHex: "secret", accountManager: manager,
-            companionApproval: { _, _, _, payload, _ in deliveredPayload = payload }
-        )
+        try await FakeShopApproval(manager: manager, deliver: { deliveredPayload = $0.account })
+            .connect(againUrl, accountId: original.id)
 
         XCTAssertNotNil(deliveredPayload)
         XCTAssertNotEqual(deliveredPayload, try Bitkit.WatchOnlyAccountClaimCodec.encode(record: original))
         XCTAssertEqual(manager.accounts.first { $0.id == unfinished.id }?.setupState, .active)
-        XCTAssertFalse(manager.hasIncompleteSetup(authUrl: againUrl))
+        XCTAssertNil(manager.unfinishedAccount(authUrl: againUrl, shop: shop))
     }
 
     @MainActor
     func testConsentOffersTheAccountChoiceWhenAccountsExist() throws {
-        let request = try PubkyAuthRequest.parse(url: approvalTestAuthUrl())
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
         var state = PubkyAuthApprovalSheet.initialState(for: request)
 
         XCTAssertTrue(state.approveWatchOnlyConsent(offersAccountChoice: true))
@@ -483,13 +520,11 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         try await PubkyService.approveAuthRequest(
             request: request,
             authUrl: authUrl,
-            accountName: "",
             secretKeyHex: "secret",
             ordinaryApproval: { _, capabilities, clientID, _ in
                 approvedCapabilities = capabilities
                 approvedClientID = clientID
-            },
-            companionApproval: { _, _, _, _, _ in XCTFail("Ordinary auth must not deliver a companion claim") }
+            }
         )
 
         XCTAssertEqual(approvedCapabilities, "/pub/example/:rw")
@@ -543,34 +578,26 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let authUrl = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: authUrl)
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
-        var ordinaryApprovalCount = 0
-        var companionApprovalCount = 0
+        var deliveryCount = 0
+        let shop = FakeShopApproval(manager: manager) { _ in
+            deliveryCount += 1
+            throw ApprovalFakeError.deliveryFailed
+        }
 
         do {
-            try await PubkyService.approveAuthRequest(
-                request: request,
-                authUrl: authUrl,
-                accountName: "Creator store",
-                secretKeyHex: "secret",
-                accountManager: manager,
-                ordinaryApproval: { _, _, _, _ in ordinaryApprovalCount += 1 },
-                companionApproval: { _, _, _, _, _ in
-                    companionApprovalCount += 1
-                    throw ApprovalFakeError.deliveryFailed
-                }
-            )
+            try await shop.connect(authUrl)
             XCTFail("Expected companion approval to fail")
         } catch ApprovalFakeError.deliveryFailed {}
 
-        XCTAssertEqual(companionApprovalCount, 1)
-        XCTAssertEqual(ordinaryApprovalCount, 0)
+        XCTAssertEqual(deliveryCount, 1)
+        XCTAssertFalse(shop.host.calls.contains("approve"))
+        // The shop may have the account already, so it stays watched.
         XCTAssertEqual(manager.accounts.count, 1)
-        XCTAssertEqual(manager.accounts.first?.setupState, .pendingDelivery)
-        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, false)
-        XCTAssertEqual(node.trackingChanges, [true, false])
+        XCTAssertEqual(manager.accounts.first?.setupState, .authorizing)
+        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
+        XCTAssertEqual(node.trackingChanges, [true])
     }
 
     @MainActor
@@ -580,18 +607,10 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let authUrl = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: authUrl)
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
 
-        try await PubkyService.approveAuthRequest(
-            request: request,
-            authUrl: authUrl,
-            accountName: "Creator store",
-            secretKeyHex: "secret",
-            accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        try await FakeShopApproval(manager: manager).connect(authUrl)
 
         XCTAssertEqual(manager.accounts.first?.setupState, .active)
         XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
@@ -623,34 +642,19 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let firstAuthUrl = approvalTestAuthUrl()
-        let secondAuthUrl = approvalTestAuthUrl(secret: "f3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s")
-        let firstRequest = try PubkyAuthRequest.parse(url: firstAuthUrl)
-        let secondRequest = try PubkyAuthRequest.parse(url: secondAuthUrl)
+        let secondAuthUrl = shopTestAuthUrl(secret: "f3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s", shop: 8)
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         let companionApprovalGate = ApprovalCompanionGate()
         let firstApproval = Task { @MainActor in
-            try await PubkyService.approveAuthRequest(
-                request: firstRequest,
-                authUrl: firstAuthUrl,
-                accountName: "First account",
-                secretKeyHex: "secret",
-                accountManager: manager,
-                companionApproval: { _, _, _, _, _ in await companionApprovalGate.approve() }
-            )
+            try await FakeShopApproval(manager: manager, deliver: { _ in await companionApprovalGate.approve() }).connect(firstAuthUrl)
         }
         try await companionApprovalGate.waitUntilFirstApprovalStarts()
 
-        for (request, authUrl) in [(secondRequest, secondAuthUrl), (firstRequest, firstAuthUrl)] {
+        for authUrl in [secondAuthUrl, firstAuthUrl] {
             do {
-                try await PubkyService.approveAuthRequest(
-                    request: request,
-                    authUrl: authUrl,
-                    accountName: "Replacement account",
-                    secretKeyHex: "secret",
-                    accountManager: manager,
-                    companionApproval: { _, _, _, _, _ in XCTFail("Concurrent companion approval must not start") }
-                )
+                try await FakeShopApproval(manager: manager, deliver: { _ in XCTFail("Concurrent companion approval must not start") })
+                    .connect(authUrl)
                 XCTFail("Expected concurrent authorization to be rejected")
             } catch {
                 XCTAssertEqual(error as? Bitkit.WatchOnlyAccountError, .authorizationInProgress)
@@ -663,15 +667,8 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertEqual(manager.accounts.map(\.setupState), [.authorizing, .pendingDelivery])
 
         await companionApprovalGate.releaseFirstApproval()
-        try await firstApproval.value
-        try await PubkyService.approveAuthRequest(
-            request: secondRequest,
-            authUrl: secondAuthUrl,
-            accountName: "Second account",
-            secretKeyHex: "secret",
-            accountManager: manager,
-            companionApproval: { _, _, _, _, _ in }
-        )
+        _ = try await firstApproval.value
+        try await FakeShopApproval(manager: manager).connect(secondAuthUrl)
 
         XCTAssertEqual(manager.accounts.map(\.setupState), [.active, .active])
         XCTAssertEqual(node.trackingChanges, [true, true])
@@ -684,21 +681,11 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let authUrl = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: authUrl)
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
 
         await XCTAssertThrowsErrorAsync {
-            try await PubkyService.approveAuthRequest(
-                request: request,
-                authUrl: authUrl,
-                accountName: "Creator store",
-                secretKeyHex: "secret",
-                accountManager: manager,
-                companionApproval: { _, _, _, _, _ in
-                    throw PubkyCompanionClaimError.AuthorizationFailure(reason: "normal auth failed")
-                }
-            )
+            try await FakeShopApproval(manager: manager, outcome: .failure(ApprovalFakeError.approvalFailed)).connect(authUrl)
         }
 
         XCTAssertEqual(manager.accounts.first?.setupState, .authorizing)
@@ -713,37 +700,20 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let authUrl = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: authUrl)
         let node = ApprovalFakeWatchOnlyAccountNode()
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
 
         await XCTAssertThrowsErrorAsync {
-            try await PubkyService.approveAuthRequest(
-                request: request,
-                authUrl: authUrl,
-                accountName: "Creator store",
-                secretKeyHex: "secret",
-                accountManager: manager,
-                companionApproval: { _, _, _, _, _ in
-                    throw PubkyCompanionClaimError.AuthorizationFailure(reason: "normal auth failed")
-                }
-            )
+            try await FakeShopApproval(manager: manager, outcome: .failure(ApprovalFakeError.approvalFailed)).connect(authUrl)
         }
 
         await XCTAssertThrowsErrorAsync {
-            try await PubkyService.approveAuthRequest(
-                request: request,
-                authUrl: authUrl,
-                accountName: "Creator store",
-                secretKeyHex: "secret",
-                accountManager: manager,
-                companionApproval: { _, _, _, _, _ in throw ApprovalFakeError.deliveryFailed }
-            )
+            try await FakeShopApproval(manager: manager, deliver: { _ in throw ApprovalFakeError.deliveryFailed }).connect(authUrl)
         }
 
         XCTAssertEqual(manager.accounts.first?.setupState, .authorizing)
         XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, true)
-        XCTAssertEqual(node.trackingChanges, [true, true, true])
+        XCTAssertEqual(node.trackingChanges, [true, true])
     }
 
     @MainActor
@@ -753,23 +723,14 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let authUrl = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: authUrl)
         let node = ApprovalFakeWatchOnlyAccountNode()
         let initialManager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         var deliveredPayloads: [Data] = []
 
         await XCTAssertThrowsErrorAsync {
-            try await PubkyService.approveAuthRequest(
-                request: request,
-                authUrl: authUrl,
-                accountName: "Creator store",
-                secretKeyHex: "secret",
-                accountManager: initialManager,
-                companionApproval: { _, _, _, payload, _ in
-                    try deliveredPayloads.append(XCTUnwrap(payload))
-                    throw PubkyCompanionClaimError.AuthorizationFailure(reason: "normal auth failed")
-                }
-            )
+            try await FakeShopApproval(
+                manager: initialManager, outcome: .failure(ApprovalFakeError.approvalFailed), deliver: { deliveredPayloads.append($0.account) }
+            ).connect(authUrl)
         }
 
         let initialAccount = try XCTUnwrap(initialManager.accounts.first)
@@ -777,14 +738,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertTrue(initialAccount.isTrackingEnabled)
 
         let restartedManager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
-        try await PubkyService.approveAuthRequest(
-            request: request,
-            authUrl: authUrl,
-            accountName: "Creator store",
-            secretKeyHex: "secret",
-            accountManager: restartedManager,
-            companionApproval: { _, _, _, payload, _ in try deliveredPayloads.append(XCTUnwrap(payload)) }
-        )
+        try await FakeShopApproval(manager: restartedManager, deliver: { deliveredPayloads.append($0.account) }).connect(authUrl)
 
         let activeAccount = try XCTUnwrap(restartedManager.accounts.first)
         XCTAssertEqual(deliveredPayloads.count, 2)
@@ -804,21 +758,13 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let authUrl = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: authUrl)
         let node = ApprovalFakeWatchOnlyAccountNode()
         node.failNextTrackingPreparation = true
         let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
         var companionApprovalCount = 0
 
         await XCTAssertThrowsErrorAsync {
-            try await PubkyService.approveAuthRequest(
-                request: request,
-                authUrl: authUrl,
-                accountName: "Creator store",
-                secretKeyHex: "secret",
-                accountManager: manager,
-                companionApproval: { _, _, _, _, _ in companionApprovalCount += 1 }
-            )
+            try await FakeShopApproval(manager: manager, deliver: { _ in companionApprovalCount += 1 }).connect(authUrl)
         }
 
         XCTAssertEqual(companionApprovalCount, 0)
@@ -828,43 +774,40 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     @MainActor
-    func testCancellationDuringCompanionDeliveryStillUnloadsAccount() async throws {
-        let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    func testCancelledApprovalUnloadsOnlyAnAccountThatWasNotSent() async throws {
+        let cases: [(error: Error, state: Bitkit.WatchOnlyAccountSetupState, trackingChanges: [Bool])] = [
+            (PubkyCompanionClaimError.InvalidClaim(reason: ""), .pendingDelivery, [true, false]),
+            (CancellationError(), .authorizing, [true]),
+        ]
+        for (error, state, trackingChanges) in cases {
+            let suiteName = "PubkyAuthApprovalSheetTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let authUrl = approvalTestAuthUrl()
-        let request = try PubkyAuthRequest.parse(url: authUrl)
-        let node = ApprovalFakeWatchOnlyAccountNode()
-        node.checkCancellationWhenDisabling = true
-        let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
-        let companionApprovalGate = ApprovalCompanionGate()
+            let node = ApprovalFakeWatchOnlyAccountNode()
+            node.checkCancellationWhenDisabling = true
+            let manager = Bitkit.WatchOnlyAccountManager(defaults: defaults, node: node)
+            let companionApprovalGate = ApprovalCompanionGate()
 
-        let approval = Task { @MainActor in
-            try await PubkyService.approveAuthRequest(
-                request: request,
-                authUrl: authUrl,
-                accountName: "Creator store",
-                secretKeyHex: "secret",
-                accountManager: manager,
-                companionApproval: { _, _, _, _, _ in
+            let approval = Task { @MainActor in
+                try await FakeShopApproval(manager: manager) { _ in
                     await companionApprovalGate.approve()
-                    try Task.checkCancellation()
-                }
-            )
+                    throw error
+                }.connect(approvalTestAuthUrl())
+            }
+            try await companionApprovalGate.waitUntilFirstApprovalStarts()
+            approval.cancel()
+            await companionApprovalGate.releaseFirstApproval()
+
+            do {
+                _ = try await approval.value
+                XCTFail("Expected the approval to fail")
+            } catch {}
+
+            XCTAssertEqual(manager.accounts.map(\.setupState), [state])
+            XCTAssertEqual(manager.accounts.map(\.isTrackingEnabled), [trackingChanges.last])
+            XCTAssertEqual(node.trackingChanges, trackingChanges)
         }
-        try await companionApprovalGate.waitUntilFirstApprovalStarts()
-        approval.cancel()
-        await companionApprovalGate.releaseFirstApproval()
-
-        do {
-            try await approval.value
-            XCTFail("Expected companion approval cancellation")
-        } catch is CancellationError {}
-
-        XCTAssertEqual(manager.accounts.first?.setupState, .pendingDelivery)
-        XCTAssertEqual(manager.accounts.first?.isTrackingEnabled, false)
-        XCTAssertEqual(node.trackingChanges, [true, false])
     }
 
     // MARK: - Shops
@@ -920,6 +863,24 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         }
     }
 
+    func testAnswerThatWasNeverSentEndsTheLinkAndOneThatMayHaveArrivedDoesNot() {
+        for error: PubkyCompanionClaimError in [.InvalidAuthUrl(reason: ""), .InvalidClaim(reason: ""), .EncryptionFailure(reason: "")] {
+            XCTAssertTrue(pubkyAuthEndsShopLink(error))
+            XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("pubky_auth__service_sign_in_again"))
+        }
+        let unconfirmed = PubkyCompanionClaimError.RelayDeliveryFailure(reason: "")
+        XCTAssertFalse(pubkyAuthEndsShopLink(unconfirmed))
+        XCTAssertEqual(pubkyAuthApprovalFailureDescription(unconfirmed), t("pubky_auth__identity_unavailable_desc"))
+    }
+
+    @MainActor
+    func testRetryWithAnAnswerAlreadyMadeSkipsTheChoices() throws {
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        let answer = PaykitShopAnswer(accountId: UUID(), sharesUsdt: false, message: Data())
+
+        XCTAssertEqual(PubkyAuthApprovalSheet.initialState(for: request, answer: answer), .authorize)
+    }
+
     func testShopApprovalFailuresSayWhatToDo() {
         XCTAssertTrue(pubkyAuthEndsShopLink(WalletError.ApprovalRefused))
         XCTAssertEqual(pubkyAuthApprovalFailureDescription(WalletError.ApprovalRefused), t("pubky_auth__service_sign_in_again"))
@@ -968,7 +929,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     @MainActor
     func testApprovalThatGoesThroughAfterItsSheetWasClosedIsTold() throws {
         defer { ToastWindowManager.shared.hideToast() }
-        let request = try PubkyAuthRequest.parse(url: approvalTestAuthUrl())
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
         for (isClosed, isLockedSince) in [(false, false), (true, false), (false, true)] {
             ToastWindowManager.shared.hideToast()
             let sheets = SheetViewModel()
@@ -1015,6 +976,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
 }
 
 private enum ApprovalFakeError: Error {
+    case approvalFailed
     case deliveryFailed
     case timedOut
     case trackingPreparationFailed
@@ -1055,8 +1017,18 @@ private actor ApprovalCompanionGate {
     }
 }
 
-private final class ApprovalFakeWatchOnlyAccountNode: Bitkit.WatchOnlyAccountNodeHandling {
-    var currentWalletIndex = 0
+final class ApprovalFakeWatchOnlyAccountNode: Bitkit.WatchOnlyAccountNodeHandling {
+    /// The wallet from the second read on, as when it is switched between two steps.
+    var nextWalletIndex: Int?
+    private var walletIndex = 0
+    var currentWalletIndex: Int {
+        get {
+            defer { walletIndex = nextWalletIndex ?? walletIndex }
+            return walletIndex
+        }
+        set { walletIndex = newValue }
+    }
+
     var failNextTrackingPreparation = false
     var checkCancellationWhenDisabling = false
     private(set) var trackingChanges: [Bool] = []

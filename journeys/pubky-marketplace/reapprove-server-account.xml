@@ -1,6 +1,6 @@
 <journey name="reapprove server account">
   <description>
-    Verifies that re-approving a Paykit server offers the existing server accounts instead of
+    Verifies that re-approving a Paykit server preselects the account it already has instead of
     always creating a new one. Precondition: an isolated wallet with one active server account
     created by approving the setup fixture once (x-bitkit-claim=watch-only-account-v1; Paykit v0.2 refuses the
     fixture's earlier combined claim with paykit-access-v1)
@@ -13,7 +13,7 @@
     form, since Bitkit for iOS has no pubkyauth scheme) HTML-decoded (&amp;amp; becomes &amp;, or Bitkit rejects the request), and the flow id from its flowId. Without an asset
     parameter it requests the same claims as /setup, the watch-only account included, so the account step is shown.
     The cancel steps need no live authorization relay; the authorize steps need the same fixture runtime as wallet-leg.xml.
-    On Paykit v0.2 Bitkit accepts only watch-only-account-v1 with capabilities exactly /pub/paykit/:rw and refuses
+    On Paykit v0.2 Bitkit accepts only claims with the server's Pubky Dispatch app request and refuses
     this fixture's setup and reconnect claims with the "Invalid auth request" toast, so neither reaches the account
     step (see README).
   </description>
@@ -23,16 +23,15 @@
     <action>If the toast "Invalid auth request" (id "PubkyAuthInvalidRequestToast") appears instead of the Earn introduction, record it, verify Server Accounts is unchanged and stop the run</action>
     <action>Verify the Earn introduction is visible and tap Approve (id "PubkyAuthWatchOnlyApprove")</action>
     <action>Verify the account choice (id "PubkyAuthChooseAccount") lists the existing account (id "PubkyAuthAccount_1") with its name and derivation path, and a "New account" row (id "PubkyAuthAccountNew")</action>
-    <action>Verify "New account" is selected and the existing account is not</action>
-    <action>Select the existing account</action>
+    <action>Verify the existing account is selected and "New account" is not</action>
     <action>Tap Back and verify the Earn introduction is shown again; tap Approve and verify the account choice returns with the same selection</action>
     <action>Tap Continue (id "PubkyAuthAccountContinue"), verify the authorization screen, then tap Back and verify the account choice is shown</action>
     <action>Tap Cancel and verify Server Accounts still lists exactly one account, unchanged</action>
-    <action>Open a fresh reconnect auth URL, tap Approve, select the existing account, tap Continue and Authorize</action>
+    <action>Open a fresh reconnect auth URL, tap Approve, keep the existing account selected, tap Continue and Authorize</action>
     <action>Verify the success screen and tap OK (id "PubkyAuthOK")</action>
     <action>Run `./pubky-marketplace setup-wait &lt;flow&gt;` and verify it reports the flow complete</action>
     <action>Open Settings, Advanced, Server Accounts and verify it still lists exactly one account, tracked, with the same derivation path; open it and verify the same xpub</action>
-    <action>Open a fresh reconnect auth URL, tap Approve, keep "New account" selected, tap Continue and Authorize</action>
+    <action>Open a fresh reconnect auth URL, tap Approve, select "New account", tap Continue and Authorize</action>
     <action>Verify the success screen and tap OK (id "PubkyAuthOK")</action>
     <action>Run `./pubky-marketplace setup-wait &lt;flow&gt;` and verify it reports the flow complete</action>
     <action>Open Settings, Advanced, Server Accounts and verify it now lists two accounts, the new one at the next derivation path</action>
