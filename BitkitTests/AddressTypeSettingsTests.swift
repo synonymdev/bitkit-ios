@@ -139,6 +139,43 @@ final class AddressTypeSettingsTests: XCTestCase {
         XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], "An empty type nobody holds an address of goes")
     }
 
+    func testATypeAMergeAddsWhileARestoreLooksForEmptyTypesStaysOn() async throws {
+        let before: [(name: String, types: [AddressScriptType])] = [
+            ("off before", [.nativeSegwit, .nestedSegwit, .legacy]),
+            ("already on, as after a restore", AddressScriptType.allAddressTypes),
+        ]
+        for (name, types) in before {
+            let reservations = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(name), operations: .init(
+                resolve: { _, index in "\(index)" }, reveal: { _, _, _ in }
+            ))
+            var additions = BackupMerge.WalletAdditions()
+            additions.reservedReceiveIndexCeilings = ["taproot": 4]
+            settings.addressTypesToMonitor = types
+
+            await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) { [additions] _ in
+                try await BackupService.applyMergedWallet(additions, reservations: reservations, monitorOnNode: { _, _ in })
+                return 0
+            }
+
+            XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], name)
+        }
+    }
+
+    func testATypeAMergeIsAboutToReserveAnAddressOfStaysOn() async throws {
+        let reservations = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults())
+        settings.monitorAllAddressTypes()
+
+        // A merge asks for the type first and saves its reservations after that.
+        await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) { [settings] _ in
+            settings.ensureMonitoring([.taproot])
+            return 0
+        }
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+
+        await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) { _ in 0 }
+        XCTAssertEqual(settings.addressTypesToMonitor, [.nativeSegwit], "An empty type nobody asks for goes")
+    }
+
     func testATypeTheOtherPhoneGaveAnAddressOfIsWatchedAndRevealedOnceItsBackupJoins() async throws {
         let revealed = expectation(description: "The node moved to the Taproot address the other phone gave")
         let reservations = ReceiveAddressReservationStore(defaults: .standard, operations: .init(
