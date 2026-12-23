@@ -2049,7 +2049,7 @@ struct SendSheet: View {
         let method = app.paykitPaymentMethod
         let isQuoted = app.paykitSwapRoute != nil || app.paykitRoute?.serviceLeg != nil
         do {
-            let isUnchanged = try await app.previewContactPayment(amount, again: true)
+            let isUnchanged = try await app.previewContactPayment(amount, again: true, hwSend: hwSend)
             guard isCurrentPresentation, app.ownsContactPaymentContext(context) else { return }
             // Another way to pay has its own fee or limits, and a service's quote was for the old address, so those start
             // from the amount again.

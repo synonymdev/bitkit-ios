@@ -24,7 +24,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close(identityLeaves: Bool), wipe
+        case open(PaykitOpenAttempt), close(identityLeaves: Bool, then: @Sendable () throws -> Void)
     }
 
     private let operations: Operations
@@ -58,14 +58,18 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// Ends the feed and releases the store's writer, so another handle can open it.
     func shutdown(identityLeaves: Bool = false) async {
-        endAttempt(identityLeaves: identityLeaves)
-        try? await run(.close(identityLeaves: identityLeaves))
+        try? await shutdown(identityLeaves: identityLeaves, then: {})
     }
 
-    /// Shuts down, then deletes the store once nothing uses it; throws when the store could not be deleted.
+    /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it.
+    func shutdown(identityLeaves: Bool = false, then body: @escaping @Sendable () throws -> Void) async throws {
+        endAttempt(identityLeaves: identityLeaves)
+        try await run(.close(identityLeaves: identityLeaves, then: body))
+    }
+
+    /// Shuts down, then deletes the store; throws when it could not be deleted.
     func wipe() async throws {
-        endAttempt(identityLeaves: true)
-        try await run(.wipe)
+        try await shutdown(identityLeaves: true, then: operations.removeStore)
     }
 
     /// Runs `body` in turn with start, shutdown and wipe while no wallet is open, so each waits for it rather than finding
@@ -106,11 +110,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             try await open(attempt)
-        case let .close(identityLeaves):
+        case let .close(identityLeaves, body):
             await close(identityLeaves: identityLeaves)
-        case .wipe:
-            await close(identityLeaves: true)
-            try operations.removeStore()
+            try body()
         }
     }
 

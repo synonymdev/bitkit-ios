@@ -2,6 +2,8 @@
 import BitkitCore
 import CryptoKit
 import LDKNode
+import Network
+import os
 import Paykit
 import XCTest
 
@@ -298,6 +300,51 @@ final class PaykitShopConnectionTests: XCTestCase {
         }
     }
 
+    // MARK: - The delivery
+
+    /// Each channel is the one the server reads: the BLAKE3 hash of the claim, "|" and the link's secret, in base64url.
+    @MainActor
+    func testTheRelayGetsTheMessageEncryptedOnTheChannelOfItsClaim() async throws {
+        let relay = try await LoopbackRelay(answer: "200 OK")
+        let message = Data(repeating: 0xAB, count: 2008)
+
+        try await PaykitShopConnection().deliver(relay.link(.watchOnlyAccountV1), .watchOnlyAccountV1, message)
+        try await PaykitShopConnection().deliver(relay.link(.bitcoinAndUsdt), .bitcoinAndUsdt, message)
+
+        XCTAssertEqual(relay.requests.map(\.line), [
+            "POST /inbox/zTrniJh5_gbdfPP7qOyc3j8SWdguwh1wJEgpYO2GXKA HTTP/1.1",
+            "POST /inbox/_VoK_tiMvgNh0RL7BHxa3f4zOAmDJ3d9voNRjU5ej5c HTTP/1.1",
+        ])
+        for body in relay.requests.map(\.body) {
+            XCTAssertEqual(body.count, 24 + message.count + 16, "The nonce, the message and its tag")
+            XCTAssertNil(body.range(of: message.prefix(16)), "It is encrypted")
+        }
+    }
+
+    @MainActor
+    func testOnlyADeliveryThatReachedTheRelayMayHaveArrived() async throws {
+        let relay = try await LoopbackRelay(answer: "500 Internal Server Error")
+        let link = relay.link(.watchOnlyAccountV1)
+        func isBeforeSending(_ claim: PubkyAuthClaim, _ message: Data) async -> Bool? {
+            do {
+                try await PaykitShopConnection().deliver(link, claim, message)
+                return nil
+            } catch {
+                return PaykitShopConnection.isBeforeSending(error)
+            }
+        }
+
+        let refused = await isBeforeSending(.watchOnlyAccountV1, Data([2]))
+        XCTAssertEqual(refused, false)
+        XCTAssertEqual(relay.requests.count, 1)
+
+        let forAnotherClaim = await isBeforeSending(.bitcoinAndUsdt, Data([2]))
+        let tooLong = await isBeforeSending(.watchOnlyAccountV1, Data(count: 2009))
+        XCTAssertEqual(forAnotherClaim, true)
+        XCTAssertEqual(tooLong, true)
+        XCTAssertEqual(relay.requests.count, 1, "Nothing more was sent")
+    }
+
     // MARK: - The order
 
     @MainActor
@@ -329,6 +376,33 @@ final class PaykitShopConnectionTests: XCTestCase {
 
         await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl()) }
         XCTAssertTrue(manager.accounts.isEmpty)
+    }
+
+    @MainActor
+    func testNoNameIsKeptOnceThePaykitWalletCloses() async {
+        let shop = FakeShopApproval(manager: makeManager())
+        shop.records.defaults.removePersistentDomain(forName: FakeShopApproval.recordsSuite)
+        shop.host.onApps = { [host = shop.host] in host.wallet?.close() }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl(claim: nil)) }
+
+        XCTAssertNil(shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey))
+    }
+
+    /// As after a sign-out or wipe: another pubky's wallet can be open by then.
+    @MainActor
+    func testNothingIsSignedOrSentOnceThePaykitWalletCloses() async {
+        let manager = makeManager()
+        var shop = FakeShopApproval(manager: manager) { _ in XCTFail("Nothing must be sent") }
+        shop.sign = { _, _ in
+            XCTFail("Nothing must be signed")
+            return Data()
+        }
+        shop.host.onReview = { [host = shop.host] in host.wallet?.close() }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl()) }
+        XCTAssertTrue(manager.accounts.isEmpty)
+        XCTAssertEqual(shop.host.calls, ["review"])
     }
 
     @MainActor
@@ -424,7 +498,7 @@ final class PaykitShopConnectionTests: XCTestCase {
     func testApprovedShopKeepsTheNameItGaveItself() async throws {
         let shop = FakeShopApproval(manager: makeManager())
         try await shop.connect(shopTestAuthUrl())
-        XCTAssertEqual(shop.records.name(of: Data(repeating: 7, count: 16)), "shop.test")
+        XCTAssertEqual(shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey), "shop.test")
     }
 
     private func connectedShop(_ shop: UInt8, label: String, _ standing: AppStandingView = .listed) -> AppSummaryView {
@@ -668,6 +742,62 @@ final class PaykitShopConnectionTests: XCTestCase {
 
 // MARK: - Test shops
 
+/// An HTTP relay on this device that gives every request the same answer.
+private final class LoopbackRelay: @unchecked Sendable {
+    private let listener: NWListener
+    private let answer: String
+    private let received = OSAllocatedUnfairLock(initialState: [(line: String, body: Data)]())
+
+    var requests: [(line: String, body: Data)] {
+        received.withLock { $0 }
+    }
+
+    init(answer: String) async throws {
+        self.answer = answer
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [weak self] connection in
+            connection.start(queue: .global())
+            self?.read(connection, after: Data())
+        }
+        await withCheckedContinuation { continuation in
+            listener.stateUpdateHandler = { [weak listener] state in
+                switch state {
+                case .ready, .failed:
+                    listener?.stateUpdateHandler = nil
+                    continuation.resume()
+                default: break
+                }
+            }
+            listener.start(queue: .global())
+        }
+    }
+
+    deinit {
+        listener.cancel()
+    }
+
+    func link(_ claim: PubkyAuthClaim) -> String {
+        shopTestAuthUrl(claim: claim)
+            .replacingOccurrences(of: "https://httprelay.pubky.app", with: "http://127.0.0.1:\(listener.port?.rawValue ?? 0)")
+    }
+
+    private func read(_ connection: NWConnection, after earlier: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [self] data, _, isComplete, error in
+            let bytes = earlier + (data ?? Data())
+            guard let end = bytes.range(of: Data("\r\n\r\n".utf8)) else {
+                return isComplete || error != nil ? connection.cancel() : read(connection, after: bytes)
+            }
+            let lines = String(decoding: bytes[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+            let length = lines.lazy.map { $0.lowercased() }.first { $0.hasPrefix("content-length: ") }.flatMap { Int($0.dropFirst(16)) } ?? 0
+            let body = Data(bytes[end.upperBound...])
+            guard body.count >= length || isComplete || error != nil else { return read(connection, after: bytes) }
+            received.withLock { $0.append((lines[0], body)) }
+            let response = Data("HTTP/1.1 \(answer)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8)
+            connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+}
+
 let shopTestSecretKeyHex = String(repeating: "11", count: 32)
 
 /// A shop's sign-in link; `shop` tells its app, and the app record its grant is for, from the others.
@@ -728,7 +858,8 @@ struct FakeShopApproval {
     var isUsdtEnabled: () -> Bool = { true }
     var sign: @MainActor (_ label: String, _ fields: [Data]) -> Data = { Data(SHA512.hash(data: signedBytes($0, $1))) }
     let host = FakeAppHost()
-    let records = PaykitAppRecords(defaults: UserDefaults(suiteName: "FakeShopApproval") ?? .standard)
+    static let recordsSuite = "FakeShopApproval"
+    let records = PaykitAppRecords(defaults: UserDefaults(suiteName: recordsSuite) ?? .standard)
     /// Asked for no pubky unless a test links this one from Pubky Ring.
     let ring: PaykitRingShopApproval
     let visit = PaykitOpenAttempt()
@@ -762,7 +893,7 @@ struct FakeShopApproval {
     func connect(_ url: String, accountId: UUID? = nil) async throws -> AppApprovalOutcome? {
         host.answers = [outcome]
         return try await connection.connect(
-            parseShopTestUrl(url, requestHash: requestHash),
+            parseShopTestUrl(url, requestHash: requestHash), shownPublicKey: FakeAppHost.publicKey(secretKeyHex),
             choice: ring.approvedChoice(for: url) ?? .init(accountName: "paykit account", accountId: accountId, usdtAddress: usdtAddress),
             usdtAddress: currentUsdtAddress, isUsdtEnabled: isUsdtEnabled
         )

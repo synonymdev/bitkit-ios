@@ -1075,8 +1075,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             return try await verifyUsdt(proof)
         }
         // Any payment would cover an amount of 0, so none shows that it was paid.
-        guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), let rail = Self.rail(of: proof.endpoint),
-              let msats = PaykitBitcoin.msats(proof.amount), msats > 0
+        guard let parsed = PaykitBitcoin.Proof(json: proof.proofJson), parsed.isForEndpoint(proof.endpoint),
+              let rail = Self.rail(of: proof.endpoint), let msats = PaykitBitcoin.msats(proof.amount), msats > 0
         else { return nil }
         switch (rail, parsed) {
         case (.lightning, .lightning):

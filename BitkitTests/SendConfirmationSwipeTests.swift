@@ -336,6 +336,15 @@ final class SendConfirmationSwipeTests: XCTestCase {
         ))
     }
 
+    func testTheSwipeWaitsForWhereTheContactsPaymentGoes() {
+        for walletType in [WalletType.onchain, .lightning] {
+            XCTAssertTrue(SendConfirmationView.isSwipeDisabled(
+                walletType: walletType, isHardwarePayment: false, isHardwareConfirmationUnavailable: false, feeRate: 2,
+                isPreviewingContact: true
+            ))
+        }
+    }
+
     func testAFailedHardwarePreviewLeavesConfirmOnlyForItsInitialSource() {
         XCTAssertTrue(SendConfirmationView.leavesConfirmAfterFeeFailure(isHardwarePayment: true, isContactPayment: false, afterFundingSwitch: false))
         // A switch to a device that cannot pay keeps Confirm, so another source can be picked.

@@ -451,7 +451,7 @@ struct SendAmountView: View {
             } else if app.contactPaymentContext != nil {
                 let entered = try enteredPaykitAmount()
                 do {
-                    try await app.previewContactPayment(entered)
+                    try await app.previewContactPayment(entered, hwSend: hwSend)
                 } catch let error where !(error is CancellationError) {
                     Logger.error(error, context: "Failed to check the contact's payment details")
                     guard ownsVisit() else { return }

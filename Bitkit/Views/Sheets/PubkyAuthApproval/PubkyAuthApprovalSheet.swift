@@ -899,17 +899,22 @@ struct PubkyAuthApprovalSheet: View {
             accountId: offersAccountChoice ? selectedAccountId : nil,
             usdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil
         )
+        let isStillUnlocked = app.lockCheck()
         do {
             try await PubkyAuthShopAuthorization(
-                approve: { [request = config.request, usdt, settings] in
+                approve: { [request = config.request, shownPublicKey, usdt, settings] in
                     try await PaykitShopConnection(visit: visit).connect(
-                        request, choice: choice, usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
+                        request, shownPublicKey: shownPublicKey, choice: choice,
+                        usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
                     )
                 },
                 signIn: ringSignIn(link: link, choice: choice, visit: visit),
                 show: {
                     loadAnswer()
                     state = $0
+                    if $0 == .success {
+                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !isStillUnlocked())
+                    }
                 }
             ).run()
         } catch is CancellationError {
@@ -932,8 +937,11 @@ struct PubkyAuthApprovalSheet: View {
         link: String, choice: PaykitShopConnection.Choice, visit: PaykitOpenAttempt
     ) -> (@MainActor () async throws -> Void)? {
         guard let pubky = pubkyProfile.publicKey, ring.isLinked(pubky) else { return nil }
+        let isStillUnlocked = app.lockCheck()
         return { [ring, pubkyProfile] in
-            try await ring.signIn(link: link, pubky: pubky, choice: choice) { try await pubkyProfile.retryPaykitWallet(visit: visit) }
+            try await ring.signIn(link: link, pubky: pubky, choice: choice, isLockedSince: { !isStillUnlocked() }) {
+                try await pubkyProfile.retryPaykitWallet(visit: visit)
+            }
         }
     }
 
@@ -972,8 +980,12 @@ struct PubkyAuthApprovalSheet: View {
         } ?? t("pubky_auth__watch_only_account_fallback_name")
     }
 
+    private var shownPublicKey: String? {
+        pubkyProfile.publicKey ?? pubkyProfile.profile?.publicKey
+    }
+
     private var truncatedPublicKey: String {
-        pubkyAuthDisplayPublicKey(pubkyProfile.publicKey ?? pubkyProfile.profile?.publicKey)
+        pubkyAuthDisplayPublicKey(shownPublicKey)
     }
 
     private func onBack() {

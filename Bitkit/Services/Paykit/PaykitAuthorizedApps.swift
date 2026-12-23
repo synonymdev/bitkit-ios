@@ -43,31 +43,43 @@ struct PaykitAuthorizedApp: Identifiable, Equatable {
     }
 }
 
-/// What Bitkit keeps about the apps of its identity besides Paykit's own records.
+/// What Bitkit keeps about the apps of its identities besides Paykit's own records. By identity, as an app can have the same ID
+/// for each that connects it.
 struct PaykitAppRecords {
     private static let namesKey = "paykitAppNames"
     private static let disconnectedKey = "paykitDisconnectedApps"
 
     var defaults = UserDefaults.standard
 
-    func name(of appId: Data) -> String? {
-        (defaults.dictionary(forKey: Self.namesKey) as? [String: String])?[appId.hex]
+    func name(of appId: Data, identity: String) -> String? {
+        names[identity]?[appId.hex]
     }
 
-    func setName(_ name: String, of appId: Data) {
-        var names = defaults.dictionary(forKey: Self.namesKey) ?? [:]
-        names[appId.hex] = name
+    func setName(_ name: String, of appId: Data, identity: String) {
+        var names = names
+        names[identity, default: [:]][appId.hex] = name
         defaults.set(names, forKey: Self.namesKey)
     }
 
-    /// The apps with nothing left to end. Paykit lists a removed app for good, so without this it would be ended at every start.
-    func isDisconnected(_ appId: Data) -> Bool {
-        defaults.stringArray(forKey: Self.disconnectedKey)?.contains(appId.hex) == true
+    /// The removed apps with nothing left to end. Paykit lists a removed app for good, so without this it would be ended at
+    /// every start.
+    func isDisconnected(_ appId: Data, identity: String) -> Bool {
+        disconnected[identity]?.contains(appId.hex) == true
     }
 
-    func setDisconnected(_ appId: Data) {
-        guard !isDisconnected(appId) else { return }
-        defaults.set((defaults.stringArray(forKey: Self.disconnectedKey) ?? []) + [appId.hex], forKey: Self.disconnectedKey)
+    func setDisconnected(_ appId: Data, identity: String) {
+        guard !isDisconnected(appId, identity: identity) else { return }
+        var disconnected = disconnected
+        disconnected[identity, default: []].append(appId.hex)
+        defaults.set(disconnected, forKey: Self.disconnectedKey)
+    }
+
+    private var names: [String: [String: String]] {
+        defaults.dictionary(forKey: Self.namesKey) as? [String: [String: String]] ?? [:]
+    }
+
+    private var disconnected: [String: [String]] {
+        defaults.dictionary(forKey: Self.disconnectedKey) as? [String: [String]] ?? [:]
     }
 }
 
@@ -89,10 +101,10 @@ struct PaykitAuthorizedApps {
 
     /// This phone's own app first. An app the user disconnected stays in the list until all of its access has ended.
     func load(now: Date = Date()) async throws -> [PaykitAuthorizedApp] {
-        let secretKeyHex = try await approval.open()
+        let signer = try await approval.open()
         let ownAppId = try await ownAppId()
-        let apps = try await summaries(secretKeyHex)
-            .filter { !records.isDisconnected($0.appId) }
+        let apps = try await summaries(signer)
+            .filter { !hasEnded($0, identity: signer.wallet.publicKey) }
             .map { app in
                 let expiresAt = app.expiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
                 let status: PaykitAuthorizedApp.Status = if app.appId == ownAppId {
@@ -104,7 +116,7 @@ struct PaykitAuthorizedApps {
                 } else {
                     .connected
                 }
-                let name = status == .thisDevice ? PubkySessionService.clientID : records.name(of: app.appId)
+                let name = status == .thisDevice ? PubkySessionService.clientID : records.name(of: app.appId, identity: signer.wallet.publicKey)
                 return PaykitAuthorizedApp(appId: app.appId, name: name, scopes: app.scopes, expiresAt: expiresAt, status: status)
             }
         return apps.filter { $0.status == .thisDevice } + apps.filter { $0.status != .thisDevice }
@@ -113,16 +125,16 @@ struct PaykitAuthorizedApps {
     /// Ends the app's access for good. It throws only while the app is still connected: what is left to do after that is done by
     /// `finishDisconnects`.
     func disconnect(_ appId: Data) async throws {
-        try await disconnect(appId, secretKeyHex: approval.open())
+        try await disconnect(appId, signer: approval.open())
     }
 
     /// Goes on with the disconnects that were cut short, for the app's start and its return to the front. It asks nothing, and
     /// what fails is tried again the next time.
     func finishDisconnects() async {
-        guard let secretKeyHex = approval.secretKeyHex(), await approval.host() != nil else { return }
+        guard let secretKeyHex = approval.secretKeyHex(), let signer = await approval.openSigner(secretKeyHex) else { return }
         do {
-            for app in try await summaries(secretKeyHex) where app.isRevoked && !records.isDisconnected(app.appId) {
-                try await disconnect(app.appId, secretKeyHex: secretKeyHex)
+            for app in try await summaries(signer) where app.isRevoked && !hasEnded(app, identity: signer.wallet.publicKey) {
+                try await disconnect(app.appId, signer: signer)
             }
         } catch WalletError.NotSigner {
             return
@@ -132,32 +144,38 @@ struct PaykitAuthorizedApps {
     }
 
     /// Each step can be repeated, so a disconnect that was cut short starts over.
-    private func disconnect(_ appId: Data, secretKeyHex: String) async throws {
+    private func disconnect(_ appId: Data, signer: PaykitAppSigner) async throws {
         let path: String
         var isRemoved = false
         do {
-            let revoked = try await approval.callSigner(secretKeyHex) { try await $0.revokeApp(identitySecret: $1, appId: appId) }
+            let revoked = try await approval.callSigner(signer) { try await $0.revokeApp(identitySecret: $1, appId: appId) }
             path = revoked.appRecordPath
             isRemoved = revoked.standing == .removed
         } catch {
             // Paykit can keep the revocation and still fail.
-            guard let app = try? await summaries(secretKeyHex).first(where: { $0.appId == appId }), app.isRevoked else { throw error }
+            guard let app = try? await summaries(signer).first(where: { $0.appId == appId }), app.isRevoked else { throw error }
             Logger.warn("App removal is not finished: \(PaykitWalletService.describe(error))", context: Self.context)
             path = app.appRecordPath
         }
         do {
-            try await endGrants(secretKeyHex, path)
+            // The close of the wallet waits for both, so nothing is signed or kept for the identity after a sign-out or a wipe.
+            try await signer.wallet.run { _ in
+                try await endGrants(signer.secretKeyHex, path)
+                if isRemoved {
+                    records.setDisconnected(appId, identity: signer.wallet.publicKey)
+                }
+            }
         } catch {
             Logger.warn("App grants did not end: \(String(describing: error).prefix { $0 != "(" })", context: Self.context)
-            return
-        }
-        if isRemoved {
-            records.setDisconnected(appId)
         }
     }
 
-    private func summaries(_ secretKeyHex: String) async throws -> [AppSummaryView] {
-        try await approval.callSigner(secretKeyHex) { try await $0.apps(identitySecret: $1) }
+    private func hasEnded(_ app: AppSummaryView, identity: String) -> Bool {
+        app.standing == .removed && records.isDisconnected(app.appId, identity: identity)
+    }
+
+    private func summaries(_ signer: PaykitAppSigner) async throws -> [AppSummaryView] {
+        try await approval.callSigner(signer) { try await $0.apps(identitySecret: $1) }
     }
 }
 

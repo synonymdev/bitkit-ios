@@ -3326,6 +3326,19 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertNil(wrongKind)
     }
 
+    func testVerifyConfirmsAnOnchainPaymentOnlyForTheKindOfAddressItsEndpointNames() async throws {
+        let taproot = "bcrt1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqc8gma6"
+        rails.setReceivedOnchain(address: taproot, paidSats: 1500, at: 1234)
+        let answers: [(endpoint: String, confirmedAt: UInt64?)] = [("btc-regtest-p2tr", 1234), (p2wpkh, nil)]
+        for (endpoint, confirmedAt) in answers {
+            let answer = try await method().verify(proof: MethodProof(
+                endpoint: endpoint, payload: taproot, amount: PaykitBitcoin.amount(sats: 1500), attemptId: "a",
+                proofJson: onchainProof(address: taproot)
+            ))
+            XCTAssertEqual(answer, confirmedAt, endpoint)
+        }
+    }
+
     func testAPaymentToOneOfOurAddressesCreditsNoRequestThatNamesNoAddress() async throws {
         // A contact names a payment someone else made to our public address.
         rails.setReceivedOnchain(address: address, paidSats: 1500, at: 1234)

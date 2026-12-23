@@ -1024,7 +1024,12 @@ extension AppViewModel {
         {
             resetSendState(preservingContactPaymentContext: true, ownerID: sendPresentationID)
             expectedGeneration = sendStateGeneration
+            var shownKinds: Set<PaykitDestinationKind> = []
             for destination in context.destinations where destination.kind != .usdt {
+                // Of several of a kind the first is paid, so that one is shown, and the others needn't be readable.
+                if let kind = destination.kind, !shownKinds.insert(kind).inserted {
+                    continue
+                }
                 let data = try await scanPaymentOperations.decodeInvoice(destination.value)
                 try ensureScannedDataHandlingOwnership(handlingId, claimedContactPaymentContext: context, isCurrentScan: isCurrentScanGeneration)
                 switch data {
@@ -1666,11 +1671,20 @@ extension AppViewModel {
         showScannedRouteSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
     }
 
-    /// Goes on with a shop's link Pubky Ring had. An approved one needs its sheet, which shares what the user chose.
+    /// Tells that a shop's approval went through when its sheet can't show it anymore, because the user closed it or the app
+    /// locked: after a lock the sheet would open again at its start.
+    func tellShopApproved(presentationID: UUID, isLockedSince: Bool) {
+        guard sheetViewModel.pubkyAuthApprovalSheetItem?.presentationID != presentationID || isLockedSince else { return }
+        sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approved")
+        toastResumedShopApproval(.completed)
+    }
+
+    /// Goes on with a shop's link Pubky Ring had. One that isn't finished needs its sheet, which asks Ring for the shop or
+    /// shares what the user chose.
     func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, whileLocked: Bool) {
         let openSheet = sheetViewModel.pubkyAuthApprovalSheetItem.flatMap { $0.request.rawUrl == link ? $0 : nil }
         switch ending {
-        case .approved, .unconfirmed:
+        case .approved, .unconfirmed, .signedIn:
             // A lock may have closed the sheet.
             guard openSheet == nil || whileLocked, let url = URL(string: link) else { return }
             retainDeepLink(url, whileLocked: whileLocked)

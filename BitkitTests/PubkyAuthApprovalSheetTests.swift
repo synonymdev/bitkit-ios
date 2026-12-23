@@ -928,7 +928,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let link = approvalTestAuthUrl()
         let request = try parseShopTestUrl(link)
         let answers: [(PaykitRingShopApproval.Ending, toast: String?, closes: Bool, opens: Bool)] = [
-            (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.cancelled, nil, false, false),
+            (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.signedIn, nil, false, true), (.cancelled, nil, false, false),
             (.refused, "pubky_auth__service_sign_in_again", false, false), (.failed, "other__try_again", false, false),
             (.timedOut, "pubky_auth__service_sign_in_again", true, false),
             (.unusable, "pubky_auth__service_sign_in_again", true, false),
@@ -1036,6 +1036,28 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
             XCTAssertEqual(toast.type, type)
             XCTAssertEqual(toast.title, t(title))
             XCTAssertEqual(toast.description, description.map { t($0) })
+        }
+    }
+
+    @MainActor
+    func testApprovalThatGoesThroughAfterItsSheetWasClosedIsTold() throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        for (isClosed, isLockedSince) in [(false, false), (true, false), (false, true)] {
+            ToastWindowManager.shared.hideToast()
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            let sheet = try XCTUnwrap(sheets.pubkyAuthApprovalSheetItem?.presentationID)
+            if isClosed {
+                sheets.hideSheet()
+            }
+
+            app.tellShopApproved(presentationID: sheet, isLockedSince: isLockedSince)
+
+            let isTold = isClosed || isLockedSince
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, isTold ? t("pubky_auth__success_title") : nil)
+            XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem == nil, isTold)
         }
     }
 

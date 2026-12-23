@@ -226,7 +226,7 @@ enum PaykitBitcoin {
         }
 
         /// Whether the proof is of the form `identifier` names: a preimage, or the script of an address of that kind on any
-        /// network. One for another endpoint names no settlement.
+        /// network. One for another endpoint names no settlement and proves nothing.
         func isForEndpoint(_ identifier: String) -> Bool {
             guard case let .onchain(script, _) = self else { return PaykitBitcoin.isLightning(identifier) }
             let networks: [LDKNode.Network] = [.bitcoin, .testnet, .signet, .regtest]

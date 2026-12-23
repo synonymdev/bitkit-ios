@@ -149,7 +149,7 @@ final class PaykitRingShopApprovalTests: XCTestCase {
         let approval = ring.approval()
         for failure in [nil, CancellationError()] {
             do {
-                try await approval.signIn(link: shopTestAuthUrl(), pubky: ring.pubky, choice: choice) {
+                try await approval.signIn(link: shopTestAuthUrl(), pubky: ring.pubky, choice: choice, isLockedSince: { false }) {
                     XCTAssertEqual(try ring.state()?.step, .signingIn)
                     XCTAssertNil(approval.resume())
                     XCTAssertNotNil(try ring.state())
@@ -166,13 +166,44 @@ final class PaykitRingShopApprovalTests: XCTestCase {
         XCTAssertEqual(ring.opened, [])
     }
 
+    /// The lock closes the sheet that waits, and Ring's return finishes Bitkit's own sign-in without it.
+    @MainActor
+    func testShopIsNextAfterALockEndedTheWaitForBitkitsOwnApproval() async throws {
+        let link = shopTestAuthUrl()
+        let endings: [(isLocked: Bool, isLate: Bool, PaykitRingShopApproval.Ending?)] = [
+            (true, false, .signedIn), (true, true, .timedOut), (false, false, nil),
+        ]
+        for (isLocked, isLate, ending) in endings {
+            let ring = FakeRing()
+            let approval = ring.approval()
+            do {
+                try await approval.signIn(link: link, pubky: ring.pubky, choice: choice, isLockedSince: { isLocked }) {
+                    throw CancellationError()
+                }
+                XCTFail("Expected the wait to end")
+            } catch is CancellationError {}
+            ring.now += isLate ? 300 : 0
+
+            let next = approval.signedIn()
+
+            XCTAssertEqual(next?.ending, ending)
+            XCTAssertEqual(next?.link, ending.map { _ in link })
+            // The sheet goes on by itself, and Ring gets the shop's link then.
+            XCTAssertEqual(approval.approvedChoice(for: link), ending == .signedIn ? choice : nil)
+            XCTAssertNil(try approval.outcome(of: link, pubky: ring.pubky))
+            XCTAssertEqual(ring.opened, [])
+        }
+    }
+
     @MainActor
     func testLinkRingWouldntReturnFromIsRefusedBeforeRingApprovesBitkitItself() async throws {
         let ring = FakeRing()
         for end in ["&x-success=https%3A%2F%2Fshop.test", "#shop"] {
             var asksRing = false
             do {
-                try await ring.approval().signIn(link: shopTestAuthUrl() + end, pubky: ring.pubky, choice: choice) { asksRing = true }
+                try await ring.approval().signIn(
+                    link: shopTestAuthUrl() + end, pubky: ring.pubky, choice: choice, isLockedSince: { false }
+                ) { asksRing = true }
                 XCTFail("Expected \(end) to be refused")
             } catch {
                 XCTAssertTrue(pubkyAuthEndsShopLink(error), end)

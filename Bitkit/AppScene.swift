@@ -421,6 +421,8 @@ struct AppScene: View {
                 presentIfReady()
             }
             .onReceive(PaykitAppApproval.ended) { app.toastResumedShopApproval($0.outcome) }
+            // A read got through to the Dispatch, so an approval that couldn't may now.
+            .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppChanges(onlyPendingApprovals: true) }
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
             // from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
@@ -510,7 +512,8 @@ struct AppScene: View {
 
     private func resumeRingSignIn() async {
         do {
-            try await pubkyProfile.resumeRingSignIn()
+            guard try await pubkyProfile.resumeRingSignIn() else { return }
+            continueRingShopApproval(PaykitRingShopApproval.shared.signedIn())
         } catch is CancellationError {
             return
         } catch {
@@ -1249,11 +1252,13 @@ struct AppScene: View {
     }
 
     /// Goes on with approvals and disconnects of apps that were cut short. The user already said yes to them, so they need no unlock.
-    private func resumeAppChanges() {
+    private func resumeAppChanges(onlyPendingApprovals: Bool = false) {
         Task { @MainActor in
             await BackgroundTime.during("paykit app changes") {
-                await PaykitAppApproval.tell(PaykitAppApproval().resume())
-                await PaykitAuthorizedApps().finishDisconnects()
+                await PaykitAppApproval.tell(PaykitAppApproval().resume(onlyPending: onlyPendingApprovals))
+                if !onlyPendingApprovals {
+                    await PaykitAuthorizedApps().finishDisconnects()
+                }
             }
         }
     }

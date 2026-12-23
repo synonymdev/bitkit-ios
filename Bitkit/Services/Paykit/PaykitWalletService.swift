@@ -63,7 +63,7 @@ final class PaykitWalletService: Sendable {
     private init() {
         let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
         self.lifecycle = lifecycle
-        ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { await lifecycle.shutdown() }))
+        ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { try await lifecycle.shutdown(then: $0) }))
     }
 
     /// The open wallet, for hosts that call it directly (paykit-wake).
@@ -71,11 +71,11 @@ final class PaykitWalletService: Sendable {
         get async { await lifecycle.wallet }
     }
 
-    private static let openHost = OSAllocatedUnfairLock<WalletHost?>(initialState: nil)
+    private static let openSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)
 
-    /// The host the open wallet came from, for the calls signed with the identity's key; nil while no wallet is open.
-    var host: WalletHost? {
-        get async { await lifecycle.wallet == nil ? nil : Self.openHost.withLock { $0 } }
+    /// The open wallet for the calls signed with the identity's key; nil while no wallet is open.
+    var signingWallet: PaykitSigningWallet? {
+        get async { await lifecycle.wallet == nil ? nil : Self.openSigningWallet.withLock { $0 } }
     }
 
     /// Posted when a start opens the wallet, so screens that needed it load again.
@@ -176,11 +176,23 @@ final class PaykitWalletService: Sendable {
     /// sign-out, a profile deletion, a wipe and when Paykit is turned off, which take the contacts' payment lists back; after
     /// any other close the contacts keep them.
     func shutdown(identityLeaves: Bool) async {
-        await ringSignIn.stop()
-        await PaykitRingShopApproval.shared.end()
-        await lifecycle.shutdown(identityLeaves: identityLeaves)
+        async let ended: Void = PaykitRingShopApproval.shared.end()
+        await Self.shutDown(ringSignIn, lifecycle, identityLeaves: identityLeaves)
+        await ended
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+    }
+
+    /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
+    /// of the identity signed in next.
+    static func shutDown(
+        _ ringSignIn: PaykitRingSignIn,
+        _ lifecycle: PaykitWalletLifecycle<some Sendable>,
+        identityLeaves: Bool = false
+    ) async {
+        async let ended: Void = ringSignIn.stop()
+        await lifecycle.shutdown(identityLeaves: identityLeaves)
+        await ended
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe.
@@ -193,7 +205,11 @@ final class PaykitWalletService: Sendable {
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in
-            openHost.withLock { $0 = nil }
+            let signingWallet = openSigningWallet.withLock { open in
+                defer { open = nil }
+                return open
+            }
+            signingWallet?.close()
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
             await PaykitContactLists.shared.walletClosed()
@@ -202,6 +218,7 @@ final class PaykitWalletService: Sendable {
             } catch {
                 Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
             }
+            await signingWallet?.callsEnded()
         },
         identityLeaves: { wallet in
             _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
@@ -334,7 +351,7 @@ final class PaykitWalletService: Sendable {
         if let identity = AdoptedPubkyReference.current.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
            let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
         {
-            openHost.withLock { $0 = opened.host }
+            openSigningWallet.withLock { $0 = PaykitSigningWallet(host: opened.host, publicKey: identity) }
             feedReads.opened(identity: identity)
             return opened.wallet
         }
@@ -378,7 +395,7 @@ final class PaykitWalletService: Sendable {
         let wallet = try await sharingSignerId(signerIds, attempt: attempt) {
             try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
-        openHost.withLock { $0 = host }
+        openSigningWallet.withLock { $0 = PaykitSigningWallet(host: host, publicKey: identity) }
         feedReads.opened(identity: identity)
         return wallet
     }
