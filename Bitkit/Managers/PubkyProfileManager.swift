@@ -663,10 +663,12 @@ class PubkyProfileManager: ObservableObject {
 
     /// Signs in with a pubky the user picked from Pubky Ring: with the key Ring shares, unless Ring manages the pubky. Then
     /// Bitkit asks Ring to approve it first, or goes on with a request that is still open. `visit` ends when the user leaves
-    /// the screen that asked: from then on Ring isn't opened any more, and a sign-in that needs it ends without a word.
+    /// the screen that asked: from then on Ring isn't opened any more, and a sign-in that needs it ends without a word. `check`
+    /// says whether Ring may still be asked otherwise.
     func signInWithRingIdentity(
         pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
+        check: () throws -> Void = {},
         isRequestOpen: ((String) async -> Bool)? = nil,
         askRing: ((String) async -> PaykitRingSignIn.Ending)? = nil,
         adopt: ((String) async throws -> PubkyProfile?)? = nil
@@ -680,8 +682,14 @@ class PubkyProfileManager: ObservableObject {
             } catch is RingManagesIdentity {}
         }
         try visit.check()
+        try check()
         switch await askRing(pubky) {
-        case .signedIn: return try await adopt(pubky)
+        case .signedIn:
+            do {
+                return try await adopt(pubky)
+            } catch is RingManagesIdentity {
+                throw PaykitRingSignIn.Failed()
+            }
         case .cancelled: throw CancellationError()
         case .failed: throw PaykitRingSignIn.Failed()
         }
@@ -699,9 +707,23 @@ class PubkyProfileManager: ObservableObject {
             _ = await start()
             return
         }
-        _ = try await signInWithRingIdentity(pubky: pubky, visit: visit, isRequestOpen: isRequestOpen, askRing: askRing) { _ in
-            guard await !PaykitWalletService.isManagedElsewhere(start()) else { throw RingManagesIdentity() }
-            return nil
+        let session = currentSession
+        // A sign-out or another sign-in ends the retry, and so does leaving the screen: there is nothing to say then.
+        func check() throws {
+            guard isCurrent(session) else { throw CancellationError() }
+        }
+        do {
+            _ = try await signInWithRingIdentity(
+                pubky: pubky, visit: visit, check: check, isRequestOpen: isRequestOpen, askRing: askRing
+            ) { _ in
+                try check()
+                guard await !PaykitWalletService.isManagedElsewhere(start()) else { throw RingManagesIdentity() }
+                return nil
+            }
+        } catch {
+            try visit.check()
+            try check()
+            throw error
         }
     }
 

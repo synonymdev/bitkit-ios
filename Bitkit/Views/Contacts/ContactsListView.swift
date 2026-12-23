@@ -11,6 +11,7 @@ struct ContactsListView: View {
     @State private var loadGeneration = 0
     /// One showing of the screen, during which a retry may open Pubky Ring.
     @State private var visit = PaykitOpenAttempt()
+    @State private var isRetrying = false
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -27,7 +28,7 @@ struct ContactsListView: View {
                 .padding(.bottom, 8)
 
             Group {
-                if contactsManager.isAwaitingFirstLoad {
+                if contactsManager.isAwaitingFirstLoad || (isRetrying && contactsManager.contacts.isEmpty) {
                     loadingContent
                 } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
                     errorContent(message: errorMessage)
@@ -53,7 +54,10 @@ struct ContactsListView: View {
         .task(id: loadGeneration) {
             await loadContacts()
         }
-        .onAppear { visit = PaykitOpenAttempt() }
+        .onAppear {
+            visit = PaykitOpenAttempt()
+            isRetrying = false
+        }
         .onDisappear {
             visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.
@@ -259,7 +263,14 @@ struct ContactsListView: View {
 
     /// A failed start leaves the wallet closed, so a retry starts it again, or asks Pubky Ring when Ring manages the pubky.
     private func retry() {
+        guard !isRetrying else { return }
+        isRetrying = true
         Task { [visit] in
+            defer {
+                if visit === self.visit {
+                    isRetrying = false
+                }
+            }
             do {
                 try await pubkyProfile.retryPaykitWallet(visit: visit)
             } catch is CancellationError {

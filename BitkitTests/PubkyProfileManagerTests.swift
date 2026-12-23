@@ -1876,6 +1876,69 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testARetryRingApprovedButAnotherInstallationStillSignsForSaysToTryAgain() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        let key = String(repeating: "y", count: 52)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, key)
+        let manager = PubkyProfileManager()
+        manager.publicKey = "pubky\(key)"
+
+        do {
+            try await manager.retryPaykitWallet(
+                start: { WalletError.NotSigner }, isRequestOpen: { _ in false }, askRing: { _ in .signedIn }
+            )
+            XCTFail("The wallet is still closed")
+        } catch {
+            XCTAssertEqual(AppViewModel.toastDescription(for: error), t("other__try_again"))
+        }
+    }
+
+    /// A sign-out, or another pubky signed in, during any of a retry's waits.
+    @MainActor
+    func testARetryEndsWithTheSignInItBelongsTo() async {
+        let savedReference = AdoptedPubkyReference.current
+        defer { AdoptedPubkyReference.current = savedReference }
+        let key = String(repeating: "y", count: 52)
+        for endsWhile in ["looking", "starting", "asking", "failing"] {
+            AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, key)
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky\(key)"
+            var steps: [String] = []
+            func reached(_ step: String) {
+                steps.append(step)
+                if step == endsWhile {
+                    manager.publicKey = nil
+                }
+            }
+            do {
+                try await manager.retryPaykitWallet(
+                    start: {
+                        reached("starting")
+                        return WalletError.NotSigner
+                    },
+                    isRequestOpen: { _ in
+                        reached("looking")
+                        return false
+                    },
+                    askRing: { _ in
+                        reached("asking")
+                        if endsWhile == "failing" {
+                            reached("failing")
+                            return .failed
+                        }
+                        return .signedIn
+                    }
+                )
+                XCTFail("Ended while \(endsWhile)")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "Nothing to show, ended while \(endsWhile)")
+            }
+            XCTAssertEqual(steps.last, endsWhile)
+        }
+    }
+
+    @MainActor
     func testARetryLeavesRingClosedOnceTheUserLeftTheContacts() async {
         let savedReference = AdoptedPubkyReference.current
         defer { AdoptedPubkyReference.current = savedReference }
