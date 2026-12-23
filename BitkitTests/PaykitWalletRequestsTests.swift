@@ -1050,6 +1050,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(ledger.saved, ["a1": .paid])
     }
 
+    /// Paykit keeps how a payment ended before the payment has its answer, so a read of the feed can bring it first.
+    @MainActor
+    func testTheFeedLeavesAPaymentOnItsScreenToThatScreen() async throws {
+        let paid = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        let earlier = PaymentOutcome.paid(attemptId: "a0", proofMessageId: nil)
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: paid), publicFailures: []))
+        await wallet.set(payments: [paymentEntry("a0"), paymentEntry("a1")], outcomes: [earlier, paid])
+        let host = host()
+
+        await wallet.holdPay()
+        let payment = Task { try await host.pay(self.requestId, plan: self.lightningPlan) }
+        while await !wallet.isPaying {
+            await Task.yield()
+        }
+        try await host.handleOutcomes(fromFeed: [earlier, paid], wallet: wallet)
+        await wallet.endPay()
+        _ = try await payment.value
+        await host.afterReceive(wallet)
+
+        let applied = await effects.applied
+        XCTAssertEqual(applied.map(\.outcome), [paid, earlier])
+        XCTAssertEqual(applied.map(\.isShown), [true, false])
+    }
+
     func testWhatThisWalletDoesItselfAsksForABackupOfTheStore() async throws {
         func asks(_ name: String, _ change: () async throws -> Void) async throws {
             let before = storeChanges.withLock { $0 }

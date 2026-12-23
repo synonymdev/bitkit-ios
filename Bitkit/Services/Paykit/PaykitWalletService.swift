@@ -859,7 +859,7 @@ final class PaykitWalletService: Sendable {
             let outcomes = try await wallet.resumePayments()
             guard !Task.isCancelled else { return false }
             Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
-            try await PaykitWalletRequests.shared.handleOutcomes(outcomes, wallet: wallet)
+            try await PaykitWalletRequests.shared.handleOutcomes(fromFeed: outcomes, wallet: wallet)
             return true
         } catch {
             guard !Task.isCancelled else { return false }

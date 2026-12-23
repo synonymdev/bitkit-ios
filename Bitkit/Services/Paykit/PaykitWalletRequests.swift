@@ -241,6 +241,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Running payments of each request or Billing Period, and those a payment went out for that has not failed since.
     private var paymentsInFlight: [PaykitIncomingRequest.ID: Int] = [:]
     private var paidRequests: Set<PaykitIncomingRequest.ID> = []
+    /// How many payments are under way whose own screen shows how they end.
+    private var paymentsOnScreen = 0
     /// The latest payment's view of each request or Billing Period, gone once no payment of it is prepared any more.
     private var reviewedRequests: [PaykitIncomingRequest.ID: () -> PaykitReviewedRequest?] = [:]
     /// Attempts that failed: the feed can learn it before `pay` returns the same attempt as still open.
@@ -807,6 +809,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         _ plan: PaykitPaymentPlan, for id: PaykitIncomingRequest.ID?, wallet: PaykitRequestsWallet, isShown: Bool = true,
         _ body: () async throws -> PaymentResult
     ) async throws -> PaykitPayment {
+        let onScreen = isShown ? 1 : 0
+        lock.withLock { paymentsOnScreen += onScreen }
+        defer { lock.withLock { paymentsOnScreen -= onScreen } }
         var attemptId: String?
         let result: PaykitPayResult
         do {
@@ -1270,7 +1275,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // A payment still open (a Lightning payment that outlasted `pay`, an outcome not yet written) progresses
             // only through a resume.
             let isOpen = try await wallet.payments().contains { ![.finished, .abandoned].contains($0.stage) }
-            try await handleOutcomes(isOpen ? wallet.resumePayments() : wallet.paymentOutcomes(), wallet: wallet)
+            try await handleOutcomes(fromFeed: isOpen ? wallet.resumePayments() : wallet.paymentOutcomes(), wallet: wallet)
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -1386,6 +1391,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 orders[index].status = .cancelled
             }
         }
+    }
+
+    /// Acts on what the feed hands over. While a screen pays, that can hold the payment's outcome before the screen has it,
+    /// so all of it waits for the next read.
+    func handleOutcomes(fromFeed outcomes: [PaymentOutcome], wallet: PaykitRequestsWallet) async throws {
+        guard lock.withLock({ paymentsOnScreen == 0 }) else { return }
+        try await handleOutcomes(outcomes, wallet: wallet)
     }
 
     /// `isShown` for the outcome of a payment whose own screen shows how it ended.
