@@ -352,7 +352,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// A request that came before the Allowance, or while it was paused, may have been shown to the user for a decision, so
     /// it stays theirs. When an Allowance takes effect just now, that is every open one of its contact. While Paykit can't read
-    /// every Allowance, a contact it lists none for may have one all the same, so its requests aren't decided yet.
+    /// every Allowance, a contact it lists none for may have one all the same, so its requests aren't decided yet. A request it
+    /// can't read may have come before an Allowance that takes effect now, which then covers only what was made after the
+    /// acceptance until all can be read.
     private func leaveOlderRequests(_ requests: OneTimeRequestList, paying: Paying, isNow: Bool) throws {
         try mutateState { state in
             let paid = state.payingAllowances
@@ -366,7 +368,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             if requests.leftOut == 0 {
                 state.manualRequests.formIntersection(requests.entries.map(\.id.key))
             }
-            state.payingAllowances = Set(paying.allowances.map(\.record.hex))
+            state.payingAllowances = Set(paying.allowances.map(\.record.hex).filter { requests.leftOut == 0 || paid.contains($0) })
                 .union(paying.isWhole ? [] : paid.filter { paying.listed[$0] == nil })
         }
     }

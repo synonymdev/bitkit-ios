@@ -434,6 +434,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [newer.id])
     }
 
+    func testARequestPaykitCouldntReadWhenTheUserAcceptedStaysTheirs() async throws {
+        let acceptedAtMs: UInt64 = 1_800_000_000_000
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = acceptedAtMs
+        var (older, newer) = try (request(1), request(2))
+        older.createdAtMs = acceptedAtMs - 60000
+        newer.createdAtMs = acceptedAtMs + 1
+        await wallet.set(allowances: [accepted])
+        await wallet.leaveOut(requests: 1)
+        let service = service()
+        await service.leaveOlderRequests()
+        await read([newer], by: service)
+        XCTAssertEqual(payer.payments.map(\.request), [newer.id])
+
+        await wallet.leaveOut()
+        await read([older, newer], by: service)
+        let latest = try request(3)
+        await read([older, newer, latest], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [newer.id, latest.id])
+    }
+
     func testWhatCameWhileAutomaticPaymentsWerePausedStaysTheUsers() async throws {
         let service = try await service(paying: [allowance()])
         let paused = try request(1)
