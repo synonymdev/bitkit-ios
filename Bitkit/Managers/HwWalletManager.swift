@@ -803,6 +803,8 @@ final class HwWalletManager: Sendable {
         // The push of the forgotten devices still deletes their wallets, which must write nothing back after the wipe.
         keptBackupMetadata = [:]
         await persistQueue.drainAll()
+        // Nor may a move of a Jade's kept tags still running.
+        await keptTagMoves.drainAll()
     }
 
     /// The vendor a foreground reconnect targets: the one already connected, else the one whose
@@ -1840,7 +1842,7 @@ final class SnapshotPersistQueue {
         }
     }
 
-    /// Await every write queued so far. Test seam — see `HwWalletManager.drainPendingPersists()`.
+    /// Await every write queued so far.
     func drainAll() async {
         for task in tails.values {
             await task.value
