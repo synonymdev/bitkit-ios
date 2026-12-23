@@ -290,7 +290,7 @@ final class LegacyPaykitImport {
         }
         return Dictionary(
             contacts("attempts", transfer: "quoteId") { $0["contact"]?.string }
-                + contacts("receipts", transfer: "transferId") { $0["requestId"]?.object?["counterparty"]?.string },
+                + contacts("receipts", transfer: "transferId") { $0["requestId"]?.object?["counterparty"]?.string }.map { ($0.lowercased(), $1) },
             uniquingKeysWith: { first, _ in first }
         )
     }

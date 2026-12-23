@@ -258,7 +258,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         walletBackup = backupWithCopy(["usdt": .object([
             "attempts": .array([attempt("0xsent:1", "pubky\(Self.owner)"), attempt("0xhere:1", Self.owner), attempt("0xother:1", Self.robin)]),
             "receipts": .array([.object([
-                "transferId": .string("0xreceived:1"), "identity": .string(Self.owner),
+                "transferId": .string("0xReceived:1"), "identity": .string(Self.owner),
                 "requestId": .object(["paymentRequestId": .string("r"), "counterparty": .string(Self.robin)]),
             ])]),
         ])])
