@@ -2238,10 +2238,26 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(PaykitWalletService.lastHandledId([unhandled, handled]))
     }
 
+    func testAnAlarmHoldsLaterEventsBackUntilItEnded() {
+        func event(_ id: UInt8, _ event: AccountEvent) -> WalletEvent {
+            WalletEvent(id: Data([id]), owners: [], data: .account(event: event))
+        }
+        let alarm = DispatchAlarm.rollback(reason: "chain")
+        let raised = [event(1, .renewalSeen), event(2, .alarm(value: alarm)), event(3, .registeredElsewhere(n: 2, atMs: 1))]
+        XCTAssertEqual(PaykitWalletService.lastHandledId(raised), Data([1]))
+
+        let other = event(4, .alarmEnded(alarm: .equivocation(version: 3), generation: 2))
+        XCTAssertEqual(PaykitWalletService.lastHandledId(raised + [other]), Data([1]), "The end of another one")
+
+        XCTAssertEqual(PaykitWalletService.lastHandledId(raised + [event(4, .alarmEnded(alarm: alarm, generation: 2))]), Data([4]))
+    }
+
     func testEventsForTheLogOnlyHoldNoLaterOnesBack() {
         let events: [AccountEvent] = [
             .listsUnverified(kept: 2, replies: 1, contributed: false, leftOut: .nothing),
             .listsDiffer(added: 3, unverifiedKeptPeers: 2, withdrawnCodes: 1),
+            .registeredElsewhere(n: 2, atMs: nil),
+            .recordBaseUnread(cause: .other),
         ]
         for event in events {
             let logged = WalletEvent(id: Data([1]), owners: [], data: .account(event: event))

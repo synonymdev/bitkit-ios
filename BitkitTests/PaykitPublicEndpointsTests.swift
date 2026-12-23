@@ -1065,27 +1065,30 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertEqual(published, [])
     }
 
-    func testAWithdrawalRefusedWhileTheFeedIsUnreadIsMadeAfterALaterReceive() async {
-        let source = FakeSources(address: address)
-        source.publishing.withLock { $0 = false }
-        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
-        let wallet = FakePublicWallet()
-        let offered = [PublicEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")]
-        await wallet.holdNewerRecord(offered)
-        await wallet.refuseNextEdit()
+    func testAWithdrawalThatWaitsForAReadIsMadeAfterALaterReceive() async {
+        // The feed isn't read to its end, or the app's signer has to renew it first.
+        for code in ["record_read_owed", "record_renewal_refused"] {
+            let source = FakeSources(address: address)
+            source.publishing.withLock { $0 = false }
+            let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+            let wallet = FakePublicWallet()
+            let offered = [PublicEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")]
+            await wallet.holdNewerRecord(offered)
+            await wallet.refuseNextEdit(code)
 
-        await endpoints.withdraw(wallet)
+            await endpoints.withdraw(wallet)
 
-        var published = await wallet.published
-        XCTAssertEqual(published, offered, "Not asked for again without a receive")
-        let isTakenDown = await endpoints.isTakenDown(identity: FakeSources.identity, appId: FakePublicWallet.appId)
-        XCTAssertFalse(isTakenDown)
+            var published = await wallet.published
+            XCTAssertEqual(published, offered, "Not asked for again without a receive: \(code)")
+            let isTakenDown = await endpoints.isTakenDown(identity: FakeSources.identity, appId: FakePublicWallet.appId)
+            XCTAssertFalse(isTakenDown, code)
 
-        await endpoints.resume(PaykitOpenAttempt())
-        await wallet.readFeed()
-        await endpoints.afterReceive(wallet)
-        published = await wallet.published
-        XCTAssertEqual(published, [])
+            await endpoints.resume(PaykitOpenAttempt())
+            await wallet.readFeed()
+            await endpoints.afterReceive(wallet)
+            published = await wallet.published
+            XCTAssertEqual(published, [], code)
+        }
     }
 
     func testAnOwedWithdrawalGoesOnWhenTheProfileIsDeletedOrTheUserSignsOut() async {
@@ -1230,7 +1233,7 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     private var pending: [WalletNotice] = []
     /// The record another phone of the same app published, which the next read of the feed takes over.
     private var newer: [PublicEndpoint]?
-    private var refusesNextEdit = false
+    private var nextRefusal: String?
     private var isAppRemoved = false
     private var isPaused = false
     private var hangsOnce = false
@@ -1280,8 +1283,8 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         return state
     }
 
-    func refuseNextEdit() {
-        refusesNextEdit = true
+    func refuseNextEdit(_ code: String = "record_read_owed") {
+        nextRefusal = code
     }
 
     func removeApp() {
@@ -1310,9 +1313,9 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         if isPaused {
             throw WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
         }
-        if refusesNextEdit {
-            refusesNextEdit = false
-            throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "record_read_owed"))
+        if let code = nextRefusal {
+            nextRefusal = nil
+            throw WalletError.RetryLater(failure: PaykitFakeFailure(code: code))
         }
         readFeed()
     }

@@ -353,6 +353,9 @@ actor PaykitPublicEndpoints {
         return takenDown.appId == appId && PubkyPublicKeyFormat.matches(takenDown.identity, identity)
     }
 
+    /// The refusals of an edit that no other try ends, only what a later read of the feed brings.
+    private static let waitsForRead: Set<String> = ["record_read_owed", "record_renewal_refused"]
+
     private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
         while (try? Self.check(generation)) != nil {
             do {
@@ -374,8 +377,9 @@ actor PaykitPublicEndpoints {
                 // Its signer took the app off the identity, and with it what it published, or another phone took over, whose
                 // endpoints these are now.
                 guard !PaykitWalletService.isRemoved(error), !PaykitWalletPause.shared.isTold(by: error) else { return }
-                // Paykit read the feed for it and isn't at its end yet, so the feed of a wallet opened later makes the edit.
-                if case let WalletError.RetryLater(failure) = error, failure.code() == "record_read_owed" {
+                // Paykit read the feed for it and isn't at its end yet, or its signer has to renew the app first, so the feed of a
+                // wallet opened later makes the edit.
+                if case let WalletError.RetryLater(failure) = error, Self.waitsForRead.contains(failure.code()) {
                     return
                 }
             }

@@ -1051,11 +1051,20 @@ final class PaykitWalletService: Sendable {
 
     static func lastHandledId(_ events: [WalletEvent]) -> Data? {
         var through: Data?
-        for event in events {
-            guard isHandled(event.data) else { break }
+        for (index, event) in events.enumerated() {
+            guard isHandled(event.data) || hasEnded(event.data, in: events[(index + 1)...]) else { break }
             through = event.id ?? through
         }
         return through
+    }
+
+    /// Whether `event` is an alarm that `later` tells the end of.
+    private static func hasEnded(_ event: WalletEventData, in later: ArraySlice<WalletEvent>) -> Bool {
+        guard case let .account(.alarm(alarm)) = event else { return false }
+        return later.contains {
+            guard case let .account(.alarmEnded(ended, _)) = $0.data else { return false }
+            return ended == alarm
+        }
     }
 
     static func isHandled(_ data: WalletEventData) -> Bool {
@@ -1082,7 +1091,8 @@ final class PaykitWalletService: Sendable {
     static func account(_ event: AccountEvent) -> (name: String, handled: Bool) {
         switch event {
         case .alarm: ("alarm", false)
-        case .alarmEnded: ("alarm_ended", false)
+        // The notice goes as soon as the read that told of it asks for the alarm again.
+        case .alarmEnded: ("alarm_ended", true)
         // The restored copy is told of it too, and goes on. The one left behind shows that it stands still.
         case .registeredElsewhere: ("registered_elsewhere", true)
         case .identityUpdated: ("identity_updated", true)
@@ -1093,7 +1103,8 @@ final class PaykitWalletService: Sendable {
         case .certificateRefused: ("certificate_refused", false)
         case .recordPublishFailed: ("record_publish_failed", true)
         case .recordEditsHeld: ("record_edits_held", false)
-        case .recordBaseUnread: ("record_base_unread", false)
+        // A change of the public endpoints waits for a later read by itself.
+        case .recordBaseUnread: ("record_base_unread", true)
         case .ownRecordConflict: ("own_record_conflict", false)
         case .removed: ("removed", false)
         case .left: ("left", false)
