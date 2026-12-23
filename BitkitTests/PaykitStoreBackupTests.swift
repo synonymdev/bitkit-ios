@@ -39,6 +39,23 @@ final class PaykitStoreBackupTests: XCTestCase {
         }
     }
 
+    func testAStoreThatCannotBeReadLeavesThoseOfTheOtherIdentities() throws {
+        let other = Data(repeating: 0xCD, count: 32)
+        var backup = PaykitStoreBackup()
+        try backup.set(store(2, 57), of: identity)
+        try backup.set(store(1, 3), of: other)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: backup.encoded()) as? [String: Any])
+        var stores = try XCTUnwrap(json["stores"] as? [String: Any])
+        stores[identity.hex] = ["appId": "c1"]
+        json["stores"] = stores
+
+        let read = try PaykitStoreBackup(stored: JSONSerialization.data(withJSONObject: json))
+
+        XCTAssertNil(read.store(of: identity))
+        XCTAssertEqual(read.store(of: other), store(1, 3))
+        XCTAssertEqual(read.createdAt, backup.createdAt)
+    }
+
     func testAnOlderStateOfTheSameAppNeverReplacesANewerOne() throws {
         var backup = PaykitStoreBackup()
         try backup.set(store(2, 5, data: Data([1])), of: identity)
