@@ -2542,6 +2542,33 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(left["proofs"]?.map { $0["onchainAddress"] }, [.string("bcrt1qother")])
     }
 
+    /// Neither a failed save nor a lost value may come from a send with nothing to change here.
+    func testASendWithoutAProofHereLeavesTheKeptFieldsAsTheyAre() throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        var accepted = try requestAttempt(payer: payer).restored(wallet: wallet)
+        accepted.status = .accepted
+        for proofs in [JSONValue.string("no list"), .array([.object(localProof(payer: payer, address: "bcrt1qother"))])] {
+            for isTaken in [true, false] {
+                let memory = MemoryLegacyStorage()
+                if isTaken {
+                    try LegacyPaykitWalletBackup(paykitSdkBackupState: nil, paykitPaymentState: ["pendingProofs": proofs]).save(to: memory.storage)
+                } else {
+                    memory.proofs = try JSONEncoder().encode(["proofs": proofs])
+                }
+                let before = (memory.data, memory.proofs)
+                var locked = memory.storage
+                locked.save = { memory.data = $0; throw CocoaError(.fileWriteNoPermission) }
+                locked.saveProofs = { memory.proofs = $0; throw CocoaError(.fileWriteNoPermission) }
+
+                XCTAssertNoThrow(try LegacyPaykitWalletBackup.settleProof(of: accepted, in: locked))
+                XCTAssertNoThrow(try LegacyPaykitWalletBackup.retireProof(of: accepted, in: locked))
+
+                XCTAssertEqual(memory.data, before.0)
+                XCTAssertEqual(memory.proofs, before.1)
+            }
+        }
+    }
+
     func testAPeriodicRequestPaymentGoesUpWithItsPeriodAsThreeTwoRestoresIt() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         let (startsAt, endsAt) = ("2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z")
