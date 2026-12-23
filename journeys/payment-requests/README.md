@@ -82,8 +82,7 @@ at the default and accessibility-extra-extra-extra-large Dynamic Type sizes
 
 `request-note-too-long.xml` checks that a note is cut at 256 characters and the request then sends.
 
-`dollar-request.xml` checks a request priced in US dollars, the choice of its accepted methods and what
-the payer is asked for. It pays nothing.
+`../paykit-quoted-usdt.xml` checks creating a dollar request and how both sides show it. It pays nothing.
 
 `usdt-request-status.xml` checks how the list names USDT that arrived for a dollar request.
 
@@ -117,7 +116,7 @@ journey environment can't produce it:
 - `definite-pre-broadcast-retry.xml`: needs a fixture issuer's LNURL endpoint;
   `refused-request-retry.xml` covers Payment Failed and Retry.
 - `fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`: no issuer in the environment sends a
-  request at a rate of its own; `dollar-request.xml` covers Bitkit's dollar requests.
+  request at a rate of its own; `../paykit-quoted-usdt.xml` covers Bitkit's dollar requests.
 - `issuer-interoperability.xml`: the v0.1 issuer contract gate is gone.
 - `requested-resolution-failure.xml`: an opened request is resolved once, without retries, and no
   fixture can withhold a peer's payment details.
