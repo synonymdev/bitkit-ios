@@ -591,8 +591,9 @@ class SettingsViewModel: NSObject, ObservableObject {
     /// Has the running node watch types `ensureMonitoring` just added, until `isCurrent` says their wallet is gone. One that
     /// isn't running does from its next start.
     func monitorOnRunningNode(_ addressTypes: Set<AddressScriptType>, isCurrent: @escaping @Sendable () -> Bool, monitor: MonitorOnNode) async {
-        for addressType in addressTypes where !lightningService.listMonitoredAddressTypes().contains(addressType) {
+        for addressType in addressTypes {
             guard isCurrent() else { return }
+            // Also for one the node still watches, as its removal may be queued: this waits behind it.
             do {
                 try await monitor(addressType, isCurrent)
             } catch {
