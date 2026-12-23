@@ -63,6 +63,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             finishes += 1
             return try unfinished.isEmpty ? .done(report: nil) : unfinished.removeFirst().get()
         }
+
+        private(set) var flushes = 0
+        private var failsNextFlush = false
+
+        func failNextFlush() {
+            failsNextFlush = true
+        }
+
+        func flush() async throws {
+            flushes += 1
+            if failsNextFlush {
+                failsNextFlush = false
+                throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
+            }
+        }
     }
 
     private struct Payment: Equatable {
@@ -906,6 +921,41 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await pass.value
 
         XCTAssertEqual(payer.payments.map(\.request), try [request(1).id, request(2).id])
+    }
+
+    func testAPassSendsItsProofsOnceAtItsEnd() async throws {
+        let service = try await service(paying: [allowance()])
+        await wallet.failNextFlush()
+
+        try await read([request(1), request(2)], by: service)
+        var flushes = await wallet.flushes
+        XCTAssertEqual(flushes, 1, "Once for both payments")
+
+        try await read([request(1), request(2), request(3)], by: service)
+        flushes = await wallet.flushes
+        XCTAssertEqual(payer.payments.count, 3, "One that couldn't be sent stops no later pass")
+        XCTAssertEqual(flushes, 2)
+    }
+
+    func testAPassThatStartsNoPaymentOrIsEndedByTheCloseSendsNothing() async throws {
+        let service = try await service(paying: [allowance()])
+        payer.answer(.success(.refused(code: "waiting_for_list")), .success(.refused(code: "destination")))
+        try await read([request(1), request(2)], by: service)
+        var flushes = await wallet.flushes
+        XCTAssertEqual(payer.payments.count, 2)
+        XCTAssertEqual(flushes, 0, "Paykit refused both")
+
+        try await wallet.set(requests: [request(3)])
+        payer.holdNext()
+        let pass = service.afterReceive(wallet)
+        while payer.payments.count < 3 {
+            await Task.yield()
+        }
+        service.stop()
+        await payer.release()
+        await pass.value
+        flushes = await wallet.flushes
+        XCTAssertEqual(flushes, 0, "The wallet closes")
     }
 
     // MARK: What was paid before

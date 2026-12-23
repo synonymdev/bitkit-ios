@@ -10,6 +10,7 @@ protocol PaykitAutomaticPaymentsWallet: Sendable {
     func admits(peer: Data) async throws -> Bool
     func finishReconciliation() async throws -> ReconciliationFinish
     func appId() async throws -> Data
+    func flush() async throws
 }
 
 extension NativeWallet: PaykitAutomaticPaymentsWallet {}
@@ -221,19 +222,34 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 Logger.info("A covered request waits until this wallet can pay it", context: Self.context)
             }
         }
+        guard await payInTurn(payable), !Task.isCancelled else { return }
+        do {
+            // So the proofs don't wait for the feed's next read, which tries again what this can't send.
+            try await wallet.flush()
+        } catch {
+            let reason = PaykitWalletService.describe(error)
+            Logger.warn("Automatic payment proofs not sent: \(reason)", context: Self.context)
+        }
+    }
+
+    /// Whether Paykit took on any of the payments, whatever came of it.
+    private func payInTurn(_ payable: [Candidate]) async -> Bool {
+        var hasBegun = false
         startPaying(payable)
         defer { stopPaying() }
         for candidate in payable {
             // A payment can take a while, and Allowances can be turned off or the app left meanwhile.
-            guard !Task.isCancelled, isEnabled(), await self.isAppActive() else { return }
+            guard !Task.isCancelled, isEnabled(), await isAppActive() else { break }
             let key = candidate.request.id.key
-            let isDeferred = await payCandidate(candidate)
+            let end = await payCandidate(candidate)
+            hasBegun = hasBegun || end == .begun
             lock.withLock {
                 due.remove(key)
-                deferred[key] = isDeferred ? deferred[key] ?? now() : nil
+                deferred[key] = end == .deferred ? deferred[key] ?? now() : nil
             }
             Self.notifyRequestsChanged()
         }
+        return hasBegun
     }
 
     /// Whether Paykit knows every payment made before this wallet opened. It can take several reads, and until then Paykit
@@ -275,8 +291,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// Whether it waits for the next read.
-    private func payCandidate(_ candidate: Candidate) async -> Bool {
+    private enum CandidateEnd {
+        /// Paykit took the payment on.
+        case begun
+        /// It waits for the next read.
+        case deferred
+        case notPaid
+    }
+
+    private func payCandidate(_ candidate: Candidate) async -> CandidateEnd {
         let (request, sats) = (candidate.request, candidate.sats)
         for allowance in candidate.usable {
             do {
@@ -288,25 +311,30 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 case .refused(code: "allowance_limit"):
                     continue
                 case let .refused(code) where Self.waitingCodes.contains(code):
-                    return true
-                case let .outcome(outcome) where PaykitOutcomeRank(outcome) == .failed:
-                    handBack(candidate, forGood: true)
+                    return .deferred
+                case let .outcome(outcome):
+                    if PaykitOutcomeRank(outcome) == .failed {
+                        handBack(candidate, forGood: true)
+                    }
+                    return .begun
+                case .unknown:
+                    return .begun
                 case .refused(code: "destination"), .refused(code: "destination_changed"):
                     handBack(candidate, forGood: true)
                 case .refused, nil:
                     handBack(candidate, forGood: false)
-                case .outcome, .mayBePaid, .unknown:
+                case .mayBePaid:
                     break
                 }
             } catch {
-                guard !Task.isCancelled else { return false }
+                guard !Task.isCancelled else { return .notPaid }
                 Logger.warn("A covered request stays the user's to pay: \(PaykitWalletService.describe(error))", context: Self.context)
                 handBack(candidate, forGood: false)
             }
-            return false
+            return .notPaid
         }
         reachLimit(candidate)
-        return false
+        return .notPaid
     }
 
     private func reachLimit(_ candidate: Candidate) {

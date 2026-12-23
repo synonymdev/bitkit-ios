@@ -229,6 +229,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             .done(report: nil)
         }
 
+        func flush() async throws {}
+
         private var cancelError: WalletError?
 
         func set(cancelError: WalletError?) {

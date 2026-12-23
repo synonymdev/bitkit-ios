@@ -729,6 +729,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             .done(report: nil)
         }
 
+        func flush() async throws {}
+
         func requests() async throws -> [OneTimeRequest] {
             [OneTimeRequest(
                 id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
