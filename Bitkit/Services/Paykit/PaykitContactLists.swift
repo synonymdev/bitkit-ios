@@ -218,7 +218,7 @@ actor PaykitContactLists {
     private var contacts: (keys: [String], readAt: UInt64)?
     /// Moves on when a contact is saved or removed here, so a read that began before counts for nothing.
     private(set) var contactChanges = 0
-    /// Contacts being removed, until a read of the contacts no longer lists them.
+    /// Contacts being removed from this wallet, until a read of the contacts no longer lists them.
     private var removed: Set<String> = []
     private var sending: [String: Task<Void, Error>] = [:]
     private var retries: [String: Retry] = [:]
@@ -301,6 +301,7 @@ actor PaykitContactLists {
         attempt.end()
         wallet = nil
         isPassOwed = false
+        removed = []
         retries = [:]
         isUnreachable = false
         contactsChanged()
@@ -364,15 +365,15 @@ actor PaykitContactLists {
     private func run(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         guard await sources.isReady() else { return }
         let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
+        try attempt.check()
+        if try file.load().identity != identity {
+            try file.update { $0 = PaykitContactListRecords(identity: identity) }
+            removed = []
+        }
         let contacts = try await readContacts(wallet)
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
         removed.formIntersection(contacts)
-        try file.update { records in
-            if records.identity != identity {
-                records = PaykitContactListRecords(identity: identity)
-            }
-        }
         let outdated = try await renewLists(contacts, waiting: waiting, attempt)
         let now = sources.now()
         let ready = contacts.filter { contact in !outdated.contains(contact) && retries[contact].map { $0.at <= now } ?? true }

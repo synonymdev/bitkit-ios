@@ -786,6 +786,30 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
+    func testAContactRemovedInOneWalletGetsAListFromTheNext() async throws {
+        let alice = try key(1)
+        let nextWallets: [(name: String, identity: UInt8, isClosed: Bool)] = [
+            ("the same identity again", 99, true), ("another identity", 98, true), ("another identity, not told of the close", 98, false),
+        ]
+        for next in nextWallets {
+            try? FileManager.default.removeItem(at: file)
+            let wallet = try makeWallet([alice])
+            let lists = makeLists()
+            await receive(lists, wallet)
+            // No check of the contacts follows the removal.
+            try await PaykitWalletContacts(wallet: { wallet }, unblocked: {}, lists: lists).removeContact(publicKey: alice.publicKey)
+            if next.isClosed {
+                await lists.walletClosed()
+            }
+
+            let opened = try FakeWallet(identity: key(next.identity).bytes, contacts: [alice.bytes])
+            await receive(lists, opened)
+
+            let published = await opened.published
+            XCTAssertEqual(published.map(\.recipient), [alice.bytes], next.name)
+        }
+    }
+
     // MARK: - Closing
 
     func testAWalletThatOnlyClosesLeavesTheListsWithTheContacts() async throws {
