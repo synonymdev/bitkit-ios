@@ -184,8 +184,11 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             return resumes[record] ?? .notOffered(reason: .notHeld)
         }
 
-        func confirmAllowanceResume(token _: AllowanceResumeToken, userConfirmed: Bool) async throws -> ResumeOutcome {
+        private(set) var confirmedTokens: [AllowanceResumeToken] = []
+
+        func confirmAllowanceResume(token: AllowanceResumeToken, userConfirmed: Bool) async throws -> ResumeOutcome {
             calls.append("resume \(userConfirmed)")
+            confirmedTokens.append(token)
             return resumeOutcome
         }
 
@@ -248,6 +251,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             isEnabled: { isEnabled.withLock { $0 } },
             tell: { event in told.withLock { $0.append(event) } }
         )
+    }
+
+    /// The user's yes to the automatic payments as the screen shows them paused.
+    private func resume(_ host: PaykitWalletAllowances) async throws {
+        let paused = try await host.pausedPayments()
+        try await host.resumeAutomaticPayments(XCTUnwrap(paused))
     }
 
     private func counterparty() throws -> (publicKey: String, bytes: Data) {
@@ -401,7 +410,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await wallet.oweRead(for: ["confirm", "end"])
         try await wallet.set(views: [view(3, confirmationNeeded: true)])
 
-        try await host().resumeAutomaticPayments(after: .needsConfirmation)
+        try await resume(host())
         try await host().end(XCTUnwrap(PaykitAllowance(view(4))))
 
         let calls = await wallet.calls
@@ -641,21 +650,21 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await wallet.set(resumes: [Data([2]): resumeOffer(2)])
         let allowances = host()
         await allowances.readLedgerAlarm(wallet)
-        let before = try await allowances.automaticPaymentPause()
-        XCTAssertEqual(before, .needsConfirmation)
+        let before = try await allowances.pausedPayments()
+        XCTAssertEqual(before?.pause, .needsConfirmation)
 
         let raised = expectation(forNotification: PaykitWalletAllowances.changedNotification, object: nil)
         await wallet.set(alarm: .rollback(reason: "fork"))
         await allowances.readLedgerAlarm(wallet)
         await fulfillment(of: [raised], timeout: 1)
-        let pause = try await allowances.automaticPaymentPause()
-        XCTAssertEqual(pause, .unavailable)
-        XCTAssertEqual(pause?.canResume, false)
+        let paused = try await allowances.pausedPayments()
+        XCTAssertEqual(paused?.pause, .unavailable)
+        XCTAssertEqual(paused?.pause.canResume, false)
 
         await wallet.set(alarm: nil)
         await allowances.readLedgerAlarm(wallet)
-        let after = try await allowances.automaticPaymentPause()
-        XCTAssertEqual(after, .needsConfirmation)
+        let after = try await allowances.pausedPayments()
+        XCTAssertEqual(after?.pause, .needsConfirmation)
     }
 
     @MainActor func testEachAllowanceShowsThePaidTotalPaykitKeepsAndNeverAZeroForAnUnknownOne() async throws {
@@ -686,7 +695,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(try file.load().manualRequests.count, 1)
 
         try FileManager.default.removeItem(at: url)
-        try await host.resumeAutomaticPayments(after: .needsConfirmation)
+        try await host.resumeAutomaticPayments(PaykitPausedPayments(pause: .needsConfirmation))
         XCTAssertEqual(try file.load().manualRequests.count, 1)
     }
 
@@ -809,7 +818,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let host = host()
 
         await host.afterReceive(wallet)
-        try await host.resumeAutomaticPayments(after: .needsConfirmation)
+        try await host.resumeAutomaticPayments(PaykitPausedPayments(pause: .needsConfirmation, offers: [
+            (held.record, .confirm(held.hold)), (restored.record, .resume(AllowanceResumeToken(noPointer: .init()))),
+        ]))
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, [])
@@ -820,16 +831,20 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(listed, [])
         let presented = try await host.proposalForPresentation()
         XCTAssertNil(presented)
-        let pause = try await host.automaticPaymentPause()
-        XCTAssertNil(pause)
+        let paused = try await host.pausedPayments()
+        XCTAssertNil(paused)
     }
 
     // MARK: Paused automatic payments
 
-    private func resumeOffer(_ record: UInt8, confirmsAllowance: Bool = true) -> AllowanceResume {
+    private func resumeOffer(
+        _ record: UInt8,
+        confirmsAllowance: Bool = true,
+        token: AllowanceResumeToken = AllowanceResumeToken(noPointer: .init())
+    ) -> AllowanceResume {
         .offered(offer: AllowanceResumeOffer(
             record: Data([record]), usage: AllowanceUsage(lifetime: "0", periods: [], reserved: 0, spent: 0, released: 0),
-            confirmsAllowance: confirmsAllowance, token: AllowanceResumeToken(noPointer: .init())
+            confirmsAllowance: confirmsAllowance, token: token
         ))
     }
 
@@ -843,25 +858,25 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             view(4, status: .ended, confirmationNeeded: true),
             unsupported,
         ])
-        let none = try await host().automaticPaymentPause()
+        let none = try await host().pausedPayments()
         XCTAssertNil(none)
 
         try await wallet.set(views: [view(1), view(6, confirmationNeeded: true)])
-        let pause = try await host().automaticPaymentPause()
-        XCTAssertEqual(pause, .needsConfirmation)
+        let paused = try await host().pausedPayments()
+        XCTAssertEqual(paused?.pause, .needsConfirmation)
     }
 
     func testAPauseWithoutAWayToResumeIsUnavailableAndOneThatCanBeResumedComesFirst() async throws {
         try await wallet.set(views: [view(1, confirmationNeeded: true)])
         await wallet.set(resumes: [Data([1]): .notOffered(reason: .noLastingLookups)])
-        let pause = try await host().automaticPaymentPause()
-        XCTAssertEqual(pause, .unavailable)
-        XCTAssertEqual(pause?.canResume, false)
+        let paused = try await host().pausedPayments()
+        XCTAssertEqual(paused?.pause, .unavailable)
+        XCTAssertEqual(paused?.pause.canResume, false)
 
         try await wallet.set(views: [view(1, confirmationNeeded: true), view(2, confirmationNeeded: true)])
         await wallet.set(resumes: [Data([1]): .notOffered(reason: .noLastingLookups), Data([2]): resumeOffer(2)])
-        let mixed = try await host().automaticPaymentPause()
-        XCTAssertEqual(mixed, .needsConfirmation)
+        let mixed = try await host().pausedPayments()
+        XCTAssertEqual(mixed?.pause, .needsConfirmation)
     }
 
     func testResumeConfirmsEveryPausedAllowanceEachItsOwnWay() async throws {
@@ -873,23 +888,72 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         ])
         await wallet.set(resumes: [Data([1]): resumeOffer(1), Data([3]): .notOffered(reason: .grantChanged)])
 
-        try await host().resumeAutomaticPayments(after: .needsConfirmation)
+        try await resume(host())
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["resume true", "confirm true"], "The offered one, then the one held only for a yes; not the third")
     }
 
-    func testAResumeThatOwesARecordReadConfirmsTheHoldThatStandsAfterIt() async throws {
-        let (before, after) = try (view(1, confirmationNeeded: true), view(1, confirmationNeeded: true))
-        await wallet.set(views: [before])
-        await wallet.oweRead(for: ["confirm"])
-        await wallet.set(viewsAfterCatchUp: [after])
+    func testResumingConfirmsOnlyWhatTheUserSaw() async throws {
+        let (seen, newer) = (AllowanceResumeToken(noPointer: .init()), AllowanceResumeToken(noPointer: .init()))
+        let (restored, held) = try (view(1, confirmationNeeded: true), view(2, confirmationNeeded: true))
+        await wallet.set(views: [restored, held])
+        await wallet.set(resumes: [Data([1]): resumeOffer(1, token: seen)])
+        let host = host()
+        let shown = try await host.pausedPayments()
+        let paused = try XCTUnwrap(shown)
 
-        try await host().resumeAutomaticPayments(after: .needsConfirmation)
+        // While the user enters the PIN, one is used, another is held anew, one more is paused, and a read is owed.
+        await wallet.set(resumes: [Data([1]): resumeOffer(1, token: newer)])
+        try await wallet.set(views: [restored, view(2, confirmationNeeded: true), view(3, confirmationNeeded: true)])
+        await wallet.oweRead(for: ["confirm"])
+        try await host.resumeAutomaticPayments(paused)
+
+        let (tokens, holds) = await (wallet.confirmedTokens, wallet.confirmedHolds)
+        XCTAssertEqual(tokens.count, 1)
+        XCTAssertTrue(tokens.first === seen)
+        XCTAssertEqual(holds.count, 1)
+        XCTAssertTrue(holds.first === held.hold)
+    }
+
+    @MainActor
+    func testAnAllowanceHeldAnewWhileItWasConfirmedStaysPausedAndCanBeResumedAgain() async throws {
+        let (seen, newer) = try (view(1, confirmationNeeded: true), view(1, confirmationNeeded: true))
+        await wallet.set(views: [seen])
+        let model = PaykitAllowancesModel(host: host())
+        await model.load()
+        let shown = try XCTUnwrap(model.paused)
+        await wallet.set(views: [newer])
+        let refusal = PaykitFakeFailure(code: "allowance_confirmation_needed")
+        await wallet.failConfirms(with: WalletError.NeedsUser(failure: refusal))
+
+        try await model.resumeAutomaticPayments(shown)
+        let stillPaused = try XCTUnwrap(model.paused, "Nothing was resumed, and the button stays")
+        XCTAssertTrue(stillPaused.pause.canResume)
+        try await model.resumeAutomaticPayments(stillPaused)
 
         let holds = await wallet.confirmedHolds
-        XCTAssertEqual(holds.count, 1)
-        XCTAssertTrue(holds.first === after.hold)
+        XCTAssertEqual(holds.count, 2)
+        XCTAssertTrue(holds.last === newer.hold)
+    }
+
+    func testAnExecutorRefusedForGoodStaysRefusedUntilTheResumeIsTaken() async throws {
+        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed"))
+        try await wallet.set(views: [view(1)], resumeErrors: [Data([1]): notResumed])
+        let host = host()
+        await host.afterReceive(wallet)
+
+        let outcomes: [(ResumeOutcome, PaykitAllowance.Status)] = [
+            (.changed(now: resumeOffer(1)), .conflicted), (.resumed, .active),
+        ]
+        for (outcome, status) in outcomes {
+            try await wallet.set(views: [view(1, confirmationNeeded: true)])
+            await wallet.set(resumes: [Data([1]): resumeOffer(1)], outcome: outcome)
+            try await resume(host)
+            try await wallet.set(views: [view(1)])
+            let allowances = try await host.allowances()
+            XCTAssertEqual(allowances.map { $0.status(at: Self.now) }, [status])
+        }
     }
 
     func testAnAllowanceThatEndedMeanwhileIsNotResumed() async throws {
@@ -897,7 +961,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await wallet.oweRead(for: ["confirm"])
         try await wallet.set(viewsAfterCatchUp: [view(1, status: .ended)])
 
-        try await host().resumeAutomaticPayments(after: .needsConfirmation)
+        try await resume(host())
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["catchUp"])
@@ -913,15 +977,23 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let model = PaykitAllowancesModel(host: host())
 
         await model.load()
-        XCTAssertEqual(model.pause, .walletRestored(mayHaveEnded: false))
+        let unread = try XCTUnwrap(model.paused)
+        XCTAssertEqual(unread.pause, .walletRestored(mayHaveEnded: false))
+        do {
+            try await model.resumeAutomaticPayments(unread)
+            XCTFail("The user hears why nothing was resumed")
+        } catch {
+            XCTAssertEqual((error as? WalletError).flatMap(PaykitWalletRequests.failure)?.code(), "offline")
+        }
 
         await wallet.failResumeReads(with: nil)
-        try await model.resumeAutomaticPayments(after: model.pause)
+        try await model.resumeAutomaticPayments(unread)
         var calls = await wallet.calls
         XCTAssertEqual(calls, [], "The user didn't read yet that it may have ended")
-        XCTAssertEqual(model.pause, .walletRestored(mayHaveEnded: true))
+        let read = try XCTUnwrap(model.paused)
+        XCTAssertEqual(read.pause, .walletRestored(mayHaveEnded: true))
 
-        try await model.resumeAutomaticPayments(after: model.pause)
+        try await model.resumeAutomaticPayments(read)
         calls = await wallet.calls
         XCTAssertEqual(calls, ["resume true"])
     }
@@ -932,8 +1004,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try await wallet.set(views: [restored, view(2, confirmationNeeded: true)])
         for mayHaveEnded in [false, true] {
             await wallet.set(resumes: [Data([1]): resumeOffer(1, confirmsAllowance: mayHaveEnded), Data([2]): resumeOffer(2)])
-            let pause = try await host().automaticPaymentPause()
-            XCTAssertEqual(pause, .walletRestored(mayHaveEnded: mayHaveEnded))
+            let paused = try await host().pausedPayments()
+            XCTAssertEqual(paused?.pause, .walletRestored(mayHaveEnded: mayHaveEnded))
         }
     }
 
@@ -942,7 +1014,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await wallet.failConfirms(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now")))
 
         do {
-            try await host().resumeAutomaticPayments(after: .needsConfirmation)
+            try await resume(host())
             XCTFail("The user hears of the one that failed")
         } catch {
             XCTAssertEqual((error as? WalletError).flatMap(PaykitWalletRequests.failure)?.code(), "not_now")
@@ -957,13 +1029,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try await wallet.set(views: [view(1, confirmationNeeded: true)])
         await wallet.set(resumes: [Data([1]): resumeOffer(1)], outcome: .changed(now: resumeOffer(1)))
         let model = PaykitAllowancesModel(host: host())
+        await model.load()
 
-        try await model.resumeAutomaticPayments(after: model.pause)
+        try await model.resumeAutomaticPayments(XCTUnwrap(model.paused))
 
-        XCTAssertEqual(model.pause?.canResume, true)
+        XCTAssertEqual(model.paused?.pause.canResume, true)
         try await wallet.set(views: [view(1)])
         await model.load()
-        XCTAssertNil(model.pause)
+        XCTAssertNil(model.paused)
     }
 
     func testAResetLetsTheExecutorResumeAgain() async throws {
