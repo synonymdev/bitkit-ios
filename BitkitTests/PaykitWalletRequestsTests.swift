@@ -565,7 +565,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let seller = try key(5)
         let journal = try PaykitMethodJournal(store: XCTUnwrap(journalStore))
-        let method = try PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails(plans: XCTUnwrap(plans)), journal: journal)
+        let rails = try PaykitLivePaymentRails(plans: XCTUnwrap(plans), isNodeOn: { true })
+        let method = PaykitWalletPaymentMethod(rails: rails, journal: journal)
         for (attemptId, metadata, note) in [("order", #"{"note":"Pubky Shop order 1a2b3c4d"}"#, "Pubky Shop order 1a2b3c4d"), ("none", nil, nil)] {
             let request = shopRequest(payee: seller.bytes, metadata: metadata)
             await wallet.set(requests: [request])
@@ -1166,7 +1167,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         balances.set(100_000, forKey: PaykitLivePaymentRails.lightningSendableKey)
         balances.set(100_000, forKey: PaykitLivePaymentRails.onchainSendableKey)
         let method = PaykitWalletPaymentMethod(
-            rails: PaykitLivePaymentRails(balances: balances, plans: plans), journal: PaykitMethodJournal(store: journalStore)
+            rails: PaykitLivePaymentRails(balances: balances, plans: plans, isNodeOn: { true }),
+            journal: PaykitMethodJournal(store: journalStore)
         )
         let candidates = [
             EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz"),

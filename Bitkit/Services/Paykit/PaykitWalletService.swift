@@ -153,6 +153,13 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// Opens the wallet if the sign-in didn't, and has the feed read at once: each read resumes the payments still open, which
+    /// the payment method can look up only while the node runs.
+    func nodeStarted() async {
+        await start()
+        Self.feedWaker.wake()
+    }
+
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     /// A sign-in through Pubky Ring that still waits ends too.
@@ -240,12 +247,24 @@ final class PaykitWalletService: Sendable {
         return StoreReset()
     }
 
+    /// Whether the app shows Recovery Mode, which opens no wallet and closes one that was open before it.
+    @MainActor static var isRecoveryModeShown = false {
+        didSet {
+            if isRecoveryModeShown, !oldValue {
+                Task { await shared.shutdown() }
+            }
+        }
+    }
+
     /// The one gate every start passes: a sign-out, reset, wipe or profile deletion is taking the identity's keys and
     /// session away, so a start meanwhile opens nothing. A wipe that failed part way keeps its gate up until it is
-    /// retried, though its session hold has ended.
+    /// retried, though its session hold has ended. A wallet restore still pending opens nothing either, as the signer its
+    /// backup names may be missing here until it ends. In Recovery Mode it stays closed too.
     static func allowsOpen() async -> Bool {
-        guard await !PubkySessionService.shared.isTeardownRunning else { return false }
-        return await MainActor.run { WipeCoordinator.shared.allowsWalletWork && !PubkyProfileManager.isProfileDeletionInFlight }
+        guard await !PubkySessionService.shared.isTeardownRunning, !BackupService.shared.hasPendingWalletRestore() else { return false }
+        return await MainActor.run {
+            WipeCoordinator.shared.allowsWalletWork && !PubkyProfileManager.isProfileDeletionInFlight && !isRecoveryModeShown
+        }
     }
 
     /// The key of the identity the wallet opens for: Bitkit's own, or for a pubky linked from Pubky Ring the one Ring shares,
@@ -392,7 +411,9 @@ final class PaykitWalletService: Sendable {
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
                 if step != .readAgain {
                     if !hasResumedPayments {
-                        hasResumedPayments = await resumePayments(wallet)
+                        // Without the node a payment can't be looked up, so the resume is owed again.
+                        let isNodeRunning = LightningService.shared.isRunning
+                        hasResumedPayments = await resumePayments(wallet) && isNodeRunning
                     }
                     await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
                 }

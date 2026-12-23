@@ -208,6 +208,9 @@ class AppViewModel: ObservableObject {
     @Published var manualEntryValidationResult: ManualEntryValidationResult = .empty
     @Published var contactPaymentContext: ContactPaymentContext?
     private(set) var didRejectScannedPayment = false
+    /// The contact's payment was read while the node was off, so what can pay it isn't known: Send waits for the node and
+    /// reads it again.
+    @Published private(set) var contactPaymentAwaitsNode = false
     @Published var paykitUsesUsdt = false
     @Published var paykitSwapRoute: PaykitSwapRoute?
     @Published var paykitRoute: PaykitRouteUi?
@@ -977,6 +980,13 @@ extension AppViewModel {
         return context.requiresAssetSelection || (context.hasMixedBitcoinEndpoints && paykitRoute?.offersSparkLeg == true)
     }
 
+    /// The least a contact's payment that was read costs over Lightning: what the request asks, else its invoice's amount or
+    /// its LNURL's minimum, 0 when the payer enters any amount.
+    func contactLightningSats(_ context: ContactPaymentContext) -> UInt64 {
+        context.requestedSats(lnurlPayData == nil ? .bolt11 : .lnurl) ??
+            scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
+    }
+
     /// The method a send prices with. Spending with no Lightning payment to make funds the Spark leg to the on-chain
     /// endpoint, so it takes that endpoint's price, the one the leg pays.
     func paykitBitcoinMethod(for wallet: WalletType) -> PaykitDestinationKind {
@@ -1043,16 +1053,16 @@ extension AppViewModel {
                 }
             }
             let state = scanPaymentOperations.state()
-            let lightningAmount = context.requestedSats(lnurlPayData == nil ? .bolt11 : .lnurl) ??
-                scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
             let hasLightning = scannedLightningInvoice != nil || lnurlPayData != nil
-            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, lightningAmount))
+            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, contactLightningSats(context)))
             paykitUsesUsdt = context.prefersUsdt(
                 onchainBalanceSats: max(state.spendableOnchainBalanceSats, alternativeOnchainBalanceSats),
-                canSendLightning: canUseLightning,
+                // Bitcoin balances read as zero without the node, which is no reason to pay in USDT.
+                canSendLightning: canUseLightning || !state.isNodeRunning,
                 usdtBalance: usdtBalance() ?? 0,
                 isUsdtEnabled: SettingsViewModel.shared.isUsdtEnabled
             )
+            contactPaymentAwaitsNode = !state.isNodeRunning && !paykitUsesUsdt
             selectedWalletToPayFrom = canUseLightning || (hasLightning && scannedOnchainInvoice == nil) ? .lightning : .onchain
             // A Spark leg can pay the on-chain endpoint from Spending here too, whatever Lightning can pay now: an amount
             // entered later can pass Lightning's limit, and the router still picks a direct payment that works.
@@ -1151,6 +1161,7 @@ extension AppViewModel {
             )
         }
         let paymentState = scanPaymentOperations.state()
+        contactPaymentAwaitsNode = claimedContactPaymentContext != nil && scope != .onchainPayments && !paymentState.isNodeRunning
 
         if scope == .onchainPayments, !ShopPaymentRequest.isOnchainPayment(data) {
             throw Self.hardwareSendLightningError(for: data) ?? .unsupportedRequest
@@ -1467,6 +1478,7 @@ extension AppViewModel {
     }
 
     private func rejectExpiredInvoiceScan() {
+        didRejectScannedPayment = true
         toast(
             type: .error,
             title: t("other__scan_err_decoding"),
@@ -1507,6 +1519,11 @@ extension AppViewModel {
             throw PaykitAmountError.invalidAmount
         }
 
+        if contactPaymentAwaitsNode {
+            selectedWalletToPayFrom = .lightning
+            lnurlPayData = data
+            return
+        }
         let paymentState = scanPaymentOperations.state()
         guard paymentState.isNodeRunning else {
             toast(type: .error, title: "Lightning not running", description: "Please try again later.")
@@ -1719,6 +1736,7 @@ extension AppViewModel {
     func resetSendState(preservingContactPaymentContext: Bool = false, ownerID: UUID? = nil) {
         sendStateOwnerID = ownerID
         sendStateGeneration = UUID()
+        contactPaymentAwaitsNode = false
         paykitUsesUsdt = false
         paykitSwapRoute = nil
         paykitRoute = nil

@@ -40,6 +40,30 @@ enum AppRootContent: Equatable {
     }
 }
 
+/// What an existing wallet shows. Only its main view presents sheets, so nothing comes up by itself over the others.
+enum ExistingWalletContent: Equatable {
+    case connectionRecovery
+    case initializing
+    case restoreSuccess
+    case pinCheck
+    case main
+
+    static func resolve(isEditingConnection: Bool, isInitializing: Bool, isRestoringWallet: Bool, isLocked: Bool) -> ExistingWalletContent {
+        if isEditingConnection {
+            return .connectionRecovery
+        }
+        // The wallet is being created or restored.
+        if isInitializing {
+            return .initializing
+        }
+        // Restored from backup, until its screen ends isRestoringWallet.
+        if isRestoringWallet {
+            return .restoreSuccess
+        }
+        return isLocked ? .pinCheck : .main
+    }
+}
+
 struct AppScene: View {
     @Environment(\.scenePhase) var scenePhase
     @EnvironmentObject private var session: SessionManager
@@ -283,7 +307,6 @@ struct AppScene: View {
                 if verified {
                     showPendingExpiryToast()
                     showPendingProfileUpdateToast()
-                    presentIfReady()
                     Task { await hwWalletManager.reconnectOnForeground() }
                 }
             }
@@ -347,6 +370,12 @@ struct AppScene: View {
                 showPendingExpiryToast()
                 showPendingProfileUpdateToast()
                 if phase == .active {
+                    presentIfReady()
+                }
+            }
+            .onChange(of: showRecoveryScreen, initial: true) { _, isShown in PaykitWalletService.isRecoveryModeShown = isShown }
+            .onChange(of: isMainViewShown) { _, isShown in
+                if isShown {
                     presentIfReady()
                 }
             }
@@ -509,15 +538,32 @@ struct AppScene: View {
         settings.pinEnabled && !isPinVerified
     }
 
+    private var rootContent: AppRootContent {
+        AppRootContent.resolve(
+            isWipeGateUp: wipeCoordinator.isGateUp,
+            isTrezorEmulatorTesting: Env.isTrezorEmulatorTesting,
+            isShowingMigrationLoading: migrations.isShowingMigrationLoading,
+            isRecoveryShown: showRecoveryScreen,
+            hasCriticalUpdate: hasCriticalUpdate
+        )
+    }
+
+    private var existingWallet: ExistingWalletContent {
+        ExistingWalletContent.resolve(
+            isEditingConnection: connectionEditor.map(connectionRecovery.isCurrent) == true,
+            isInitializing: walletIsInitializing == true,
+            isRestoringWallet: wallet.isRestoringWallet,
+            isLocked: !isPinVerified && settings.pinEnabled
+        )
+    }
+
+    private var isMainViewShown: Bool {
+        rootContent == .wallet && !isOrphanedKeychainKept && wallet.walletExists == true && existingWallet == .main
+    }
+
     private var mainContent: some View {
         ZStack {
-            switch AppRootContent.resolve(
-                isWipeGateUp: wipeCoordinator.isGateUp,
-                isTrezorEmulatorTesting: Env.isTrezorEmulatorTesting,
-                isShowingMigrationLoading: migrations.isShowingMigrationLoading,
-                isRecoveryShown: showRecoveryScreen,
-                hasCriticalUpdate: hasCriticalUpdate
-            ) {
+            switch rootContent {
             case .wipeGate:
                 WipeGateView(coordinator: wipeCoordinator)
             case .trezorEmulatorTest:
@@ -616,30 +662,29 @@ struct AppScene: View {
 
     @ViewBuilder
     private var existingWalletContent: some View {
-        if let connectionEditor, connectionRecovery.isCurrent(connectionEditor) {
-            WalletConnectionRecoveryView(
-                editor: connectionEditor,
-                onBack: { self.connectionEditor = nil },
-                onRetry: retryWalletStart,
-                recovery: connectionRecovery
-            )
-        } else if walletIsInitializing == true {
-            // New wallet is being created or restored
-            initializingContent
-        } else if wallet.isRestoringWallet {
-            // Wallet exists and has been restored from backup. isRestoringWallet is set to false inside below component
-            WalletRestoreSuccess()
-        } else {
-            if !isPinVerified && settings.pinEnabled {
-                AuthCheck(
-                    onCancel: nil,
-                    onPinVerified: {
-                        isPinVerified = true
-                    }
+        switch existingWallet {
+        case .connectionRecovery:
+            if let connectionEditor {
+                WalletConnectionRecoveryView(
+                    editor: connectionEditor,
+                    onBack: { self.connectionEditor = nil },
+                    onRetry: retryWalletStart,
+                    recovery: connectionRecovery
                 )
-            } else {
-                MainNavView()
             }
+        case .initializing:
+            initializingContent
+        case .restoreSuccess:
+            WalletRestoreSuccess()
+        case .pinCheck:
+            AuthCheck(
+                onCancel: nil,
+                onPinVerified: {
+                    isPinVerified = true
+                }
+            )
+        case .main:
+            MainNavView()
         }
     }
 
@@ -1199,7 +1244,7 @@ struct AppScene: View {
             }
             BackupService.shared.startObservingBackups()
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
-            Task.detached { await PaykitWalletService.shared.start() }
+            Task.detached { await PaykitWalletService.shared.nodeStarted() }
             Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
         } else {
             BackupService.shared.requestStopObservingBackups()
@@ -1352,12 +1397,10 @@ struct AppScene: View {
         )
     }
 
-    /// Everything a payment request waits for except the sheets, which `SheetViewModel` tracks: the scene is active and
-    /// unlocked, a Paykit session is active, so no sign-out, profile deletion or launch restore is under way, the wipe gate
-    /// is down and the wallet exists.
+    /// Everything a payment request waits for except the sheets, which `SheetViewModel` tracks: the scene is active, a
+    /// Paykit session is active, so no sign-out, profile deletion or launch restore is under way, and the main view is up.
     private var isReadyForPaymentRequest: Bool {
-        PaykitFeatureFlags.isUIEnabled && isSceneActive && pubkyProfile.automaticPaykitSession != nil && !wipeCoordinator.isGateUp
-            && wallet.walletExists == true && (isPinVerified || !settings.pinEnabled)
+        PaykitFeatureFlags.isUIEnabled && isSceneActive && pubkyProfile.automaticPaykitSession != nil && isMainViewShown
     }
 
     /// As master's check: no sheet up or sliding out, and the drawer closed.
@@ -1367,8 +1410,9 @@ struct AppScene: View {
     }
 
     /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
-    /// coming to the foreground, an unlock, a feed read or a sheet closing. A session with no read under its identity yet
-    /// wakes the feed, so that read comes at once and presents. Everything is read again after the wallet answers.
+    /// coming to the foreground, the main view coming up, as after an unlock, a feed read or a sheet closing. A session with
+    /// no read under its identity yet wakes the feed, so that read comes at once and presents. Everything is read again
+    /// after the wallet answers.
     private func presentIfReady() {
         if let session = pubkyProfile.automaticPaykitSession {
             PaykitWalletService.sessionActivated(identity: session.publicKey)

@@ -983,7 +983,7 @@ class BackupService {
         ).restorePayments()
         if hasNewSignerId {
             // A second phone's first open lacks the signer ID until now. An open wallet stays as it is.
-            await PubkyProfileManager.startPaykitWalletIfNodeRunning()
+            await PubkyProfileManager.startPaykitWallet()
         }
         Logger.info("Merged another device's wallet backup: \(additions.transfers.count) transfers", context: "BackupService")
     }

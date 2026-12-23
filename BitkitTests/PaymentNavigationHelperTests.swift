@@ -667,6 +667,25 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertTrue(app.didRejectScannedPayment)
     }
 
+    func testAnExpiredInvoiceIsRejected() async throws {
+        let expired = LightningInvoice(
+            bolt11: "invoice", paymentHash: Data([1]), amountSatoshis: 1000, timestampSeconds: 1, expirySeconds: 3600, isExpired: true,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        let state = ScanPaymentState(
+            isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: true
+        )
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { state }, canSendLightning: { _ in true }, decodeInvoice: { _ in .lightning(invoice: expired) }
+            )
+        )
+        try await app.handleScannedData("invoice")
+        XCTAssertNil(app.scannedLightningInvoice)
+        XCTAssertTrue(app.didRejectScannedPayment, "Its opener would say a second time that it can't be paid")
+    }
+
     func testOnchainInvoiceBelowMinimumOpensAmount() {
         let app = appWithOnchainInvoice(amountSatoshis: UInt64(Env.dustLimit) - 1)
 

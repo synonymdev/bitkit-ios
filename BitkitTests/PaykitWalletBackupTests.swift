@@ -123,14 +123,13 @@ final class PaykitWalletBackupTests: XCTestCase {
 
     /// The second phone of a wallet opens its Paykit wallet before the backup told which signer it carries on as.
     @MainActor
-    func testANewlyMergedSignerIdOpensThePaykitWalletOnceWhileTheNodeRuns() async throws {
-        let (isNodeRunning, startPaykitWallet) = (PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet)
-        defer { (PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet) = (isNodeRunning, startPaykitWallet) }
+    func testANewlyMergedSignerIdOpensThePaykitWalletOnce() async throws {
+        let startPaykitWallet = PubkyProfileManager.startPaykitWallet
+        defer { PubkyProfileManager.startPaykitWallet = startPaykitWallet }
         let suite = "PaykitWalletBackupTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        var (runs, signerIdsAtStart) = (false, [Data?]())
-        PubkyProfileManager.isNodeRunning = { runs }
+        var signerIdsAtStart: [Data?] = []
         PubkyProfileManager.startPaykitWallet = { [store, identity] in
             signerIdsAtStart.append(try? store.current().signerId(of: identity))
         }
@@ -141,10 +140,6 @@ final class PaykitWalletBackupTests: XCTestCase {
         }
 
         try await merge(#"{"receipts":["a"]}"#)
-        try await merge(#"{"signerIds":{"\#(other.hex)":{"id":"04","at":1000}}}"#)
-        XCTAssertEqual(signerIdsAtStart, [], "A wallet doesn't open while the node is stopped")
-        runs = true
-        try await merge(#"{"receipts":["b"]}"#)
         XCTAssertEqual(signerIdsAtStart, [])
 
         let first = #"{"signerIds":{"\#(identity.hex)":{"id":"02","at":1000}}}"#

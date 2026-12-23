@@ -716,7 +716,8 @@ final class PaykitOnchainRailTests: XCTestCase {
             swaps: swaps?.swaps,
             paymentTags: tags.seam,
             savingsSends: OnchainSendAttemptService(store: journal, localFollowup: NoFollowup()),
-            savingsNode: node
+            savingsNode: node,
+            isNodeOn: { true }
         )
     }
 
