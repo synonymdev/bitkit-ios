@@ -86,11 +86,16 @@ struct PaykitBackedUpRecords {
 
     /// Adds what the wallet backup brought to this device's records; what is there already stays.
     func restore() throws {
+        try restorePayments()
+        guard let identity = try enrolled() else { return }
+        try restoreRequests(saved.current().sentRequests(of: identity).compactMap { Self.order(id: $0.key, request: $0.value) })
+    }
+
+    /// The part of `restore` that needs no open Paykit wallet: whom USDT transfers went to and whose receipt was sent.
+    func restorePayments() throws {
         let backup = try saved.current()
         usdtContacts.restore(backup.usdtContacts)
         receipts.restore(backup.receipts)
-        guard let identity = try enrolled() else { return }
-        try restoreRequests(backup.sentRequests(of: identity).compactMap { Self.order(id: $0.key, request: $0.value) })
     }
 
     /// Whether the wallet backup of these orders differs.

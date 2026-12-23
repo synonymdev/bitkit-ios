@@ -105,11 +105,30 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(again.isEmpty, "Nothing is missing once both phones' signer IDs are here")
     }
 
+    func testAnotherPhonesContactsAndReceiptsShowWithoutAnOpenPaykit() async throws {
+        let suite = "PaykitWalletBackupTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let contacts = PaykitUsdtContacts(defaults: defaults)
+        contacts.set("here", forTransfer: "1")
+        let stored = try wallet(#"{"usdtContacts":{"1":"theirs","2":"theirs"},"receipts":["hash"]}"#)
+        let local = try wallet("{}")
+
+        let additions = try BackupMerge.walletAdditions(merged: stored, local: local, stored: stored)
+        try await BackupService.applyMergedWallet(additions, paykitWallet: store, defaults: defaults)
+
+        XCTAssertEqual(contacts.all(), ["1": "here", "2": "theirs"])
+        XCTAssertEqual(PaykitRestoredReceipts(defaults: defaults).load(), ["hash"])
+    }
+
     /// The second phone of a wallet opens its Paykit wallet before the backup told which signer it carries on as.
     @MainActor
     func testANewlyMergedSignerIdOpensThePaykitWalletOnceWhileTheNodeRuns() async throws {
         let (isNodeRunning, startPaykitWallet) = (PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet)
         defer { (PubkyProfileManager.isNodeRunning, PubkyProfileManager.startPaykitWallet) = (isNodeRunning, startPaykitWallet) }
+        let suite = "PaykitWalletBackupTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         var (runs, signerIdsAtStart) = (false, [Data?]())
         PubkyProfileManager.isNodeRunning = { runs }
         PubkyProfileManager.startPaykitWallet = { [store, identity] in
@@ -118,7 +137,7 @@ final class PaykitWalletBackupTests: XCTestCase {
         func merge(_ stored: String) async throws {
             let local = try wallet(String(decoding: JSONEncoder().encode(store.current()), as: UTF8.self))
             let additions = try BackupMerge.walletAdditions(merged: local, local: local, stored: wallet(stored))
-            try await BackupService.applyMergedWallet(additions, paykitWallet: store)
+            try await BackupService.applyMergedWallet(additions, paykitWallet: store, defaults: defaults)
         }
 
         try await merge(#"{"receipts":["a"]}"#)

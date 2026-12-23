@@ -963,6 +963,9 @@ class BackupService {
             $0.add(additions.paykitWallet)
             hasNewSignerId = !$0.hasSignerIds(of: own)
         }
+        try PaykitBackedUpRecords(
+            saved: paykitWallet, usdtContacts: PaykitUsdtContacts(defaults: defaults), receipts: PaykitRestoredReceipts(defaults: defaults)
+        ).restorePayments()
         if hasNewSignerId {
             // A second phone's first open lacks the signer ID until now. An open wallet stays as it is.
             await PubkyProfileManager.startPaykitWalletIfNodeRunning()
@@ -1122,6 +1125,7 @@ class BackupService {
                 try LegacyPaykitWalletBackup(payload, recoveredUsdtPayments: legacyUsdtPayments).save()
                 if let paykitWallet = payload.paykitWallet {
                     try PaykitWalletBackupStore.keychain.update { $0.add(paykitWallet) }
+                    try PaykitBackedUpRecords().restorePayments()
                 }
                 try TransferStorage.shared.upsertList(payload.transfers)
                 await ReceiveAddressReservationStore.shared.restoreBackup(
