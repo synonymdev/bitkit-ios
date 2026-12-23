@@ -3199,8 +3199,43 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
-    /// A setup left pending while the profile exists, as an earlier build could leave it, prompts Create Profile on every
-    /// launch. A saved profile ends it.
+    @MainActor
+    func testAProfileCreatedAgainOnPubkyAppEndsItsSetup() async {
+        await withRestoredProfileDefaults {
+            let publish = PubkyProfileManager.publishPublicEndpoints
+            defer { PubkyProfileManager.publishPublicEndpoints = publish }
+            var endpointsPublished = 0
+            PubkyProfileManager.publishPublicEndpoints = {
+                XCTAssertFalse(PubkyProfileManager.isStoredProfileSetupPending)
+                endpointsPublished += 1
+            }
+            let stub = RemoteProfileStub()
+            let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) })
+            manager.publicKey = ringKeyA
+            await manager.loadProfile()
+            XCTAssertTrue(manager.isProfileSetupPending, "Deleted on pubky.app")
+
+            var profile = makeProfile(publicKey: ringKeyA, name: "Alice")
+            await stub.setProfile(profile, for: ringKeyA)
+            await manager.loadProfile()
+            XCTAssertTrue(manager.isProfileSetupPending, "Only Bitkit's own copy, which has no revision")
+            XCTAssertEqual(endpointsPublished, 0)
+
+            profile.revision = "revision"
+            await stub.setProfile(profile, for: ringKeyA)
+            await manager.loadProfile()
+            XCTAssertEqual(manager.profile?.revision, "revision")
+            XCTAssertFalse(manager.isProfileSetupPending)
+            XCTAssertFalse(PubkyProfileManager().isProfileSetupPending, "Nor is setup pending after a relaunch")
+            XCTAssertEqual(endpointsPublished, 1, "Anyone can pay from now on")
+
+            await manager.loadProfile()
+            XCTAssertEqual(endpointsPublished, 1, "A later load changes nothing about that")
+        }
+    }
+
+    /// A setup stays pending while only Bitkit's own copy of the profile exists, and prompts Create Profile on every launch.
+    /// A saved profile ends it.
     @MainActor
     func testProfileSaveEndsAPendingProfileSetup() async throws {
         try await withRestoredProfileDefaults {
