@@ -4,6 +4,7 @@ import Paykit
 
 /// The `NativeWallet` calls the request flows make, so the mapping can run against a fake.
 protocol PaykitRequestsWallet: Sendable {
+    func identity() async throws -> Data
     func requests() async throws -> [OneTimeRequest]
     func recurringRequests() async throws -> [RecurringRequest]
     func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult
@@ -210,8 +211,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let dismissed: PaykitDismissedRequestStoring
     private let plans: PaykitPaymentPlans
     private let effects: @Sendable () -> PaykitOutcomeEffects?
-    /// Uploads a JPEG as a public file of the identity's and gives its link.
-    private let uploadIcon: @Sendable (Data) async throws -> String
+    /// Uploads a JPEG as a public file of the identity's, whose key comes second, and gives its link.
+    private let uploadIcon: @Sendable (Data, String) async throws -> String
     private let automaticPayments: @Sendable () -> PaykitAutomaticPayments
     private let reminders: @Sendable (@escaping @Sendable () async -> [PaykitSubscription]?) async -> Void
     private let destinationWallet: @Sendable () async -> PaykitDestinationWallet?
@@ -270,8 +271,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         dismissed: PaykitDismissedRequestStoring = PaykitDismissedRequestFile.live,
         plans: PaykitPaymentPlans = .shared,
         effects: @escaping @Sendable () -> PaykitOutcomeEffects? = { PaykitOutcomeEffectsRegistry.shared.effects },
-        uploadIcon: @escaping @Sendable (Data) async throws -> String = { icon in
-            guard let identity = await PubkyService.currentPublicKey() else { throw PaykitRequestsError.walletUnavailable }
+        uploadIcon: @escaping @Sendable (Data, String) async throws -> String = { icon, identity in
+            guard await PubkyPublicKeyFormat.matches(PubkyService.currentPublicKey(), identity) else {
+                throw PaykitRequestsError.walletUnavailable
+            }
             return try await PubkyService.uploadPubkyAppAvatar(bytes: icon, contentType: "image/jpeg", expectedIdentity: identity)
         },
         automaticPayments: @escaping @Sendable () -> PaykitAutomaticPayments = { .shared },
@@ -329,8 +332,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
         }
         let periods = try await periods(wallet).map { $0.shown(beingPaid: beingPaid) }
-        // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here.
-        let listed = (periods + oneTime).filter { !blocked.contains($0.requestId.payee) || !$0.isOver }
+        // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here. Paykit doesn't mark what a restore
+        // holds as blocked.
+        let listed = (periods + oneTime).filter { !blocked.contains($0.requestId.payee) || !$0.isOver && $0.status != .held }
         return await addingPaidEndpoints(listed, wallet: wallet)
     }
 
@@ -929,7 +933,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.usdCents = price.asset == .usd ? price.atomic : nil
         order.usdtUnits = offer.usdtUnits
         return try await send(
-            order, amount: price.wire, endpoints: offer.endpoints, conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
+            order, from: openWallet(), amount: price.wire, endpoints: offer.endpoints,
+            conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
         )
     }
 
@@ -944,9 +949,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let wallet = try await openWallet()
         var metadata = try draft.metadataJson(iconURI: draft.iconData == nil ? nil : PaykitSubscriptionDraft.reservedIconURI)
         if let icon = draft.iconData {
-            metadata = try await draft.metadataJson(iconURI: uploadIcon(icon))
-            // While the icon uploads, the identity can sign out and another sign in.
-            guard try await openWallet() as AnyObject === wallet as AnyObject else { throw PaykitRequestsError.walletUnavailable }
+            let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
+            metadata = try await draft.metadataJson(iconURI: uploadIcon(icon, identity))
             guard draft.expiresAt > now() else { throw PaykitRequestsError.requestExpired }
         }
         var order = PaykitSentRequest(
@@ -958,7 +962,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         order.metadataJson = metadata
         do {
             return try await send(
-                order, amount: order.price.wire, endpoints: nil, acceptedEndpointIdentifiers: endpoints,
+                order, from: wallet, amount: order.price.wire, endpoints: nil, acceptedEndpointIdentifiers: endpoints,
                 conversion: rates.isEmpty ? nil : .fixed(rates: rates),
                 recurrence: draft.frequency.recurrence(startingAt: order.createdAt)
             )
@@ -971,6 +975,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private func send(
         _ order: PaykitSentRequest,
+        from wallet: PaykitRequestsWallet,
         amount: Amount,
         endpoints: [ListEndpoint]?,
         acceptedEndpointIdentifiers: [String]? = nil,
@@ -992,10 +997,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             metadataJson: order.metadataJson,
             inviteCode: nil
         )
-        return try await orderWork { try await sendNow(order, draft: draft) }
+        return try await orderWork { try await sendNow(order, from: wallet, draft: draft) }
     }
 
-    private func sendNow(_ order: PaykitSentRequest, draft: RequestDraft) async throws -> PaykitSentRequest {
+    private func sendNow(_ order: PaykitSentRequest, from wallet: PaykitRequestsWallet, draft: RequestDraft) async throws -> PaykitSentRequest {
         var order = order
         let peer: Data
         do {
@@ -1003,7 +1008,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             throw PaykitRequestsError.invalidPublicKey
         }
-        let wallet = try await openWallet()
+        // The identity can have signed out, and another in, since the user sent it.
+        guard try await openWallet() as AnyObject === wallet as AnyObject else { throw PaykitRequestsError.walletUnavailable }
         // The order is kept before the request goes out, so a crash in between can still be matched (host guide,
         // "Selling with a request").
         try mutateOrders {
