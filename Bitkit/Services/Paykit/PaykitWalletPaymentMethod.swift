@@ -110,7 +110,7 @@ enum PaykitRailError: Error, Equatable {
 }
 
 /// A USDT transfer this wallet received for a Paykit attempt.
-struct PaykitUsdtReceived: Equatable {
+struct PaykitUsdtReceived: Codable, Hashable {
     /// Its ID in the activity: the transaction's hash and the transfer's log index in its block, in lower case.
     let transfer: String
     let units: UInt64
@@ -394,9 +394,10 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     private let journal: PaykitMethodJournal
     private let now: @Sendable () -> UInt64
     /// Told of each USDT transfer to this wallet that `verify` finds signed by the payer, also one of another amount than
-    /// the payment's or at a time Paykit doesn't accept. It is told again each time Paykit asks again.
-    private let onUsdtReceived: @Sendable (_ attemptId: String, _ payer: Data, _ payment: PaykitUsdtReceived) -> Void
-    /// Told what the payment `verify` confirms for an attempt is known by: its Lightning payment hash, on-chain
+    /// the payment's or at a time Paykit doesn't accept. It is told again each time Paykit asks again. A payment without a
+    /// request comes without its attempt, as no request waits for it.
+    private let onUsdtReceived: @Sendable (_ attemptId: String?, _ payer: Data, _ payment: PaykitUsdtReceived) -> Void
+    /// Told what the payment `verify` confirms for the attempt of a request is known by: its Lightning payment hash, on-chain
     /// transaction IDs or USDT transfer ID. Told again each time Paykit asks again.
     private let onVerified: @Sendable (_ attemptId: String, _ payments: [String]) -> Void
     /// Whether the wallet this method pays for is open: once it closed, no payment is handed over any more.
@@ -422,7 +423,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         usdt: PaykitUsdtRail = PaykitUsdtLiveRail.shared,
         journal: PaykitMethodJournal = .live,
         now: @escaping @Sendable () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
-        onUsdtReceived: @escaping @Sendable (_ attemptId: String, _ payer: Data, _ payment: PaykitUsdtReceived) -> Void = { _, _, _ in },
+        onUsdtReceived: @escaping @Sendable (_ attemptId: String?, _ payer: Data, _ payment: PaykitUsdtReceived) -> Void = { _, _, _ in },
         onVerified: @escaping @Sendable (_ attemptId: String, _ payments: [String]) -> Void = { _, _ in },
         isWalletOpen: @escaping @Sendable () -> Bool = { true },
         afterLookupRead: (@Sendable () async -> Void)? = nil
@@ -471,7 +472,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     private func answer(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> Answer {
-        guard isPayable(candidate, amount: amount, judgesAmount: true) else { return .notPaid }
+        // The review of a request with rates showed what it comes to in USDT.
+        guard isPayable(candidate, amount: amount, judgesAmount: true, hasRates: plan?.rail == .usdt) else { return .notPaid }
         guard let plan else { return .notNow(Self.needsTheUser) }
         // For a price in another currency Paykit works out what the endpoint gets only after this, and then pays the reviewed
         // amount or nothing.
@@ -519,21 +521,22 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             default: 2
             }
         }
-        return candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
+        return candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount, hasRates: preview.hasRates) }
             .sorted { (order($0), Self.rank($0.identifier)) < (order($1), Self.rank($1.identifier)) }
             .map(\.id)
     }
 
     /// Whether this wallet pays `amount` to the endpoint, whatever its balances. One priced in another currency is
-    /// payable by the rate its request agreed, which Paykit applies; without a rate `transfer` refuses it.
-    private func isPayable(_ candidate: EndpointCandidate, amount: Amount?, judgesAmount: Bool) -> Bool {
+    /// payable by the rate its request agreed, which Paykit applies; without a rate `transfer` refuses it. One priced in
+    /// bitcoin goes to USDT only if its request `hasRates`, so any other still has Paykit ask the payee for details it can pay.
+    private func isPayable(_ candidate: EndpointCandidate, amount: Amount?, judgesAmount: Bool, hasRates: Bool) -> Bool {
         // The payee could never confirm a payment of 0, whatever asset it is in.
         let isZero = amount.map { $0.value.allSatisfy { "0.".contains($0) } } ?? false
         guard !isZero else { return false }
         let isBitcoin = amount?.asset == PaykitBitcoin.asset
         let isUsdt = amount?.asset == PaykitUsdt.asset
         if candidate.identifier == PaykitUsdt.identifier {
-            return !isBitcoin && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
+            return (!isBitcoin || hasRates) && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
                 && usdt.isTurnedOn() && PaykitUsdt.address(payload: candidate.payload) != nil
         }
         guard let rail = Self.rail(of: candidate.identifier), !isUsdt else { return false }
@@ -1135,11 +1138,14 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         guard let verified, verified.recipient.lowercased() == own else { return nil }
         let receivedAtMs = verified.timestamp * 1000
         let transfer = verified.transferId.lowercased()
-        onUsdtReceived(proof.attemptId, proof.payer, PaykitUsdtReceived(transfer: transfer, units: verified.amount, receivedAtMs: receivedAtMs))
+        let attemptId = proof.paidFor == .unrequested ? nil : proof.attemptId
+        onUsdtReceived(attemptId, proof.payer, PaykitUsdtReceived(transfer: transfer, units: verified.amount, receivedAtMs: receivedAtMs))
         // A request may be paid more than it asks for. Without one the payer states the amount, which Paykit records as the
         // amount paid, so the transfer must be exactly that. No transfer shows that 0 was paid.
         guard units > 0, proof.paidFor == .unrequested ? verified.amount == units : verified.amount >= units else { return nil }
-        onVerified(proof.attemptId, [transfer])
+        if let attemptId {
+            onVerified(attemptId, [transfer])
+        }
         return receivedAtMs
     }
 

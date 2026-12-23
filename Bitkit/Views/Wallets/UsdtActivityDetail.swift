@@ -12,7 +12,8 @@ struct UsdtActivityRow: View {
                 title: PaykitUsdtContacts.displayName(forTransfer: transfer.id, in: contacts.contacts) ?? transfer.title,
                 subtitle: transfer.status == .bridging
                     ? t("usdt__to_network", variables: ["network": transfer.destination.label])
-                    : DateFormatterHelpers.getActivityItemDate(transfer.timestamp)
+                    : DateFormatterHelpers.getActivityItemDate(transfer.timestamp),
+                receiptPayment: transfer.isIncoming ? transfer.id : nil
             ) {
                 UsdtActivityIcon(transfer: transfer)
             } amount: {

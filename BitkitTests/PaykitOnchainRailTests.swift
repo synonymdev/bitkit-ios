@@ -799,9 +799,7 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
 
     func decline(_: RequestId) async throws {}
 
-    func sendRequest(to _: String, sats _: UInt64, note _: String, expiresAt _: Date?,
-                     endpoints _: [ListEndpoint]) async throws -> PaykitSentRequest
-    {
+    func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable
     }
 

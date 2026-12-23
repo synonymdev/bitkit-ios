@@ -597,6 +597,24 @@ final class PaymentNavigationHelperTests: XCTestCase {
         }
     }
 
+    func testABitcoinRequestPaidInUsdtIsReviewedAndPaidForTheUsdtItsRateGives() async throws {
+        settings.usdtPreference = .enabled
+        for others in [[], [destination(onchainEndpoint, contactPayAddress, sats: 2500)]] {
+            let context = requestContext(others + [usdtDestination], amount: PaykitBitcoin.amount(sats: 2500))
+            let app = AppViewModel()
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+            try await app.handleScannedData(PaykitDestination.paymentRequest(from: context.destinations), claimedContactPaymentContext: context)
+
+            XCTAssertEqual(contactPaymentRoute(for: app), .amount)
+            XCTAssertEqual(app.paykitUsesUsdt, others.isEmpty)
+            app.paykitUsesUsdt = true
+            XCTAssertEqual(app.paykitDestination?.price, PaykitAmount(asset: .usdt, atomic: 2_500_000))
+            let send = PaykitSend(context: context)
+            XCTAssertEqual(try send.plan(usdt: usdtQuote(units: 2_500_000)).usdtUnits, 2_500_000)
+            XCTAssertThrowsError(try send.plan(usdt: usdtQuote(units: 2500)), "The sats asked for are never paid as USDT units")
+        }
+    }
+
     /// Paykit gives no price once the payee's rate expired, or when the payee set none.
     func testDollarRequestWithoutARateOpensRateReview() async throws {
         settings.usdtPreference = .disabled
@@ -873,6 +891,13 @@ final class PaymentNavigationHelperTests: XCTestCase {
         PaykitDestination(
             appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: "0x1111111111111111111111111111111111111111", payloadHash: Data([6]),
             amount: PaykitUsdt.amount(units: 2_500_000)
+        )
+    }
+
+    private func usdtQuote(units: UInt64) -> UsdtQuote {
+        UsdtQuote(
+            bridgeProvider: nil, id: "quote", recipient: usdtDestination.payload, destination: .arbitrum,
+            amount: units, receivedAmount: units, maximumFee: 20, expiresAt: 120
         )
     }
 

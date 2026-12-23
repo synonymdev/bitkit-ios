@@ -20,8 +20,12 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   screen's Request Payment (`PaymentRequestRequestPayment`), which ask for the recipient first. Amount,
   then details (note up to 256 characters, expiry of an hour, a day, a week or a month, the accepted
   methods), then Send Request and the Sent screen, titled Sent once the request is delivered and
-  Queued until then. A request is in bitcoin only. Savings is offered only from 547 sats
-  (`Env.dustLimit`); Spending only when Lightning can receive.
+  Queued until then. A request is priced in bitcoin or in US dollars
+  (`PaymentRequestDenominationToggle`). Another asset than its own is asked for at the rate of the
+  moment it is sent, which the request carries. A payment of a dollar request counts until 24 hours after
+  its expiry, so that one made in time can confirm; one of a bitcoin request has no such limit. Savings is
+  offered only when the amount is worth 547 sats (`Env.dustLimit`); Spending only when Lightning can
+  receive; USDT only when it is enabled.
 - A request can be sent to a saved contact that uses a Paykit app: its public Dispatch identity document
   (`/pub/pubky-dispatch/v1/identity.json`) lists one. A contact without the document, or whose list is empty, isn't in the
   recipient picker and its Request is disabled. One whose document can't be read, or doesn't answer within
@@ -58,7 +62,10 @@ feed, so keep both apps unlocked and in the foreground unless a step says otherw
   not listed.
 - A waiting request that expires shows one toast (`PaymentRequestExpiredToast`) and leaves the bell.
 - A received payment of a sent request shows its receipt (`PaykitReceiptStatus`: Sending receipt,
-  Receipt sent, Receipt failed) on the received sheet and on its Activity row. A request whose money
+  Receipt sent, Receipt failed) on the received sheet and on its Activity row, a USDT transfer too.
+  USDT that arrived for a sent request is shown under its amount in the list and as the status in its
+  details, as Payment verified, Received · Underpaid, Received · After expiry or Received · Before request,
+  with the exact amount; only a verified one gets a receipt. A request whose money
   arrived without a Paykit proof reads Paid too, without a receipt; after an hour Bitkit cancels it, so
   that the payer isn't asked to pay it again.
 
@@ -74,6 +81,10 @@ at the default and accessibility-extra-extra-extra-large Dynamic Type sizes
 320 x 640 dp display at font scale 2.0.
 
 `request-note-too-long.xml` checks that a note is cut at 256 characters and the request then sends.
+
+`../paykit-quoted-usdt.xml` checks creating a dollar request and how both sides show it. It pays nothing.
+
+`usdt-request-status.xml` checks how the list names USDT that arrived for a dollar request.
 
 `minimum-onchain-amount.xml` checks that Savings is offered only from 547 sats.
 
@@ -103,7 +114,7 @@ It does not send funds.
 These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what they test, or the
 journey environment can't produce it:
 
-- `absolute-payment-deadline.xml`: Bitkit honours no payment deadlines.
+- `absolute-payment-deadline.xml`: no request carries a deadline the user chose; a dollar request's follows from its expiry.
 - `accepted-device-ownership.xml`: no acceptance step, so no accepting install.
 - `definite-pre-broadcast-retry.xml`: needs a fixture issuer's LNURL endpoint;
   `refused-request-retry.xml` covers Payment Failed and Retry.
@@ -112,7 +123,7 @@ journey environment can't produce it:
 - `requested-resolution-failure.xml`: an opened request is resolved once, without retries, and no
   fixture can withhold a peer's payment details.
 - `unpayable-endpoint.xml`: no pre-check; Paykit judges an already-paid address when paying.
-- `payment-deadline-history.xml`: no payment deadlines.
+- `payment-deadline-history.xml`: Bitkit shows no payment deadline.
 - `delete-contact-with-active-subscription.xml`: deleting a contact no longer checks for an active subscription.
 
 ## Identifiers used
@@ -136,11 +147,11 @@ journey environment can't produce it:
 - Toasts, shown when Send is not there to show the end: `PaymentRequestPaidToast`,
   `PaymentRequestFailedToast`, `PaymentRequestNeedsCheckToast`; and `PaymentRequestExpiredToast`,
   `PaymentRequestUnavailableToast`, `PaymentRequestWaitingForDetailsToast`
-- Request flow: the amount screen `PaymentRequestAmount`, its field `PaymentRequestAmountField`, unit
-  `PaymentRequestAmountUnit`, Continue `PaymentRequestAmountContinue`; details
-  `PaymentRequestEditAmount`, `PaymentRequestNote`, `PaymentRequestAccept-savings` and `-spending`,
-  `PaymentRequestSend`; Sent screen `PaymentRequestSent`, `PaymentRequestSentCard`,
-  `PaymentRequestStatus`, `PaymentRequestSentOk`
+- Request flow: the amount screen `PaymentRequestAmount`, its field `PaymentRequestAmountField`,
+  denomination `PaymentRequestDenominationToggle`, unit `PaymentRequestAmountUnit`, Continue
+  `PaymentRequestAmountContinue`; details `PaymentRequestEditAmount`, `PaymentRequestNote`,
+  `PaymentRequestAccept-savings`, `-spending` and `-usdt`, `PaymentRequestSend`; Sent screen
+  `PaymentRequestSent`, `PaymentRequestSentCard`, `PaymentRequestStatus`, `PaymentRequestSentOk`
 - Contact Detail: `ContactPay`, its sheet `RequestOrPaySheet` with `RequestOrPayPay` and `RequestOrPayRequest`
 - Recipient picker rows: `PaymentRequestTarget-<pubky>`, Paste `PaymentRequestRecipientPaste`
 - Send contact picker rows: `SendContact-<pubky>`; amount screen `SendAmount`, `ContinueAmount`

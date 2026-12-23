@@ -135,6 +135,9 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
         lock.withLock { requests }
     }
 
+    /// Each state saved, in order.
+    private(set) var saves: [[PaykitSentRequest]] = []
+
     /// What `save` throws from now on instead of saving.
     private var saveError: Error?
 
@@ -164,6 +167,7 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
                 throw saveError
             }
             self.requests = requests
+            saves.append(requests)
         }
     }
 }
