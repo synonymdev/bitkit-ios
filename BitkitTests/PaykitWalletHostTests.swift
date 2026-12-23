@@ -984,6 +984,22 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(recorder2.events, ["wake", "wake stopped", "remove store"], "The wipe ends the wake and deletes the store after it")
     }
 
+    func testAStartWaitsForWhatRunsOnceTheWalletIsClosed() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        let first = recorder.attempt
+
+        let swap = Task { try await lifecycle.shutdown { recorder.record("swap") } }
+        await waitUntil { first?.isCurrent == false }
+        await lifecycle.start()
+        try await swap.value
+
+        let order = recorder.events.filter { ["close wallet1", "swap", "marker wallet2"].contains($0) }
+        XCTAssertEqual(order, ["close wallet1", "swap", "marker wallet2"], "Never a store that is being replaced")
+        await lifecycle.shutdown()
+    }
+
     func testACloseReturnsWhileTheFeedWaits() async {
         let waker = PaykitFeedWaker<Int>()
         let waiting = expectation(description: "the feed waits")
@@ -1214,6 +1230,18 @@ final class PaykitWalletServiceTests: XCTestCase {
 
         XCTAssertEqual(PaykitWalletService.lastHandledId([handled, alsoHandled, unhandled, later]), Data([2]))
         XCTAssertNil(PaykitWalletService.lastHandledId([unhandled, handled]))
+    }
+
+    func testEventsForTheLogOnlyHoldNoLaterOnesBack() {
+        let events: [AccountEvent] = [
+            .listsUnverified(kept: 2, replies: 1, contributed: false, leftOut: .nothing),
+            .listsDiffer(added: 3, unverifiedKeptPeers: 2, withdrawnCodes: 1),
+        ]
+        for event in events {
+            let logged = WalletEvent(id: Data([1]), owners: [], data: .account(event: event))
+            let later = WalletEvent(id: Data([2]), owners: [], data: .other)
+            XCTAssertEqual(PaykitWalletService.lastHandledId([logged, later]), Data([2]), PaykitWalletService.eventName(logged.data))
+        }
     }
 
     func testAStoppedFeedBacksOffEvenWithMoreEventsWaiting() {
