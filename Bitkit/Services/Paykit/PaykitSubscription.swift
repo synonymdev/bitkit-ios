@@ -27,12 +27,16 @@ struct PaykitSubscription: Identifiable, Hashable {
     let acceptedPaymentEndpointIdentifiers: [String]
     /// The payee may have canceled the proposal since the backup this wallet was restored from, which its review says.
     let isHeld: Bool
+    /// Paykit pays nothing on it now, so it isn't active, though it never ended.
+    let isUnavailable: Bool
     let metadata: PaykitSubscriptionMetadata
     let wasAccepted: Bool
     /// How far the proposal of a subscription the user created got; nil for one the user pays.
     let deliveryStatus: DeliveryStatus?
     let lifecycleState: PaykitSubscriptionState
     let paidPeriods: [BillingPeriod]
+    /// The periods of one the user created whose payment has a proof but isn't confirmed yet, so none counts as paid.
+    let submittedPeriods: [BillingPeriod]
 
     /// The recurring request a contact sent; nil for a one-time request and for one in a state or an asset Bitkit doesn't show.
     init?(_ request: RecurringRequest, payee: String) {
@@ -47,11 +51,13 @@ struct PaykitSubscription: Identifiable, Hashable {
         recurrence = request.recurrence
         acceptedPaymentEndpointIdentifiers = Self.payableEndpoints(request.acceptedEndpointIdentifiers, asset: price.asset)
         isHeld = request.held != nil
+        isUnavailable = request.isUnavailable
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
         wasAccepted = request.wasAccepted
         deliveryStatus = nil
         lifecycleState = state
         paidPeriods = request.periods.filter(\.paid).map(\.billingPeriod)
+        submittedPeriods = []
     }
 
     /// The recurring request this wallet sent; nil for a one-time request.
@@ -66,8 +72,10 @@ struct PaykitSubscription: Identifiable, Hashable {
         recurrence = frequency.recurrence(startingAt: request.createdAt)
         acceptedPaymentEndpointIdentifiers = []
         isHeld = false
+        isUnavailable = false
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
-        paidPeriods = (request.paidPeriods ?? []).map { BillingPeriod(startsAt: $0.startsAt, endsAt: $0.endsAt) }
+        paidPeriods = (request.paidPeriods ?? []).map(\.billingPeriod)
+        submittedPeriods = (request.submittedPeriods ?? []).map(\.billingPeriod)
         let isAccepted = [.accepted, .proofReceived, .paid].contains(request.status)
         wasAccepted = isAccepted || !paidPeriods.isEmpty
         deliveryStatus = switch request.status {
@@ -136,7 +144,7 @@ struct PaykitSubscription: Identifiable, Hashable {
     }
 
     func isActive(at date: Date) -> Bool {
-        lifecycleState == .activeRecurring && recurrence.endDate.map { $0 > date } ?? true
+        !isUnavailable && lifecycleState == .activeRecurring && recurrence.endDate.map { $0 > date } ?? true
     }
 
     /// A canceled subscription is paid up to its last paid period, whatever its fixed end date.
@@ -154,14 +162,15 @@ struct PaykitSubscription: Identifiable, Hashable {
         isActive(at: date) || canceledPaidThroughDate(at: date) != nil
     }
 
-    /// The detail's timing cell needs a date to show: active, or an end date from the terms or a paid period.
+    /// The detail's timing cell needs a date to show: active, or an end date from the terms or a paid period. One that is
+    /// unavailable neither renews nor ended.
     func showsTiming(at date: Date) -> Bool {
-        isActive(at: date) || subscriptionEndDate(subscription: self) != nil
+        isActive(at: date) || (isExpired(at: date) || !isUnavailable) && subscriptionEndDate(subscription: self) != nil
     }
 
-    /// Expired and no longer running; a canceled subscription is not lapsed before its paid-through date.
+    /// Expired or unavailable, and so not running; a canceled subscription is not lapsed before its paid-through date.
     func isLapsed(at date: Date) -> Bool {
-        isExpired(at: date) && !runsUntilPaidThrough(at: date)
+        (isExpired(at: date) || isUnavailable) && !runsUntilPaidThrough(at: date)
     }
 
     func isCreatedVisible(at date: Date) -> Bool {
@@ -169,7 +178,7 @@ struct PaykitSubscription: Identifiable, Hashable {
     }
 
     func isExpiredVisible(at date: Date) -> Bool {
-        isExpired(at: date) && (isPayer ? wasAccepted : !paidPeriods.isEmpty)
+        isUnavailable || isExpired(at: date) && (isPayer ? wasAccepted : !paidPeriods.isEmpty)
     }
 
     func canCancel(at date: Date) -> Bool {
@@ -177,7 +186,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         if isCreatedByUser {
             return isProposalVisible(at: date) || isActive(at: date)
         }
-        return isActive(at: date)
+        return isActive(at: date) || isUnavailable
     }
 
     func isExpired(at date: Date) -> Bool {

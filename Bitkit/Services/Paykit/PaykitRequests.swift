@@ -65,6 +65,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var metadataJson: Data?
     /// The Billing Periods of a subscription whose payment this wallet confirmed.
     var paidPeriods: [PaidPeriod]?
+    /// Those the payer sent a proof for that this wallet hasn't confirmed.
+    var submittedPeriods: [PaidPeriod]?
 
     /// What it asks for, in the smallest unit of its asset.
     var price: PaykitAmount {
@@ -77,6 +79,19 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     struct PaidPeriod: Codable, Hashable {
         let startsAt: UInt64
         let endsAt: UInt64
+
+        init(startsAt: UInt64, endsAt: UInt64) {
+            self.startsAt = startsAt
+            self.endsAt = endsAt
+        }
+
+        init(_ period: BillingPeriod) {
+            self.init(startsAt: period.startsAt, endsAt: period.endsAt)
+        }
+
+        var billingPeriod: BillingPeriod {
+            BillingPeriod(startsAt: startsAt, endsAt: endsAt)
+        }
     }
 
     /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.

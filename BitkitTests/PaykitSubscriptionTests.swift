@@ -209,6 +209,20 @@ final class PaykitSubscriptionTests: XCTestCase {
         XCTAssertEqual(requests.map(\.status), [.mayBePaid, .payable], "As after a restore: it may have been paid")
     }
 
+    func testAPeriodWhoseOpenPaymentIsInDoubtSaysThatItMayBePaid() throws {
+        let first = try period(january, february)
+        let request = try recurringRequest(.subscribed, unpaid: [record(first, paid: false, mayBePaid: true)])
+
+        let restored = try payments(request, acceptedAt: january, attempts: [attempt(first, stage: .attempted)], now: "2027-01-15T08:00:00Z")
+        XCTAssertEqual(restored.map(\.status), [.mayBePaid], "The attempt stays open after a restore, and nothing is under way")
+        XCTAssertEqual(restored.map { PaymentRequestDisplay.statusKey($0.status) }, ["wallet__payment_request_needs_check"])
+
+        let paid = try payments(
+            request, acceptedAt: january, attempts: [attempt(first, stage: .finished, paidByMethod: true)], now: "2027-01-15T08:00:00Z"
+        )
+        XCTAssertEqual(paid.map(\.status), [.paid])
+    }
+
     func testAPeriodCannotBePaidAfterItsDeadline() throws {
         let request = try recurringRequest(.subscribed, periodDeadlineS: 86400)
 
@@ -447,6 +461,28 @@ final class PaykitSubscriptionTests: XCTestCase {
             XCTAssertEqual(subscriptionNextTransitionDate(subscriptions: [subscription], now: now), try date(deadline))
             XCTAssertTrue(subscription.isProposalVisible(at: now))
             XCTAssertFalse(try subscription.isProposalVisible(at: date(deadline)))
+        }
+    }
+
+    func testASubscriptionWhoseRecordIsDivergentIsNotActiveButCanBeCanceled() throws {
+        let now = try date("2027-02-15T08:00:00Z")
+        for status: RecurringRequestStatus in [.subscribed, .divergent] {
+            var request = try recurringRequest(status, paid: [period(january, february)])
+            request.acceptanceCreatedAtMs = try date(january).paykitMs
+            request.divergent = true
+            let subscription = try XCTUnwrap(PaykitSubscription(request, payee: "pubkypayee"))
+
+            let unavailable = t("wallet__payment_request_status_unavailable")
+            XCTAssertEqual(subscription.statusLabel(at: now), unavailable, "\(status)")
+            XCTAssertEqual(subscription.rowSubtitle(at: now), unavailable, "\(status)")
+            XCTAssertFalse(subscription.showsTiming(at: now), "\(status)")
+            XCTAssertTrue(subscription.canCancel(at: now), "\(status)")
+            let sections = subscriptionSections(subscriptions: [subscription], now: now)
+            XCTAssertTrue(sections.active.isEmpty, "\(status)")
+            XCTAssertEqual(sections.expired.map(\.id), [subscription.id], "\(status)")
+            XCTAssertEqual(subscriptionMonthlyCosts(subscriptions: [subscription], now: now).first?.atomic, 0, "\(status)")
+            XCTAssertTrue(PaykitSubscriptionReminders.reminders([subscription], now: now).isEmpty, "\(status)")
+            XCTAssertEqual(try payments(request, acceptedAt: january, now: "2027-02-15T08:00:00Z").map(\.status), [.paid], "\(status)")
         }
     }
 

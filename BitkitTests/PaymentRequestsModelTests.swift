@@ -8,6 +8,7 @@ final class PaymentRequestsModelTests: XCTestCase {
     private final class FakeHost: PaykitRequestsHost, @unchecked Sendable {
         var incoming: [PaykitIncomingRequest] = []
         var sent: [PaykitSentRequest] = []
+        var subscribed: [PaykitSubscription] = []
         var beingPaid: Set<PaykitIncomingRequest.ID> = []
         private(set) var declined: [RequestId] = []
         private(set) var dismissed: [PaykitIncomingRequest.ID] = []
@@ -20,6 +21,10 @@ final class PaymentRequestsModelTests: XCTestCase {
 
         func incomingRequests() async throws -> [PaykitIncomingRequest] {
             incoming
+        }
+
+        func subscriptions() async throws -> [PaykitSubscription] {
+            subscribed
         }
 
         func sentRequests() async throws -> [PaykitSentRequest] {
@@ -154,6 +159,34 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.expirations, 1)
         await model.load()
         XCTAssertEqual(model.expirations, 1, "One request's expiry is told once")
+    }
+
+    func testARenewalThatFallsDueWhileTheAppStaysOpenIsListedByItself() async throws {
+        let startsAt = start.addingTimeInterval(0.2).paykitMs - 86_400_000
+        let request = RecurringRequest(
+            id: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 9, count: 32)), record: Data([9]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: nil, acceptanceCreatedAtMs: startsAt,
+            status: .subscribed, recurrence: Recurrence(every: 1, unit: .day, anchor: startsAt, startsAt: startsAt, endsAt: nil),
+            periods: [PeriodView(
+                record: Data([1]), billingPeriod: BillingPeriod(startsAt: startsAt, endsAt: startsAt + 86_400_000), details: [], paid: true,
+                credited: false, receipt: nil
+            )]
+        )
+        func requests() -> [PaykitIncomingRequest] {
+            PaykitIncomingRequest.requests(request, payee: "pubkypayee", payments: [], now: date)
+        }
+        host.subscribed = try [XCTUnwrap(PaykitSubscription(request, payee: "pubkypayee"))]
+        host.incoming = requests()
+        await model.load()
+        XCTAssertTrue(model.pending.isEmpty)
+
+        date = start.addingTimeInterval(1)
+        host.incoming = requests()
+        for _ in 0 ..< 300 where model.pending.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(model.pending.map { $0.actionable?.period?.startsAt }, [startsAt + 86_400_000], "Nothing else happened meanwhile")
     }
 
     func testARequestAlreadyExpiredWhenItLoadsIsNotTold() async {

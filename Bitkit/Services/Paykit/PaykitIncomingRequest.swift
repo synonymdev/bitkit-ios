@@ -190,7 +190,8 @@ struct PaykitIncomingRequest: Identifiable {
     }
 
     /// Where one Billing Period of an accepted subscription stands. While an attempt to pay it has no known outcome it is
-    /// never payable; one whose only attempts failed is.
+    /// never payable; one whose only attempts failed is. Paykit says when an attempt still open, as after a restore, is not
+    /// under way but in doubt.
     private static func status(of period: BillingPeriod, in request: RecurringRequest, payments: [PaymentEntry]) -> Status {
         let record = request.periods.first { $0.billingPeriod == period }
         let attempts = payments.filter {
@@ -199,14 +200,15 @@ struct PaykitIncomingRequest: Identifiable {
         if record?.paid == true {
             return .paid
         }
+        let isPaidByMethod = attempts.contains(where: \.paidByMethod)
+        if record?.mayBePaid == true, !isPaidByMethod {
+            return .mayBePaid
+        }
         if attempts.contains(where: { ![.finished, .abandoned].contains($0.stage) }) {
             return .beingPaid
         }
-        if attempts.contains(where: \.paidByMethod) {
+        if isPaidByMethod {
             return .paid
-        }
-        if record?.mayBePaid == true {
-            return .mayBePaid
         }
         return switch request.status {
         case .held: .held
@@ -268,9 +270,14 @@ extension RecurringRequest {
         }
     }
 
+    /// Whether the user is subscribed but Paykit pays nothing on it, as its record contradicts itself.
+    var isUnavailable: Bool {
+        subscriptionState == .activeRecurring && (divergent || status == .divergent)
+    }
+
     /// Whether its unpaid periods are the user's to pay: not once it was canceled, nor while its payee is blocked.
     var asksForPeriods: Bool {
-        subscriptionState == .activeRecurring && status != .divergent
+        subscriptionState == .activeRecurring && !isUnavailable
     }
 
     /// The latest time the user can have accepted it, for a record that doesn't tell when that was.
