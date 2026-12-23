@@ -223,7 +223,7 @@ struct ReceiveQr: View {
     var body: some View {
         if selectedTab == .usdt, !settings.isUsdtEnabled {
             UsdtIntroContent(isEnablePrompt: true, onDecline: { selectedTabBinding.wrappedValue = .savings },
-                             onEnable: { settings.usdtPreference = .enabled })
+                             onEnable: { settings.setUsdtPreference(.enabled) })
         } else if selectedTab == .usdt {
             UsdtReceiveView(tabs: availableTabItems, onSelectTab: { selectedTabBinding.wrappedValue = $0 }, contactAction: paymentRequestAction)
         } else {

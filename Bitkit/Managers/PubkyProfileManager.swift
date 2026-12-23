@@ -221,7 +221,7 @@ class PubkyProfileManager: ObservableObject {
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
         ContactEdits().moveOlderEdits()
-        isProfileSetupPending = UserDefaults.standard.bool(forKey: Self.profileSetupPendingKey)
+        isProfileSetupPending = Self.isStoredProfileSetupPending
     }
 
     var hasExistingIdentity: Bool {
@@ -1721,6 +1721,8 @@ class PubkyProfileManager: ObservableObject {
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
         UserDefaults.standard.removeObject(forKey: profileSetupPendingKey)
+        // The public invoice is this identity's; a wallet never opened to withdraw it must not publish it for the next.
+        await PaykitPublicEndpoints.shared.forgetInvoice()
         notifyAppStateBackupChanged()
     }
 
@@ -1842,7 +1844,8 @@ class PubkyProfileManager: ObservableObject {
             // A sign-in that ran meanwhile owns the identity now, and a reset or sign-out this one waited behind already
             // cleared the identity it was asked for, so either way this owes its wallet nothing.
             guard Self.sessionRevision == revision, Self.identityClears == clearsWhenAsked else { throw error }
-            // The identity stays, so the wallet stopped for it opens again, once any profile deletion around this ends.
+            // The identity stays, so the wallet stopped for it opens again, once any profile deletion around this ends, and
+            // its feed publishes the endpoints the teardown withdrew.
             if Self.isProfileDeletionInFlight {
                 Self.isWalletStartOwedAfterDeletion = true
             } else {
@@ -1866,7 +1869,12 @@ class PubkyProfileManager: ObservableObject {
     nonisolated static let cachedIdentityKey = "pubky_profile_identity"
     private static let cachedImageUriKey = "pubky_profile_image_uri"
     private static let cachedProfileOwnerKey = "pubky_profile_owner"
-    private static let profileSetupPendingKey = "pubky_profile_setup_pending"
+    private nonisolated static let profileSetupPendingKey = "pubky_profile_setup_pending"
+
+    /// `isProfileSetupPending` for callers off the main actor.
+    nonisolated static var isStoredProfileSetupPending: Bool {
+        UserDefaults.standard.bool(forKey: profileSetupPendingKey)
+    }
 
     var displayName: String? {
         profile?.name ?? cachedName

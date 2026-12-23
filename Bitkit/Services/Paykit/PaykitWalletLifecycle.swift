@@ -10,7 +10,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var close: @Sendable (Wallet) async -> Void
         /// Called before `close` when the wallet's identity leaves this device: at a sign-out, a profile deletion or a wipe.
         var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
-        var feed: @Sendable (Wallet) async -> Void
+        /// Runs while the wallet is open; the attempt it opened in ends once a shutdown or wipe begins.
+        var feed: @Sendable (Wallet, PaykitOpenAttempt) async -> Void
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
@@ -24,11 +25,17 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close(identityLeaves: Bool, then: @Sendable () throws -> Void)
+        case open(PaykitOpenAttempt), close(identityLeaves: Bool, Teardown?, Installed, then: @Sendable () throws -> Void)
     }
+
+    typealias Teardown = @Sendable (Wallet) async -> Void
+    /// Opens the installed wallet for a teardown that finds none open; nil when there is nothing to tear down.
+    typealias Installed = @Sendable () async -> Wallet?
 
     private let operations: Operations
     private(set) var wallet: Wallet?
+    /// The attempt `wallet` opened in, which a shutdown or wipe ends; the next start's may already be a new one.
+    private var walletAttempt: PaykitOpenAttempt?
     private var feedTask: Task<Void, Never>?
     private var attempt: PaykitOpenAttempt?
     private var tail: Task<Void, Never>?
@@ -49,22 +56,36 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
+    /// The open wallet with the attempt it opened in, so a caller can tell when a shutdown or wipe ended it.
+    func openWallet() -> (Wallet, PaykitOpenAttempt)? {
+        guard let wallet, let walletAttempt else { return nil }
+        return (wallet, walletAttempt)
+    }
+
     /// The attempt the next start runs in, until shutdown or wipe ends it.
-    private func currentAttempt() -> PaykitOpenAttempt {
+    func currentAttempt() -> PaykitOpenAttempt {
         let current = attempt ?? PaykitOpenAttempt()
         attempt = current
         return current
     }
 
-    /// Ends the feed and releases the store's writer, so another handle can open it.
-    func shutdown(identityLeaves: Bool = false) async {
-        try? await shutdown(identityLeaves: identityLeaves, then: {})
+    /// Ends the feed and releases the store's writer, so another handle can open it. The attempt ends first, so a start
+    /// still under way opens nothing; `teardown` then makes its last calls on the open wallet before it closes, or on
+    /// the one `installed` opens when none is open. Shutdowns run one at a time, so only the first finds the wallet
+    /// open and an overlapping one waits for it.
+    func shutdown(identityLeaves: Bool = false, teardown: Teardown? = nil, installed: @escaping Installed = { nil }) async {
+        try? await shutdown(identityLeaves: identityLeaves, teardown: teardown, installed: installed, then: {})
     }
 
     /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it.
-    func shutdown(identityLeaves: Bool = false, then body: @escaping @Sendable () throws -> Void) async throws {
+    func shutdown(
+        identityLeaves: Bool = false,
+        teardown: Teardown? = nil,
+        installed: @escaping Installed = { nil },
+        then body: @escaping @Sendable () throws -> Void
+    ) async throws {
         endAttempt(identityLeaves: identityLeaves)
-        try await run(.close(identityLeaves: identityLeaves, then: body))
+        try await run(.close(identityLeaves: identityLeaves, teardown, installed, then: body))
     }
 
     /// Shuts down, then deletes the store; throws when it could not be deleted.
@@ -110,8 +131,13 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             try await open(attempt)
-        case let .close(identityLeaves, body):
-            await close(identityLeaves: identityLeaves)
+        case let .close(identityLeaves, teardown, installed, body):
+            if wallet == nil, let teardown, let opened = await installed() {
+                // Closed again within this step, so the store never has two.
+                await teardown(opened)
+                await operations.close(opened)
+            }
+            await close(identityLeaves: identityLeaves, teardown: teardown)
             try body()
         }
     }
@@ -128,8 +154,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 return
             }
             wallet = opened
+            walletAttempt = attempt
             let feed = operations.feed
-            feedTask = Task.detached { await feed(opened) }
+            feedTask = Task.detached { await feed(opened, attempt) }
             operations.opened()
         } catch {
             guard attempt.isCurrent else { return }
@@ -140,15 +167,17 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// The wallet shuts down before the feed is awaited: Paykit's calls ignore task cancellation, and a closed wallet ends
     /// a feed call in progress sooner than its wait would.
-    private func close(identityLeaves: Bool) async {
+    private func close(identityLeaves: Bool, teardown: Teardown?) async {
         let feed = feedTask
         feed?.cancel()
         feedTask = nil
+        walletAttempt = nil
         if let wallet {
             self.wallet = nil
-            if identityLeaves {
-                await operations.identityLeaves(wallet)
-            }
+            // Both at once: each has its own time limit, and a sign-out waits for neither to the end.
+            async let left: Void? = identityLeaves ? operations.identityLeaves(wallet) : nil
+            async let tornDown: Void? = teardown?(wallet)
+            _ = await (left, tornDown)
             await operations.close(wallet)
         }
         // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.

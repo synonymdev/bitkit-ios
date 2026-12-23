@@ -304,7 +304,7 @@ final class PaykitLightningRailTests: XCTestCase {
                     return "wallet"
                 }
             },
-            close: { _ in }, feed: { _ in }, removeStore: {}
+            close: { _ in }, feed: { _, _ in }, removeStore: {}
         ))
         await lifecycle.start()
         let closing = try XCTUnwrap(methods.withLock { $0.last })

@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import XCTest
 
@@ -777,7 +778,7 @@ final class PaykitRingSignInTests: XCTestCase {
         _ = await signIn.signIn(pubky: Self.pubky)
         let closed = expectation(description: "closed")
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
-            open: { _ in "wallet" }, close: { _ in closed.fulfill() }, feed: { _ in }, removeStore: {}
+            open: { _ in "wallet" }, close: { _ in closed.fulfill() }, feed: { _, _ in }, removeStore: {}
         ))
         await lifecycle.start()
 
@@ -791,6 +792,32 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertNotNil(next, "The identity signed in next keeps its wallet")
     }
 
+    /// Recovery Mode closes the wallet too, and there the user stays the same.
+    func testOnlyAnIdentityThatLeavesTakesBackWhatItPublished() async {
+        for identityLeaves in [false, true] {
+            let takenBack = OSAllocatedUnfairLock(initialState: [String]())
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { _ in "wallet" }, close: { _ in },
+                identityLeaves: { _ in takenBack.withLock { $0.append("lists") } },
+                feed: { _, _ in }, removeStore: {}
+            ))
+            await lifecycle.start()
+
+            await PaykitWalletService.shutDown(
+                PaykitRingSignIn(calls: world.calls()),
+                FakeRing().approval(),
+                lifecycle,
+                identityLeaves: identityLeaves
+            ) { _ in
+                takenBack.withLock { $0.append("endpoints") }
+            }
+
+            let wallet = await lifecycle.wallet
+            XCTAssertNil(wallet)
+            XCTAssertEqual(takenBack.withLock { $0.sorted() }, identityLeaves ? ["endpoints", "lists"] : [])
+        }
+    }
+
     /// The close lets the calls that run end first, and one of them can be about to open Ring.
     @MainActor
     func testAShutdownForgetsAShopRingWasAskedForMeanwhile() async throws {
@@ -802,7 +829,7 @@ final class PaykitRingSignInTests: XCTestCase {
                 try? await Task.sleep(for: .milliseconds(50))
                 try? await shops.ask(link: shopTestAuthUrl(), pubky: ring.pubky, choice: .init(accountName: "account"))
             },
-            feed: { _ in }, removeStore: {}
+            feed: { _, _ in }, removeStore: {}
         ))
         await lifecycle.start()
 
