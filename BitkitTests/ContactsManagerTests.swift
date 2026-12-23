@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Combine
 import os
+import enum Paykit.WalletError
 import XCTest
 
 @MainActor
@@ -87,6 +88,36 @@ final class ContactsManagerTests: XCTestCase {
         let other = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
         try? await other.loadContacts(for: bobKey)
         XCTAssertTrue(other.contacts.isEmpty, "Never another identity's contacts")
+    }
+
+    func testAPausedWalletKeepsTheContactsLastListedAndIsNoError() async throws {
+        let paused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let first = makeManager(host: host, lookups: HeldProfileLookups(profiles: [aliceKey: "Alice", bobKey: "Bob"]))
+        try await first.loadContacts(for: ownerKey)
+        await first.waitForProfileRefreshForTesting()
+
+        await host.failReads(with: paused)
+        let restarted = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        for manager in [first, restarted] {
+            try await manager.loadContacts(for: ownerKey)
+            XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice", "Bob"])
+            XCTAssertTrue(manager.hasLoaded)
+            XCTAssertNil(manager.listLoadError)
+        }
+
+        await host.failRemovals(of: [aliceKey], with: paused)
+        do {
+            try await restarted.removeContact(publicKey: aliceKey)
+            XCTFail("A paused wallet removes nobody")
+        } catch {}
+        XCTAssertEqual(restarted.contacts.map(\.publicKey), [aliceKey, bobKey])
+        XCTAssertEqual(DeletedContacts().all, [:], "The wallet still has her once it runs here again")
+
+        await host.failReads(with: nil)
+        await host.resumeRead(with: [bobKey])
+        try await restarted.loadContacts(for: ownerKey)
+        XCTAssertEqual(restarted.contacts.map(\.publicKey), [bobKey], "Taken back, the wallet's own list replaces them")
     }
 
     func testNoRequestIsOfferedToTheContactsLastListedUntilTheWalletAnswers() async throws {
@@ -2220,6 +2251,7 @@ private actor FakeContactsHost: PaykitContactsHost {
     private var readError: Error?
     private var failingSaves: Set<String> = []
     private var failingRemovals: Set<String> = []
+    private var removalError: Error = TransportError()
     private var pausesNextRead = false
     private var pausedRead: CheckedContinuation<Void, Never>?
     private var staleRead: [String]?
@@ -2270,8 +2302,9 @@ private actor FakeContactsHost: PaykitContactsHost {
         failingSaves = keys
     }
 
-    func failRemovals(of keys: Set<String>) {
+    func failRemovals(of keys: Set<String>, with error: Error = TransportError()) {
         failingRemovals = keys
+        removalError = error
     }
 
     func holdSaves() {
@@ -2340,7 +2373,7 @@ private actor FakeContactsHost: PaykitContactsHost {
             await withCheckedContinuation { heldRemovalContinuations.append($0) }
         }
         if failingRemovals.contains(publicKey) {
-            throw TransportError()
+            throw removalError
         }
         savedKeys.removeAll { $0 == publicKey }
     }
