@@ -51,6 +51,18 @@ final class BackgroundTimeTests: XCTestCase {
         XCTAssertEqual(tasks.ended, [UIBackgroundTaskIdentifier(rawValue: 7)])
     }
 
+    func testExpirationTellsTheOwnerBeforeTheTaskEnds() {
+        let tasks = FakeTasks()
+        var endedWhenTold: Int?
+        let backgroundTime = BackgroundTime(name: "work", begin: tasks.begin, end: tasks.end, onExpiration: { endedWhenTold = tasks.ended.count })
+
+        tasks.expiration?()
+
+        XCTAssertEqual(endedWhenTold, 0, "iOS can suspend the app as soon as the task ended")
+        XCTAssertEqual(tasks.ended.count, 1)
+        backgroundTime.end()
+    }
+
     func testExpirationBeforeTheIdentifierIsStoredStillEndsTheTask() {
         let tasks = FakeTasks()
         tasks.expireOnBegin = true

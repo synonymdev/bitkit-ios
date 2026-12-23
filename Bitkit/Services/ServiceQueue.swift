@@ -190,11 +190,13 @@ final class BackgroundTime: @unchecked Sendable {
     private var identifier: UIBackgroundTaskIdentifier = .invalid
     private var ended = false
 
-    init(name: String, begin: Begin? = nil, end: End? = nil) {
+    /// - Parameter onExpiration: Runs when iOS ends the time, before the app is suspended.
+    init(name: String, begin: Begin? = nil, end: End? = nil, onExpiration: (() -> Void)? = nil) {
         let begin = begin ?? BackgroundTime.beginTask
         let end = end ?? BackgroundTime.endTask
         endTask = end
         let identifier = begin(name) { [weak self] in
+            onExpiration?()
             self?.end()
         }
         // The expiration handler can run before the identifier is stored.

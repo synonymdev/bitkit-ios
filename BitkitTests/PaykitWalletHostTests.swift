@@ -42,6 +42,69 @@ final class PaykitWalletStoreTests: XCTestCase {
         XCTAssertNil(try store.get(namespace: "other", key: Data([1])))
     }
 
+    /// The app's background time, whose end the test decides.
+    private final class FakeBackground: @unchecked Sendable {
+        private let lock = NSLock()
+        private var expirations: [Int: () -> Void] = [:]
+        private var count = 0
+
+        var running: Int {
+            lock.withLock { expirations.count }
+        }
+
+        func install() -> () -> Void {
+            let (begin, end) = (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask)
+            Bitkit.BackgroundTime.beginTask = { name, expiration in
+                // Other work of the app takes its own.
+                guard name == "paykit store" else { return .invalid }
+                return self.lock.withLock {
+                    self.count += 1
+                    self.expirations[self.count] = expiration
+                    return UIBackgroundTaskIdentifier(rawValue: self.count)
+                }
+            }
+            Bitkit.BackgroundTime.endTask = { id in self.lock.withLock { self.expirations[id.rawValue] = nil } }
+            return { (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask) = (begin, end) }
+        }
+
+        func expire() {
+            lock.withLock { Array(expirations.values) }.forEach { $0() }
+        }
+    }
+
+    /// iOS ends an app that it suspends with a lock on a file it shares with its extensions.
+    func testAStoreIsFreeBeforeIOSSuspendsTheApp() throws {
+        let background = FakeBackground()
+        let restore = background.install()
+        defer { restore() }
+        let store = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try store.acquire(namespace: "ns", owner: Data([1])))
+        XCTAssertEqual(background.running, 1, "Whatever holds the store has time to end")
+        XCTAssertFalse(store.isRevoked)
+
+        background.expire()
+
+        XCTAssertTrue(store.isRevoked)
+        XCTAssertEqual(background.running, 0)
+        XCTAssertThrowsError(try store.get(namespace: "ns", key: Data([1])))
+        XCTAssertTrue(try PaykitWalletStore(directory: directory).acquire(namespace: "ns", owner: Data([2])), "Its lock is free")
+    }
+
+    func testAStoreNobodyUsesTakesNoBackgroundTime() throws {
+        let background = FakeBackground()
+        let restore = background.install()
+        defer { restore() }
+
+        let revoked = try PaykitWalletStore(directory: directory)
+        var released: PaykitWalletStore? = try PaykitWalletStore(directory: directory)
+        XCTAssertNotNil(released)
+        XCTAssertEqual(background.running, 2)
+        revoked.revoke()
+        released = nil
+
+        XCTAssertEqual(background.running, 0)
+    }
+
     func testStaleReleaseLeavesTheNewerOwner() throws {
         let store = try PaykitWalletStore(directory: directory)
         XCTAssertTrue(try store.acquire(namespace: "ns", owner: Data([1])))

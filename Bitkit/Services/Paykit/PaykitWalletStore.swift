@@ -9,12 +9,16 @@ import SQLite3
 /// and durably, scans return keys in ascending byte order, and acquisition excludes other
 /// processes until release or process death. Process exclusion is an `flock` per namespace, which
 /// the kernel releases when the process ends.
+///
+/// iOS ends an app that it suspends while it holds such a lock, or SQLite's own, on a file of the app group. So the store
+/// has background time as long as it is open, and is revoked once that runs out.
 final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     private let lock = NSLock()
     /// Nil once the store was revoked.
     private var db: OpaquePointer?
     private let lockDirectory: URL
     private var owners: [String: (owner: Data, fd: Int32)] = [:]
+    private var backgroundTime: BackgroundTime?
 
     init(directory: URL) throws {
         let fm = FileManager.default
@@ -29,6 +33,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         lockDirectory = directory.appendingPathComponent("locks", isDirectory: true)
         try fm.createDirectory(at: lockDirectory, withIntermediateDirectories: true)
         try fm.setAttributes(protection, ofItemAtPath: lockDirectory.path)
+        backgroundTime = BackgroundTime(name: "paykit store", onExpiration: { [weak self] in self?.revoke() })
 
         let path = Self.databaseUrl(in: directory).path
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
@@ -65,11 +70,18 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     /// Takes the store from every call that still has it: from here on it reads and writes nothing, while another handle can
     /// acquire the store.
     func revoke() {
-        lock.withLock {
+        let backgroundTime = lock.withLock {
             releaseAll()
             sqlite3_close_v2(db)
             db = nil
+            defer { self.backgroundTime = nil }
+            return self.backgroundTime
         }
+        backgroundTime?.end()
+    }
+
+    var isRevoked: Bool {
+        lock.withLock { db == nil }
     }
 
     private func releaseAll() {
