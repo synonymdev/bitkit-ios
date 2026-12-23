@@ -387,7 +387,6 @@ actor PaykitContactLists {
         try attempt.check()
         if try file.load().identity != identity {
             try file.update { $0 = PaykitContactListRecords(identity: identity) }
-            removed = []
         }
         removed.subtract(endedRemovals)
         endedRemovals = []

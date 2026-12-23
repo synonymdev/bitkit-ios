@@ -1043,6 +1043,32 @@ final class PaykitContactListsTests: XCTestCase {
         }
     }
 
+    func testAContactWhoseRemovalIsUnderWayAtTheFirstPassGetsNoList() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let before: [(name: String, identity: UInt8?)] = [("no lists kept yet", nil), ("another identity's lists kept", 98)]
+        for (name, identity) in before {
+            try? FileManager.default.removeItem(at: file)
+            if let identity {
+                try await receive(makeLists(), FakeWallet(identity: key(identity).bytes, contacts: []))
+            }
+            let wallet = try makeWallet([alice, bob])
+            let lists = makeLists()
+
+            await lists.contactRemoved(alice.publicKey, wallet: wallet)
+            // Paykit still keeps them.
+            await receive(lists, wallet)
+
+            var published = await wallet.published
+            XCTAssertEqual(published.map(\.recipient), [bob.bytes], name)
+
+            await lists.removalEnded(alice.publicKey)
+            // Added again in another app of the identity.
+            await receive(lists, wallet)
+            published = await wallet.published
+            XCTAssertEqual(published.map(\.recipient), [bob.bytes, alice.bytes], name)
+        }
+    }
+
     // MARK: - Closing
 
     func testAWalletThatOnlyClosesLeavesTheListsWithTheContacts() async throws {
