@@ -255,14 +255,20 @@ final class LegacyPaykitImport {
         if new.isEmpty, !toBlock.isEmpty {
             await contactsSaved()
         }
-        for (index, contact) in new.enumerated() {
-            try check()
-            _ = try await host.saveContactUnlessBlocked(
-                publicKey: contact, isDeleted: { [deleted] in deleted.contains(contact, of: publicKey) }, isStillCurrent: isCurrent
-            )
-            if index + 1 == new.count || (index + 1).isMultiple(of: Self.reloadsEvery) {
-                await contactsSaved()
+        do {
+            for (index, contact) in new.enumerated() {
+                try check()
+                _ = try await host.saveContactUnlessBlocked(
+                    publicKey: contact, isDeleted: { [deleted] in deleted.contains(contact, of: publicKey) }, isStillCurrent: isCurrent
+                )
+                if index + 1 == new.count || (index + 1).isMultiple(of: Self.reloadsEvery) {
+                    await contactsSaved()
+                }
             }
+        } catch {
+            // Those saved before it show too.
+            await contactsSaved()
+            throw error
         }
         try check()
 

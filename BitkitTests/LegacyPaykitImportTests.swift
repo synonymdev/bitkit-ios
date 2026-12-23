@@ -827,6 +827,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         await assertRunFails(start())
         await assertLists(saved: [Self.robin], blocked: [Self.blocked])
         XCTAssertFalse(try isDone)
+        XCTAssertEqual(reloads, 1, "Robin, saved before the failure, shows at once")
 
         await wallet.fail([])
         deletionsError = Dropped()
