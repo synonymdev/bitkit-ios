@@ -493,6 +493,18 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
     }
 
+    func testANoticeTheUsersOtherPhoneShowedMeanwhileIsNotShownAgain() async throws {
+        walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
+        state = .success(current)
+        let legacyImport = start()
+        try await run(legacyImport)
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try store.update { $0.setLegacyNoticeShown(of: identity) }
+
+        XCTAssertEqual(noticesShown(legacyImport), 0)
+        XCTAssertTrue(try isDone)
+    }
+
     func testANoticeNotShownYetGoesWithASignOut() async throws {
         walletBackup = backupWithCopy(["allowances": allowances(Self.owner, ids: ["1"], ended: [])])
         state = .success(current)

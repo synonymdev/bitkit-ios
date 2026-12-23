@@ -115,7 +115,10 @@ final class LegacyPaykitImport {
     func showDueNotice(for publicKey: String, _ show: () -> Void) {
         guard let notice = dueNotice, PubkyPublicKeyFormat.matches(notice.publicKey, publicKey) else { return }
         dueNotice = nil
-        show()
+        // The user's other phone may have shown it since, which its backup says.
+        if (try? saved.current().isLegacyNoticeShown(of: notice.identity)) != true {
+            show()
+        }
         do {
             try saved.update {
                 $0.setLegacyNoticeShown(of: notice.identity)
