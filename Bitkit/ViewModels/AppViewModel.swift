@@ -1697,7 +1697,7 @@ extension AppViewModel {
         toastResumedShopApproval(.completed)
     }
 
-    /// Tells of an approval that Bitkit finished by itself. The shop's open sheet shows the success, so it isn't told twice.
+    /// Tells of an approval that Bitkit finished by itself. The shop's open sheet shows or tells the success itself.
     func tellResumedShopApproval(_ approval: ResumedAppApproval) {
         if approval.outcome == .completed, sheetViewModel.pubkyAuthApprovalSheetItem?.request.shop?.appId == approval.appId {
             return
@@ -1714,13 +1714,13 @@ extension AppViewModel {
 
     /// Goes on with a shop's link Pubky Ring had. One that isn't finished needs its sheet, which asks Ring for the shop or
     /// shares what the user chose.
-    /// - Parameter afterLock: Whether the app was locked when Ring answered.
-    func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, afterLock: Bool) {
+    /// - Parameter approvedByRing: The link that still has Ring's approval. Behind a lock its approval can have ended by now.
+    func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, approvedByRing: String?) {
         let openSheet = sheetViewModel.pubkyAuthApprovalSheetItem.flatMap { $0.request.rawUrl == link ? $0 : nil }
         switch ending {
         case .approved, .unconfirmed, .signedIn:
-            // A lock may have closed the sheet.
-            guard openSheet == nil || afterLock, let url = URL(string: link) else { return }
+            // An open sheet goes on by itself, also one that shows again after a lock.
+            guard openSheet == nil, approvedByRing == link, let url = URL(string: link) else { return }
             retainDeepLink(url)
         case .cancelled:
             return

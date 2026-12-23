@@ -711,12 +711,14 @@ final class WatchOnlyAccountManager {
         }
     }
 
-    /// Finishes the setup of the account given to a shop whose approval completed after the user left it. A setup that runs
-    /// finishes by itself.
-    func finishSetup(shop: WatchOnlyAccountShop) async throws {
+    /// Finishes the setup of the account given to a shop whose approval completed after its own call ended.
+    /// - Parameter newerLink: A newer link of the shop, when the approval was an earlier one. The account that was set up for it
+    ///   waits for its own approval.
+    func finishSetup(shop: WatchOnlyAccountShop, exceptFor newerLink: String? = nil) async throws {
+        let newerFingerprint = newerLink.map(Self.requestFingerprint)
         try await lifecycleCoordinator.withLock {
             for account in accounts(for: node.currentWalletIndex)
-                where account.shop == shop && account.setupState == .authorizing && account.id != activeAuthorizationAttempt?.accountId
+                where account.shop == shop && account.setupState == .authorizing && account.requestFingerprint != newerFingerprint
             {
                 accounts = try WatchOnlyAccountStore.markSetupActive(id: account.id, defaults: defaults)
             }

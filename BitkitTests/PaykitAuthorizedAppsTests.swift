@@ -207,6 +207,17 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(host.calls, ["revoke", "grants", "revoke", "grants"], "What failed is tried again")
     }
 
+    /// The user can leave the screen meanwhile and open it again.
+    func testAnOpenListHearsOfADisconnect() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId), summary(shopAppId)]
+        let changes = countAppListChanges()
+
+        try await authorizedApps(host).disconnect(shopAppId)
+
+        XCTAssertEqual(changes(), 1)
+    }
+
     func testAnOpenListHearsOfWhatEndsWithoutIt() async {
         let host = FakeAppHost()
         host.apps = [summary(shopAppId, .removed)]
