@@ -620,10 +620,39 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(try file.load().manualRequests.count, 1)
     }
 
-    /// One open request and no Allowance.
+    func testARequestUnderAnAllowanceThatPaysNothingAnyMoreOpensLikeAnyOther() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        let paying = try OneTimeWallet(views: [view(1)], payee: counterparty().bytes)
+        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
+        try file.mutate { $0.payingAllowances = [Data([1]).hex] }
+        let automaticPayments = PaykitAutomaticPayments(wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore))
+        let host = PaykitWalletAllowances(
+            wallet: { [wallet] in wallet }, state: stateFile, automaticPayments: automaticPayments, tell: { _ in }
+        )
+        let requests = try await paying.requests()
+        let before = await automaticPayments.covered(among: requests)
+        XCTAssertEqual(before, .init(waiting: Set(requests.map(\.id))), "It waits for the Allowance's first grant")
+
+        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed"))
+        try await wallet.set(views: [view(1)], resumeErrors: [Data([1]): notResumed])
+        await host.afterReceive(wallet)
+
+        let after = await automaticPayments.covered(among: requests)
+        XCTAssertEqual(after, .init())
+    }
+
+    /// One open request, and no Allowance unless it is given one.
     private struct OneTimeWallet: PaykitAutomaticPaymentsWallet {
+        var views: [AllowanceView] = []
+        var payee = Data(repeating: 1, count: 32)
+
         func allowances() async throws -> [AllowanceView] {
-            []
+            views
+        }
+
+        func appId() async throws -> Data {
+            Data([7])
         }
 
         func admits(peer _: Data) async throws -> Bool {
@@ -636,7 +665,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func requests() async throws -> [OneTimeRequest] {
             [OneTimeRequest(
-                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
                 held: nil, manualOnly: false, divergent: false, receipt: nil
             )]

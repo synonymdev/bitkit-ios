@@ -322,6 +322,25 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [])
     }
 
+    func testARequestUnderAnAllowanceAnotherAppPaysOpensLikeAnyOther() async throws {
+        for (executor, isPaid) in [(Data(repeating: 8, count: 16), false), (Self.appId, true)] {
+            var allowance = try allowance()
+            allowance.executorAppId = executor
+            let service = await service(paying: [allowance])
+            let request = try request()
+            canPay.withLock { $0 = false }
+            await read([request], by: service)
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init(waiting: isPaid ? [request.id] : []))
+
+            canPay.withLock { $0 = true }
+            await read([request], by: service)
+            XCTAssertEqual(payer.payments.count, isPaid ? 1 : 0)
+            try? FileManager.default.removeItem(at: file.url)
+            await wallet.set(requests: [])
+        }
+    }
+
     func testARequestThatWaitedWhenTheUserAcceptedStaysTheirs() async throws {
         let waiting = try request(1)
         await wallet.set(requests: [waiting])

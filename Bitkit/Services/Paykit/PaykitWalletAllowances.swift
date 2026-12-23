@@ -200,8 +200,6 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let isEnabled: @Sendable () -> Bool
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     private let lock = NSLock()
-    /// Executors that answered `AllowanceNotResumed`: no wait clears that, so they aren't retried.
-    private var notResumed: Set<Data> = []
     private var alarm: DispatchAlarm?
     /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
     private var announcedOffers: Set<String> = []
@@ -334,7 +332,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
                 try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
                     try await resume(allowance, wallet: wallet)
                 }
-                _ = lock.withLock { notResumed.remove(allowance.record) }
+                automaticPayments.clearNotResumed(allowance.record)
             } catch {
                 Logger.warn("Automatic payments not resumed: \(PaykitWalletService.describe(error))", context: Self.context)
                 failure = failure ?? error
@@ -367,8 +365,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes, and screens reload.
     func reset() {
+        automaticPayments.clearNotResumed()
         lock.withLock {
-            notResumed.removeAll()
             alarm = nil
             announcedOffers.removeAll()
         }
@@ -388,14 +386,14 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             Logger.warn("Allowances not read: \(PaykitWalletService.describe(error))", context: Self.context)
             return
         }
-        for allowance in allowances where Self.needsResume(allowance) && !lock.withLock({ notResumed.contains(allowance.record) }) {
+        for allowance in allowances where Self.needsResume(allowance) && !automaticPayments.isNotResumed(allowance.record) {
             // A feed that teardown cancelled resumes nothing more on the closing wallet.
             guard !Task.isCancelled else { return }
             do {
                 try await wallet.resumeAllowanceExecutor(record: allowance.record)
             } catch {
                 if Self.isNotResumed(error) {
-                    lock.withLock { _ = notResumed.insert(allowance.record) }
+                    automaticPayments.setNotResumed(allowance.record)
                 }
                 Logger.warn("Allowance executor not resumed: \(PaykitWalletService.describe(error))", context: Self.context)
             }

@@ -8,6 +8,7 @@ protocol PaykitAutomaticPaymentsWallet: Sendable {
     func requests() async throws -> [OneTimeRequest]
     func admits(peer: Data) async throws -> Bool
     func finishReconciliation() async throws -> ReconciliationFinish
+    func appId() async throws -> Data
 }
 
 extension NativeWallet: PaykitAutomaticPaymentsWallet {}
@@ -87,6 +88,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Requests handed to the user, by `RequestId.key`, each with every Allowance this wallet paid under then: once these
     /// change or the app starts again, one that isn't the user's for good is tried once more.
     private var handedBack: [String: Set<String>] = [:]
+    /// Allowances whose executor answered `AllowanceNotResumed`, by record: no wait clears that, so nothing is paid under them.
+    private var notResumed: Set<Data> = []
     /// The requests the running pass still has to pay, by `RequestId.key`: from its start, so none shows while an earlier one
     /// is paid.
     private var due: Set<String> = []
@@ -148,6 +151,25 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         lock.withLock {
             handedBack.removeAll()
             deferred.removeAll()
+        }
+    }
+
+    func isNotResumed(_ record: Data) -> Bool {
+        lock.withLock { notResumed.contains(record) }
+    }
+
+    func setNotResumed(_ record: Data) {
+        lock.withLock { _ = notResumed.insert(record) }
+    }
+
+    /// The executor of the Allowance `record`, or of every one, may resume again.
+    func clearNotResumed(_ record: Data? = nil) {
+        lock.withLock {
+            if let record {
+                notResumed.remove(record)
+            } else {
+                notResumed.removeAll()
+            }
         }
     }
 
@@ -355,12 +377,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// The Allowances this wallet pays under, without those of a contact the user deleted or blocked. None while they are off.
+    /// The Allowances this wallet pays under, without those of a contact the user deleted or blocked, those another app of the
+    /// identity pays under and those whose payments can't resume. None while they are off.
     private func payingAllowances(_ wallet: PaykitAutomaticPaymentsWallet) async throws -> [AllowanceView] {
         guard isEnabled() else { return [] }
+        let appId = try await wallet.appId()
         var paying: [AllowanceView] = []
-        for allowance in try await wallet.allowances() where Self.pays(allowance) {
-            if try await wallet.admits(peer: allowance.counterparty) {
+        for allowance in try await wallet.allowances() where Self.pays(allowance) && !isNotResumed(allowance.record) {
+            if (allowance.executorAppId ?? appId) == appId, try await wallet.admits(peer: allowance.counterparty) {
                 paying.append(allowance)
             }
         }
