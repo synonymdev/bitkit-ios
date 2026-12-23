@@ -49,6 +49,8 @@ final class AppReset: WipeStepExecutor {
     }
 
     func withWipeScope(_ steps: () async throws -> Void) async throws {
+        // A restore of this wallet brings its Paykit app back as it was last.
+        await remoteCleanup.run(leaving: .seconds(3)) { _ in await BackupService.shared.backUpChangedPaykitStore() }
         // Before waiting for Paykit work to drain, so nothing uploads or starts the node meanwhile.
         BackupService.shared.setWiping(true)
         wallet.closeStartAdmissionForWipe()

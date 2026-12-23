@@ -454,4 +454,17 @@ final class PaykitStoreUploadTests: XCTestCase {
             XCTFail("expected the failure")
         } catch is VssError {}
     }
+
+    func testBeforeAResetOnlyAChangedStoreIsBackedUp() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        await service.backUpChangedPaykitStore()
+        XCTAssertEqual(server.writes, 1)
+        await service.backUpChangedPaykitStore()
+        XCTAssertEqual(server.writes, 1)
+        stores.changed()
+        stores.closed()
+        await service.backUpChangedPaykitStore()
+        XCTAssertEqual(server.writes, 1)
+    }
 }

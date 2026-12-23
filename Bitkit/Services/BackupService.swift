@@ -820,6 +820,12 @@ class BackupService {
         paykitStores.settled(taken)
     }
 
+    /// For a wallet about to be deleted, while its Paykit app is still open.
+    func backUpChangedPaykitStore() async {
+        guard paykitStores.needsBackup else { return }
+        await triggerBackup(category: .paykitStore)
+    }
+
     private func prepareMetadataBackup(generation: UInt64) async throws {
         try Task.checkCancellation()
         guard !shouldSkipBackup(), !hasPendingWalletRestore() else { throw MetadataBackupError.deferred }
