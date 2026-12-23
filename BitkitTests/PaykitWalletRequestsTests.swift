@@ -2621,6 +2621,40 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAnUnclearSendForUsdtAloneNeverTakesTheRecordOfOneThatTakesBitcoinToo() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        func unclear(invoice: String?, address: String?, usdtUnits: UInt64?) -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer.publicKey, sats: 1500, note: "Coffee", createdAt: Date(), expiresAt: nil, invoice: invoice,
+                address: address, usdtUnits: usdtUnits
+            )
+        }
+        let usdt = ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")
+        let both = unclear(invoice: "lnbcrt1own", address: "bcrt1qown", usdtUnits: 1_500_000)
+        let cases: [(sent: PaykitSentRequest, endpoints: [ListEndpoint], other: PaykitSentRequest)] = [
+            (both, Self.ownEndpoints + [usdt], unclear(invoice: nil, address: nil, usdtUnits: 1_500_000)),
+            (both, Self.ownEndpoints + [usdt], unclear(invoice: "lnbcrt1own", address: nil, usdtUnits: 1_500_000)),
+            (both, Self.ownEndpoints + [usdt], unclear(invoice: "lnbcrt1own", address: "bcrt1qown", usdtUnits: nil)),
+            (unclear(invoice: "lnbcrt1own", address: "bcrt1qown", usdtUnits: nil), Self.ownEndpoints, both),
+            (unclear(invoice: nil, address: nil, usdtUnits: 1_500_000), [usdt], both),
+        ]
+        for (index, (sent, endpoints, other)) in cases.enumerated() {
+            orders = PaykitMemorySentRequests([other, sent])
+            wallet = FakeWallet(plans: plans, orders: orders)
+            await wallet.set(activity: [[PayeeRequest(
+                record: hash, payer: payer.bytes, requestHash: hash, paymentReference: PaykitPaymentReference.make(note: "Coffee", orderId: sent.id),
+                destination: .endpoints(endpoints: endpoints), amount: PaykitBitcoin.amount(sats: 1500), label: nil, attemptId: nil,
+                status: .requested, divergent: false, recurring: false, periods: []
+            )]])
+
+            await host().afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.map(\.status), [.failed, .requested], "case \(index)")
+            XCTAssertEqual(orders.saved.map(\.requestHash), [nil, hash], "case \(index)")
+        }
+    }
+
     func testOnlyAReadOfTheWholeFeedSaysThatNoRequestIsMissing() {
         func end(
             stopped: Bool = false, more: Bool = false, unlisted: String? = nil, events: [WalletEvent] = [], refused: PaymentRefusal? = nil,

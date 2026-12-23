@@ -1198,8 +1198,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The record of an order's request, by the payment reference it was sent with. A note is the reference of every request
-    /// that carries it, so the payer, the amount and the order's own invoice or address must be the record's too, and one
-    /// that another order holds is not this one's.
+    /// that carries it, so the payer, the amount and the ways to pay must be the record's too, and one that another order
+    /// holds is not this one's.
     static func record(of order: PaykitSentRequest, in records: [PayeeRequest], orders: [PaykitSentRequest]) -> PayeeRequest? {
         guard let peer = try? PaykitWalletContacts.peer(order.payer) else { return nil }
         let reference = PaykitPaymentReference.make(note: order.note, orderId: order.id)
@@ -1208,7 +1208,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return records.first { record in
             guard let hash = record.requestHash, !linked.contains(hash), !record.recurring, record.paymentReference == reference,
                   record.payer == peer, record.amount == amount, case let .endpoints(endpoints) = record.destination else { return false }
-            return Set([order.invoice, order.address].compactMap { $0 }).isSubset(of: endpoints.map(\.payload))
+            let bitcoin = endpoints.filter { $0.identifier != PaykitUsdt.identifier }
+            return Set(bitcoin.map(\.payload)) == Set([order.invoice, order.address].compactMap { $0 }) &&
+                (bitcoin.count < endpoints.count) == (order.usdtUnits != nil)
         }
     }
 
