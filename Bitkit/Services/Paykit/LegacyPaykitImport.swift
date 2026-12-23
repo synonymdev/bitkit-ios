@@ -104,7 +104,7 @@ final class LegacyPaykitImport {
                 }
             }
         } catch {
-            Logger.warn("The notice about Paykit v0.1 not saved as shown: \(error)", context: Self.context)
+            Logger.warn("The notice about Paykit v0.1 not saved as shown: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
