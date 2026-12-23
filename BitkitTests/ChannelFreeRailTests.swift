@@ -3004,11 +3004,11 @@ extension ChannelFreeRailTests {
         let wait = Task { try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 5) }
         // The event must reach the watcher, so it is emitted only once the watch has started.
         var waited = 0
-        while wallet.watchSendContinuations[hash] == nil, waited < 500 {
+        while wallet.watchSendContinuations.isEmpty, waited < 500 {
             try await Task.sleep(nanoseconds: 10_000_000)
             waited += 1
         }
-        XCTAssertNotNil(wallet.watchSendContinuations[hash], "The send watch never started")
+        XCTAssertFalse(wallet.watchSendContinuations.isEmpty, "The send watch never started")
         Bitkit.LightningService.shared.emitChannelFreeRailEvent(.paymentFailed(paymentId: hash, paymentHash: hash, reason: .unexpectedError))
         wallet.notifyEventHandlers(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 2000))
         let settled = try await wait.value
@@ -3016,6 +3016,34 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(settled.paymentHash, hash)
         XCTAssertEqual(failures, 0, "No failure may reach the send screen")
         wallet.removeOnEvent(id: "failures")
+    }
+
+    func testTwoWaitsForOnePaymentEndEachOnItsOwn() async {
+        let hash = "c3c3"
+        let wallet = WalletViewModel()
+        let ended = expectation(description: "The first wait ends at its time limit")
+        let settled = expectation(description: "The second one goes on until the payment ends")
+        let first = Task {
+            do {
+                _ = try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 0.3)
+            } catch is Bitkit.PaymentTimeoutError {
+                ended.fulfill()
+            }
+        }
+        let second = Task {
+            if try await wallet.waitForLightningPayment(hash: hash, timeoutSeconds: 5).feePaidSats == 2 {
+                settled.fulfill()
+            }
+        }
+
+        await fulfillment(of: [ended], timeout: 2)
+        wallet.notifyEventHandlers(.paymentSuccessful(paymentId: "other", paymentHash: "other", paymentPreimage: nil, feePaidMsat: 1000))
+        wallet.notifyEventHandlers(.paymentSuccessful(paymentId: hash, paymentHash: hash, paymentPreimage: "pp", feePaidMsat: 2000))
+        await fulfillment(of: [settled], timeout: 2)
+
+        XCTAssertTrue(wallet.watchSendContinuations.isEmpty)
+        first.cancel()
+        second.cancel()
     }
 
     func testChannelFailureDoesNotEndASparkRetryOfTheSameInvoice() async throws {

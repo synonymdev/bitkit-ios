@@ -1240,7 +1240,8 @@ class WalletViewModel: ObservableObject {
     /// Observes task cancellation so `waitForLightningPayment`'s task group can unwind after its
     /// timeout instead of awaiting a continuation that only an LDK event would resume.
     private func watchSend(hash: String) async throws -> SettledLightningPayment {
-        let eventId = hash
+        // Of its own, as a payment can be waited for twice at once.
+        let eventId = "watch-send-\(UUID().uuidString)"
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SettledLightningPayment, Error>) in
