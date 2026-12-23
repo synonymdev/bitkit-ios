@@ -76,8 +76,11 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
     }
 
     func load() throws -> [PaykitSentRequest] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        return try JSONDecoder().decode([PaykitSentRequest].self, from: Data(contentsOf: url))
+        do {
+            return try JSONDecoder().decode([PaykitSentRequest].self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
     }
 
     func save(_ requests: [PaykitSentRequest]) throws {

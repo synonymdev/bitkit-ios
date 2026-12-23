@@ -23,10 +23,9 @@ struct PaykitRestoredReceipts: @unchecked Sendable {
         defaults.stringArray(forKey: Self.key) ?? []
     }
 
-    /// Every payment whose receipt was sent, for the wallet backup. Throws when the orders can't be read, so an upload
-    /// never takes that for none.
-    func all() throws -> [String] {
-        try Set(load()).union(Self.sent(of: orders.load())).sorted()
+    /// Every payment whose receipt was sent, for the wallet backup: the restored ones and those of `orders`.
+    func all(with orders: [PaykitSentRequest]) -> [String] {
+        Set(load()).union(Self.sent(of: orders)).sorted()
     }
 
     /// The payments of `orders` whose receipt was sent.

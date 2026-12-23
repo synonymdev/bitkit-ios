@@ -104,12 +104,18 @@ struct PaykitBackedUpRecords {
             (requests(saved) != requests(current) || PaykitRestoredReceipts.sent(of: saved) != PaykitRestoredReceipts.sent(of: current))
     }
 
+    /// Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then whose
+    /// requests were read.
     private func own() throws -> PaykitWalletBackup {
-        let requests = try Self.requests(Self.decoded("sent requests") { try receipts.orders.load() } ?? [])
-        return try PaykitWalletBackup(
-            usdtContacts: usdtContacts.all(), receipts: Self.decoded("receipts") { try receipts.all() } ?? receipts.load(),
-            sentRequests: JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(requests)), identity: enrolled()
+        let identity = try enrolled()
+        let orders = try Self.decoded("sent requests") { try receipts.orders.load() } ?? []
+        let backup = try PaykitWalletBackup(
+            usdtContacts: usdtContacts.all(), receipts: receipts.all(with: orders),
+            sentRequests: JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(Self.requests(orders))),
+            identity: identity
         )
+        guard try enrolled() == identity else { throw WalletBackupSnapshotError.changed }
+        return backup
     }
 
     private func enrolled() throws -> Data? {
