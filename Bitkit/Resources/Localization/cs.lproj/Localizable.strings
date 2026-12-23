@@ -1049,6 +1049,7 @@
 "settings__notifications__settings__notifications__text" = "Pro připomínky povolte prosím oznámení v iOS nastavení Bitkitu.";
 "settings__notifications__settings__button__enabled" = "Přizpůsobit v {platform} nastavení Bitkitu";
 "settings__notifications__settings__button__disabled" = "Povolit v {platform} nastavení Bitkitu";
+"settings__notifications__payment_requests_paused" = "Bitkit vás teď nemůže upozornit na nové žádosti o platbu. Uvidíte je po otevření aplikace.";
 "settings__quickpay__nav_title" = "QuickPay";
 "settings__quickpay__intro__title" = "<accent>Okamžité</accent>\nplatby";
 "settings__quickpay__intro__description" = "Služba Bitkit QuickPay urychluje odbavení tím, že po naskenování QR kódu automaticky zaplatí.";
@@ -2079,6 +2080,8 @@
 "wallet__payment_request_underpaid" = "Přijato · Nedoplatek";
 "wallet__payment_request_after_expiry" = "Přijato · Po vypršení";
 "wallet__payment_request_before_request" = "Přijato · Před žádostí";
+"wallet__payment_request_notification_text" = "{name} žádá o platbu. Otevřete Bitkit a zaplaťte ji.";
+"wallet__payment_request_notification_title" = "Nová žádost o platbu";
 "pubky_auth__usdt_intro_description" = "Abyste mohli vydělávat, musíte s Paykit sdílet svou adresu USDT. Může zobrazovat prodejní aktivitu, ale nemůže utrácet prostředky.";
 "pubky_auth__usdt_intro_optional" = "Svou adresu USDT můžete sdílet s Paykit a přijímat tak výdělky. Může zobrazovat prodejní aktivitu, ale nemůže utrácet prostředky.";
 "pubky_auth__usdt_unavailable" = "Vaše adresa USDT není k dispozici. Zkuste to prosím znovu.";

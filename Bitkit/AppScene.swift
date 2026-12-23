@@ -330,6 +330,7 @@ struct AppScene: View {
             .environment(hwWalletManager)
             .environment(wallet.usdtWallet)
             .environment(calculatorInputManager)
+            .environment(PaykitPushRegistration.shared)
     }
 
     private var appEventContent: some View {
@@ -1132,6 +1133,7 @@ struct AppScene: View {
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
             Task.detached { await PaykitWalletService.shared.start() }
             Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet() }
+            PaykitPushRegistration.shared.start()
         } else {
             BackupService.shared.requestStopObservingBackups()
         }

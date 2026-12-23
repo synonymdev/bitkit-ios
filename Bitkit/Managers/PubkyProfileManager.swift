@@ -1604,6 +1604,9 @@ class PubkyProfileManager: ObservableObject {
         await PubkyImageCache.shared.clear()
         clearCachedIdentityMetadata()
         UserDefaults.standard.removeObject(forKey: profileSetupPendingKey)
+        // Sign-out and the wipe: the Paykit push registration and the wake alerts belonged to the identity that went.
+        await MainActor.run { PaykitPushRegistration.shared.reset() }
+        PaykitWakeNotifier.forgetAll()
         notifyAppStateBackupChanged()
     }
 
