@@ -209,6 +209,7 @@ class BackupService {
     private let restoreExitBackup: (SparkExitBackupV1) async throws -> Void
     private let isSparkExitActive: () async -> Bool
     private let paykitStores: PaykitStoreBackups
+    private let contactPhotos: ContactPhotos
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
     private let mergeStoredCopy: MergeStored
@@ -251,6 +252,7 @@ class BackupService {
         backupData: ((BackupCategory) async throws -> Data)? = nil,
         isSparkExitActive: @escaping () async -> Bool = { @MainActor in SparkExitManager.shared.isExiting },
         paykitStores: PaykitStoreBackups = .shared,
+        contactPhotos: ContactPhotos = .shared,
         usdtRecoveryBackup: UsdtRecoveryBackupStore = UsdtRecoveryBackupStore(),
         legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
         onchainAttempts: OnchainSendAttemptService = .shared,
@@ -302,6 +304,7 @@ class BackupService {
         self.restoreExitBackup = restoreExitBackup
         self.isSparkExitActive = isSparkExitActive
         self.paykitStores = paykitStores
+        self.contactPhotos = contactPhotos
         self.putMerged = putMerged
         self.mergeStoredCopy = mergeStoredCopy
         self.applyWalletAdditions = applyWalletAdditions
@@ -726,6 +729,16 @@ class BackupService {
                     try setMergedCopy(stored, category: category, wipeGeneration: wipeGeneration)
                 } else {
                     try await uploadBackup(category.rawValue, build())
+                }
+                if category == .metadata {
+                    // One that fails leaves this category required, so the retry brings the photos with it.
+                    try await contactPhotos.backUp {
+                        try Task.checkCancellation()
+                        try requireWipeGeneration(wipeGeneration)
+                        if isScheduled, shouldSkipBackup(category: category) {
+                            throw CancellationError()
+                        }
+                    }
                 }
             }
             try requireWipeGeneration(wipeGeneration)
@@ -2219,6 +2232,7 @@ class BackupService {
             // One of no known identity isn't the wallet's own, or it would be known.
             let ownIdentity = edits[ContactEdits.unknownIdentity] == nil ? nil : try? PubkyProfileManager.walletSeedPublicKey()
             let edited = ContactEdits().merge(edits, deleted: DeletedContacts().all, ownIdentity: ownIdentity)
+            contactPhotos.checkAgain()
             let ring = RingContacts().merge(
                 payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all, deletedThere: payload.pubkyDeletedContacts ?? [:]
             )

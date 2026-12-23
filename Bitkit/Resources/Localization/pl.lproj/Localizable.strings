@@ -1398,7 +1398,6 @@
 "contacts__edit_title" = "Edytuj kontakt";
 "contacts__edit_notes_label" = "NOTATKI";
 "contacts__edit_bio_placeholder" = "Krótka notatka o tym kontakcie.";
-"contacts__edit_public_note" = "Pamiętaj, że dane kontaktów są przechowywane w publicznych plikach. Zmiany wprowadzone w kontakcie w Bitkit nie zaktualizują jego profilu.";
 "contacts__edit_saved" = "Kontakt zaktualizowany";
 "contacts__edit_error" = "Nie udało się zapisać kontaktu";
 "contacts__error_saving" = "Nie udało się zapisać zmian";

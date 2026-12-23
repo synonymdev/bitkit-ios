@@ -29,7 +29,7 @@ struct EditContactView: View {
                 bioLabel: t("contacts__edit_notes_label"),
                 bioPlaceholder: t("contacts__edit_bio_placeholder"),
                 isSaving: isSaving,
-                footerNote: t("contacts__edit_public_note"),
+                footerNote: nil,
                 deleteLabel: t("contacts__delete_label"),
                 deleteActionStyle: .buttonWithIcon(),
                 onSave: { await saveContact() },
@@ -162,8 +162,8 @@ struct EditContactView: View {
     // MARK: - Save
 
     /// The save belongs to the Pubky session Save was tapped in. Once that session ends, even while the save still waits
-    /// for the contact's profile or uploads the avatar, it stops quietly, with no toast and no navigation. The avatar upload
-    /// and the contact save each write nothing once another identity is signed in.
+    /// for the contact's profile, it stops quietly, with no toast and no navigation, and writes nothing once another identity
+    /// is signed in.
     private func saveContact() async {
         let pubkyProfile = pubkyProfile
         guard !isSaving, !isDeleting, !form.trimmedName.isEmpty, let check = pubkyProfile.sessionCheck() else { return }
@@ -181,12 +181,7 @@ struct EditContactView: View {
                 isSessionCurrent: check.isCurrent
             ) {
                 fillFormFromContact()
-                let uploadedImageUrl = if let avatarImage {
-                    try await pubkyProfile.uploadAvatar(image: avatarImage, expectedIdentity: session.publicKey)
-                } else {
-                    form.imageUrl
-                }
-                return form.edit(imageUrl: uploadedImageUrl)
+                return try form.edit(photo: avatarImage.map(ContactPhotos.encoded))
             }
             guard let savedProfile else { return }
             form.imageUrl = savedProfile.imageUrl
@@ -221,13 +216,14 @@ struct ContactEditForm {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func edit(imageUrl: String?) -> ContactEdit {
+    func edit(photo: Data?) -> ContactEdit {
         ContactEdit(
             name: trimmedName,
             bio: bio.trimmingCharacters(in: .whitespacesAndNewlines),
             imageUrl: imageUrl,
             links: links.map { PubkyProfileLink(label: $0.label, url: $0.url) },
-            tags: tags
+            tags: tags,
+            photo: photo
         )
     }
 

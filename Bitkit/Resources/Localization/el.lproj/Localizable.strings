@@ -1211,7 +1211,6 @@
 "contacts__edit_title" = "Επεξεργασία Επαφής";
 "contacts__edit_notes_label" = "ΣΗΜΕΙΩΣΕΙΣ";
 "contacts__edit_bio_placeholder" = "Σύντομη σημείωση για αυτή την επαφή.";
-"contacts__edit_public_note" = "Τα στοιχεία των επαφών αποθηκεύονται σε δημόσια αρχεία. Οι αλλαγές που κάνεις σε μια επαφή στο Bitkit δεν θα ενημερώσουν το προφίλ της.";
 "contacts__edit_saved" = "Η επαφή ενημερώθηκε";
 "contacts__edit_error" = "Αποτυχία αποθήκευσης επαφής";
 "contacts__error_saving" = "Αποτυχία αποθήκευσης αλλαγών";
