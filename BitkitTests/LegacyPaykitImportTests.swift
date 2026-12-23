@@ -107,6 +107,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     private var state: Result<LegacyPaykitBackup?, Error> = .success(nil)
     private var savedGeneration: UInt64?
     private var fetches: [UInt64] = []
+    private var fetchedFor = owner
     private var duringFetch: (() -> Void)?
     private var deletionsError: Error?
     private var openIdentity: String? = "pubky\(owner)"
@@ -200,7 +201,7 @@ final class LegacyPaykitImportTests: XCTestCase {
             return try self.copy.get()
         }
         source.fetchState = { publicKey, generation in
-            XCTAssertEqual(publicKey, "pubky\(Self.owner)")
+            XCTAssertEqual(publicKey, "pubky\(self.fetchedFor)")
             self.fetches.append(generation)
             self.duringFetch?()
             return try self.state.get()
@@ -781,6 +782,20 @@ final class LegacyPaykitImportTests: XCTestCase {
         await assertRunFails(start())
         XCTAssertFalse(try store.current().isEmpty)
         await assertRunFails(start())
+    }
+
+    func testAFailedTryHoldsUpOnlyItsOwnIdentity() async throws {
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        let legacyImport = start()
+        await assertRunFails(legacyImport)
+
+        fetchedFor = Self.seller
+        openIdentity = Self.seller
+        state = .success(nil)
+        let isIn = try await legacyImport.run(for: Self.seller) { true }
+
+        XCTAssertTrue(isIn)
+        XCTAssertEqual(fetches.count, 2)
     }
 
     // MARK: - A run cut short

@@ -72,7 +72,7 @@ final class LegacyPaykitImport {
     /// Identities whose blocks and names are in, and those with nothing left to take over before the next start.
     private var blocksIn: Set<String> = []
     private var finished: Set<String> = []
-    private var retryAt: Date?
+    private var retryAt: [String: Date] = [:]
     /// Whom to tell that the update ended their subscriptions and allowances, and whether everything else is in.
     private var dueNotice: (publicKey: String, identity: Data, isAll: Bool)?
 
@@ -100,7 +100,7 @@ final class LegacyPaykitImport {
     func reset() {
         blocksIn = []
         finished = []
-        retryAt = nil
+        retryAt = [:]
         dueNotice = nil
     }
 
@@ -178,17 +178,17 @@ final class LegacyPaykitImport {
             isStillCurrent() && PubkyPublicKeyFormat.matches(publicKey, openIdentity())
         }
         guard isCurrent() else { return false }
-        guard retryAt.map({ $0 <= currentDate() }) ?? true else { return blocksIn.contains(publicKey) }
+        guard retryAt[publicKey].map({ $0 <= currentDate() }) ?? true else { return blocksIn.contains(publicKey) }
         do {
             if try await takeOver(publicKey, identity: identity, contactsSaved: contactsSaved, isCurrent: isCurrent) {
                 finished.insert(publicKey)
             } else {
-                retryAt = currentDate().addingTimeInterval(Self.retryDelay)
+                retryAt[publicKey] = currentDate().addingTimeInterval(Self.retryDelay)
             }
             return blocksIn.contains(publicKey)
         } catch {
             if isCurrent(), !Task.isCancelled {
-                retryAt = currentDate().addingTimeInterval(Self.retryDelay)
+                retryAt[publicKey] = currentDate().addingTimeInterval(Self.retryDelay)
             }
             throw error
         }
