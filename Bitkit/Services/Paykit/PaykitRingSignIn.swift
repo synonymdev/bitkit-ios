@@ -230,16 +230,16 @@ actor PaykitRingSignIn {
     private func end() async {
         endAttempt()
         let starts = starts
-        let (run, acknowledging, requestId, state) = (run, acknowledging, requestId, loadState())
+        let (run, left, acknowledging, requestId, state) = (run, left, acknowledging, requestId, loadState())
         self.run = nil
-        // Without the saved sign-in it can't save its grant any more.
-        left = nil
+        // Without the saved sign-in it can't save its grant any more, but it may still write into the sign-in's store.
+        self.left = nil
         self.acknowledging = nil
         self.requestId = nil
         acknowledging?.cancel()
         let (calls, unusedSession) = (calls, unusedSession(of: state))
         deleteState()
-        if run != nil || acknowledging != nil || requestId != nil || state != nil {
+        if run != nil || left != nil || acknowledging != nil || requestId != nil || state != nil {
             _ = await withDeadline(PubkySessionService.signOutDeadline()) {
                 async let cancelled: Void = {
                     if let requestId {
@@ -251,7 +251,7 @@ actor PaykitRingSignIn {
                         await Self.revoke(unusedSession, calls)
                     }
                 }()
-                _ = await (cancelled, revoked, run?.value, acknowledging?.value)
+                _ = await (cancelled, revoked, run?.value, left?.value, acknowledging?.value)
             }
         }
         if self.starts == starts {

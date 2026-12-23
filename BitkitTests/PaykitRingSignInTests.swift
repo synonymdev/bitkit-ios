@@ -1298,4 +1298,32 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.steps, [.begin], "Nothing more goes into the store")
         XCTAssertEqual(world.openedLinks, [])
     }
+
+    func testASignOutRightAfterLeavingWaitsForWhatTheLeftOneStillWrites() async {
+        let (held, release) = AsyncStream<Void>.makeStream()
+        let isWriting = expectation(description: "writing")
+        var calls = world.calls()
+        let prepare = calls.prepare
+        calls.prepare = { reference, grant in
+            isWriting.fulfill()
+            for await _ in held {}
+            return try await prepare(reference, grant)
+        }
+        let signIn = PaykitRingSignIn(calls: calls)
+        let request = Task { await signIn.signIn(pubky: Self.pubky) }
+        await fulfillment(of: [isWriting], timeout: 10)
+
+        let leaving = Task { await signIn.pause() }
+        await world.settle { false }
+        let signOut = Task { await signIn.stop() }
+        await world.settle { false }
+        release.finish()
+        await signOut.value
+
+        let ending = await request.value
+        await leaving.value
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertEqual(world.steps, [.begin, .prepare])
+        XCTAssertFalse(world.hasPendingStore, "Nothing is written after the sign-out")
+    }
 }
