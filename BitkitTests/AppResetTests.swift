@@ -50,6 +50,17 @@ final class AppResetTests: XCTestCase {
         XCTAssertEqual(steps, ["first", "second"])
     }
 
+    func testAResumedWipeHasTimeToOpenTheStoredSession() async {
+        for (isResumed, seconds) in [(false, 3), (true, 15)] {
+            let started = ContinuousClock.now
+            var deadline = started
+            await RemoteCleanup(isResumed: isResumed).run(leaving: .seconds(2)) { deadline = $0 }
+
+            let time = deadline - started
+            XCTAssertTrue(time >= .seconds(seconds) && time < .seconds(seconds + 1), "resumed: \(isResumed), \(time)")
+        }
+    }
+
     func testABoundedWaitThatRunsOverFailsTheStep() async {
         let started = ContinuousClock.now
 
