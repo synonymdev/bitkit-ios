@@ -19,10 +19,10 @@ struct PaykitWalletBackup: Codable, Equatable {
     }
 
     /// The parts that hold something, with the requests `identity` sent by their IDs.
-    init(usdtContacts: [String: String], receipts: [String], sentRequests: [String: JSONValue], identity: Data?) {
+    init(usdtContacts: [String: [String: String]], receipts: [String], sentRequests: [String: JSONValue], identity: Data?) {
         parts = [:]
         if !usdtContacts.isEmpty {
-            parts[Part.usdtContacts] = .object(usdtContacts.mapValues { .string($0) })
+            parts[Part.usdtContacts] = .object(usdtContacts.mapValues { .object($0.mapValues { .string($0) }) })
         }
         if !receipts.isEmpty {
             parts[Part.receipts] = .array(receipts.map { .string($0) })
@@ -71,9 +71,10 @@ struct PaykitWalletBackup: Codable, Equatable {
         signerIds == other.signerIds
     }
 
-    /// The public key of the contact each USDT transfer went to or came from, by transfer ID.
-    var usdtContacts: [String: String] {
-        (parts[Part.usdtContacts]?.object ?? [:]).compactMapValues(\.string)
+    /// The public key of the contact each USDT transfer went to or came from, by the identity's public key in lowercase hex and
+    /// the transfer ID.
+    var usdtContacts: [String: [String: String]] {
+        (parts[Part.usdtContacts]?.object ?? [:]).compactMapValues { $0.object?.compactMapValues(\.string) }
     }
 
     /// The received payments whose receipt was sent, by payment hash, transaction ID or USDT transfer ID.
