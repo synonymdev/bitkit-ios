@@ -290,9 +290,11 @@ final class LegacyPaykitImportTests: XCTestCase {
         // 3.2 deleted Robin after that copy was uploaded, which only the homeserver tells.
         state = .success(current)
         now += 61
+        reloads = 0
         let isIn = try await run(legacyImport)
 
         XCTAssertTrue(isIn)
+        XCTAssertEqual(reloads, 1, "Robin leaves the screen")
         await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
         XCTAssertEqual(try names, [Self.alex: "Alex"])
         XCTAssertTrue(try isDone)
