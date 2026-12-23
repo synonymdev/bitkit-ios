@@ -9,6 +9,8 @@ protocol PaykitPublicEndpointsWallet: Sendable {
     func ownPublicEndpoints() async throws -> [PublicEndpoint]
     func setPublicEndpoints(endpoints: [PublicEndpoint], expiresAtMs: UInt64?) async throws -> PublicationState
     func removePublicEndpoint(identifier: String) async throws -> PublicationState
+    /// Tries a publication the homeserver still owes again.
+    func updateOwnRecord() async throws -> PublicationState
     func notices() async throws -> [WalletNotice]
     func acknowledgeNotice(id: String) async throws
     /// Reads the feed once, so a `record_read_owed` edit can go again.
@@ -30,6 +32,7 @@ actor PaykitPublicEndpoints {
     static let invoiceExpirySecs: UInt32 = 86400
     /// An invoice with less left is replaced, so a payer never reads one about to expire.
     static let invoiceRefreshBufferSecs: UInt64 = 30 * 60
+    private static let withdrawalPause: Duration = .milliseconds(500)
 
     struct StoredInvoice: Codable, Equatable {
         let bolt11: String
@@ -73,6 +76,9 @@ actor PaykitPublicEndpoints {
     private var isStale = true
     /// Counts those changes, so a sync that one overtook leaves the set stale.
     private var changes = 0
+    /// The wallet's own copy changes at once, the homeserver's only with `published`. Until then the next `receive` asks
+    /// for the publication again.
+    private var isPublicationOwed = false
     /// Counts dropped invoices and asked refreshes, so an invoice made across one isn't kept.
     private var invoiceDrops = 0
     /// The kept invoice is to be replaced, but stays published until its replacement exists.
@@ -300,12 +306,17 @@ actor PaykitPublicEndpoints {
                     break
                 }
             } while true
-            if Set(wanted) != Set(own) {
-                let state = try await wallet.setPublicEndpoints(endpoints: wanted, expiresAtMs: nil)
+            let isChanged = Set(wanted) != Set(own)
+            if isChanged || isPublicationOwed {
+                isPublicationOwed = true
+                let state = isChanged
+                    ? try await wallet.setPublicEndpoints(endpoints: wanted, expiresAtMs: nil)
+                    : try await wallet.updateOwnRecord()
                 try Self.check(generation, attempt)
-                Logger.info("Published \(wanted.count) public Paykit endpoints: \(state)", context: Self.context)
+                isPublicationOwed = state != .published
+                Logger.info("Asked to publish \(wanted.count) public Paykit endpoints: \(state)", context: Self.context)
             }
-            isStale = changes != changesAtStart
+            isStale = isPublicationOwed || changes != changesAtStart
             publishedIsPublishing = isPublishing
             // A USDT endpoint deferred while its wallet isn't ready counts as not published, so the next receive retries it.
             publishedUsdt = wanted.contains { $0.identifier == PaykitUsdt.identifier }
@@ -316,9 +327,9 @@ actor PaykitPublicEndpoints {
         }
     }
 
-    /// Withdraws every public endpoint, before the wallet signs out or is wiped; a failure is logged. Publishing stops
-    /// first: the withdrawal starts a new generation, so every sync queued or in flight stops at its next check, and
-    /// none starts until the feed of a wallet opened later resumes.
+    /// Withdraws every public endpoint, before the wallet signs out or is wiped, and asks again until the homeserver holds
+    /// that or the caller stops waiting. Publishing stops first: the withdrawal starts a new generation, so every sync
+    /// queued or in flight stops at its next check, and none starts until the feed of a wallet opened later resumes.
     func withdraw(_ wallet: PaykitPublicEndpointsWallet) async {
         generation.end()
         let generation = PaykitOpenAttempt()
@@ -335,23 +346,27 @@ actor PaykitPublicEndpoints {
     }
 
     private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
-        do {
-            try Self.check(generation)
-            let own = try await wallet.ownPublicEndpoints()
-            try Self.check(generation)
-            guard !own.isEmpty else { return }
-            let state = try await PaykitRecordReadOwed.retrying(receive: {
+        while (try? Self.check(generation)) != nil {
+            do {
+                let own = try await wallet.ownPublicEndpoints()
                 try Self.check(generation)
-                try await wallet.catchUp()
-            }) {
-                try Self.check(generation)
-                return try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
+                let state = try await PaykitRecordReadOwed.retrying(receive: {
+                    try Self.check(generation)
+                    try await wallet.catchUp()
+                }) {
+                    try Self.check(generation)
+                    // An empty own copy only says that the withdrawal was signed, not that payers can't read the old one.
+                    return own.isEmpty
+                        ? try await wallet.updateOwnRecord()
+                        : try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
+                }
+                Logger.info("Asked to withdraw the public Paykit endpoints: \(state)", context: Self.context)
+                guard state != .published else { return }
+            } catch {
+                guard (try? Self.check(generation)) != nil else { return }
+                Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
             }
-            try Self.check(generation)
-            Logger.info("Withdrew public Paykit endpoints: \(state)", context: Self.context)
-        } catch {
-            guard (try? Self.check(generation)) != nil else { return }
-            Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
+            try? await Task.sleep(for: Self.withdrawalPause)
         }
     }
 
@@ -465,7 +480,9 @@ actor PaykitPublicEndpoints {
             for notice in notices where notice.kind == .publicEndpointChangeNotPublished {
                 for identifier in notice.endpointsWithdrawn {
                     try Self.check(generation, attempt)
-                    _ = try await wallet.removePublicEndpoint(identifier: identifier)
+                    if try await wallet.removePublicEndpoint(identifier: identifier) != .published {
+                        isPublicationOwed = true
+                    }
                 }
                 try Self.check(generation, attempt)
                 try await wallet.acknowledgeNotice(id: notice.id)

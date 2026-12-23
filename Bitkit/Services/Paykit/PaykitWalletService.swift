@@ -166,8 +166,10 @@ final class PaykitWalletService: Sendable {
         } else {
             await RemoteCleanup()
         }
+        // The wake unregistration of a wipe still has to reach its own server.
+        let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
         await Self.shutDown(ringSignIn, lifecycle) { wallet in
-            await cleanup.run { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
+            await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }
         // The requests screens and the header's count reload, and show none once the wallet is gone.
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
