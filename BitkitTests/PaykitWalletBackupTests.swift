@@ -204,6 +204,22 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(backup.isEmpty, "Nothing left to say writes no part")
     }
 
+    func testANameFrom32IsNeverLostToAnotherPhoneThatHasNone() {
+        func named(_ names: [String: String]) -> PaykitWalletBackup {
+            var backup = PaykitWalletBackup()
+            backup.addLegacyContacts(names, except: [], of: identity)
+            return backup
+        }
+        let own = named(["a": "", "b": "Bob", "c": ""])
+        let stored = named(["a": "Alice", "b": "", "c": ""])
+
+        for (first, second) in [(own, stored), (stored, own)] {
+            var merged = first
+            merged.add(second)
+            XCTAssertEqual(merged.legacyContactNames(of: identity), ["a": "Alice", "b": "Bob", "c": ""])
+        }
+    }
+
     func testAPaymentOf32AnotherVersionWroteIsCarriedOnAndNotShown() throws {
         func payment(_ id: String, _ kind: LegacyPaykitPayment.Kind) -> LegacyPaykitPayment {
             LegacyPaykitPayment(id: id, contact: "pubkya", amount: Amount(asset: "usd", value: "1"), at: 5, kind: kind)

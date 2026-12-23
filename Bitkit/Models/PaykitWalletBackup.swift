@@ -105,9 +105,14 @@ struct PaykitWalletBackup: Codable, Equatable {
     /// Adds contacts taken over, keeping the names already here, and drops those that no longer are ones the import saved: the
     /// blocked, and whom the user added here.
     mutating func addLegacyContacts(_ names: [String: String], except dropped: Set<String>, of identity: Data) {
-        let kept = legacyContactNames(of: identity).merging(names) { here, new in here.isEmpty ? new : here }
-            .filter { !dropped.contains($0.key) }
-        setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
+        let own = legacyImport(of: identity)["names"]?.object ?? [:]
+        let kept = Self.named(own, names.mapValues { .string($0) }).filter { !dropped.contains($0.key) }
+        setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept), of: identity)
+    }
+
+    /// The names of both: one replaces only a missing one.
+    private static func named(_ here: [String: JSONValue], _ new: [String: JSONValue]) -> [String: JSONValue] {
+        here.merging(new) { $0.string?.isEmpty == false ? $0 : $1 }
     }
 
     /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
@@ -138,12 +143,15 @@ struct PaykitWalletBackup: Codable, Equatable {
         }
     }
 
-    /// `imports` of Bitkit 3.2 with each payment as `other` has it where that knows more.
-    private static func settlingPayments(in imports: JSONValue, from other: JSONValue) -> JSONValue {
+    /// `imports` of Bitkit 3.2 with each name and payment as `other` has it where that knows more.
+    private static func completing(_ imports: JSONValue, from other: JSONValue) -> JSONValue {
         guard let all = imports.object, let others = other.object else { return imports }
         return .object(all.merging(others) { here, theirs in
-            guard var fields = here.object, let payments = fields["rows"]?.object else { return here }
-            fields["rows"] = .object(settled(payments, theirs.object?["rows"]?.object ?? [:]))
+            guard var fields = here.object else { return here }
+            for (field, join) in [("names", named), ("rows", settled)] {
+                guard let own = fields[field]?.object, let added = theirs.object?[field]?.object else { continue }
+                fields[field] = .object(join(own, added))
+            }
             return .object(fields)
         })
     }
@@ -180,8 +188,8 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
     /// one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added entry by entry
-    /// and field by field, where a payment ends as the one that knows more of it says, and a part this version doesn't know as
-    /// a whole.
+    /// and field by field, where a payment ends as the one that knows more of it says and a name replaces a missing one, and a
+    /// part this version doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -193,7 +201,7 @@ struct PaykitWalletBackup: Codable, Equatable {
             case (Part.usdtContacts, _, _), (Part.sentRequests, _, _):
                 own.addingMissing(from: theirs)
             case (Part.legacyImport, _, _):
-                Self.settlingPayments(in: own.addingMissing(from: theirs), from: theirs)
+                Self.completing(own.addingMissing(from: theirs), from: theirs)
             default:
                 own == .null ? theirs : own
             }
