@@ -46,6 +46,7 @@ struct SendFailureContext: Hashable {
 enum SendRoute: Hashable {
     case options
     case comingSoon
+    case contact
     case manual
     case amount
     case usdt(recipient: String, amount: String)
@@ -371,7 +372,7 @@ struct SendSheet: View {
 
     static func isRecipientStep(_ route: SendRoute) -> Bool {
         switch route {
-        case .options, .manual, .comingSoon: return true
+        case .options, .contact, .manual, .comingSoon: return true
         default: return false
         }
     }
@@ -1381,6 +1382,8 @@ struct SendSheet: View {
             SendOptionsView(navigationPath: $flow.navigationPath, hwSend: hwSend)
         case .comingSoon:
             SendComingSoonView()
+        case .contact:
+            SendContactSelectView()
         case .manual:
             SendEnterManuallyView(navigationPath: $flow.navigationPath, hwSend: hwSend, onAbandonedContinue: {
                 // A sync it noted belongs to the dropped target; a later route, such as USDT, must not validate it

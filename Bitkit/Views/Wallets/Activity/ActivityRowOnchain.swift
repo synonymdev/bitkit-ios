@@ -4,8 +4,28 @@ import SwiftUI
 struct ActivityRowOnchain: View {
     let item: OnchainActivity
     let feeEstimates: FeeRates?
+    private let assignedContact: PubkyContact?
+    /// Redraws the row when the contact's name or avatar changes, which `contact`'s equality doesn't see.
+    private let contactLook: PubkyContact.Look?
+    let titleOverride: String?
 
-    @State private var isCpfpChild: Bool = false
+    init(
+        item: OnchainActivity, feeEstimates: FeeRates?, contact: PubkyContact? = nil, titleOverride: String? = nil, isCpfpChild: Bool = false
+    ) {
+        self.item = item
+        self.feeEstimates = feeEstimates
+        assignedContact = contact
+        contactLook = contact?.look
+        self.titleOverride = titleOverride
+        _isCpfpChild = State(initialValue: isCpfpChild)
+    }
+
+    @State private var isCpfpChild: Bool
+
+    /// As on the detail screen, the fee of a boost is no payment with its contact.
+    var contact: PubkyContact? {
+        isCpfpChild ? nil : assignedContact
+    }
 
     private var amountPrefix: String {
         return item.txType == .sent ? "-" : "+"
@@ -23,7 +43,11 @@ struct ActivityRowOnchain: View {
         TransactionSpeed.getFeeTierLocalized(feeRate: item.feeRate, feeEstimates: feeEstimates, variant: .shortDescription)
     }
 
-    private var status: String {
+    var status: String {
+        if let titleOverride, !isCpfpChild {
+            return titleOverride
+        }
+
         if item.isTransfer {
             return item.confirmed ? t("wallet__activity_transfer") : t("wallet__activity_transferring")
         }
@@ -67,7 +91,11 @@ struct ActivityRowOnchain: View {
 
     var body: some View {
         ActivityRowContent(title: status, subtitle: description) {
-            ActivityIcon(activity: .onchain(item), size: 40, isCpfpChild: isCpfpChild, context: .row)
+            if let contact {
+                PubkyContactAvatar(contact: contact, size: 40)
+            } else {
+                ActivityIcon(activity: .onchain(item), size: 40, isCpfpChild: isCpfpChild, context: .row)
+            }
         } amount: {
             MoneyCell(sats: amount, prefix: amountPrefix, enableHide: true)
         }

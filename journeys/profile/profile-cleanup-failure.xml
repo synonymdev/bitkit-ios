@@ -1,27 +1,19 @@
 <journey name="profile cleanup failure">
   <description>
     Requires a disposable test identity with saved contacts and a controlled homeserver proxy.
-    Never use a personal profile. Inject a private-endpoint withdrawal failure, then in a fresh
-    fixture inject an unknown contact-removal response or a partial removal acknowledging only some contacts.
-    Separately prepare an active recurring subscription in each role (payer and payee), with an
-    unrelated saved contact, and record endpoint/contact state before confirming removal. Verify
-    the subscription warning appears before cleanup; cancel or expire the subscription in the
-    disposable fixture and confirm removal again to verify it can proceed.
-    Also inject a profile-deletion error whose message contains 404 Not Found, without confirming deletion.
-    These controls are not available in standard staging. This journey covers stopping on incomplete
-    cleanup, not cross-device conditional deletion or safe manual replay of an uncertain operation.
+    Never use a personal profile. The profile is deleted first, then the contacts as far as possible,
+    then Bitkit signs out. First refuse the profile deletion, also with an error whose message contains
+    404 Not Found. Then, in a fresh fixture, let the profile deletion through and refuse the removal of some contacts.
+    These controls are not available in standard staging. This journey covers stopping on a failed
+    profile deletion, not cross-device conditional deletion or safe manual replay of an uncertain operation.
   </description>
   <actions>
-    <action>With an active subscription, confirm profile deletion or unlink and verify the localized refusal; show the latest expiry only when all blocking subscriptions have known finite ends, and no date for open-ended or unknown terms</action>
-    <action>Verify there is no generic Retry dialog, endpoint withdrawal, contact removal or profile deletion, including for the unrelated contact</action>
-    <action>After ending the subscription, explicitly confirm removal again and verify acknowledged cleanup succeeds</action>
-    <action>Open Edit Profile and confirm deletion with the cleanup fault enabled</action>
+    <action>Open Edit Profile and confirm deletion with the profile deletion refused</action>
     <action>Verify failure options appear without a success notification or onboarding navigation</action>
-    <action>Verify a failed private withdrawal is followed by no contact or profile deletion</action>
-    <action>Verify unknown contact removal keeps local contact data and prevents profile deletion</action>
-    <action>Verify partial contact removal preserves contacts and overrides not acknowledged as removed</action>
-    <action>Verify an uncertain profile-deletion error preserves the session and sharing settings without success feedback</action>
+    <action>Verify no contact was removed and the session is kept</action>
     <action>Cancel the failure dialog and verify the app starts no second deletion</action>
     <action>Restart the app and verify no profile deletion is automatically replayed</action>
+    <action>In the fresh fixture, confirm deletion with the removal of some contacts refused</action>
+    <action>Verify the profile is deleted and profile onboarding is shown without failure options</action>
   </actions>
 </journey>

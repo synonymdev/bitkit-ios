@@ -193,6 +193,7 @@ struct HardwareWalletScreen: View {
 /// row. Hardware activities draw the blue icon automatically (derived from their `walletId`).
 private struct HardwareWalletActivityList: View {
     @EnvironmentObject var activity: ActivityListViewModel
+    @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var feeEstimatesManager: FeeEstimatesManager
 
     let activities: [Activity]
@@ -209,7 +210,11 @@ private struct HardwareWalletActivityList: View {
 
                 case let .activity(item):
                     NavigationLink(value: Route.activityDetail(item)) {
-                        ActivityRow(item: item, feeEstimates: feeEstimatesManager.estimates)
+                        ActivityRow(
+                            item: item,
+                            feeEstimates: feeEstimatesManager.estimates,
+                            contact: PaykitFeatureFlags.isUIEnabled ? item.contact(in: contactsManager.contacts) : nil
+                        )
                     }
                     .accessibilityIdentifier("Activity-\(index)")
                 }

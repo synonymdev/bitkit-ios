@@ -20,11 +20,24 @@ enum Route: Hashable {
     case buyBitcoin
     case contacts
     case contactsIntro
+    case contactDetail(publicKey: String)
+    case contactSaved(publicKey: String)
+    case contactActivity(publicKey: String)
+    /// `walletId` is required: an activity id is only unique within its wallet, so a defaulted
+    /// scope would silently address the normal wallet for a hardware activity.
+    case assignActivityContact(activityId: String, walletId: String)
+    case contactImportOverview
+    case contactImportSelect
+    case addContact(publicKey: String)
+    case editContact(publicKey: String)
     case profile
     case profileIntro
     case pubkyChoice
     case createProfile
     case editProfile
+    case payContacts
+    case paymentRequests
+    case createPaymentRequest(publicKey: String)
     case transferIntro
     case fundingOptions
     case spendingIntro
@@ -115,9 +128,23 @@ enum Route: Hashable {
 }
 
 extension Route {
-    var isPubkyIdentityRoute: Bool {
+    var isContactImportRoute: Bool {
         switch self {
-        case .profile, .editProfile, .createProfile, .contacts:
+        case .contactImportOverview, .contactImportSelect:
+            true
+        default:
+            false
+        }
+    }
+
+    var isPubkyIdentityRoute: Bool {
+        if isContactImportRoute {
+            return true
+        }
+
+        switch self {
+        case .profile, .editProfile, .createProfile, .payContacts, .paymentRequests, .createPaymentRequest,
+             .contacts, .contactDetail, .contactSaved, .addContact, .editContact:
             return true
         default:
             return false
@@ -130,6 +157,60 @@ extension Route {
         default: false
         }
     }
+}
+
+func shouldDiscardPendingImport(currentRoute: Route?, destination: Route?) -> Bool {
+    guard currentRoute?.isContactImportRoute == true else {
+        return false
+    }
+
+    return destination?.isContactImportRoute != true
+}
+
+extension View {
+    /// Discards the pending contact import once the user leaves its screens.
+    func discardsPendingImportOnLeaving(route: Route?, contactsManager: ContactsManager) -> some View {
+        onChange(of: route) { oldRoute, newRoute in
+            guard shouldDiscardPendingImport(currentRoute: oldRoute, destination: newRoute) else { return }
+            contactsManager.clearPendingImport()
+        }
+    }
+}
+
+func fallbackRouteForMissingPendingImport(hasPendingImport: Bool) -> Route? {
+    hasPendingImport ? nil : .contacts
+}
+
+func resolvePubkyRoute(
+    input: String,
+    ownPublicKey: String?,
+    contacts: [PubkyContact],
+    isEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+) -> Route? {
+    // A scanned or pasted contact link carries the key as well as a bare key does.
+    let contactLinkKey = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(PubkyContactLink.publicKey)
+    guard isEnabled, let normalizedKey = contactLinkKey ?? PubkyPublicKeyFormat.normalized(input) else {
+        return nil
+    }
+
+    if PubkyPublicKeyFormat.matches(normalizedKey, ownPublicKey) {
+        return .profile
+    }
+
+    if contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, normalizedKey) }) {
+        return .contactDetail(publicKey: normalizedKey)
+    }
+
+    return .addContact(publicKey: normalizedKey)
+}
+
+func resolvePastedPubkyRoute(
+    input: String,
+    ownPublicKey: String?,
+    contacts: [PubkyContact],
+    isEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+) -> Route? {
+    resolvePubkyRoute(input: input, ownPublicKey: ownPublicKey, contacts: contacts, isEnabled: isEnabled)
 }
 
 func resolveUsdtPaymentRoute(input: String, isEnabled: Bool = Env.isUsdtEnabled) throws -> Route? {
@@ -192,6 +273,24 @@ class NavigationViewModel: ObservableObject {
             remainingPath.append(.connections)
         }
         path = remainingPath
+    }
+
+    /// Lands on the Contacts overview, wherever the removed contact's screens were opened from. Routes opened on top of
+    /// them, such as adding the contact again, stay.
+    func returnToContactsAfterRemoving(publicKey: String) {
+        let showsRemovedContact: (Route) -> Bool = { route in
+            switch route {
+            case let .contactDetail(shownKey), let .editContact(shownKey), let .contactSaved(shownKey):
+                return PubkyPublicKeyFormat.matches(shownKey, publicKey)
+            default:
+                return false
+            }
+        }
+        guard let first = path.firstIndex(where: showsRemovedContact),
+              let last = path.lastIndex(where: showsRemovedContact)
+        else { return }
+        let contactsOverview = path[..<first].lastIndex(of: .contacts).map { Array(path[...$0]) } ?? [.contacts]
+        path = contactsOverview + path[(last + 1)...]
     }
 
     func reset() {

@@ -157,12 +157,21 @@ struct BitkitApp: App {
             try? TrezorCredentialStorage.deleteAll()
         }
         _ = ToastWindowManager.shared
+        ActivityService.swapHoldActivity = { PaykitSwapHold.live(paymentHash: $0.id)?.shown($0) }
+        ActivityService.sentRequestNote = { PaykitSentRequest.note(forPaymentHash: $0, in: (try? PaykitSentRequestFile.live.load()) ?? []) }
+        ActivityService.paidRequestNote = { PaykitMethodJournal(store: PaykitMethodJournalFile.live).note(forPaymentHash: $0) }
+        ActivityService.sentRequestPayer = { PaykitSentRequest.payer(forPaymentHash: $0, in: (try? PaykitSentRequestFile.live.load()) ?? []) }
+        ActivityService.sentRequestPayerForAddresses = {
+            PaykitSentRequest.payer(forAddresses: $0, in: (try? PaykitSentRequestFile.live.load()) ?? [])
+        }
     }
 
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("-profile-recovery-ui-test") {
+                if ProcessInfo.processInfo.arguments.contains("-contact-import-ui-test") {
+                    ContactImportUITestFixture()
+                } else if ProcessInfo.processInfo.arguments.contains("-profile-recovery-ui-test") {
                     ProfileRecoveryUITestFixture()
                 } else {
                     appContent

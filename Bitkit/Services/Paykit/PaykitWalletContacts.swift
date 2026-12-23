@@ -1,0 +1,104 @@
+import BitkitCore
+import Foundation
+import Paykit
+
+/// The `NativeWallet` calls the contacts host makes, so the mapping can run against a fake.
+protocol PaykitContactsWallet: Sendable {
+    func allowList() async throws -> AllowList
+    func keepPeer(peer: Data) async throws
+    func removeKeptPeer(peer: Data) async throws
+    func removeReply(peer: Data) async throws
+    func unblock(peer: Data) async throws
+}
+
+extension NativeWallet: PaykitContactsWallet {}
+
+/// `PaykitContactsHost` on the open Paykit wallet's Dispatch allow and deny lists.
+struct PaykitWalletContacts: PaykitContactsHost {
+    static let shared = PaykitWalletContacts()
+
+    private let wallet: @Sendable () async -> PaykitContactsWallet?
+    private let turns = Turns()
+
+    init(wallet: @escaping @Sendable () async -> PaykitContactsWallet? = { await PaykitWalletService.shared.nativeWallet }) {
+        self.wallet = wallet
+    }
+
+    func contacts() async throws -> [PaykitContactEntry] {
+        let list = try await openWallet().allowList()
+        let denied = Set(list.deny)
+        return try list.peers
+            .filter { $0.kept && !denied.contains($0.pubky) }
+            .map { try PaykitContactEntry(publicKey: Self.publicKey($0.pubky), hasReplyGrant: $0.reply != nil) }
+    }
+
+    func saveContact(publicKey: String) async throws {
+        let peer = try Self.peer(publicKey)
+        let wallet = try await openWallet()
+        if try await wallet.allowList().deny.contains(peer) {
+            try await wallet.unblock(peer: peer)
+        }
+        try await wallet.keepPeer(peer: peer)
+    }
+
+    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
+        let peer = try Self.peer(publicKey)
+        let wallet = try await openWallet()
+        return try await turns.run {
+            guard !isDeleted(), try await !wallet.allowList().deny.contains(peer) else { return false }
+            try await wallet.keepPeer(peer: peer)
+            return true
+        }
+    }
+
+    /// Removes the reply grant and, last, the kept peer, each only when it applies: a delete cut short leaves the contact
+    /// listed, so deleting it again finishes it.
+    func removeContact(publicKey: String) async throws {
+        let peer = try Self.peer(publicKey)
+        let wallet = try await openWallet()
+        try await turns.run {
+            let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
+            if allowed?.reply != nil {
+                try await wallet.removeReply(peer: peer)
+            }
+            if allowed?.kept == true {
+                try await wallet.removeKeptPeer(peer: peer)
+            }
+        }
+    }
+
+    /// Runs one operation after the other, in the order they came.
+    private actor Turns {
+        private var last: Task<Void, Never>?
+
+        func run<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+            let previous = last
+            let turn = Task {
+                await previous?.value
+                return try await operation()
+            }
+            last = Task { _ = await turn.result }
+            return try await turn.value
+        }
+    }
+
+    private func openWallet() async throws -> PaykitContactsWallet {
+        guard let wallet = await wallet() else { throw PaykitContactsError.walletUnavailable }
+        return wallet
+    }
+
+    static func peer(_ publicKey: String) throws -> Data {
+        guard let bytes = try? BitkitCore.pubkyPublicKeyToBytes(value: publicKey), bytes.count == 32 else {
+            throw PaykitContactsError.invalidPublicKey
+        }
+        return bytes
+    }
+
+    static func publicKey(_ peer: Data) throws -> String {
+        do {
+            return try BitkitCore.normalizePubkyPublicKey(value: BitkitCore.pubkyPublicKeyFromBytes(bytes: peer))
+        } catch {
+            throw PaykitContactsError.invalidPublicKey
+        }
+    }
+}

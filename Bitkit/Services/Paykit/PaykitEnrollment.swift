@@ -1,45 +1,5 @@
 import Foundation
 import Paykit
-import Security
-
-/// What self-enrollment keeps across a kill: the reference and the three auth values every retry must repeat, and, once
-/// installed, the App ID. It lives in the keychain as this-device-only, so it is the marker naming this installation's
-/// App ID: a store copied to another device, or restored from a backup, finds no marker there and enrolls anew.
-/// `identity` names the Pubky public key it enrolled; a marker for another identity, or one saved before identities were
-/// recorded, starts a fresh enrollment.
-struct PaykitEnrollmentState: Codable, Equatable {
-    var reference: Data
-    var clientKey: Data
-    var authSecret: Data
-    var appId: Data?
-    var identity: String?
-
-    static func fresh(identity: String, random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom) throws -> Self {
-        try Self(reference: random(16), clientKey: random(32), authSecret: random(32), appId: nil, identity: identity)
-    }
-
-    static func secureRandom(_ count: Int) throws -> Data {
-        var bytes = Data(count: count)
-        let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
-        guard status == errSecSuccess else { throw WalletError.RandomUnavailable }
-        return bytes
-    }
-}
-
-protocol PaykitEnrollmentStateStore {
-    func load() throws -> PaykitEnrollmentState?
-    func save(_ state: PaykitEnrollmentState) throws
-}
-
-struct KeychainPaykitEnrollmentStateStore: PaykitEnrollmentStateStore {
-    func load() throws -> PaykitEnrollmentState? {
-        try Keychain.load(key: .paykitEnrollment).map { try JSONDecoder().decode(PaykitEnrollmentState.self, from: $0) }
-    }
-
-    func save(_ state: PaykitEnrollmentState) throws {
-        try Keychain.upsert(key: .paykitEnrollment, data: JSONEncoder().encode(state))
-    }
-}
 
 /// The enrollment calls of Paykit's `WalletEnrollment` and `WalletHost`, so the resume logic can run against fakes.
 protocol PaykitEnrollmentSteps {
@@ -67,8 +27,11 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     let enrollment: WalletEnrollment
     let host: WalletHost
 
-    /// Pay only, with no extensions, so `paykit_prune` is never requested.
-    static let scopes = WalletScopes(pay: true)
+    /// Every scope the Paykit flows use, asked for at the first enrollment: a different set enrolls anew and drops the
+    /// store, so no later flow adds one. No extensions, so `paykit_prune` is never requested.
+    static let scopes = WalletScopes(
+        pay: true, request: true, allowance: true, allowanceExecute: true, contacts: true, manageContacts: true, recovery: true
+    )
 
     func begin(reference: Data) async throws -> EnrollmentInfo {
         try await enrollment.beginEnrollment(reference: reference)
@@ -128,6 +91,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     let stateStore: PaykitEnrollmentStateStore
     let clientId: String
     let identity: String
+    var scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
     var random: (Int) throws -> Data = PaykitEnrollmentState.secureRandom
 
     /// Opens the app this device enrolled before, or enrolls it. Only an enrollment can take over signing, so of two
@@ -140,7 +104,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     }
 
     private func savedState() throws -> PaykitEnrollmentState? {
-        try stateStore.load().flatMap { $0.identity == identity ? $0 : nil }
+        try stateStore.load().flatMap { $0.matches(identity: identity, scopes: scopes) ? $0 : nil }
     }
 
     /// Restores the signer here when another installation signs for the identity, or this one no longer has its signer:
@@ -149,7 +113,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         identitySecret: Data, dispatchOrigin: String, takeSignerRestore: () throws -> Void
     ) async throws -> Steps.Wallet {
         let saved = try savedState()
-        var state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, random: random)
+        var state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         try stateStore.save(state)
 
         let info = try await steps.begin(reference: state.reference)
@@ -183,5 +147,20 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             throw error
         }
         return wallet
+    }
+}
+
+extension WalletScopes {
+    /// Every scope, in a fixed order, so an enrollment marker can tell whether it asked for the scopes this build asks for.
+    var recordKey: String {
+        var parts: [String] = []
+        let flags = [
+            ("pay", pay), ("request", request), ("allowance", allowance), ("allowanceExecute", allowanceExecute),
+            ("contacts", contacts), ("manageContacts", manageContacts), ("recovery", recovery),
+        ]
+        parts += flags.compactMap { $0.1 ? $0.0 : nil }
+        parts += requestLabels.map { "request_label:\($0)" }
+        parts += extensions.map { "extension:\($0)" }
+        return parts.joined(separator: ",")
     }
 }

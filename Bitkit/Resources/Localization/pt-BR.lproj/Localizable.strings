@@ -1326,6 +1326,7 @@
 "contacts__intro_title" = "Contatos\n<accent>dinâmicos</accent>";
 "contacts__my_profile" = "MEU PERFIL";
 "contacts__error_loading" = "Falha ao carregar contatos";
+"contacts__error_unavailable" = "Os contatos não estão disponíveis no momento. Tente novamente mais tarde.";
 "contacts__nav_title" = "Contatos";
 "contacts__add_title" = "Adicionar Contato";
 "contacts__add_description" = "Adicione um novo contato escaneando o QR dele ou colando a pubky dele abaixo.";
@@ -1743,11 +1744,11 @@
 "wallet__payment_requests_see_all" = "Ver Todas";
 "wallet__payment_requests_empty_description" = "Você ainda não fez nenhum pagamento a provedores e não tem nenhuma solicitação de pagamento.";
 "wallet__payment_requests_empty_headline" = "Nenhum Histórico\n<accent>de Pagamentos</accent>";
+"wallet__payment_request_status_accepted" = "Aceita";
 "wallet__payment_request_status_rejected" = "Rejeitada";
 "wallet__payment_request_status_canceled" = "Cancelada";
 "wallet__payment_request_status_expired" = "Expirada";
 "wallet__payment_request_status_proof_submitted" = "Comprovante enviado";
-"wallet__payment_request_status_action_required" = "Ação necessária";
 "wallet__payment_request_status_unavailable" = "Indisponível";
 "wallet__payment_request_send" = "Enviar Solicitação de Pagamento";
 "wallet__payment_request_amount" = "Valor";
@@ -1782,6 +1783,20 @@
 "wallet__payment_request_status_pending" = "Pendente";
 "wallet__payment_request_status_paid" = "Paga";
 "wallet__payment_request_contact" = "Contato";
+"wallet__payment_request_pay_from" = "Pagar com";
+"wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois do seu backup.";
+"wallet__payment_request_refused" = "Esta solicitação não pode ser paga agora. Nada foi enviado.";
+"wallet__payment_request_identity_unconfirmed" = "Não é possível verificar os dados deste contato agora. Nada foi enviado. Tente novamente mais tarde.";
+"wallet__payment_request_on_its_way" = "Seu pagamento está a caminho.";
+"wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito.";
+"wallet__payment_request_usdt_unavailable" = "USDT não está disponível nesta versão do Bitkit, então esta solicitação só pode ser recusada.";
+"wallet__payment_request_spending_onchain_fee" = "Taxa se pago on-chain";
+"wallet__payment_request_paid" = "Seu pagamento foi concluído.";
+"wallet__payment_request_failed" = "Seu pagamento não foi concluído. Nada foi enviado.";
+"wallet__contact_pay_public_title" = "Endereço público";
+"wallet__contact_pay_public_description" = "No momento não é possível pagar {name} de forma privada. Você pode pagar para um dos endereços públicos, que qualquer pessoa pode ver.";
+"wallet__contact_pay_clock_behind" = "O relógio do seu dispositivo está atrasado. Corrija-o e tente de novo.";
+"wallet__contact_pay_refused" = "Este pagamento não pode ser feito agora. Nada foi enviado.";
 "subscriptions__active" = "Ativa";
 "subscriptions__cancel" = "Cancelar";
 "subscriptions__cancel_subscription" = "Cancelar Assinatura";
@@ -2199,3 +2214,4 @@
 "onboarding__connection_settings" = "Configurações de conexão";
 "onboarding__connection_saved" = "Salvo. Tente novamente para continuar a restauração.";
 "wallet__balance_updating" = "Atualizando saldo…";
+"contacts__unavailable_ring" = "Os contatos ainda não estão disponíveis para um pubky vinculado pelo Pubky Ring.";

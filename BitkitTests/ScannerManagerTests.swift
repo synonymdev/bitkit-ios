@@ -937,6 +937,33 @@ extension ScannerManagerTests {
         XCTAssertNil(app.scannedOnchainInvoice, "A scan from before the lock must not open Send after the unlock")
     }
 
+    func testAUserScanIsRunningOnlyWhileItHoldsTheLock() async throws {
+        let decoded = try await decode(invoice: paymentURI)
+        let sheets = SheetViewModel()
+        sheets.showSheet(.scanner)
+        let started = expectation(description: "Lookup suspended")
+        var continuation: CheckedContinuation<BitkitCore.Scanner, Error>?
+        let scanner = ScannerManager {}
+        let app = configure(scanner, sheets: sheets, decodeInvoice: { _ in
+            try await withCheckedThrowingContinuation {
+                continuation = $0
+                started.fulfill()
+            }
+        })
+        scanner.configure(
+            app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()),
+            settings: SettingsViewModel.shared, sheets: sheets
+        )
+        XCTAssertFalse(scanner.isUserScanRunning)
+        let scan = Task { await scanner.handleScan(paymentURI, context: .main) }
+        await fulfillment(of: [started], timeout: 2)
+
+        XCTAssertTrue(scanner.isUserScanRunning, "A contact link is refused while the user's scan runs")
+        try XCTUnwrap(continuation).resume(returning: decoded)
+        await scan.value
+        XCTAssertFalse(scanner.isUserScanRunning)
+    }
+
     func testSendScanFromBeforeALockDoesNotRoute() async throws {
         let decoded = try await decode(invoice: paymentURI)
         let sheets = SheetViewModel()
@@ -1487,8 +1514,10 @@ extension ScannerManagerTests {
                 started.fulfill()
             }
         }
+        XCTAssertFalse(scanner.isUserScanRunning)
         let photo = Task { await scanner.handleImageScan(context: .main, decode: loadPhoto) }
         await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(scanner.isUserScanRunning, "A contact link is refused while the selected photo loads")
 
         let nearbyURI = "bitcoin:bcrt1q59y53uy2h02dlqn76n824ns3maupd3mx4lfm0y"
         let wasTaken = await scanner.handleNearbyRequest(nearbyURI, context: .main)
@@ -1496,6 +1525,7 @@ extension ScannerManagerTests {
 
         try XCTUnwrap(continuation).resume(returning: QRCodePayload(string: paymentURI, data: nil))
         await photo.value
+        XCTAssertFalse(scanner.isUserScanRunning)
         XCTAssertEqual(app.scannedOnchainInvoice?.address, "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x")
     }
 
@@ -1520,6 +1550,7 @@ extension ScannerManagerTests {
         )
         let nearby = Task { await scanner.handleNearbyRequest(nearbyURI, context: .main) }
         await fulfillment(of: [nearbyStarted], timeout: 2)
+        XCTAssertFalse(scanner.isUserScanRunning, "A Bluetooth request is no user scan")
 
         let photoStarted = expectation(description: "Photo loading suspended")
         var photoContinuation: CheckedContinuation<QRCodePayload, Error>?

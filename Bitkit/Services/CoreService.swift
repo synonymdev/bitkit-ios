@@ -671,11 +671,14 @@ class ActivityService {
                 } else {
                     await fetchTransactionDetails(txid: txid)
                 }
-                if let details {
-                    resolvedContact = await privateOnchainAddressContactResolver?(
-                        resolvedAddress ?? snapshot?.address ?? "Loading...",
-                        details.outputs.compactMap(\.scriptpubkeyAddress)
-                    )
+                let outputs = details?.outputs.compactMap(\.scriptpubkeyAddress) ?? []
+                if details != nil {
+                    resolvedContact = await privateOnchainAddressContactResolver?(resolvedAddress ?? snapshot?.address ?? "Loading...", outputs)
+                }
+                // Any output of the transaction may be a sent request's address, as one paying several of this wallet's.
+                if resolvedContact == nil {
+                    let addresses = [resolvedAddress ?? snapshot?.address].compactMap { $0 } + outputs
+                    resolvedContact = Self.sentRequestPayerForAddresses(addresses)
                 }
             }
         }
@@ -731,6 +734,9 @@ class ActivityService {
             let channelId = existingOnchain?.channelId ?? resolvedChannelId
             let transferTxId = existingOnchain?.transferTxId
             var contact = existingOnchain?.contact ?? resolvedContact
+            if contact == nil, payment.direction == .outbound {
+                contact = Self.sentPaymentContacts.contact(forPayment: txid)
+            }
             let feeRate = existingOnchain?.feeRate ?? 1
             let address = resolvedAddress ?? existingOnchain?.address ?? "Loading..."
             let doesExist = existingOnchain?.doesExist ?? true
@@ -787,6 +793,9 @@ class ActivityService {
 
             try BitkitCore.upsertOnchainActivityPreservingFeeRate(activity: onchain)
             self.updateBoostTxIdsCache(for: .onchain(onchain))
+            if payment.direction == .outbound {
+                Self.sentPaymentContacts.forget(payment: txid)
+            }
             self.activitiesChangedSubject.send()
         }
     }
@@ -982,6 +991,20 @@ class ActivityService {
     /// Contacts of Lightning sends, by payment hash, kept from before the payment goes out until its activity is saved,
     /// so a send recorded after the app was killed mid-payment still names its contact.
     nonisolated(unsafe) static var sentPaymentContacts = SentPaymentContacts(defaults: .standard)
+    /// How a sent Lightning payment shows when it is a Paykit payment's Pubky Swap hold payment; nil for others. Set at launch.
+    nonisolated(unsafe) static var swapHoldActivity: (LightningActivity) -> LightningActivity? = { _ in nil }
+    /// The note of the payment request this wallet sent with the invoice of a payment hash, which a received payment of
+    /// it shows; nil for others. Set at launch.
+    nonisolated(unsafe) static var sentRequestNote: (String) -> String? = { _ in nil }
+    /// The note of the payment request this wallet paid with the invoice of a payment hash, which the payment sent shows;
+    /// nil for others. Set at launch.
+    nonisolated(unsafe) static var paidRequestNote: (String) -> String? = { _ in nil }
+    /// The payer of the payment request this wallet sent with the invoice of a payment hash, which a received payment of it
+    /// shows as its contact; nil for others. Set at launch.
+    nonisolated(unsafe) static var sentRequestPayer: (String) -> String? = { _ in nil }
+    /// The payer of the payment requests this wallet sent with the on-chain addresses one transaction pays, which it shows
+    /// as its contact; nil for others and for requests of more than one payer. Set at launch.
+    nonisolated(unsafe) static var sentRequestPayerForAddresses: ([String]) -> String? = { _ in nil }
 
     /// Whether a Lightning activity keeps its status against an update: a settled payment stays settled, and a failure
     /// from the rail that didn't carry the latest attempt is stale.
@@ -1075,7 +1098,7 @@ class ActivityService {
 
         let contact = if let existingContact = existingLightning?.contact {
             existingContact
-        } else if payment.direction == .outbound, let sentContact = Self.sentPaymentContacts.contact(forPaymentHash: payment.id) {
+        } else if payment.direction == .outbound, let sentContact = Self.sentPaymentContacts.contact(forPayment: payment.id) {
             sentContact
         } else {
             await privatePaykitContactPublicKey(
@@ -1084,6 +1107,12 @@ class ActivityService {
             )
         }
 
+        // A note already on the row, one from a request this wallet sent or another device's, stays once its source is gone.
+        let message = if let existingLightning, Self.takesStoredNote(existingLightning.message, over: description ?? "") {
+            existingLightning.message
+        } else {
+            Self.requestMessage(description ?? "", paymentHash: payment.id, direction: payment.direction)
+        }
         var ln = LightningActivity(
             walletId: WalletScope.default,
             id: payment.id,
@@ -1092,7 +1121,7 @@ class ActivityService {
             value: UInt64(payment.amountSats ?? 0),
             fee: (payment.feePaidMsat ?? 0) / 1000,
             invoice: bolt11 ?? "No invoice",
-            message: description ?? "",
+            message: message,
             timestamp: paymentTimestamp,
             preimage: preimage,
             contact: contact,
@@ -1101,6 +1130,9 @@ class ActivityService {
             seenAt: existingLightning?.seenAt
         )
         ln.crossChain = Self.storedCrossChain(crossChain, over: existingLightning?.crossChain)
+        if payment.direction == .outbound, let shown = Self.swapHoldActivity(ln) {
+            ln = shown
+        }
 
         try await ServiceQueue.background(.core) {
             let latestActivity = try getActivityById(walletId: ln.walletId, activityId: payment.id)
@@ -1119,6 +1151,9 @@ class ActivityService {
             var updated = ln
             if case let .lightning(latest) = latestActivity {
                 updated.crossChain = Self.storedCrossChain(crossChain, over: latest.crossChain)
+                if Self.takesStoredNote(latest.message, over: updated.message) {
+                    updated.message = latest.message
+                }
             }
             if case let .lightning(latest) = latestActivity, latest.contact != existingLightning?.contact {
                 updated.contact = latest.contact
@@ -1130,12 +1165,15 @@ class ActivityService {
             self.activitiesChangedSubject.send()
         }
         if payment.direction == .outbound, ln.contact != nil, payment.status != .pending {
-            Self.sentPaymentContacts.forget(paymentHash: payment.id)
+            Self.sentPaymentContacts.forget(payment: payment.id)
         }
     }
 
     private func privatePaykitContactPublicKey(forReceivedInvoicePaymentHash paymentHash: String, direction: PaymentDirection) async -> String? {
         guard direction == .inbound, !isContactDetached(activityId: paymentHash, walletId: WalletScope.default) else { return nil }
+        if let payer = Self.sentRequestPayer(paymentHash) {
+            return payer
+        }
         return await privateInvoiceContactResolver?(paymentHash)
     }
 
@@ -1473,6 +1511,22 @@ class ActivityService {
         }
     }
 
+    /// A Lightning payment's message: the invoice's description, else the note of the payment request this wallet sent
+    /// with that invoice for a received payment, or paid with it for a sent one, which a note too long for an invoice's
+    /// description reaches only this way.
+    static func requestMessage(
+        _ description: String,
+        paymentHash: String,
+        direction: LDKNode.PaymentDirection,
+        sentRequestNote: (String) -> String? = { ActivityService.sentRequestNote($0) },
+        paidRequestNote: (String) -> String? = { ActivityService.paidRequestNote($0) }
+    ) -> String {
+        guard description.isEmpty || isDescriptionHash(description),
+              let note = direction == .inbound ? sentRequestNote(paymentHash) : paidRequestNote(paymentHash)
+        else { return description }
+        return note
+    }
+
     /// A stored note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
     /// message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
     static func takesStoredNote(_ note: String, over message: String) -> Bool {
@@ -1584,9 +1638,11 @@ class ActivityService {
         feeIsExact: Bool = false,
         preserveExistingContact: Bool = false
     ) async -> Bool {
-        let normalizedContact = contact.map { PubkyPublicKeyFormat.normalized($0) ?? $0 }
         do {
             return try await ServiceQueue.background(.core) {
+                // A payment Paykit reported paid before its activity was written left its payee.
+                let contact = contact ?? Self.sentPaymentContacts.contact(forPayment: txid)
+                let normalizedContact = contact.map { PubkyPublicKeyFormat.normalized($0) ?? $0 }
                 if let existing = try? BitkitCore.getActivityByTxId(walletId: walletId, txId: txid) {
                     var updated = existing
                     if feeIsExact {
@@ -1634,6 +1690,7 @@ class ActivityService {
                 )
                 try upsertActivity(activity: .onchain(onchain))
                 self.updateBoostTxIdsCache(for: .onchain(onchain))
+                Self.sentPaymentContacts.forget(payment: txid)
                 self.activitiesChangedSubject.send()
                 Logger.info("Created sent onchain activity for txid \(txid) from send result", context: "ActivityService")
                 return true
@@ -3012,7 +3069,7 @@ class CoreService {
     }
 }
 
-/// The contact a Lightning send pays, remembered by payment hash before it goes out.
+/// The contact a send pays, remembered for its activity by payment hash or, on-chain, by txid.
 /// Shared across actors: every read-modify-write holds `lock`.
 struct SentPaymentContacts: @unchecked Sendable {
     private static let key = "sentPaymentContacts"
@@ -3020,22 +3077,22 @@ struct SentPaymentContacts: @unchecked Sendable {
     private static let lock = NSLock()
     let defaults: UserDefaults
 
-    func remember(_ contact: String, forPaymentHash paymentHash: String) {
+    func remember(_ contact: String, forPayment id: String) {
         Self.lock.withLock {
             var contacts = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
-            contacts[paymentHash.lowercased()] = contact
+            contacts[id.lowercased()] = contact
             defaults.set(contacts, forKey: Self.key)
         }
     }
 
-    func contact(forPaymentHash paymentHash: String) -> String? {
-        (defaults.dictionary(forKey: Self.key) as? [String: String])?[paymentHash.lowercased()]
+    func contact(forPayment id: String) -> String? {
+        (defaults.dictionary(forKey: Self.key) as? [String: String])?[id.lowercased()]
     }
 
-    func forget(paymentHash: String) {
+    func forget(payment id: String) {
         Self.lock.withLock {
             guard var contacts = defaults.dictionary(forKey: Self.key) as? [String: String],
-                  contacts.removeValue(forKey: paymentHash.lowercased()) != nil
+                  contacts.removeValue(forKey: id.lowercased()) != nil
             else { return }
             defaults.set(contacts, forKey: Self.key)
         }

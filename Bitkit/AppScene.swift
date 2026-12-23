@@ -65,6 +65,7 @@ struct AppScene: View {
     @StateObject private var wipeCoordinator = WipeCoordinator.shared
     @StateObject private var languageManager = LanguageManager.shared
     @StateObject private var pubkyProfile: PubkyProfileManager
+    @StateObject private var contactsManager: ContactsManager
     @State private var keyboardManager = KeyboardManager()
     @State private var trezorManager: TrezorManager
     @State private var trezorViewModel: TrezorViewModel
@@ -80,6 +81,9 @@ struct AppScene: View {
     @State private var didWalletBackupRestoreFail = false
     /// Set once the backup restore of the wallet being restored in this process finished, so a retried start skips it.
     @State private var didCompleteWalletBackupRestore = false
+    /// Set once a restored wallet's swap routes were recovered; recovery needs a running node.
+    @State private var pubkySwapsRecovery = PubkySwapsRecovery()
+    @State private var isRestoringPubkySwaps = false
     /// Why the last backup restore failed, shown on the connection recovery screen after its retry.
     @State private var restoreFailureMessage: String?
     @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
@@ -91,6 +95,12 @@ struct AppScene: View {
     /// What waits for the app to be active, after a background push launched it or a start came while in the background.
     @State private var deferredWalletStart: DeferredWalletStart?
     @State private var failedStartRetry = FailedStartRetry()
+    @State private var isContactRefreshForeground = false
+    /// `scenePhase` mirrored, so a task reads it live rather than the value its copy of the scene held.
+    @State private var isSceneActive = false
+    @State private var isSheetSlidingOut = false
+    @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
+    @State private var paymentRequestPresenter = PaymentRequestPresenter()
 
     private var nodeRestarter: NodeRestarter {
         NodeRestarter(
@@ -118,12 +128,18 @@ struct AppScene: View {
 
         // Run app data migrations before any feature code loads migrated state
         AppDataMigrations.run()
+        // Before any receive can hand Paykit's payment outcomes to the host, which acknowledges each one it handles.
+        PaykitOutcomeEffectsRegistry.shared.effects = PaykitAppOutcomeEffects.live
 
         _sheets = StateObject(wrappedValue: sheetViewModel)
         _navigation = StateObject(wrappedValue: navigationViewModel)
         let feeEstimatesManager = FeeEstimatesManager()
         let pubkyProfile = PubkyProfileManager()
         _pubkyProfile = StateObject(wrappedValue: pubkyProfile)
+        // Contacts load only while the sign-in they were asked for is still the current one.
+        _contactsManager = StateObject(wrappedValue: ContactsManager(
+            currentSignIn: { [weak pubkyProfile] in pubkyProfile?.currentSession.map(AnyHashable.init) }
+        ))
         let walletVm = WalletViewModel(
             transferService: transferService,
             sheetViewModel: sheetViewModel,
@@ -229,6 +245,16 @@ struct AppScene: View {
                 }
             }
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
+            .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) {
+                guard scenePhase == .active, network.isConnected, !wipeCoordinator.isGateUp else { return }
+                await PubkyForegroundUpkeep(publicKey: pubkyForUpkeep, importShopContacts: startShopContactImport).run()
+            }
+            // The allow list is local, so contacts load offline too; going online again reads pubky.app.
+            .task(id: [localContactSession, foregroundContactSession]) {
+                shopContactImport?.task.cancel()
+                shopContactImport = nil
+                await refreshForegroundContacts()
+            }
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
             .onChange(of: wallet.walletExists) { _, newValue in handleWalletExistsChange(newValue) }
             .onChange(of: wallet.nodeLifecycleState) { _, newValue in handleNodeLifecycleChange(newValue) }
@@ -252,6 +278,7 @@ struct AppScene: View {
                 updateHwQrOverlay()
                 if verified {
                     showPendingProfileUpdateToast()
+                    presentIfReady()
                     Task { await hwWalletManager.reconnectOnForeground() }
                 }
             }
@@ -295,6 +322,7 @@ struct AppScene: View {
             .environmentObject(transferTracking)
             .environmentObject(channelDetails)
             .environmentObject(pubkyProfile)
+            .environmentObject(contactsManager)
             .environment(keyboardManager)
             .environment(trezorManager)
             .environment(trezorViewModel)
@@ -309,9 +337,32 @@ struct AppScene: View {
             .onChange(of: wallet.usdtWallet.hasFundsOrPendingTransfers, initial: true) { _, hasFundsOrPendingTransfers in
                 settings.protectUsdtFunds(hasFundsOrPendingTransfers)
             }
-            .onChange(of: scenePhase) {
+            .onChange(of: scenePhase) { _, phase in
                 showPendingProfileUpdateToast()
+                if phase == .active {
+                    presentIfReady()
+                }
             }
+            .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
+            // As master does: once a sheet has closed and finished sliding out, the next request comes up. Until then a
+            // sheet counts as up; a new sheet or replacement meanwhile cancels the wait.
+            .task(id: PaymentRequestSheetState(id: sheets.activeSheetConfiguration?.id, isReplacing: sheets.isReplacingSheet)) {
+                guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else {
+                    isSheetSlidingOut = false
+                    return
+                }
+                isSheetSlidingOut = true
+                try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+                guard !Task.isCancelled else { return }
+                isSheetSlidingOut = false
+                presentIfReady()
+            }
+            .onChange(of: app.showDrawer) { _, isShowing in
+                if !isShowing {
+                    presentIfReady()
+                }
+            }
+            .onChange(of: pubkyProfile.automaticPaykitSession) { presentIfReady() }
             .onChange(of: pubkyProfile.sessionRestorationFailed) { _, failed in
                 if failed {
                     pubkyProfile.sessionRestorationFailed = false
@@ -319,6 +370,30 @@ struct AppScene: View {
                 }
             }
             .onChange(of: pubkyProfile.sessionRestorationNeedsUpdate) { showPendingProfileUpdateToast() }
+            .onChange(of: pubkyProfile.authState) { _, authState in
+                if authState == .idle {
+                    contactsManager.reset()
+                    paymentRequestPresenter.reset()
+                }
+            }
+            .onReceive(PubkyProfileManager.sessionSettledPublisher) {
+                Task { await refreshForegroundContacts() }
+                // The session becomes active as its last change ends, which no published value may show.
+                presentIfReady()
+            }
+            // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
+            // from the manager it fills.
+            .onReceive(PaykitWalletService.walletOpenedPublisher) {
+                guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
+                      let check = pubkyProfile.sessionCheck(), check.session == session
+                else { return }
+                startShopContactImport()
+                // Tied to the sign-in alone: a read the app's going to the background interrupts still applies.
+                contactsManager.reloadAfterWalletOpened(for: session.publicKey) {
+                    check.isCurrent() && pubkyProfile.automaticPaykitSession == session
+                }
+            }
+            .discardsPendingImportOnLeaving(route: navigation.currentRoute, contactsManager: contactsManager)
             .onChange(of: pubkyProfile.adoptedSourceLost) { _, lost in
                 if lost {
                     pubkyProfile.adoptedSourceLost = false
@@ -717,7 +792,7 @@ struct AppScene: View {
 
     @Sendable
     private func setupTask() async {
-        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager)
+        AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
         // reinstall, and a lockout state that cannot be read holds the launch.
@@ -828,6 +903,7 @@ struct AppScene: View {
         walletIsInitializing = true
         didWalletBackupRestoreFail = false
         didCompleteWalletBackupRestore = false
+        pubkySwapsRecovery = PubkySwapsRecovery()
         restoreFailureMessage = nil
         defer { isWalletBackupRestoreRunning = false }
 
@@ -856,6 +932,48 @@ struct AppScene: View {
         widgets.objectWillChange.send()
         pubkyProfile.scheduleInitializationAfterRestore()
         await startWallet(completingBackupRestore: true)
+        // Otherwise the node's next start recovers them.
+        if wallet.nodeLifecycleState == .running {
+            restorePubkySwaps()
+        }
+    }
+
+    /// Finishes swap routes a restored wallet left in flight. A swap rebuilt from its provider's listing is claimed to
+    /// Savings, since the payee's address did not survive the restore, so the user learns the payment came back; a
+    /// swap still on record keeps its destination and is finished silently.
+    private func restorePubkySwaps() {
+        let recovery = pubkySwapsRecovery
+        guard PubkySwapsRouteService.isEnabled, !wipeCoordinator.isGateUp, !recovery.isComplete, !isRestoringPubkySwaps else { return }
+        let identity = pubkyProfile.publicKey
+        let sessionID = session.id
+        // A wipe, a new app session or another identity leaves the swaps to the wallet that is here now. A restore whose
+        // Pubky session isn't back yet has no identity to keep: its session restoring later is no change.
+        let isCurrent = { @MainActor in
+            !Task.isCancelled && session.id == sessionID && !wipeCoordinator.isGateUp && wallet.walletExists == true
+                && (identity == nil || pubkyProfile.publicKey == identity)
+        }
+        // Tracked with the swaps' other background work, which a wipe or sign-out cancels and waits for.
+        isRestoringPubkySwaps = PubkySwapsRouteService.inBackground { @MainActor in
+            defer { isRestoringPubkySwaps = false }
+            // Contacts load in the Paykit session's own task, and a saved provider among them recovers its swaps.
+            await contactsManager.waitUntilLoaded(timeout: .seconds(15))
+            guard isCurrent() else { return }
+            await recovery.run(
+                candidates: { PubkySwapsRouteService.candidates(contacts: contactsManager.contacts.map(\.publicKey)) },
+                isCurrent: isCurrent
+            ) { restored, known in
+                // A known swap keeps the destination it was committed with, such as the payee, so it is driven silently.
+                for swapId in known {
+                    PubkySwapsRouteService.inBackground { _ = try? await PubkySwapsRouteService.awaitClaim(swapId: swapId) }
+                }
+                for swapId in restored {
+                    PubkySwapsRouteService.inBackground { @MainActor in
+                        guard await (try? PubkySwapsRouteService.awaitClaim(swapId: swapId)) != nil, isCurrent() else { return }
+                        app.toast(type: .info, title: t("wallet__swap_route_restored_title"), description: t("wallet__swap_route_restored_text"))
+                    }
+                }
+            }
+        }
     }
 
     /// Returns why a backup restore failed, or that an offline retry waits for the network, so the recovery screen
@@ -1006,6 +1124,10 @@ struct AppScene: View {
             walletIsInitializing = true
         } else if state == .running {
             app.markAppStatusInit()
+            // A restore whose first wallet start failed recovered no swaps, as that needs the node; any later start does.
+            if didCompleteWalletBackupRestore {
+                restorePubkySwaps()
+            }
             BackupService.shared.startObservingBackups()
             QuickPayPaymentCoordinator.shared.reconcileAgainstLdk()
             Task.detached { await PaykitWalletService.shared.start() }
@@ -1015,7 +1137,66 @@ struct AppScene: View {
         }
     }
 
+    /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list
+    /// is local, so this needs no network. A Ring identity has no contacts here, and nothing reads while a wipe runs.
+    private var localContactSession: PubkyProfileManager.SignedInSession? {
+        guard isContactRefreshForeground, PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true, !wipeCoordinator.isGateUp,
+              pubkyProfile.authState == .authenticated, !pubkyProfile.isRingAdoptedIdentity
+        else { return nil }
+        return pubkyProfile.currentSession
+    }
+
+    /// `localContactSession` while online, for the refreshes and imports that reach pubky.app.
+    private var foregroundContactSession: PubkyProfileManager.SignedInSession? {
+        network.isConnected ? localContactSession : nil
+    }
+
+    private func refreshForegroundContacts() async {
+        guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session else { return }
+        startShopContactImport()
+        do {
+            try await contactsManager.refreshContacts(for: session.publicKey) { pubkyProfile.isCurrent(session) }
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.warn("Failed to refresh contacts: \(error)", context: "AppScene")
+        }
+    }
+
+    private func pubkyForUpkeep() -> String? {
+        guard !isWalletBackupRestoreRunning, !BackupService.shared.hasPendingWalletRestore() else { return nil }
+        return pubkyProfile.automaticPaykitSession?.publicKey
+    }
+
+    private func startShopContactImport() {
+        guard shopContactImport == nil, let session = foregroundContactSession,
+              pubkyProfile.automaticPaykitSession == session
+        else { return }
+        let id = UUID()
+        let task = Task {
+            defer {
+                if shopContactImport?.id == id {
+                    shopContactImport = nil
+                }
+            }
+            do {
+                try await contactsManager.importShopContacts(for: session.publicKey) {
+                    foregroundContactSession == session && pubkyProfile.automaticPaykitSession == session
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                Logger.warn("Failed to import Shop contacts: \(error)", context: "AppScene")
+            }
+        }
+        shopContactImport = (id, task)
+    }
+
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
+        isSceneActive = newPhase == .active
+        if newPhase != .inactive {
+            isContactRefreshForeground = newPhase == .active
+        }
         Logger.info("Scene phase changed: \(newPhase)", context: "AppScene")
         BackupService.shared.setAppActive(newPhase == .active)
 
@@ -1099,6 +1280,36 @@ struct AppScene: View {
             notificationsEnabled: settings.enableNotifications,
             pubkyPublicKey: pubkyProfile.publicKey
         )
+    }
+
+    /// Everything a payment request waits for except the sheets, which `SheetViewModel` tracks: the scene is active and
+    /// unlocked, a Paykit session is active, so no sign-out, profile deletion or launch restore is under way, the wipe gate
+    /// is down and the wallet exists.
+    private var isReadyForPaymentRequest: Bool {
+        PaykitFeatureFlags.isUIEnabled && isSceneActive && pubkyProfile.automaticPaykitSession != nil && !wipeCoordinator.isGateUp
+            && wallet.walletExists == true && (isPinVerified || !settings.pinEnabled)
+    }
+
+    /// As master's check: no sheet up or sliding out, and the drawer closed.
+    private var canPresentPaymentRequest: Bool {
+        isReadyForPaymentRequest && sheets.activeSheetConfiguration == nil && !sheets.isReplacingSheet && !isSheetSlidingOut
+            && !app.showDrawer
+    }
+
+    /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
+    /// coming to the foreground, an unlock, a feed read or a sheet closing. A session with no read under its identity yet
+    /// wakes the feed, so that read comes at once and presents. Everything is read again after the wallet answers.
+    private func presentIfReady() {
+        if let session = pubkyProfile.automaticPaykitSession {
+            PaykitWalletService.sessionActivated(identity: session.publicKey)
+        }
+        paymentRequestPresenter.presentIfReady(PaymentRequestPresenter.Live(
+            session: { pubkyProfile.automaticPaykitSession },
+            identity: { $0.publicKey },
+            lastFeedReadIdentity: { PaykitWalletService.lastFeedReadIdentity },
+            isReady: { canPresentPaymentRequest },
+            present: { sheets.showSheet(.paymentRequest, data: $0) }
+        ))
     }
 
     private func showPendingProfileUpdateToast() {
@@ -1252,4 +1463,10 @@ enum DeferredWalletStart: Equatable {
     case launch
     /// An automatic start came while in the background: the node starts once the app is active.
     case start
+}
+
+/// What the sheet-close trigger follows: a change of either restarts its wait.
+private struct PaymentRequestSheetState: Equatable {
+    let id: SheetID?
+    let isReplacing: Bool
 }

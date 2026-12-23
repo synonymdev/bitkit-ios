@@ -4,11 +4,12 @@ import SwiftUI
 struct UsdtActivityRow: View {
     let transfer: UsdtTransfer
     let hideBalance: Bool
+    @EnvironmentObject private var contacts: ContactsManager
 
     var body: some View {
         ActivityRowContainer {
             ActivityRowContent(
-                title: transfer.title,
+                title: PaykitUsdtContacts.displayName(forTransfer: transfer.id, in: contacts.contacts) ?? transfer.title,
                 subtitle: transfer.status == .bridging
                     ? t("usdt__to_network", variables: ["network": transfer.destination.label])
                     : DateFormatterHelpers.getActivityItemDate(transfer.timestamp)
@@ -49,11 +50,13 @@ struct UsdtActivityDetail: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var settings: SettingsViewModel
+    @EnvironmentObject private var contacts: ContactsManager
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showDetails = false
+    @State private var needsPaykitCheck = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -121,6 +124,7 @@ struct UsdtActivityDetail: View {
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .navigationBarHidden(true)
+        .paykitPaymentCheck(activityId: transferId, needsCheck: $needsPaykitCheck)
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             while !Task.isCancelled {
@@ -154,6 +158,12 @@ struct UsdtActivityDetail: View {
             UsdtDetailCell(title: t("wallet__activity_payment"), value: displayedAmount(transfer.amount), icon: "user")
             UsdtDetailCell(title: t("wallet__activity_fee"), value: transfer.fee.map(displayedAmount) ?? "—", icon: "speed-normal")
         }
+        if let name = PaykitUsdtContacts.displayName(forTransfer: transfer.id, in: contacts.contacts) {
+            SendSectionView(t("wallet__activity_contact"), dividerSpacing: 15, labelKerning: 1, labelLineHeight: 18) {
+                BodySSBText(name, lineHeight: 20)
+            }
+        }
+        PaykitPaymentCheckNote(isShown: needsPaykitCheck)
     }
 
     @ViewBuilder

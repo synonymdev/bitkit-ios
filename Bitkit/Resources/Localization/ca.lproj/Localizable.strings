@@ -1219,6 +1219,7 @@
 "contacts__intro_title" = "Contactes\n<accent>dinàmics</accent>";
 "contacts__my_profile" = "EL MEU PERFIL";
 "contacts__error_loading" = "No s'han pogut carregar els contactes";
+"contacts__error_unavailable" = "Els contactes no estan disponibles ara mateix. Torna-ho a provar més tard.";
 "contacts__nav_title" = "Contactes";
 "contacts__add_title" = "Afegir contacte";
 "contacts__add_description" = "Afegeix un contacte nou escanejant el seu QR o enganxant el seu pubky a continuació.";
@@ -1610,11 +1611,11 @@
 "wallet__payment_requests_see_all" = "Veure-ho tot";
 "wallet__payment_requests_empty_description" = "Encara no has fet cap pagament a proveïdors ni tens cap sol·licitud de pagament.";
 "wallet__payment_requests_empty_headline" = "Sense historial\n<accent>de pagaments</accent>";
+"wallet__payment_request_status_accepted" = "Acceptada";
 "wallet__payment_request_status_rejected" = "Rebutjada";
 "wallet__payment_request_status_canceled" = "Cancel·lada";
 "wallet__payment_request_status_expired" = "Caducada";
 "wallet__payment_request_status_proof_submitted" = "Prova enviada";
-"wallet__payment_request_status_action_required" = "Cal una acció";
 "wallet__payment_request_status_unavailable" = "No disponible";
 "wallet__payment_request_send" = "Enviar sol·licitud de pagament";
 "wallet__payment_request_amount" = "Import";
@@ -1649,6 +1650,20 @@
 "wallet__payment_request_status_pending" = "Pendent";
 "wallet__payment_request_status_paid" = "Pagada";
 "wallet__payment_request_contact" = "Contacte";
+"wallet__payment_request_pay_from" = "Paga des de";
+"wallet__payment_request_held_after_restore" = "Pot ser que s'hagi cancel·lat després de la teva còpia de seguretat.";
+"wallet__payment_request_refused" = "Ara mateix no es pot pagar aquesta sol·licitud. No s'ha enviat res.";
+"wallet__payment_request_identity_unconfirmed" = "Ara mateix no es poden comprovar les dades d'aquest contacte. No s'ha enviat res. Torna-ho a provar més tard.";
+"wallet__payment_request_on_its_way" = "El teu pagament és en camí.";
+"wallet__payment_request_needs_check" = "Pot ser que aquest pagament ja s'hagi fet.";
+"wallet__payment_request_usdt_unavailable" = "USDT no està disponible en aquesta versió de Bitkit, així que aquesta sol·licitud només es pot rebutjar.";
+"wallet__payment_request_spending_onchain_fee" = "Comissió si es paga en cadena";
+"wallet__payment_request_paid" = "El teu pagament s'ha completat.";
+"wallet__payment_request_failed" = "El teu pagament no s'ha completat. No s'ha enviat res.";
+"wallet__contact_pay_public_title" = "Adreça pública";
+"wallet__contact_pay_public_description" = "Ara mateix no es pot pagar a {name} de manera privada. Pots pagar a una de les seves adreces públiques, que tothom pot veure.";
+"wallet__contact_pay_clock_behind" = "El rellotge del teu dispositiu va endarrerit. Corregeix-lo i torna-ho a provar.";
+"wallet__contact_pay_refused" = "Ara mateix no es pot fer aquest pagament. No s'ha enviat res.";
 "subscriptions__active" = "Activa";
 "subscriptions__cancel" = "Cancel·lar";
 "subscriptions__cancel_subscription" = "Cancel·lar subscripció";
@@ -2052,3 +2067,4 @@
 "wallet__balance_updating" = "S’està actualitzant el saldo…";
 "other__error_keychain" = "Problema de connexió de dades";
 "other__error_keychain_msg" = "No s'ha pogut carregar la clau principal del clauer.";
+"contacts__unavailable_ring" = "Els contactes encara no estan disponibles per a un pubky enllaçat des de Pubky Ring.";

@@ -6,6 +6,7 @@ struct MainNavView: View {
 
     @EnvironmentObject private var app: AppViewModel
     @Environment(CameraManager.self) private var cameraManager
+    @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var currency: CurrencyViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var notificationManager: PushNotificationManager
@@ -27,6 +28,20 @@ struct MainNavView: View {
     @State private var didResumePendingPubkyProfileSetup = false
     init(canHandleDeepLinks: Bool = true) {
         self.canHandleDeepLinks = canHandleDeepLinks
+    }
+
+    private var isContactDeepLinkReady: Bool {
+        canRoutePubkyContactLink(
+            isPaykitUIActive: PaykitFeatureFlags.isUIEnabled,
+            isPubkyInitialized: pubkyProfile.isInitialized,
+            hasLoadedContacts: contactsManager.hasLoaded,
+            hasSignedInIdentity: pubkyProfile.isAuthenticated,
+            isRingIdentity: pubkyProfile.isRingAdoptedIdentity
+        )
+    }
+
+    private var canPrepareContactDeepLink: Bool {
+        !PaykitFeatureFlags.isUIEnabled || (pubkyProfile.isInitialized && !pubkyProfile.isRestoringSession)
     }
 
     private var pendingProfileSetupResumeState: PendingProfileSetupResumeState {
@@ -53,7 +68,7 @@ struct MainNavView: View {
     private static let nodeReadyDelayNanoseconds: UInt64 = 500_000_000 // 0.5 seconds
     private static let statePropagationDelayNanoseconds: UInt64 = 500_000_000 // 0.5 seconds
 
-    private var navigationWithGeneralSheets: some View {
+    private var navigationStack: some View {
         NavigationStack(path: $navigation.path) {
             navigationContent
         }
@@ -73,94 +88,124 @@ struct MainNavView: View {
             guard resumeState.shouldResume(didResume: &didResumePendingPubkyProfileSetup) else { return }
             navigation.navigate(.createProfile)
         }
-        .sheet(
-            item: $sheets.addTagSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.addTag, reason: "Add tag sheet dismissed")
-            }
-        ) {
-            config in AddTagSheet(config: config)
-        }
-        .sheet(
-            item: $sheets.boostSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.boost, reason: "Boost sheet dismissed")
-            }
-        ) {
-            config in BoostSheet(config: config)
-        }
-        .sheet(
-            item: $sheets.backupSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.backup, reason: "Backup sheet dismissed")
-                app.ignoreBackup()
-            }
-        ) {
-            config in BackupSheet(config: config)
-        }
-        .sheet(
-            item: $sheets.connectionClosedSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.connectionClosed, reason: "Connection closed sheet dismissed")
-            }
-        ) {
-            config in ConnectionClosedSheet(config: config)
-        }
-        .sheet(
-            item: $sheets.transferUnavailableSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.transferUnavailable, reason: "Transfer unavailable sheet dismissed")
-            }
-        ) {
-            config in TransferUnavailableSheet(config: config)
-        }
-        .sheet(
-            item: $sheets.highBalanceSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.highBalance, reason: "High balance sheet dismissed")
-                app.ignoreHighBalance()
-            }
-        ) {
-            config in HighBalanceSheet(config: config)
-        }
-        .sheet(
-            item: $sheets.lnurlAuthSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.lnurlAuth, reason: "LNURL auth sheet dismissed")
-            }
-        ) {
-            config in LnurlAuthSheet(config: config)
-        }
-        .sheet(
-            item: $sheets.pubkyAuthApprovalSheetItem,
-            onDismiss: {
-                sheets.hideDismissedSheet(reason: "Pubky auth approval sheet dismissed")
-            }
-        ) { config in
-            PubkyAuthApprovalSheet(config: config)
-                .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
-        }
-        .sheet(
-            item: $sheets.lnurlWithdrawSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.lnurlWithdraw, reason: "LNURL withdraw sheet dismissed")
-            }
-        ) {
-            config in LnurlWithdrawSheet(config: config)
-        }
-        .sheet(
-            item: $sheets.notificationsSheetItem,
-            onDismiss: {
-                sheets.hideSheetIfActive(.notifications, reason: "Notifications sheet dismissed")
-                app.hasSeenNotificationsIntro = true
-            }
-        ) {
-            config in NotificationsSheet(config: config)
-        }
     }
 
-    private var navigationWithPaymentSheets: some View {
+    private var navigationWithGeneralSheets: some View {
+        navigationStack
+            .sheet(
+                item: $sheets.addTagSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.addTag, reason: "Add tag sheet dismissed")
+                }
+            ) {
+                config in AddTagSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.boostSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.boost, reason: "Boost sheet dismissed")
+                }
+            ) {
+                config in BoostSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.backupSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.backup, reason: "Backup sheet dismissed")
+                    app.ignoreBackup()
+                }
+            ) {
+                config in BackupSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.connectionClosedSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.connectionClosed, reason: "Connection closed sheet dismissed")
+                }
+            ) {
+                config in ConnectionClosedSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.transferUnavailableSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.transferUnavailable, reason: "Transfer unavailable sheet dismissed")
+                }
+            ) {
+                config in TransferUnavailableSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.highBalanceSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.highBalance, reason: "High balance sheet dismissed")
+                    app.ignoreHighBalance()
+                }
+            ) {
+                config in HighBalanceSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.lnurlAuthSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.lnurlAuth, reason: "LNURL auth sheet dismissed")
+                }
+            ) {
+                config in LnurlAuthSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.pubkyAuthApprovalSheetItem,
+                onDismiss: {
+                    sheets.hideDismissedSheet(reason: "Pubky auth approval sheet dismissed")
+                }
+            ) { config in
+                PubkyAuthApprovalSheet(config: config)
+                    .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+            }
+            .sheet(
+                item: $sheets.lnurlWithdrawSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.lnurlWithdraw, reason: "LNURL withdraw sheet dismissed")
+                }
+            ) {
+                config in LnurlWithdrawSheet(config: config)
+            }
+            .sheet(
+                item: $sheets.notificationsSheetItem,
+                onDismiss: {
+                    sheets.hideSheetIfActive(.notifications, reason: "Notifications sheet dismissed")
+                    app.hasSeenNotificationsIntro = true
+                }
+            ) {
+                config in NotificationsSheet(config: config)
+            }
+    }
+
+    private var navigationWithPaykitSheets: some View {
         navigationWithGeneralSheets
+            .sheet(
+                item: $sheets.paymentRequestSheetItem,
+                // By presentation, so a late dismissal never closes the next request shown in its place.
+                onDismiss: { sheets.hideDismissedSheet(reason: "Payment request sheet dismissed") },
+                content: paymentRequestSheet
+            )
+            .sheet(
+                item: $sheets.contactPaymentSheetItem,
+                // By presentation, so a late dismissal never closes the next contact payment shown in its place.
+                onDismiss: { sheets.hideDismissedSheet(reason: "Contact payment sheet dismissed") },
+                content: contactPaymentSheet
+            )
+    }
+
+    private func paymentRequestSheet(_ config: PaymentRequestSheetItem) -> some View {
+        PaymentRequestSheet(config: config)
+            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+    }
+
+    private func contactPaymentSheet(_ config: ContactPaymentSheetItem) -> some View {
+        ContactPaymentSheet(config: config)
+            .onAppear { sheets.markSheetShown(presentationID: config.presentationID) }
+    }
+
+    private var navigationWithReceiveSheets: some View {
+        navigationWithPaykitSheets
             .sheet(
                 item: $sheets.receiveSheetItem,
                 onDismiss: {
@@ -203,6 +248,10 @@ struct MainNavView: View {
             ) {
                 config in SecuritySheet(config: config)
             }
+    }
+
+    private var navigationWithPaymentSheets: some View {
+        navigationWithReceiveSheets
             .sheet(item: $sheets.usdtIntroSheetItem, onDismiss: {
                 sheets.hideSheetIfActive(.usdtIntro, reason: "USDT intro dismissed")
             }) { config in
@@ -343,6 +392,24 @@ struct MainNavView: View {
     }
 
     var body: some View {
+        deepLinkTriggers
+            .alert(
+                t("other__clipboard_redirect_title"),
+                isPresented: $showClipboardAlert
+            ) {
+                Button(t("common__ok")) {
+                    processClipboardUri()
+                }
+                Button(t("common__dialog_cancel"), role: .cancel) {
+                    clipboardUri = nil
+                }
+            } message: {
+                Text(t("other__clipboard_redirect_msg"))
+            }
+    }
+
+    /// The modifiers come in groups, each its own `some View`, so no one expression grows too long to type-check in time.
+    private var permissionObservers: some View {
         navigationWithReceipts
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
@@ -377,6 +444,12 @@ struct MainNavView: View {
                     Task { await WakeManager.shared.unregister() }
                 }
             }
+    }
+
+    private var sessionLinkTriggers: some View {
+        permissionObservers
+            .onAppear { app.contactLinks.mounted(isSceneActive: scenePhase == .active) }
+            .onDisappear { app.contactLinks.unmounted() }
             .task(id: canHandleDeepLinks) {
                 guard canHandleDeepLinks else { return }
                 await handlePendingDeepLink()
@@ -385,29 +458,61 @@ struct MainNavView: View {
                 guard canHandleDeepLinks, url != nil else { return }
                 Task { await handlePendingDeepLink() }
             }
-            .onChange(of: sheets.isPubkyAuthApprovalShownOrPending) { _, isShownOrPending in
-                guard canHandleDeepLinks, !isShownOrPending else { return }
-                Task {
-                    try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
-                    await handlePendingDeepLink()
-                }
+            .onChange(of: pubkyProfile.isDeletingProfile) {
+                // A deletion that starts ends a contact link's preparation; one that ends starts it again.
+                guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
+                Task { await handlePendingDeepLink() }
             }
+            .onReceive(PubkyProfileManager.sessionSettledPublisher) { _ in
+                // A contact link a sign-out or sign-in overtook routes for the session it settled on.
+                guard canHandleDeepLinks, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
+                Task { await handlePendingDeepLink() }
+            }
+    }
+
+    private var sceneLinkTriggers: some View {
+        sessionLinkTriggers
+            .onChange(of: sheets.isPubkyAuthApprovalShownOrPending) { _, isShownOrPending in
+                pubkyAuthApprovalChanged(isShownOrPending: isShownOrPending)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                app.contactLinks.sceneChanged(isActive: phase == .active)
+            }
+            .task(id: scenePhase == .active) { await handleContactLinkOnActiveScene() }
+    }
+
+    private func pubkyAuthApprovalChanged(isShownOrPending: Bool) {
+        guard canHandleDeepLinks, !isShownOrPending else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds))
+            await handlePendingDeepLink()
+        }
+    }
+
+    private func handleContactLinkOnActiveScene() async {
+        guard scenePhase == .active, canHandleDeepLinks,
+              let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url)
+        else { return }
+        await handlePendingDeepLink()
+    }
+
+    private var deepLinkTriggers: some View {
+        sceneLinkTriggers
             .task(id: wallet.nodeLifecycleState == .running) {
-                guard canHandleDeepLinks, wallet.nodeLifecycleState == .running, app.pendingDeepLinkURL != nil else { return }
+                guard canHandleDeepLinks,
+                      wallet.nodeLifecycleState == .running,
+                      let url = app.pendingDeepLinkURL,
+                      !PubkyContactLink.matches(url)
+                else { return }
                 await handlePendingDeepLink()
             }
-            .alert(
-                t("other__clipboard_redirect_title"),
-                isPresented: $showClipboardAlert
-            ) {
-                Button(t("common__ok")) {
-                    processClipboardUri()
-                }
-                Button(t("common__dialog_cancel"), role: .cancel) {
-                    clipboardUri = nil
-                }
-            } message: {
-                Text(t("other__clipboard_redirect_msg"))
+            .onChange(of: canPrepareContactDeepLink) { _, canPrepare in
+                guard canHandleDeepLinks, canPrepare, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
+                Task { await handlePendingDeepLink() }
+            }
+            .onChange(of: isContactDeepLinkReady) { _, isReady in
+                guard canHandleDeepLinks, isReady, let url = app.pendingDeepLinkURL, PubkyContactLink.matches(url) else { return }
+                Task { await handlePendingDeepLink() }
             }
     }
 
@@ -445,128 +550,298 @@ struct MainNavView: View {
 
     private var navigationContent: some View {
         HomeScreen()
-            .navigationDestination(for: Route.self) { screenValue in
-                switch screenValue {
-                case .activityList: AllActivityView()
-                case let .activityDetail(activity): ActivityItemView(item: activity)
-                case let .activityExplorer(activity): ActivityExplorerView(item: activity)
-                case .buyBitcoin: BuyBitcoinView()
-                case .savingsWallet: SavingsWalletScreen()
-                case .spendingWallet: SpendingWalletScreen()
-                case let .hardwareWallet(walletId): HardwareWalletScreen(walletId: walletId)
-                case .usdtWallet: UsdtWalletScreen()
-                case let .usdtPayment(recipient, amount): UsdtWalletScreen(initialRecipient: recipient, initialAmount: amount)
-                case let .usdtActivity(transferId): UsdtActivityDetail(transferId: transferId)
-                case .usdtDepositHistory: UsdtDepositHistoryView()
-                case .scanner: ScannerScreen()
+            .navigationDestination(for: Route.self) { destination(for: $0) }
+    }
 
-                // Transfer
-                case .transferIntro: TransferIntroView()
-                case .fundingOptions: FundingOptions()
-                case .spendingIntro: SpendingIntroView()
-                case let .spendingIntroHw(walletId): SpendingIntroView(walletId: walletId)
-                case .spendingAmount: SpendingAmount()
-                case let .spendingAmountHw(walletId): SpendingAmountHw(walletId: walletId)
-                case let .spendingHwSign(walletId): SpendingHwSign(walletId: walletId)
-                case .spendingHwSigned: SpendingHwSigned()
-                case .spendingConfirm: SpendingConfirm()
-                case .transferLearnMore: TransferLearnMoreView()
-                case .settingUp: SettingUpView()
-                case let .fundManual(nodeUri): FundManualSetupView(initialNodeUri: nodeUri)
-                case let .fundManualAmount(lnPeer): FundManualAmountView(lnPeer: lnPeer)
-                case let .fundManualConfirm(lnPeer, amountSats): FundManualConfirmView(lnPeer: lnPeer, amountSats: amountSats)
-                case .fundManualSuccess: FundManualSuccessView()
-                case let .lnurlChannel(channelData): LnurlChannel(channelData: channelData)
-                case .savingsIntro: SavingsIntroView()
-                case .savingsAvailability: SavingsAvailabilityView()
-                case .savingsConfirm: SavingsConfirmView()
-                case .savingsAdvanced: SavingsAdvancedView()
-                case .savingsProgress: SavingsProgressView()
+    /// The routes come in groups, each its own `some View`, so no one switch grows too long to type-check in time.
+    @ViewBuilder
+    private func destination(for route: Route) -> some View {
+        switch route {
+        case .contacts, .contactsIntro, .contactDetail, .contactSaved, .contactActivity, .assignActivityContact,
+             .contactImportOverview, .contactImportSelect, .addContact, .editContact, .profile, .profileIntro,
+             .pubkyChoice, .createProfile, .editProfile, .payContacts, .paymentRequests, .createPaymentRequest:
+            contactsDestination(route)
+        case .settings, .support, .languageSettings, .currencySettings, .unitSettings, .transactionSpeedSettings,
+             .quickpay, .quickpayIntro, .customSpeedSettings, .tagSettings, .widgetsSettings, .notifications,
+             .notificationsIntro, .hardwareWalletsSettings, .changePin, .dataBackups, .reset, .reportIssue,
+             .appStatus, .coinSelection, .addressTypePreference, .connections, .connectionDetail,
+             .sparkConnectionDetail, .sparkExitIntro, .sparkExitQuote, .sparkExitFunding, .sparkExitPay,
+             .sparkExitConfirm, .sparkExitProgress, .sparkExitFeeBump, .closeConnection, .node,
+             .electrumSettings, .rgsSettings, .addressViewer, .watchOnlyAccounts, .devSettings, .ldkDebug,
+             .vssDebug, .probingTool, .legacyRnRecovery, .logs, .trezor:
+            settingsDestination(route)
+        default:
+            walletDestination(route)
+        }
+    }
 
-                // Profile & Contacts
-                case .contacts:
+    private func walletDestination(_ route: Route) -> AnyView {
+        switch route {
+        case .activityList: return AnyView(AllActivityView())
+        case let .activityDetail(activity): return AnyView(ActivityItemView(item: activity))
+        case let .activityExplorer(activity): return AnyView(ActivityExplorerView(item: activity))
+        case .buyBitcoin: return AnyView(BuyBitcoinView())
+        case .savingsWallet: return AnyView(SavingsWalletScreen())
+        case .spendingWallet: return AnyView(SpendingWalletScreen())
+        case let .hardwareWallet(walletId): return AnyView(HardwareWalletScreen(walletId: walletId))
+        case .usdtWallet: return AnyView(UsdtWalletScreen())
+        case let .usdtPayment(recipient, amount): return AnyView(UsdtWalletScreen(initialRecipient: recipient, initialAmount: amount))
+        case let .usdtActivity(transferId): return AnyView(UsdtActivityDetail(transferId: transferId))
+        case .usdtDepositHistory: return AnyView(UsdtDepositHistoryView())
+        case .scanner: return AnyView(ScannerScreen())
+
+        // Transfer
+        case .transferIntro: return AnyView(TransferIntroView())
+        case .fundingOptions: return AnyView(FundingOptions())
+        case .spendingIntro: return AnyView(SpendingIntroView())
+        case let .spendingIntroHw(walletId): return AnyView(SpendingIntroView(walletId: walletId))
+        case .spendingAmount: return AnyView(SpendingAmount())
+        case let .spendingAmountHw(walletId): return AnyView(SpendingAmountHw(walletId: walletId))
+        case let .spendingHwSign(walletId): return AnyView(SpendingHwSign(walletId: walletId))
+        case .spendingHwSigned: return AnyView(SpendingHwSigned())
+        case .spendingConfirm: return AnyView(SpendingConfirm())
+        case .transferLearnMore: return AnyView(TransferLearnMoreView())
+        case .settingUp: return AnyView(SettingUpView())
+        case let .fundManual(nodeUri): return AnyView(FundManualSetupView(initialNodeUri: nodeUri))
+        case let .fundManualAmount(lnPeer): return AnyView(FundManualAmountView(lnPeer: lnPeer))
+        case let .fundManualConfirm(lnPeer, amountSats): return AnyView(FundManualConfirmView(lnPeer: lnPeer, amountSats: amountSats))
+        case .fundManualSuccess: return AnyView(FundManualSuccessView())
+        case let .lnurlChannel(channelData): return AnyView(LnurlChannel(channelData: channelData))
+        case .savingsIntro: return AnyView(SavingsIntroView())
+        case .savingsAvailability: return AnyView(SavingsAvailabilityView())
+        case .savingsConfirm: return AnyView(SavingsConfirmView())
+        case .savingsAdvanced: return AnyView(SavingsAdvancedView())
+        case .savingsProgress: return AnyView(SavingsProgressView())
+
+        // Shop
+        case .shopIntro: return AnyView(ShopIntro())
+        case .shopDiscover: return AnyView(ShopDiscover())
+        case let .shopMain(page): return AnyView(ShopMain(page: page))
+
+        // Widgets
+        case .widgetsIntro: return AnyView(WidgetsIntroView())
+        default:
+            assertionFailure("No destination for \(route)")
+            return AnyView(EmptyView())
+        }
+    }
+
+    private func contactsDestination(_ route: Route) -> AnyView {
+        switch route {
+        // Profile & Contacts
+        case .contacts:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    ContactsDestinationView()
+                } else {
                     ComingSoonScreen()
-                case .contactsIntro:
-                    ComingSoonScreen()
-                case .profile:
-                    if let initializationErrorMessage = pubkyProfile.initializationErrorMessage {
-                        pubkyInitializationErrorView(message: initializationErrorMessage)
-                    } else if !pubkyProfile.isInitialized {
-                        pubkyLoadingView
-                    } else {
-                        ProfileDestinationView(hasSeenIntro: app.hasSeenProfileIntro)
-                    }
-                case .profileIntro: ProfileIntroView()
-                case .pubkyChoice: PubkyChoiceView()
-                case .createProfile: CreateProfileView()
-                case .editProfile: EditProfileView()
-
-                // Shop
-                case .shopIntro: ShopIntro()
-                case .shopDiscover: ShopDiscover()
-                case let .shopMain(page): ShopMain(page: page)
-
-                // Widgets
-                case .widgetsIntro: WidgetsIntroView()
-
-                // Settings
-                case .settings: MainSettingsScreen()
-                case .support: SupportScreen()
-
-                // General settings
-                case .languageSettings: LanguageSettingsScreen()
-                case .currencySettings: LocalCurrencySettingsView()
-                case .unitSettings: DefaultUnitSettingsView()
-                case .transactionSpeedSettings: TransactionSpeedSettingsView()
-                case .quickpay: QuickpaySettings()
-                case .quickpayIntro: QuickpayIntroView()
-                case .customSpeedSettings: CustomSpeedView()
-                case .tagSettings: TagSettingsView()
-                case .widgetsSettings: WidgetsSettingsScreen()
-                case .notifications: NotificationsSettings()
-                case .notificationsIntro: NotificationsIntro()
-                case .hardwareWalletsSettings: HardwareWalletsSettingsScreen()
-
-                // Security settings
-                case .changePin: ChangePinScreen()
-
-                // Backup settings
-                case .dataBackups: DataBackupsScreen()
-                case .reset: ResetScreen()
-
-                // Support settings
-                case let .reportIssue(prefill): ReportIssue(prefill: prefill)
-                case .appStatus: AppStatusView()
-
-                // Advanced settings
-                case .coinSelection: CoinSelectionSettingsView()
-                case .addressTypePreference: AddressTypePreferenceView()
-                case .connections: LightningConnectionsView()
-                case let .connectionDetail(channelId): LightningConnectionDetailView(channelId: channelId)
-                case .sparkConnectionDetail: SparkConnectionDetailView()
-                case .sparkExitIntro: SparkExitIntroView()
-                case .sparkExitQuote: SparkExitQuoteView()
-                case .sparkExitFunding: SparkExitFundingView()
-                case .sparkExitPay: SparkExitPayView()
-                case .sparkExitConfirm: SparkExitConfirmView()
-                case .sparkExitProgress: SparkExitProgressView()
-                case .sparkExitFeeBump: SparkExitFeeBumpView()
-                case let .closeConnection(channel: channel): CloseConnectionConfirmation(channel: channel)
-                case .node: NodeStateView()
-                case .electrumSettings: ElectrumSettingsScreen()
-                case .rgsSettings: RgsSettingsScreen()
-                case .addressViewer: AddressViewer()
-                case .watchOnlyAccounts: WatchOnlyAccountsView()
-                case .devSettings: DevSettingsView()
-
-                // Dev settings
-                case .ldkDebug: LdkDebugScreen()
-                case .vssDebug: VssDebugScreen()
-                case .probingTool: ProbingToolScreen()
-                case .legacyRnRecovery: LegacyRnRecoveryScreen()
-                case .logs: LogView()
-                case .trezor: TrezorRootView()
                 }
+            })
+        case .contactsIntro:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    ContactsIntroView()
+                } else {
+                    ComingSoonScreen()
+                }
+            })
+        case let .contactDetail(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    ContactDetailView(publicKey: publicKey)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .contactSaved(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    ContactDetailView(publicKey: publicKey, showsDeleteAction: true)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .contactActivity(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    ContactActivityView(publicKey: publicKey)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .assignActivityContact(activityId, walletId):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    AssignActivityContactView(activityId: activityId, walletId: walletId)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case .contactImportOverview:
+            return AnyView(Group {
+                if !PaykitFeatureFlags.isUIEnabled {
+                    paykitDisabledRedirectView
+                } else if let fallbackRoute = fallbackRouteForMissingPendingImport(hasPendingImport: contactsManager.hasPendingImport) {
+                    missingPendingImportView(fallbackRoute: fallbackRoute)
+                } else if let profile = contactsManager.pendingImportProfile {
+                    ContactImportOverviewView(
+                        profile: profile,
+                        contacts: contactsManager.pendingImportContacts
+                    )
+                } else {
+                    missingPendingImportView(fallbackRoute: .contacts)
+                }
+            })
+        case .contactImportSelect:
+            return AnyView(Group {
+                if !PaykitFeatureFlags.isUIEnabled {
+                    paykitDisabledRedirectView
+                } else if let fallbackRoute = fallbackRouteForMissingPendingImport(hasPendingImport: contactsManager.hasPendingImport) {
+                    missingPendingImportView(fallbackRoute: fallbackRoute)
+                } else {
+                    ContactImportSelectView(contacts: contactsManager.pendingImportContacts)
+                }
+            })
+        case let .addContact(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    AddContactView(publicKey: publicKey)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .editContact(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    EditContactView(publicKey: publicKey)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case .profile:
+            return AnyView(Group {
+                if let initializationErrorMessage = pubkyProfile.initializationErrorMessage {
+                    pubkyInitializationErrorView(message: initializationErrorMessage)
+                } else if !pubkyProfile.isInitialized {
+                    pubkyLoadingView
+                } else {
+                    ProfileDestinationView(hasSeenIntro: app.hasSeenProfileIntro)
+                }
+            })
+        case .profileIntro: return AnyView(ProfileIntroView())
+        case .pubkyChoice: return AnyView(PubkyChoiceView())
+        case .createProfile: return AnyView(CreateProfileView())
+        case .editProfile: return AnyView(EditProfileView())
+        case .payContacts:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    PayContactsView()
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case .paymentRequests:
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    PaymentRequestsScreen()
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        case let .createPaymentRequest(publicKey):
+            return AnyView(Group {
+                if PaykitFeatureFlags.isUIEnabled {
+                    CreatePaymentRequestView(publicKey: publicKey)
+                } else {
+                    paykitDisabledRedirectView
+                }
+            })
+        default:
+            assertionFailure("No destination for \(route)")
+            return AnyView(EmptyView())
+        }
+    }
+
+    private func settingsDestination(_ route: Route) -> AnyView {
+        switch route {
+        // Settings
+        case .settings: return AnyView(MainSettingsScreen())
+        case .support: return AnyView(SupportScreen())
+
+        // General settings
+        case .languageSettings: return AnyView(LanguageSettingsScreen())
+        case .currencySettings: return AnyView(LocalCurrencySettingsView())
+        case .unitSettings: return AnyView(DefaultUnitSettingsView())
+        case .transactionSpeedSettings: return AnyView(TransactionSpeedSettingsView())
+        case .quickpay: return AnyView(QuickpaySettings())
+        case .quickpayIntro: return AnyView(QuickpayIntroView())
+        case .customSpeedSettings: return AnyView(CustomSpeedView())
+        case .tagSettings: return AnyView(TagSettingsView())
+        case .widgetsSettings: return AnyView(WidgetsSettingsScreen())
+        case .notifications: return AnyView(NotificationsSettings())
+        case .notificationsIntro: return AnyView(NotificationsIntro())
+        case .hardwareWalletsSettings: return AnyView(HardwareWalletsSettingsScreen())
+
+        // Security settings
+        case .changePin: return AnyView(ChangePinScreen())
+
+        // Backup settings
+        case .dataBackups: return AnyView(DataBackupsScreen())
+        case .reset: return AnyView(ResetScreen())
+
+        // Support settings
+        case let .reportIssue(prefill): return AnyView(ReportIssue(prefill: prefill))
+        case .appStatus: return AnyView(AppStatusView())
+
+        // Advanced settings
+        case .coinSelection: return AnyView(CoinSelectionSettingsView())
+        case .addressTypePreference: return AnyView(AddressTypePreferenceView())
+        case .connections: return AnyView(LightningConnectionsView())
+        case let .connectionDetail(channelId): return AnyView(LightningConnectionDetailView(channelId: channelId))
+        case .sparkConnectionDetail: return AnyView(SparkConnectionDetailView())
+        case .sparkExitIntro: return AnyView(SparkExitIntroView())
+        case .sparkExitQuote: return AnyView(SparkExitQuoteView())
+        case .sparkExitFunding: return AnyView(SparkExitFundingView())
+        case .sparkExitPay: return AnyView(SparkExitPayView())
+        case .sparkExitConfirm: return AnyView(SparkExitConfirmView())
+        case .sparkExitProgress: return AnyView(SparkExitProgressView())
+        case .sparkExitFeeBump: return AnyView(SparkExitFeeBumpView())
+        case let .closeConnection(channel: channel): return AnyView(CloseConnectionConfirmation(channel: channel))
+        case .node: return AnyView(NodeStateView())
+        case .electrumSettings: return AnyView(ElectrumSettingsScreen())
+        case .rgsSettings: return AnyView(RgsSettingsScreen())
+        case .addressViewer: return AnyView(AddressViewer())
+        case .watchOnlyAccounts: return AnyView(WatchOnlyAccountsView())
+        case .devSettings: return AnyView(DevSettingsView())
+
+        // Dev settings
+        case .ldkDebug: return AnyView(LdkDebugScreen())
+        case .vssDebug: return AnyView(VssDebugScreen())
+        case .probingTool: return AnyView(ProbingToolScreen())
+        case .legacyRnRecovery: return AnyView(LegacyRnRecoveryScreen())
+        case .logs: return AnyView(LogView())
+        case .trezor: return AnyView(TrezorRootView())
+        default:
+            assertionFailure("No destination for \(route)")
+            return AnyView(EmptyView())
+        }
+    }
+
+    private func missingPendingImportView(fallbackRoute: Route) -> some View {
+        Color.customBlack
+            .task {
+                guard navigation.currentRoute?.isContactImportRoute == true else {
+                    return
+                }
+
+                navigation.path = [fallbackRoute]
+            }
+    }
+
+    private var paykitDisabledRedirectView: some View {
+        Color.customBlack
+            .task {
+                navigation.reset()
             }
     }
 
@@ -584,6 +859,8 @@ struct MainNavView: View {
             let isSupported = if let uri, !uri.isEmpty {
                 await ClipboardPromptValidator.isSupportedURI(
                     uri,
+                    ownPublicKey: pubkyProfile.publicKey,
+                    contacts: contactsManager.contacts,
                     isUsdtEnabled: settings.isUsdtEnabled && !usdt.isSendPresented
                 )
             } else {
@@ -620,6 +897,16 @@ struct MainNavView: View {
                     clipboardUri = nil
                     return
                 }
+                if let route = resolvePastedPubkyRoute(
+                    input: uri,
+                    ownPublicKey: pubkyProfile.publicKey,
+                    contacts: contactsManager.contacts
+                ) {
+                    navigation.navigate(route)
+                    clipboardUri = nil
+                    return
+                }
+
                 await wallet.waitForNodeToRun()
                 try await Task.sleep(nanoseconds: Self.nodeReadyDelayNanoseconds)
                 try await app.handleScannedData(
@@ -653,11 +940,14 @@ struct MainNavView: View {
     }
 
     private func handlePendingDeepLink() async {
-        await app.routePendingDeepLinkIfReady(
-            canHandleDeepLinks,
-            nodeIsRunning: wallet.nodeLifecycleState == .running
-        ) { url in
-            await handleDeepLink(url)
+        await app.contactLinks.handle(app: app, profile: pubkyProfile, contacts: contactsManager) {
+            await app.routePendingDeepLinkIfReady(
+                canHandleDeepLinks,
+                nodeIsRunning: wallet.nodeLifecycleState == .running,
+                pubkyContactsAreReady: isContactDeepLinkReady
+            ) { url in
+                await handleDeepLink(url)
+            }
         }
     }
 
@@ -680,8 +970,14 @@ struct MainNavView: View {
                 }
                 return
             }
-            // Contact links return with Paykit v0.2 contacts.
             if PubkyContactLink.matches(url) {
+                guard let publicKey = try pubkyContactPublicKeyForRouting(from: url, isPaykitUIActive: PaykitFeatureFlags.isUIEnabled)
+                else { return }
+                guard pubkyProfile.initializationErrorMessage == nil,
+                      isContactDeepLinkReady
+                else { throw ContactsManagerError.invalidPublicKey }
+
+                routeContactLink(publicKey: publicKey)
                 return
             }
             try await app.handleDeepLinkData(
@@ -706,6 +1002,58 @@ struct MainNavView: View {
                 description: t("other__scan__error__generic"),
                 accessibilityIdentifier: "InvalidAddressToast"
             )
+        }
+    }
+
+    /// Routes a contact link once nothing it started under has changed: the sign-in, the lock, the screen and the scan.
+    private func routeContactLink(publicKey: String) {
+        // A scan the user started, or a sheet still being replaced, keeps the screen; the link is not routed over it.
+        guard !scannerManager.isUserScanRunning, !sheets.isReplacingSheet, !pubkyProfile.isRestoringSession else { return }
+        let isUnlocked = app.lockCheck()
+        let wasSignedOut = !pubkyProfile.isAuthenticated
+        let session = pubkyProfile.currentSession
+        let path = navigation.path
+        let isCurrent = contactLinkCheck(isUnlocked: isUnlocked, session: session)
+        // Signed out, it opens only as the public link of a wallet with no identity. Signed in, it needs the session
+        // it started with; a sign-out or sign-in in flight leaves none and routes nothing, closing no sheet.
+        guard isCurrent(), wasSignedOut || session != nil else { return }
+        // The link routes from under any open sheet, as a USDT link does, only if nothing changed while it closed.
+        sheets.hideSheetBeforePerforming(reason: "Deeplink routed contact") {
+            guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning
+            else { return }
+            if wasSignedOut {
+                _ = routePublicContactIfSignedOut(publicKey: publicKey, profile: pubkyProfile, navigation: navigation)
+                return
+            }
+            scannerManager.configure(
+                app: app,
+                contactsManager: contactsManager,
+                currency: currency,
+                settings: settings,
+                navigation: navigation,
+                pubkyProfile: pubkyProfile,
+                sheets: sheets,
+                wallet: wallet,
+                hwWalletManager: hwWalletManager
+            )
+            // Checked again on the turn the scan starts, after any work queued before it, and through the scan.
+            Task {
+                guard isCurrent(), navigation.path == path, isContactDeepLinkReady, !scannerManager.isUserScanRunning,
+                      !sheets.isAnySheetOpen, !sheets.isReplacingSheet
+                else { return }
+                await scannerManager.handleScan(publicKey, context: .main, isCurrent: isCurrent)
+            }
+        }
+    }
+
+    /// Whether a contact link is still the one the user opened: the app unlocked and active, no restore or deletion running,
+    /// and the session it started with still signed in.
+    private func contactLinkCheck(isUnlocked: @escaping () -> Bool, session: PubkyProfileManager.SignedInSession?) -> () -> Bool {
+        let profile = pubkyProfile
+        return {
+            guard isUnlocked(), UIApplication.shared.applicationState == .active, !profile.isRestoringSession,
+                  !profile.isDeletingProfile else { return false }
+            return profile.currentSession == session
         }
     }
 
