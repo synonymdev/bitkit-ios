@@ -691,9 +691,10 @@ extension ChannelFreeRailTests {
         let expiresAt = try Self.invoiceExpiresAt()
         Bitkit.LightningService.shared.now = { Date(timeIntervalSince1970: expiresAt - 600) }
         rail.balanceSats = 100_000
-        rail.errorAfterSubmission = Bitkit.SparkManager.bolt11SendFailure(
+        rail.errorAfterSubmission = await Bitkit.SparkManager.bolt11SendFailure(
             SdkError.SparkError("Tree service error: generic error: Failed to select leaves after all retries"),
-            isReusedKey: false
+            isReusedKey: false,
+            isUnsent: { true }
         )
         do {
             _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
@@ -702,6 +703,29 @@ extension ChannelFreeRailTests {
             XCTAssertFalse(error is Bitkit.ChannelFreeRailSendRefused, "\(error)")
         }
         rail.errorAfterSubmission = nil
+    }
+
+    func testAShortBalanceTheOperatorsCantRuleOutHoldsTheInvoice() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        let service = Bitkit.LightningService.shared
+        let expiresAt = try Self.invoiceExpiresAt()
+        service.now = { Date(timeIntervalSince1970: expiresAt - 600) }
+        rail.balanceSats = 100_000
+        for isUnsent in [true, false] {
+            rail.errorAfterSubmission = await Bitkit.SparkManager.bolt11SendFailure(
+                SdkError.InsufficientFunds(tokenIdentifier: nil), isReusedKey: false, isUnsent: { isUnsent }
+            )
+            do {
+                _ = try await service.send(bolt11: Self.invoice)
+                XCTFail("Expected the send to fail")
+            } catch {
+                XCTAssertEqual(error is Bitkit.ChannelFreeRailSendRefused, isUnsent, "\(error)")
+            }
+            XCTAssertEqual(service.railSendHolds[hash] == nil, isUnsent)
+        }
+        rail.errorAfterSubmission = nil
+
+        await assertRefusedAsDuplicate()
     }
 
     func testASparkSendInDoubtAfterALeafFailureEndsAtItsInvoicesExpiry() async throws {
@@ -2871,13 +2895,6 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 1000, isReady: true, balanceSats: 100_000))
         XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: false, balanceSats: 100_000))
         XCTAssertFalse(SendSheet.sparkTakesAmount(invoiceSats: 0, isReady: true, balanceSats: 0))
-    }
-
-    func testInsufficientFundsInsideTheSparkSendIsARefusal() {
-        let failure = Bitkit.SparkManager.sendPaymentFailure(SdkError.InsufficientFunds(tokenIdentifier: nil))
-
-        XCTAssertTrue(failure is Bitkit.ChannelFreeRailSendRefused, "\(failure)")
-        XCTAssertFalse(Bitkit.SparkManager.sendPaymentFailure(SdkError.SparkError("operators")) is Bitkit.ChannelFreeRailSendRefused)
     }
 
     func testSendableSatsDoesNotOverflowOnAHugeBalance() {

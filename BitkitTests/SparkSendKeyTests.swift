@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BreezSdkSpark
+import LDKNode
 import XCTest
 
 final class SparkSendKeyTests: XCTestCase {
@@ -74,32 +75,62 @@ final class SparkSendKeyTests: XCTestCase {
         XCTAssertEqual(SparkSendAttempts.next(paymentHash: paymentHash, secret: secret, failedIds: []), 0)
     }
 
-    func testAShortBalanceUnderAReusedKeyStaysInDoubt() {
+    func testAShortBalanceUnderANewKeyIsARefusalOnlyWhileTheOperatorsShowNoSend() async {
         let shortBalance = SdkError.InsufficientFunds(tokenIdentifier: nil)
 
-        // An earlier attempt under the key may have committed a transfer, which Spark returns once it can pick leaves.
-        let reused = Bitkit.SparkManager.bolt11SendFailure(shortBalance, isReusedKey: true)
-        let fresh = Bitkit.SparkManager.bolt11SendFailure(shortBalance, isReusedKey: false)
+        // The SDK selects leaves again after an operator error, so the balance can be short as its transfer went out.
+        let sent = await Bitkit.SparkManager.bolt11SendFailure(shortBalance, isReusedKey: false, isUnsent: { false })
+        let unsent = await Bitkit.SparkManager.bolt11SendFailure(shortBalance, isReusedKey: false, isUnsent: { true })
 
-        XCTAssertFalse(reused is Bitkit.ChannelFreeRailSendRefused, "\(reused)")
-        XCTAssertTrue(fresh is Bitkit.ChannelFreeRailSendRefused, "\(fresh)")
+        XCTAssertFalse(sent is Bitkit.ChannelFreeRailSendRefused, "\(sent)")
+        XCTAssertTrue(unsent is Bitkit.ChannelFreeRailSendRefused, "\(unsent)")
+        XCTAssertEqual(unsent.localizedDescription, t("other__pay_insufficient_spending_description"))
     }
 
-    func testLeavesSparkCantSelectKeepTheSendInDoubtUnderAnyKey() {
+    func testTheOperatorsShowASendUnsentOnlyWithoutALiveOrPaidOne() async {
+        func isUnsent(paysBySparkTransfer: Bool = false, _ status: () throws -> LDKNode.PaymentStatus?) async -> Bool {
+            await Bitkit.SparkManager.isUnsent(paysBySparkTransfer: paysBySparkTransfer, lightningSendStatus: { try status() })
+        }
+
+        let none = await isUnsent { nil }
+        let failed = await isUnsent { .failed }
+        let pending = await isUnsent { .pending }
+        let paid = await isUnsent { .succeeded }
+        let unreachable = await isUnsent { throw SdkError.NetworkError("operators unreachable") }
+        let transfer = await isUnsent(paysBySparkTransfer: true) { nil }
+
+        XCTAssertTrue(none)
+        XCTAssertTrue(failed, "the operators show a send failed only once every attempt at the invoice was returned")
+        XCTAssertFalse(pending)
+        XCTAssertFalse(paid)
+        XCTAssertFalse(unreachable, "a send the operators can't be asked about may have gone out")
+        XCTAssertFalse(transfer, "the operators show no direct Spark transfer")
+    }
+
+    func testAShortBalanceUnderAReusedKeyStaysInDoubt() async {
+        // An earlier attempt under the key may have committed a transfer, which Spark returns once it can pick leaves.
+        let reused = await Bitkit.SparkManager.bolt11SendFailure(
+            SdkError.InsufficientFunds(tokenIdentifier: nil), isReusedKey: true, isUnsent: { true }
+        )
+
+        XCTAssertFalse(reused is Bitkit.ChannelFreeRailSendRefused, "\(reused)")
+    }
+
+    func testLeavesSparkCantSelectKeepTheSendInDoubtUnderAnyKey() async {
         // The SDK selects leaves again after an operator error, so the failure can follow a committed transfer.
-        let reused = Bitkit.SparkManager.bolt11SendFailure(leafSelectionFailure, isReusedKey: true)
-        let fresh = Bitkit.SparkManager.bolt11SendFailure(leafSelectionFailure, isReusedKey: false)
+        let reused = await Bitkit.SparkManager.bolt11SendFailure(leafSelectionFailure, isReusedKey: true, isUnsent: { true })
+        let fresh = await Bitkit.SparkManager.bolt11SendFailure(leafSelectionFailure, isReusedKey: false, isUnsent: { true })
 
         XCTAssertFalse(reused is Bitkit.ChannelFreeRailSendRefused, "\(reused)")
         XCTAssertFalse(fresh is Bitkit.ChannelFreeRailSendRefused, "\(fresh)")
     }
 
-    func testAnExpiryUnderAReusedKeyKeepsTheSendInDoubt() {
+    func testAnExpiryUnderAReusedKeyKeepsTheSendInDoubt() async {
         // The attempt that used the key may have committed a transfer before the invoice expired.
         let expired = SdkError.InvalidInput("invoice has expired")
 
-        let reused = Bitkit.SparkManager.bolt11SendFailure(expired, isReusedKey: true)
-        let fresh = Bitkit.SparkManager.bolt11SendFailure(expired, isReusedKey: false)
+        let reused = await Bitkit.SparkManager.bolt11SendFailure(expired, isReusedKey: true, isUnsent: { true })
+        let fresh = await Bitkit.SparkManager.bolt11SendFailure(expired, isReusedKey: false, isUnsent: { false })
 
         XCTAssertFalse(reused is Bitkit.ChannelFreeRailSendRefused, "\(reused)")
         XCTAssertTrue(fresh is Bitkit.ChannelFreeRailSendRefused, "\(fresh)")
