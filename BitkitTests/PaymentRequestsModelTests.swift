@@ -242,6 +242,39 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.pending.map { $0.actionable?.period?.startsAt }, [renewal])
     }
 
+    func testARenewalThatFallsDueWhileTheListCantBeReadIsListedOnceItCan() async throws {
+        model = PaymentRequestsModel(host: host, checks: checks, retryDelay: 0.05, now: { [unowned self] in date })
+        try listRenewing()
+        await model.load()
+        host.failure = CocoaError(.fileReadUnknown)
+        date = start.addingTimeInterval(1)
+        try listRenewing()
+        for _ in 0 ..< 300 where host.reads < 4 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(host.reads, 4, "It is read again after each failure")
+        XCTAssertTrue(model.pending.isEmpty)
+
+        host.failure = nil
+        try await waitForPending()
+
+        XCTAssertEqual(model.pending.map { $0.actionable?.period?.startsAt }, [renewal])
+        let reads = host.reads
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(host.reads, reads, "Nothing is left to read again for")
+    }
+
+    func testAListThatCantBeReadIsReadAgainOnlyAfterAPause() async throws {
+        try listRenewing()
+        await model.load()
+        host.failure = CocoaError(.fileReadUnknown)
+        date = start.addingTimeInterval(1)
+
+        try await Task.sleep(for: .milliseconds(700))
+
+        XCTAssertEqual(host.reads, 2)
+    }
+
     func testAWalletThatClosedRenewsNothing() async throws {
         try listRenewing()
         await model.load()
