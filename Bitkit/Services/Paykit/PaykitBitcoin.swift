@@ -225,6 +225,20 @@ enum PaykitBitcoin {
             self = proof
         }
 
+        /// Whether the proof is of the form `identifier` names: a preimage, or the script of an address of that kind on any
+        /// network. One for another endpoint names no settlement.
+        func isForEndpoint(_ identifier: String) -> Bool {
+            guard case let .onchain(script, _) = self else { return PaykitBitcoin.isLightning(identifier) }
+            let networks: [LDKNode.Network] = [.bitcoin, .testnet, .signet, .regtest]
+            guard networks.contains(where: { PaykitBitcoin.isOnchain(identifier, network: $0) }) else { return false }
+            switch identifier.split(separator: "-").last {
+            case "p2wpkh": return script.count == 44 && script.hasPrefix("0014")
+            case "p2tr": return script.count == 68 && script.hasPrefix("5120")
+            case "p2sh": return script.count == 46 && script.hasPrefix("a914") && script.hasSuffix("87")
+            default: return script.count == 50 && script.hasPrefix("76a914") && script.hasSuffix("88ac")
+            }
+        }
+
         /// The settlement the proof names: the payment hash of a preimage, the script an on-chain payment paid. Every
         /// proof of a payment to one script names the same ID, whatever its transaction.
         var settlementId: Data? {
