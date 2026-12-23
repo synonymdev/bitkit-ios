@@ -195,6 +195,20 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         XCTAssertEqual(grants.ended, [])
     }
 
+    /// The real call, which checks the path before it signs in: `/` would name what every app may use.
+    func testGrantsAreEndedOnlyForAPathOfOneApp() async {
+        for path in ["/", "pub/pubky-dispatch/v1/apps/", "/pub/../apps.json"] {
+            do {
+                try await PaykitAuthorizedApps().endGrants(String(repeating: "11", count: 32), path)
+                XCTFail("Expected \(path) to be refused")
+            } catch let PubkyError.InvalidInput(reason) {
+                XCTAssertTrue(reason.contains("Pubky grant path"), reason)
+            } catch {
+                XCTFail("Unexpected error \(error)")
+            }
+        }
+    }
+
     // MARK: - A pubky linked from Pubky Ring
 
     /// Reads the key as the wallet does: the one Ring shares, never that of an identity Bitkit held before.
