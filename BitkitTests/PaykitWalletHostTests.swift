@@ -552,6 +552,56 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(stateStore.state?.isRestoring)
     }
 
+    /// Paykit tells a removal again at every read, so one that the opening after the restore missed counts at the next.
+    func testARestoredAppWhoseRemovalTheFirstOpeningMissedIsReplacedAtTheNext() async throws {
+        struct RemovedWallet: PaykitWakeWallet {
+            func receive() async throws -> PaykitWakeRead {
+                throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed"))
+            }
+
+            func requests() async throws -> [OneTimeRequest] {
+                []
+            }
+
+            func shutdown() async {}
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        FileManager.default.createFile(atPath: PaykitWalletStore.databaseUrl(in: directory).path, contents: Data())
+
+        for (name, failsFirst, feed, wakes) in [
+            ("behind more pages than an opening reads", false, [.unread, .ended], false),
+            ("the first read failed", true, [.ended], false),
+            ("a push wake read it first", true, [.ended], true),
+        ] as [(String, Bool, [PaykitRestoredFeed], Bool)] {
+            let steps = FakeSteps()
+            let stateStore = MemoryStateStore()
+            steps.feed = feed
+            steps.killAt = failsFirst ? .read : nil
+            let first = try await open(opening(steps, stateStore) { self.stored })
+            XCTAssertEqual(first.wallet, "restored", name)
+            if wakes {
+                var isLoaded = false
+                let wake = PaykitWalletWake(isEnabled: { true }, identity: { "pubkyA" }, directory: directory, enrollment: stateStore) { _, _ in
+                    isLoaded = true
+                    return RemovedWallet()
+                }
+                let requests = await wake.openForWake()
+                XCTAssertNil(requests, name)
+                XCTAssertTrue(isLoaded, name)
+            }
+            steps.calls = []
+
+            let opened = try await open(opening(steps, stateStore) { self.stored })
+
+            XCTAssertEqual(steps.calls, [.load, .read, .begin, .prepare, .approve, .accept, .complete], name)
+            XCTAssertNil(opened.unfinished, name)
+            XCTAssertEqual(stateStore.state?.appId, Data([0xA1]), name)
+            XCTAssertNil(stateStore.state?.isRestoring, name)
+        }
+    }
+
     /// As after a profile deletion while the backup server couldn't be reached.
     func testARestoredAppThatLeftIsReplacedByANewOneOnceItsSignerRan() async throws {
         let steps = FakeSteps()
