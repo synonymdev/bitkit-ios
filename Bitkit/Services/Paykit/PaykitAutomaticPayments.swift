@@ -7,7 +7,6 @@ protocol PaykitAutomaticPaymentsWallet: Sendable {
     func allowances() async throws -> [AllowanceView]
     func requests() async throws -> [OneTimeRequest]
     func admits(peer: Data) async throws -> Bool
-    func finishReconciliation() async throws -> ReconciliationFinish
     func appId() async throws -> Data
 }
 
@@ -97,8 +96,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var deferred: [String: Date] = [:]
     private var pass: Task<Void, Never>?
     private var isAnotherPassDue = false
-    /// The wallet that has settled what a restore or a loss of the service's data left open.
-    private weak var reconciled: AnyObject?
+    /// Whether Paykit knows every payment made before this wallet opened, as the feed settled after a restore or a loss of the
+    /// service's data. Until then Paykit refuses to pay.
+    private var isReconciled = false
 
     init(
         wallet: @escaping @Sendable () async -> PaykitAutomaticPaymentsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -124,8 +124,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// After each `receive`. It runs beside the feed, which a payment that takes long would hold up. One pass at a time.
     @discardableResult
-    func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet) -> Task<Void, Never> {
+    func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool) -> Task<Void, Never> {
         lock.withLock {
+            self.isReconciled = isReconciled
             if let pass {
                 isAnotherPassDue = true
                 return pass
@@ -193,7 +194,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func payRequests(_ wallet: PaykitAutomaticPaymentsWallet) async throws {
-        let isReconciled = await finishReconciliation(wallet)
+        let isReconciled = lock.withLock { self.isReconciled }
         let allowances = try await payingAllowances(wallet)
         let requests = try await wallet.requests()
         guard !Task.isCancelled else { return }
@@ -221,22 +222,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 deferred[key] = isDeferred ? deferred[key] ?? now() : nil
             }
             Self.notifyRequestsChanged()
-        }
-    }
-
-    /// Whether Paykit knows every payment made before this wallet opened. It can take several reads, and until then Paykit
-    /// refuses to pay.
-    private func finishReconciliation(_ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
-        if lock.withLock({ reconciled === wallet as AnyObject }) {
-            return true
-        }
-        do {
-            guard case .done = try await wallet.finishReconciliation() else { return false }
-            lock.withLock { reconciled = wallet as AnyObject }
-            return true
-        } catch {
-            Logger.warn("Earlier payments not settled yet: \(PaykitWalletService.describe(error))", context: Self.context)
-            return false
         }
     }
 

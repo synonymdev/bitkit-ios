@@ -50,19 +50,6 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         func requests() async throws -> [OneTimeRequest] {
             listed
         }
-
-        private(set) var finishes = 0
-        private var unfinished: [Result<ReconciliationFinish, Error>] = []
-
-        /// What the next calls that settle a restore answer before one is done.
-        func set(unfinished: [Result<ReconciliationFinish, Error>]) {
-            self.unfinished = unfinished
-        }
-
-        func finishReconciliation() async throws -> ReconciliationFinish {
-            finishes += 1
-            return try unfinished.isEmpty ? .done(report: nil) : unfinished.removeFirst().get()
-        }
     }
 
     private struct Payment: Equatable {
@@ -193,13 +180,13 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private func service(paying allowances: [AllowanceView]) async -> PaykitAutomaticPayments {
         let service = service()
         await wallet.set(allowances: allowances)
-        await service.afterReceive(wallet).value
+        await service.afterReceive(wallet, isReconciled: true).value
         return service
     }
 
-    private func read(_ requests: [OneTimeRequest], by service: PaykitAutomaticPayments) async {
+    private func read(_ requests: [OneTimeRequest], by service: PaykitAutomaticPayments, isReconciled: Bool = true) async {
         await wallet.set(requests: requests)
-        await service.afterReceive(wallet).value
+        await service.afterReceive(wallet, isReconciled: isReconciled).value
     }
 
     private func peer(_ seed: UInt8 = 3) throws -> (publicKey: String, bytes: Data) {
@@ -261,11 +248,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     func testRequestsOlderThanTheAllowanceStayTheUsersForGood() async throws {
         let older = try request(1)
         await wallet.set(requests: [older])
-        await service().afterReceive(wallet).value
+        await service().afterReceive(wallet, isReconciled: true).value
         try await wallet.set(allowances: [allowance()])
         // What comes in the same read as an acceptance without a time can't be told apart from what came before it.
         try await wallet.set(requests: [older, request(2)])
-        await service().afterReceive(wallet).value
+        await service().afterReceive(wallet, isReconciled: true).value
         let newer = try request(3)
         try await read([older, request(2), newer], by: service())
 
@@ -279,9 +266,9 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await wallet.failNextRead()
         let restarted = service()
 
-        await restarted.afterReceive(wallet).value
+        await restarted.afterReceive(wallet, isReconciled: true).value
         XCTAssertEqual(payer.payments, [])
-        await restarted.afterReceive(wallet).value
+        await restarted.afterReceive(wallet, isReconciled: true).value
 
         XCTAssertEqual(payer.payments.map(\.request), [request.id])
     }
@@ -302,8 +289,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         let covered = await service.covered(among: [older, tolerated, newer, farAhead])
         XCTAssertEqual(covered, .init(waiting: Set(paid)), "None opens before the first pass")
-        await service.afterReceive(wallet).value
-        await self.service().afterReceive(wallet).value
+        await service.afterReceive(wallet, isReconciled: true).value
+        await self.service().afterReceive(wallet, isReconciled: true).value
 
         XCTAssertEqual(payer.payments.map(\.request), paid, "As in 3.2, with 30 seconds between the clocks")
     }
@@ -455,7 +442,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let service = try await service(paying: [allowance()])
         payer.holdNext()
         try await wallet.set(requests: [request(1), request(2)])
-        let pass = service.afterReceive(wallet)
+        let pass = service.afterReceive(wallet, isReconciled: true)
         while payer.payments.isEmpty {
             await Task.yield()
         }
@@ -575,7 +562,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         date.withLock { $0 += PaykitAutomaticPayments.hiddenWait }
 
         payer.holdNext()
-        let pass = service.afterReceive(wallet)
+        let pass = service.afterReceive(wallet, isReconciled: true)
         while payer.payments.count < 2 {
             await Task.yield()
         }
@@ -610,7 +597,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let requests = try [request(1), request(2)]
         await wallet.set(requests: requests)
         payer.holdNext()
-        let pass = service.afterReceive(wallet)
+        let pass = service.afterReceive(wallet, isReconciled: true)
         while payer.payments.isEmpty {
             await Task.yield()
         }
@@ -660,7 +647,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
         try await wallet.set(allowances: [allowance()])
         let service = service(canPay: { @MainActor in PaykitAutomaticPayments.canPayNow($0) })
-        await service.afterReceive(wallet).value
+        await service.afterReceive(wallet, isReconciled: true).value
         let request = try request()
 
         for (isRunning, isReady, balanceSats) in [(false, true, 100_000), (true, false, 100_000), (true, true, 1500)] as [(Bool, Bool, UInt64)] {
@@ -798,7 +785,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let service = try await service(paying: [allowance()])
         try await wallet.set(requests: [request(1), request(2)])
         payer.holdNext()
-        let pass = service.afterReceive(wallet)
+        let pass = service.afterReceive(wallet, isReconciled: true)
         while payer.payments.isEmpty {
             await Task.yield()
         }
@@ -815,14 +802,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let service = try await service(paying: [allowance()])
         try await wallet.set(requests: [request(1)])
         payer.holdNext()
-        let pass = service.afterReceive(wallet)
+        let pass = service.afterReceive(wallet, isReconciled: true)
         while payer.payments.isEmpty {
             await Task.yield()
         }
 
         try await wallet.set(requests: [request(1), request(2)])
-        service.afterReceive(wallet)
-        service.afterReceive(wallet)
+        service.afterReceive(wallet, isReconciled: true)
+        service.afterReceive(wallet, isReconciled: true)
         await payer.release()
         await pass.value
 
@@ -874,21 +861,17 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testNothingIsPaidUntilEarlierPaymentsAreSettled() async throws {
-        await wallet.set(unfinished: [.success(.later), .success(.later), .failure(WalletError.Closed)])
         let service = try await service(paying: [allowance()])
         let request = try request()
 
-        await read([request], by: service)
-        await read([request], by: service)
+        await read([request], by: service, isReconciled: false)
+        await read([request], by: service, isReconciled: false)
         let covered = await service.covered(among: [request])
         XCTAssertEqual(payer.payments, [])
         XCTAssertEqual(covered, .init(waiting: [request.id]))
 
         await read([request], by: service)
-        await read([request], by: service)
         XCTAssertEqual(payer.payments.map(\.request), [request.id])
-        let finishes = await wallet.finishes
-        XCTAssertEqual(finishes, 4, "Once done it isn't asked again")
     }
 
     // MARK: The payment journal

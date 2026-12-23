@@ -231,10 +231,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             true
         }
 
-        func finishReconciliation() async throws -> ReconciliationFinish {
-            .done(report: nil)
-        }
-
         private var cancelError: WalletError?
 
         func set(cancelError: WalletError?) {
@@ -478,6 +474,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     )
     /// Each reminder refresh, with the subscriptions it scheduled from.
     private let scheduled = OSAllocatedUnfairLock<[[PaykitSubscription.ID]]>(initialState: [])
+    /// How often a backup of the store was asked for.
+    private let storeChanges = OSAllocatedUnfairLock(initialState: 0)
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: subscriptionStates.url.deletingLastPathComponent())
@@ -533,6 +531,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             received: received,
             walletBackup: PaykitWalletBackupStore(load: { try JSONEncoder().encode(walletBackup) }, save: { _ in }),
             openIdentity: { openIdentity },
+            storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
             now: now
         )
     }
@@ -753,7 +752,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(incoming.isEmpty && sent.isEmpty)
 
         let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
-        let contacts = PaykitWalletContacts(wallet: { wallet }, blocksChanged: { host.notifyChanged() })
+        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: { host.notifyChanged() })
         try await contacts.saveContact(publicKey: contact.publicKey)
         await fulfillment(of: [told], timeout: 1)
 
@@ -993,6 +992,38 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let acknowledged = await wallet.acknowledged
         XCTAssertEqual(acknowledged, [outcome])
         XCTAssertEqual(ledger.saved, ["a1": .paid])
+    }
+
+    func testWhatThisWalletDoesItselfAsksForABackupOfTheStore() async throws {
+        func asks(_ name: String, _ change: () async throws -> Void) async throws {
+            let before = storeChanges.withLock { $0 }
+            try await change()
+            XCTAssertGreaterThan(storeChanges.withLock { $0 }, before, name)
+        }
+        let host = host()
+        let payer = try key(2)
+        await wallet.set(requests: [oneTime(payee: requestId.payee)])
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: requestId.payee, requestHash: hash)
+        )))
+        await wallet.set(activity: [[payee(1, hash: hash, status: .requested)]])
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(storeChanges.withLock { $0 }, 0, "The feed's own news moves its cursor")
+        try await asks("decline") { try await host.decline(requestId) }
+        try await asks("send") {
+            _ = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
+        }
+        try await host.followOrders(wallet)
+        let sent = try XCTUnwrap(orders.saved.first?.id)
+        try await asks("cancel") { try await host.cancelSentRequest(sent) }
+        try await asks("payment") { _ = try await host.pay(requestId, plan: lightningPlan) }
+        let outcome = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        await wallet.set(payments: [paymentEntry("a1")], outcomes: [outcome])
+        try await asks("outcome of a payment") { await host.afterReceive(wallet) }
+        try await asks("accept a subscription") { try await host.acceptSubscription(requestId, isHoldShown: false) }
+        try await asks("end a subscription") { try await host.endSubscription(requestId) }
     }
 
     @MainActor
@@ -4384,7 +4415,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         paid.allowance = Data([1])
         await wallet.set(allowances: [allowance(from: payee)])
         let automatic = automaticPayments(canPay: false)
-        await automatic.afterReceive(wallet).value
+        await automatic.afterReceive(wallet, isReconciled: true).value
         await wallet.set(requests: [covered, paid])
 
         let requests = try await host(automaticPayments: automatic).incomingRequests()
@@ -4416,11 +4447,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(allowances: [allowance(from: payee)])
         let automatic = automaticPayments()
         let host = host(automaticPayments: automatic)
-        await automatic.afterReceive(wallet).value
+        await automatic.afterReceive(wallet, isReconciled: true).value
 
         await wallet.set(recurring: [subscribed])
         await host.afterReceive(wallet)
-        await automatic.afterReceive(wallet).value
+        await automatic.afterReceive(wallet, isReconciled: true).value
 
         let (periods, allowances) = await (wallet.periodCalls.count, wallet.allowancePayCalls.count)
         XCTAssertEqual(periods, 0)

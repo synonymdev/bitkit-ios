@@ -3,6 +3,7 @@ import Combine
 import CryptoKit
 import Foundation
 import Network
+import os
 import VssRustClientFfi
 
 // MARK: - BackupService
@@ -207,6 +208,10 @@ class BackupService {
     private let stagedSparkExitState: () async throws -> String?
     private let restoreExitBackup: (SparkExitBackupV1) async throws -> Void
     private let isSparkExitActive: () async -> Bool
+    private let paykitStores: PaykitStoreBackups
+    /// The stored copy of Paykit's stores as this process last read or wrote it, for the wallet of a wipe generation; on
+    /// `stateQueue`. The server's client hands a copy over only once.
+    private var storedPaykitStores: (backup: PaykitStoreBackup, wipeGeneration: UInt64)?
     private let uploadBackup: (String, Data) async throws -> Void
     private let putMerged: PutMerged?
     private let mergeStoredCopy: MergeStored
@@ -248,6 +253,7 @@ class BackupService {
         connectionRecovery: ConnectionRecoveryService? = nil,
         backupData: ((BackupCategory) async throws -> Data)? = nil,
         isSparkExitActive: @escaping () async -> Bool = { @MainActor in SparkExitManager.shared.isExiting },
+        paykitStores: PaykitStoreBackups = .shared,
         usdtRecoveryBackup: UsdtRecoveryBackupStore = UsdtRecoveryBackupStore(),
         legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
         onchainAttempts: OnchainSendAttemptService = .shared,
@@ -298,6 +304,7 @@ class BackupService {
         self.stagedSparkExitState = stagedSparkExitState
         self.restoreExitBackup = restoreExitBackup
         self.isSparkExitActive = isSparkExitActive
+        self.paykitStores = paykitStores
         self.putMerged = putMerged
         self.mergeStoredCopy = mergeStoredCopy
         self.applyWalletAdditions = applyWalletAdditions
@@ -456,6 +463,9 @@ class BackupService {
             let version = SparkManager.shared.exitStateVersion
             if stateQueue.sync(execute: { sparkExitMark.claim(version: version) }) {
                 markBackupRequired(category: .sparkExit)
+            }
+            if paykitStores.needsBackup {
+                markBackupRequired(category: .paykitStore)
             }
 
             // Registered in the step that checks the generation, so a stop either runs first or finds the merge to wait
@@ -657,6 +667,8 @@ class BackupService {
                     }
                     try await uploadBackup(category.rawValue, data)
                 }
+            } else if category == .paykitStore {
+                try await backUpPaykitStore(wipeGeneration: wipeGeneration)
             } else {
                 if category == .metadata {
                     try await prepareMetadataBackup(generation: generation)
@@ -748,6 +760,11 @@ class BackupService {
             } else if case MetadataBackupError.deferred = error {
                 outcome = .busy
                 Logger.debug("Metadata backup deferred until wallet restoration and backup complete", context: "BackupService")
+            } else if case PaykitStoreBackups.Unavailable.payScreenOpen = error {
+                outcome = .busy
+                Logger.debug("Paykit store backup deferred while the pay screen is open", context: "BackupService")
+            } else if error is PaykitStoreBackups.Unavailable {
+                outcome = .temporarilyUnavailable
             } else if error is SparkExitBackupError {
                 // Backs off like an unreachable server: retrying every few seconds refetches several MB each time.
                 outcome = .temporarilyUnavailable
@@ -773,6 +790,52 @@ class BackupService {
             await resumeMetadataAfterWalletBackup(generation: generation)
         }
         return outcome
+    }
+
+    // MARK: - Paykit store
+
+    /// The Paykit app the wallet backup keeps for `identity`, nil when it keeps none that can be read. Throws when the backup
+    /// can't be reached, which says nothing about what it holds.
+    func storedPaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
+        guard let stored = try await fetchBackup(BackupCategory.paykitStore.rawValue) else { return nil }
+        do {
+            return try PaykitStoreBackup(stored: stored).store(of: identity)
+        } catch {
+            Logger.warn("Paykit's store not read from the backup: \(error)", context: "BackupService")
+            return nil
+        }
+    }
+
+    /// Puts the open wallet's store in the stored copy, which keeps those of other identities. One that must not go there
+    /// leaves the stored copy as it is and isn't tried again before its next change.
+    private func backUpPaykitStore(wipeGeneration: UInt64) async throws {
+        guard let putMerged, let taken = try await paykitStores.take() else { return }
+        let known = stateQueue.sync { storedPaykitStores?.wipeGeneration == wipeGeneration ? storedPaykitStores?.backup : nil }
+        let backup = OSAllocatedUnfairLock(initialState: known ?? PaykitStoreBackup())
+        do {
+            _ = try await putMerged(BackupCategory.paykitStore.rawValue, MergedCopy(version: 0, digest: nil), { stored in
+                let stored = try PaykitStoreBackup(stored: stored)
+                backup.withLock { $0 = stored }
+            }, { [self] in
+                try Task.checkCancellation()
+                try requireWipeGeneration(wipeGeneration)
+                return try backup.withLock {
+                    try $0.set(taken.store, of: taken.identity)
+                    return try $0.encoded()
+                }
+            })
+            stateQueue.sync { storedPaykitStores = (backup.withLock { $0 }, wipeGeneration) }
+        } catch let refusal as PaykitStoreBackup.Refusal {
+            Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
+        }
+        try requireWipeGeneration(wipeGeneration)
+        paykitStores.settled(taken)
+    }
+
+    /// For a wallet about to be deleted, while its Paykit app is still open.
+    func backUpChangedPaykitStore() async {
+        guard paykitStores.needsBackup else { return }
+        await triggerBackup(category: .paykitStore)
     }
 
     private func prepareMetadataBackup(generation: UInt64) async throws {
@@ -1336,6 +1399,13 @@ class BackupService {
             }
             .store(in: &listeners)
 
+        paykitStores.changedPublisher
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markObservedBackupRequired(category: .paykitStore)
+            }
+            .store(in: &listeners)
+
         SparkManager.exitStateChangedPublisher
             .sink { [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
@@ -1461,6 +1531,10 @@ class BackupService {
             return isWipingOrRestoringUsdt()
         }
         if category == nil || category == .wallet, UsdtRecoveryRestoreGate.isPending {
+            return true
+        }
+        // Its next feed read asks again.
+        if category == .paykitStore, !paykitStores.isReady {
             return true
         }
         return stateQueue.sync {
@@ -1598,10 +1672,14 @@ class BackupService {
         }
     }
 
-    /// An active exit defers the SPARK_EXIT upload and keeps it required, so while one runs that category is no failure.
+    /// An active exit defers the SPARK_EXIT upload and keeps it required, so while one runs that category is no failure. Nor is
+    /// Paykit's store while its wallet isn't open.
     private func hasFailedBackups(at currentTime: UInt64, isSparkExitActive: Bool = false) -> Bool {
         BackupCategory.allCases.contains { category in
             if category == .sparkExit, isSparkExitActive {
+                return false
+            }
+            if category == .paykitStore, !paykitStores.isReady {
                 return false
             }
             let status = getBackupStatus(category: category)
@@ -1644,9 +1722,9 @@ class BackupService {
     }
 
     /// The categories whose remote timestamp tells when the wallet was last backed up.
-    /// The Spark exit data is left out: reading its time downloads data that can reach several MB.
+    /// The Spark exit data and Paykit's store are left out: reading their time downloads data that can reach several MB.
     static let latestBackupTimeCategories = BackupCategory.allCases.filter {
-        $0 != .lightningConnections && $0 != .usdt && $0 != .sparkExit
+        $0 != .lightningConnections && $0 != .usdt && $0 != .sparkExit && $0 != .paykitStore
     }
 
     /// The remote keys read for the latest backup time. The legacy Blocktank key stays in, so a wallet whose newest backup
@@ -1698,7 +1776,8 @@ class BackupService {
     func scheduleFullBackup() async {
         let generation = currentSchedulingGeneration
         let currentTime = UInt64(Date().timeIntervalSince1970)
-        for category in BackupCategory.allCases {
+        // Paykit's store asks for its first backup itself, once there is one.
+        for category in BackupCategory.allCases where category != .paykitStore {
             updateBackupStatus(category: category) { status in
                 let newRequired = status.synced == 0 ? currentTime : status.required
                 return BackupItemStatus(
@@ -1921,6 +2000,9 @@ class BackupService {
                 )
             }
             return data
+        case .paykitStore:
+            // Written into the stored copy, see `backUpPaykitStore`.
+            throw PaykitStoreBackups.Unavailable.notTaken
         }
     }
 

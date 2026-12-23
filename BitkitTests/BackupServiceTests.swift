@@ -516,7 +516,8 @@ final class BackupServiceTests: XCTestCase {
     }
 
     func testScheduledBackupUploadsChangesFromEveryCategory() async throws {
-        for category in BackupCategory.allCases where category != .lightningConnections {
+        // Paykit's store goes into the stored copy instead, see `PaykitStoreUploadTests`.
+        for category in BackupCategory.allCases where category != .lightningConnections && category != .paykitStore {
             let suite = "BackupServiceTests.\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
             defer { defaults.removePersistentDomain(forName: suite) }

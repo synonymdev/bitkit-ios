@@ -373,7 +373,7 @@ final class PaykitWalletContactsTests: XCTestCase {
             deny: [blocked.bytes]
         )
         let changes = OSAllocatedUnfairLock(initialState: 0)
-        let host = PaykitWalletContacts(wallet: { wallet }, blocksChanged: { changes.withLock { $0 += 1 } })
+        let host = PaykitWalletContacts(wallet: { wallet }, denyListChanged: { changes.withLock { $0 += 1 } })
 
         for person in [blocked, saved, replyOnly, unknown] {
             try await host.blockContact(publicKey: person.publicKey, evenIfSaved: { false }, isStillCurrent: { true })

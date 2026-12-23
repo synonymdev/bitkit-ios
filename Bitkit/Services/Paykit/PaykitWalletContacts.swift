@@ -22,7 +22,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     private let wallet: @Sendable () async -> PaykitContactsWallet?
     private let subscriptionEnds: @Sendable (_ publicKey: String) async throws -> [Date?]
     /// Runs after each block and unblock, so the request lists follow it at once.
-    private let blocksChanged: @Sendable () -> Void
+    private let denyListChanged: @Sendable () -> Void
     /// Told who was saved and who is being removed, so the first gets a payment list and the second's is taken back.
     private let lists: PaykitContactLists
     private let turns = Turns()
@@ -32,12 +32,12 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         subscriptionEnds: @escaping @Sendable (_ publicKey: String) async throws -> [Date?] = {
             try await PaykitWalletRequests.shared.activeSubscriptionEnds(with: $0)
         },
-        blocksChanged: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() },
+        denyListChanged: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() },
         lists: PaykitContactLists = .shared
     ) {
         self.wallet = wallet
         self.subscriptionEnds = subscriptionEnds
-        self.blocksChanged = blocksChanged
+        self.denyListChanged = denyListChanged
         self.lists = lists
     }
 
@@ -63,7 +63,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         try await turns.run {
             if try await wallet.allowList().deny.contains(peer) {
                 try await wallet.unblock(peer: peer)
-                blocksChanged()
+                denyListChanged()
             }
             try await wallet.keepPeer(peer: peer)
             await lists.contactSaved(publicKey)
@@ -101,7 +101,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 await lists.contactRemoved(publicKey, wallet: wallet)
             }
             try await wallet.block(peer: peer)
-            blocksChanged()
+            denyListChanged()
         }
     }
 

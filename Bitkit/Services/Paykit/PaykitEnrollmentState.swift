@@ -16,6 +16,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var scopes: String?
     /// The homeserver session Pubky Ring granted with its approval, for an identity Ring manages.
     var ringSession: String?
+    /// Set from a restore out of the wallet backup until the restored app read its feed to the end and signs again.
+    var isRestoring: Bool?
 
     static func fresh(
         identity: String,

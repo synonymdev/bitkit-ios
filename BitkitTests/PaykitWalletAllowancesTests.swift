@@ -221,6 +221,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     private let journalStore = PaykitMemoryJournalStore()
     private let told = OSAllocatedUnfairLock(initialState: [PaykitAllowanceEvent]())
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
+    /// How often a backup of the store was asked for.
+    private let storeChanges = OSAllocatedUnfairLock(initialState: 0)
 
     override func setUp() {
         super.setUp()
@@ -238,11 +240,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     private func host() -> PaykitWalletAllowances {
-        let (wallet, told, isEnabled) = (wallet, told, isEnabled)
+        let (wallet, told, isEnabled, storeChanges) = (wallet, told, isEnabled, storeChanges)
         return PaykitWalletAllowances(
             wallet: { wallet }, state: stateFile,
             automaticPayments: PaykitAutomaticPayments(wallet: { nil }), isEnabled: { isEnabled.withLock { $0 } },
-            tell: { event in told.withLock { $0.append(event) } }
+            tell: { event in told.withLock { $0.append(event) } },
+            storeChanged: { storeChanges.withLock { $0 += 1 } }
         )
     }
 
@@ -391,6 +394,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(proposals.map(\.terms), [PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000)])
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["acceptExecutable 01 true", "accept 02"])
+    }
+
+    func testWhatThisWalletDoesItselfAsksForABackupOfTheStore() async throws {
+        func asks(_ name: String, _ change: () async throws -> Void) async throws {
+            let before = storeChanges.withLock { $0 }
+            try await change()
+            XCTAssertGreaterThan(storeChanges.withLock { $0 }, before, name)
+        }
+        let host = host()
+        try await wallet.set(views: [view(1, consented: true)])
+        await host.afterReceive(wallet)
+        XCTAssertEqual(storeChanges.withLock { $0 }, 0, "The feed's own news moves its cursor")
+
+        try await asks("propose") { try await host.propose(to: counterparty().publicKey, limits: Self.limits) }
+        try await asks("accept") { try await host.accept(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false)))) }
+        try await asks("reject") { try await host.reject(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false)))) }
+        try await asks("end") { try await host.end(XCTUnwrap(PaykitAllowance(view(1)))) }
+        try await wallet.set(views: [view(1, confirmationNeeded: true)])
+        try await asks("resume") { try await host.resumeAutomaticPayments(after: .needsConfirmation) }
+        try await wallet.set(views: [view(1)])
+        try await asks("first grant") { await host.afterReceive(wallet) }
+        try await wallet.set(views: [view(2, role: .allowee, status: .proposed, proposedHere: false)])
+        try await asks("accept an offer") { await host.afterReceive(wallet) }
     }
 
     func testAResumeOrAnEndThatOwesARecordReadCatchesUpAndGoesAgain() async throws {
@@ -673,7 +699,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let automaticPayments = PaykitAutomaticPayments(wallet: { other }, file: file, journal: PaykitMethodJournal(store: journalStore))
         let host = PaykitWalletAllowances(
             wallet: { [wallet] in wallet }, state: stateFile,
-            automaticPayments: automaticPayments, tell: { _ in }
+            automaticPayments: automaticPayments, tell: { _ in }, storeChanged: {}
         )
 
         try await host.accept(XCTUnwrap(PaykitAllowance(view(1, role: .allowee, status: .proposed, proposedHere: false))))
@@ -694,7 +720,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try file.mutate { $0.payingAllowances = [Data([1]).hex] }
         let automaticPayments = PaykitAutomaticPayments(wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore))
         let host = PaykitWalletAllowances(
-            wallet: { [wallet] in wallet }, state: stateFile, automaticPayments: automaticPayments, tell: { _ in }
+            wallet: { [wallet] in wallet }, state: stateFile, automaticPayments: automaticPayments, tell: { _ in }, storeChanged: {}
         )
         let requests = try await paying.requests()
         let before = await automaticPayments.covered(among: requests)
@@ -723,10 +749,6 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func admits(peer _: Data) async throws -> Bool {
             true
-        }
-
-        func finishReconciliation() async throws -> ReconciliationFinish {
-            .done(report: nil)
         }
 
         func requests() async throws -> [OneTimeRequest] {

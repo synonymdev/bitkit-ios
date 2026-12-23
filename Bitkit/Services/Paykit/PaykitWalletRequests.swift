@@ -209,6 +209,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let received: PaykitReceivedPayments
     private let walletBackup: PaykitWalletBackupStore
     private let openIdentity: @Sendable () -> String?
+    /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
+    private let storeChanged: @Sendable () -> Void
     private let now: @Sendable () -> Date
     private let lock = NSLock()
     private var outcomesTail: Task<Void, Error>?
@@ -270,11 +272,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         received: PaykitReceivedPayments = .live,
         walletBackup: PaykitWalletBackupStore = .keychain,
         openIdentity: @escaping @Sendable () -> String? = { PaykitWalletService.openWalletIdentity },
+        storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
         self.walletBackup = walletBackup
         self.openIdentity = openIdentity
+        self.storeChanged = storeChanged
         self.now = now
         self.destinationWallet = destinationWallet
         self.canPayWithoutRequest = canPayWithoutRequest
@@ -376,6 +380,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 // An acceptance that landed earlier.
             }
         }
+        storeChanged()
         notifyChanged()
         await refreshReminders()
     }
@@ -745,6 +750,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch let error as WalletError where Self.isRecovery(error) || Self.leavesPaymentOpen(error) {
             decision = .error(error: error)
         }
+        storeChanged()
         notifyChanged()
         switch decision {
         case let .outcome(outcome):
@@ -833,6 +839,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // A subscription that ends takes the payments of its periods with it.
             lock.withLock { reviewedRequests.filter { $0.key.request == id }.compactMap { $0.value() } }.forEach { $0.close() }
         }
+        storeChanged()
         notifyChanged()
         await refreshReminders()
     }
@@ -974,9 +981,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             case let refusal? where !Self.leavesOutcomeOpen(refusal):
                 try? dropOrder(order.id)
                 throw Self.failure(of: refusal)?.code() == Self.notAdmittedCode ? PaykitRequestsError.contactCantReceive : error
-            default: return try await lookedUp(order, after: error, wallet: wallet)
+            default:
+                storeChanged()
+                return try await lookedUp(order, after: error, wallet: wallet)
             }
         }
+        storeChanged()
         // Only the hash, the message and the sending status change: the feed may have matched the order to its record
         // meanwhile. A request Paykit only queued stays sending until the payer's inbox accepts it.
         let requestHash = sent.request?.requestHash
@@ -1115,6 +1125,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
             throw PaykitRequestsError.unknownRequest
         }
+        storeChanged()
         try setCancelled(id)
         notifyChanged()
     }
@@ -1352,6 +1363,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }
         )
         try await handler.handle(outcomes)
+        storeChanged()
         notifyChanged()
     }
 
@@ -1417,6 +1429,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             } catch {
                 Logger.warn("Paykit subscription payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
+        }
+        if changed {
+            storeChanged()
         }
         let current = changed ? try await ownActivity(wallet) : records
         var deliveries: [String: MessageDelivery] = [:]
