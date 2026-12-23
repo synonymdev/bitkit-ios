@@ -228,6 +228,21 @@ final class ShopContactImporterTests: XCTestCase {
         XCTAssertEqual(saves, [first])
     }
 
+    func testASellerDeletedOnAnotherDeviceDuringAnEarlierSaveStaysDeleted() async throws {
+        let (first, second, owner) = ("pubky\(seller)", "pubky\(other)", "pubky\(buyer)")
+        let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
+        let host = RecordingContactsHost(saved: [], blocked: [])
+
+        _ = try await ShopContactImporter.saveContacts(to: host, deleted: deleted, readDeletions: {
+            if await host.saves == [first] {
+                deleted.merge([owner: [second]])
+            }
+        })([first, second], owner) { true }
+
+        let saves = await host.saves
+        XCTAssertEqual(saves, [first])
+    }
+
     func testASellerDeletedOnAnotherDeviceStaysAwayUntilThatIsKnown() async throws {
         let (sold, owner) = ("pubky\(seller)", "pubky\(buyer)")
         let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())

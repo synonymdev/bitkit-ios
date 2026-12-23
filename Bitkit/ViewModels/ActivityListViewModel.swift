@@ -46,6 +46,8 @@ class ActivityListViewModel: ObservableObject {
     private var tagsCancellable: AnyCancellable?
     private var tabCancellable: AnyCancellable?
     private var activitiesChangedCancellable: AnyCancellable?
+    /// The last contact change asked for each payment, by `<wallet id>:<payment id>`.
+    private var latestAssignments: [String: UUID] = [:]
 
     @Published private(set) var availableTags: [String] = []
 
@@ -279,15 +281,19 @@ class ActivityListViewModel: ObservableObject {
         try await coreService.activity.get(contact: publicKey, sortDirection: .desc)
     }
 
+    /// Of two calls for one payment the later one counts, also when the earlier one still waits for the sync.
     func setContact(
         _ contactPublicKey: String?,
         forPaymentId paymentId: String,
         walletId: String = WalletScope.default,
         syncLdkPayments: Bool = true
     ) async throws {
+        let assignment = UUID()
+        latestAssignments["\(walletId):\(paymentId)"] = assignment
         if syncLdkPayments {
             try? await syncLdkNodePayments()
         }
+        guard latestAssignments["\(walletId):\(paymentId)"] == assignment else { return }
 
         try await coreService.activity.setContact(contactPublicKey, forActivity: paymentId, walletId: walletId)
         await syncState()
