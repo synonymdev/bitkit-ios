@@ -107,8 +107,13 @@ final class PaykitContactListsTests: XCTestCase {
         }
 
         func removeReply(peer _: Data) async throws {}
-        func block(peer _: Data) async throws {}
-        func unblock(peer _: Data) async throws {}
+        func block(peer: Data) async throws {
+            denied.append(peer)
+        }
+
+        func unblock(peer: Data) async throws {
+            denied.removeAll { $0 == peer }
+        }
     }
 
     /// The Bitcoin wallet the lists are made from: every address and invoice it gives is new.
@@ -854,6 +859,21 @@ final class PaykitContactListsTests: XCTestCase {
             .removeContact(publicKey: alice.publicKey)
         // In another app, before this one read the contacts again.
         try await wallet.keepPeer(peer: alice.bytes)
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAContactBlockedHereAndUnblockedInAnotherAppGetsANewList() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+        try await contacts.blockContact(publicKey: alice.publicKey, evenIfSaved: { true }, isStillCurrent: { true })
+        await receive(lists, wallet)
+        try await wallet.unblock(peer: alice.bytes)
         await receive(lists, wallet)
 
         let published = await wallet.published

@@ -103,6 +103,9 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 await lists.contactRemoved(publicKey, wallet: wallet)
             }
             try await wallet.block(peer: peer)
+            if isSaved {
+                await lists.removalEnded(publicKey)
+            }
             denyListChanged()
         }
     }
