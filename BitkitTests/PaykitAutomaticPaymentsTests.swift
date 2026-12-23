@@ -516,6 +516,18 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(covered, .init())
     }
 
+    func testNothingIsPaidWhileThePaymentJournalCantBeRead() async throws {
+        let service = try await service(paying: [allowance()])
+        store.breakStore()
+
+        let request = try request()
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments, [], "It may hold a payment of the request")
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered, .init(), "It opens for the user")
+    }
+
     func testNothingIsPaidWhileWhatIsTheUsersCantBeRead() async throws {
         let service = try await service(paying: [allowance()])
         try Data("not a state".utf8).write(to: file.url)
