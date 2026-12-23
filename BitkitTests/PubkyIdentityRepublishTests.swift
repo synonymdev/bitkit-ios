@@ -305,7 +305,7 @@ final class PubkyIdentityRepublishTests: XCTestCase {
     private let secretKeyHex = String(repeating: "01", count: 32)
 
     private enum Approval: CaseIterable {
-        case ordinary, companion, ring
+        case ordinary, ring
     }
 
     private func approve(_ kind: Approval, using republisher: PubkyIdentityRepublisher) async throws {
@@ -316,12 +316,6 @@ final class PubkyIdentityRepublishTests: XCTestCase {
         case .ordinary:
             try await PubkyService.approveAuth(
                 authUrl: authUrl, expectedCapabilities: "/pub/example/:rw", approvedClientID: "paykit.test",
-                secretKeyHex: secretKeyHex, republisher: republisher
-            )
-        case .companion:
-            try await PubkyService.approveAuthWithCompanionClaim(
-                authUrl: authUrl, approvedClientID: "paykit.test", claim: .watchOnlyAccountV1,
-                accountPayload: Data([1]) + Data(repeating: 0, count: 83),
                 secretKeyHex: secretKeyHex, republisher: republisher
             )
         case .ring:

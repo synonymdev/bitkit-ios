@@ -6,12 +6,15 @@ final class PaymentRequestPreparation {
     private(set) var request: PaykitIncomingRequest?
     private(set) var resolvedRoute: SendRoute?
     private let session: PubkyProfileManager.SignedInSession?
+    /// The user's opening of the request, nil when it opened by itself.
+    let openingId: PaymentRequestsModel.Opening.ID?
     var paymentContext: ContactPaymentContext?
     var isSuspendedForAppLock = false
 
-    init(request: PaykitIncomingRequest, session: PubkyProfileManager.SignedInSession?) {
+    init(request: PaykitIncomingRequest, session: PubkyProfileManager.SignedInSession?, openingId: PaymentRequestsModel.Opening.ID? = nil) {
         self.request = request
         self.session = session
+        self.openingId = openingId
     }
 
     func visibleRequest(

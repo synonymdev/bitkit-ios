@@ -57,6 +57,7 @@ class SheetViewModel: ObservableObject {
 
     @Published var activeSheetConfiguration: SheetConfiguration? = nil {
         didSet {
+            paykitStores.isPayScreenOpen = [.send, .quickpay].contains(activeSheetConfiguration?.id)
             if oldValue?.presentationID != activeSheetConfiguration?.presentationID {
                 presentationVersion &+= 1
                 let cleanup = oldValue?.sendState?.onDismiss
@@ -78,8 +79,15 @@ class SheetViewModel: ObservableObject {
     /// Whether the wallet may be worked on now; a wipe that started during a replacement's delay drops the sheet.
     private let allowsWalletWork: () -> Bool
 
-    init(allowsWalletWork: @escaping () -> Bool = { MainActor.assumeIsolated { WipeCoordinator.shared.allowsWalletWork } }) {
+    /// Told from here, as no view sees a sheet close while the lock screen is in the place of the main view.
+    private let paykitStores: PaykitStoreBackups
+
+    init(
+        allowsWalletWork: @escaping () -> Bool = { MainActor.assumeIsolated { WipeCoordinator.shared.allowsWalletWork } },
+        paykitStores: PaykitStoreBackups = .shared
+    ) {
         self.allowsWalletWork = allowsWalletWork
+        self.paykitStores = paykitStores
     }
 
     var isPubkyAuthApprovalShownOrPending: Bool {

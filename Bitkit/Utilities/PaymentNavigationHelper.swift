@@ -1,6 +1,5 @@
 import BitkitCore
 import Foundation
-import Paykit
 
 @MainActor
 struct PaymentNavigationHelper {
@@ -366,6 +365,6 @@ struct PaymentNavigationHelper {
         if underlyingError is CancellationError {
             return nil
         }
-        return underlyingError is WalletError ? t("other__try_again") : error.localizedDescription
+        return AppViewModel.toastDescription(for: error)
     }
 }

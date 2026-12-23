@@ -113,7 +113,8 @@ Transfer to Savings closes channels and withdraws the Spark balance in one flow.
 availability screen. On the advanced screen the user picks which channels and whether the Spark balance go
 (`SavingsSparkToggle`); all are selected by default.
 
-- The Spark withdrawal sends the whole balance to a Savings address with the fee taken from it, at the medium rate. A
+- The Spark withdrawal sends the whole balance to a Savings address of its own, which no contact gets and Receive doesn't
+  show, with the fee taken from it, at the medium rate. When none can be had, it takes the address Receive shows. A
   balance too small for the fee is refused, and a fee rise since the confirm screen needs another swipe. It runs before
   the channel closes, a Spark failure does not stop them, and on regtest it needs `readsSavingsChain`.
 - Channels close cooperatively; a close that keeps failing offers the Force Transfer sheet.

@@ -507,6 +507,175 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertEqual(sheets.sendSheetItem?.initialRoute, .amount, "Amount picks the source, so the amount reaches the router")
     }
 
+    /// Nothing the wallet holds is known before the node runs, so the payment is only kept until it can be read again.
+    @MainActor
+    func testAContactsLnurlReadWhileTheNodeIsOffWaitsForIt() async throws {
+        snapshotAppDefaultsDomain()
+        ToastWindowManager.shared.hideToast()
+        let lnurl = lnurlData(minSendableMsats: 5_000_000)
+        var isNodeRunning = false
+        let app = scanApp(isNodeRunning: { isNodeRunning }, lnurl: lnurl, canRouteThroughSpark: false)
+        let context = ContactPaymentContext(
+            publicKey: "contact", destinations: [Self.destination(PaykitBitcoin.lightningLnurl, lightning.value)]
+        )
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+
+        try await app.handleScannedData(lightning.value, claimedContactPaymentContext: context)
+        XCTAssertEqual(app.lnurlPayData, lnurl, "The payment opens and waits for the node")
+        XCTAssertTrue(app.contactPaymentAwaitsNode)
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+
+        isNodeRunning = true
+        try await app.handleScannedData(lightning.value, claimedContactPaymentContext: context)
+        XCTAssertEqual(app.lnurlPayData, lnurl)
+        XCTAssertFalse(app.contactPaymentAwaitsNode, "Read again with the node, it goes on to its review")
+    }
+
+    @MainActor
+    func testAScannedLnurlIsStillRefusedWhileTheNodeIsOff() async throws {
+        snapshotAppDefaultsDomain()
+        let app = scanApp(isNodeRunning: { false }, lnurl: lnurlData(minSendableMsats: 5_000_000), canRouteThroughSpark: false)
+
+        try await app.handleScannedData(lightning.value)
+
+        XCTAssertNil(app.lnurlPayData)
+        XCTAssertFalse(app.contactPaymentAwaitsNode)
+    }
+
+    @MainActor
+    func testAMixedBitcoinContactReadWhileTheNodeIsOffPicksItsSourceOnceTheNodeRuns() async throws {
+        snapshotAppDefaultsDomain()
+        var isNodeRunning = false
+        let app = scanApp(isNodeRunning: { isNodeRunning }, lnurl: lnurlData(minSendableMsats: 5_000_000), canRouteThroughSpark: true)
+        let context = ContactPaymentContext(
+            publicKey: "contact",
+            destinations: [
+                Self.destination(PaykitBitcoin.lightningLnurl, lightning.value), Self.destination("btc-regtest-p2wpkh", onchain.value),
+            ]
+        )
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+
+        try await app.handleScannedData(lightning.value, claimedContactPaymentContext: context)
+        XCTAssertTrue(app.contactPaymentAwaitsNode)
+
+        isNodeRunning = true
+        try await app.handleScannedData(lightning.value, claimedContactPaymentContext: context)
+        XCTAssertFalse(app.contactPaymentAwaitsNode)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning, "The channels that came up can pay it")
+    }
+
+    @MainActor
+    func testUsdtIsNotPickedOnlyBecauseTheNodeIsOff() async throws {
+        snapshotAppDefaultsDomain()
+        SettingsViewModel.shared.usdtPreference = .enabled
+        try XCTSkipUnless(SettingsViewModel.shared.isUsdtEnabled)
+        let app = scanApp(
+            isNodeRunning: { false }, lnurl: lnurlData(minSendableMsats: 5_000_000), canRouteThroughSpark: false, usdtBalance: 5_000_000
+        )
+        let context = ContactPaymentContext(
+            publicKey: "contact",
+            destinations: [
+                Self.destination(PaykitBitcoin.lightningLnurl, lightning.value), Self.destination("btc-regtest-p2wpkh", onchain.value),
+                Self.destination(PaykitUsdt.identifier, "0x1111111111111111111111111111111111111111"),
+            ]
+        )
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+
+        try await app.handleScannedData(lightning.value, claimedContactPaymentContext: context)
+
+        XCTAssertFalse(app.paykitUsesUsdt, "The Bitcoin balances read as zero without the node")
+        XCTAssertTrue(app.contactPaymentAwaitsNode)
+    }
+
+    /// A wallet whose channels hold 10,000 sats, which only a running node can tell.
+    @MainActor
+    private func scanApp(
+        isNodeRunning: @escaping () -> Bool, lnurl: LnurlPayData, canRouteThroughSpark: Bool, usdtBalance: UInt64? = nil
+    ) -> AppViewModel {
+        let address = onchain.value
+        return AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: isNodeRunning(),
+                        spendableOnchainBalanceSats: 0,
+                        totalLightningBalanceSats: isNodeRunning() ? 10000 : 0,
+                        hasChannels: isNodeRunning(),
+                        hasUsableChannels: isNodeRunning()
+                    )
+                },
+                canSendLightning: { isNodeRunning() && $0 <= 10000 },
+                decodeInvoice: { value in
+                    value == address
+                        ? .onChain(invoice: OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil))
+                        : .lnurlPay(data: lnurl)
+                },
+                canRouteThroughSpark: { canRouteThroughSpark }
+            ),
+            usdtBalance: { usdtBalance }
+        )
+    }
+
+    /// The payment names the wallet's first choice of a kind, so that is what the review has to show.
+    @MainActor
+    func testTheFirstDestinationOfEachKindIsShownAndPaid() async throws {
+        snapshotAppDefaultsDomain()
+        let taproot = "bcrt1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqc8gma6"
+        let segwit = onchain.value
+        var decoded: [String] = []
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 10000,
+                        hasChannels: false, hasUsableChannels: false
+                    )
+                },
+                canSendLightning: { $0 <= 10000 },
+                decodeInvoice: { value in
+                    decoded.append(value)
+                    return switch value {
+                    case let uri where uri.hasPrefix("lnurl"):
+                        .lnurlPay(data: LnurlPayData(
+                            uri: uri, callback: "https://example.com/pay", minSendable: 1000, maxSendable: 100_000_000, metadataStr: "[]",
+                            commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+                        ))
+                    case let bolt11 where bolt11.hasPrefix("invoice"):
+                        .lightning(invoice: LightningInvoice(
+                            bolt11: bolt11, paymentHash: Data([1]), amountSatoshis: 0, timestampSeconds: 1, expirySeconds: 3600,
+                            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+                        ))
+                    default: .onChain(invoice: OnChainInvoice(address: value, amountSatoshis: 0, label: nil, message: nil, params: nil))
+                    }
+                },
+                canRouteThroughSpark: { true }
+            )
+        )
+        let context = ContactPaymentContext(
+            publicKey: "contact",
+            destinations: [
+                Self.destination(PaykitBitcoin.lightningLnurl, "lnurl-a"), Self.destination(PaykitBitcoin.lightningLnurl, "lnurl-b"),
+                Self.destination(PaykitBitcoin.lightningBolt11, "invoice-a"), Self.destination(PaykitBitcoin.lightningBolt11, "invoice-b"),
+                Self.destination("btc-regtest-p2tr", taproot), Self.destination("btc-regtest-p2wpkh", segwit),
+            ]
+        )
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+
+        try await app.handleScannedData("lnurl-a", claimedContactPaymentContext: context)
+
+        XCTAssertEqual(app.lnurlPayData?.uri, "lnurl-a")
+        XCTAssertEqual(app.scannedLightningInvoice?.bolt11, "invoice-a")
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, taproot)
+        for kind in [PaykitDestinationKind.lnurl, .bolt11, .onchain] {
+            XCTAssertEqual(app.paykitDestination(for: kind)?.payload, context.destination(kind)?.payload, "\(kind)")
+        }
+        XCTAssertEqual(decoded, ["lnurl-a", "invoice-a", taproot], "One that isn't shown can't keep the payment from opening")
+    }
+
     private func lnurlData(minSendableMsats: UInt64) -> LnurlPayData {
         LnurlPayData(
             uri: lightning.value,

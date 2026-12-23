@@ -12,15 +12,17 @@ final class PaykitWalletWakeTests: XCTestCase {
         private(set) var calls: [Call] = []
         private var more: [Bool]
         private let listed: [OneTimeRequest]
+        private let isKeyRotated: Bool
 
-        init(more: [Bool] = [false], requests: [OneTimeRequest] = []) {
+        init(more: [Bool] = [false], requests: [OneTimeRequest] = [], isKeyRotated: Bool = false) {
             self.more = more
             listed = requests
+            self.isKeyRotated = isKeyRotated
         }
 
-        func receive() async throws -> Bool {
+        func receive() async throws -> PaykitWakeRead {
             calls.append(.receive)
-            return more.isEmpty ? false : more.removeFirst()
+            return PaykitWakeRead(more: more.isEmpty ? false : more.removeFirst(), isKeyRotated: isKeyRotated)
         }
 
         func requests() async throws -> [OneTimeRequest] {
@@ -105,6 +107,17 @@ final class PaykitWalletWakeTests: XCTestCase {
         XCTAssertEqual(calls, [.receive, .receive, .requests, .shutdown], "No payment resumes and no Allowance pays")
     }
 
+    func testANewReceiveKeyInTheWakeNeedsABackupAtTheNextOpening() async throws {
+        let backedUp = PaykitWalletStore.backedUpUrl(in: directory)
+        try Data("{}".utf8).write(to: backedUp)
+
+        _ = await wake { _, _ in FakeWallet() }.openForWake()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backedUp.path))
+
+        _ = await wake { _, _ in FakeWallet(isKeyRotated: true) }.openForWake()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backedUp.path))
+    }
+
     func testAWalletTheAppHoldsIsInUseAndTheWakeDoesNothing() async {
         var loads = 0
 
@@ -162,6 +175,15 @@ final class PaykitWalletWakeTests: XCTestCase {
             XCTFail("A lookup is never answered as never paid")
         } catch MethodError.Unknown {}
         let proof = PaykitBitcoin.Proof.lightning(preimage: String(repeating: "11", count: 32)).json
+        do {
+            _ = try await method.paidBy(
+                proof: MethodProof(
+                    endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1), attemptId: "a", proofJson: proof
+                ),
+                sender: PaykitTestIdentity.payer
+            )
+            XCTFail("A proof is never dropped as another's")
+        } catch MethodError.Unknown {}
         XCTAssertEqual(
             try method.settlementId(endpoint: PaykitBitcoin.lightningBolt11, proofJson: proof),
             try PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails.shared).settlementId(

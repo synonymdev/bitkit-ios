@@ -46,6 +46,7 @@ struct ProfileView: View {
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @Environment(\.copiedPopupDuration) private var copiedPopupDuration
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var isRefreshing = true
     @State private var showSignOutConfirmation = false
@@ -54,6 +55,8 @@ struct ProfileView: View {
     @State private var isSigningOut = false
     @State private var copiedPublicKey: String?
     @State private var hideCopiedPopupTask: Task<Void, Never>?
+    /// Whether the key the Paykit wallet opens with can be read; Pubky Ring can stop sharing it.
+    @State private var hasPaykitKey = false
 
     private var canEditProfile: Bool {
         pubkyProfile.currentSession != nil && pubkyProfile.profile != nil
@@ -90,6 +93,13 @@ struct ProfileView: View {
         .bottomSafeAreaPadding()
         .background(Color.customBlack)
         .navigationBarHidden(true)
+        .onAppear {
+            hasPaykitKey = PaykitWalletService.heldSecretKeyHex() != nil
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            guard newPhase == .active else { return }
+            hasPaykitKey = PaykitWalletService.heldSecretKeyHex() != nil
+        }
         .task {
             await refreshProfile()
         }
@@ -136,6 +146,10 @@ struct ProfileView: View {
                     .padding(.bottom, 16)
 
                 CustomDivider()
+
+                if Self.showsAuthorizedApps(isPaykitEnabled: PaykitFeatureFlags.isUIEnabled, hasPaykitKey: hasPaykitKey) {
+                    authorizedAppsRow
+                }
 
                 VStack(alignment: .leading, spacing: 0) {
                     if !profile.links.isEmpty {
@@ -186,6 +200,22 @@ struct ProfileView: View {
             }
             .accessibilityIdentifier("ProfileShare")
         }
+    }
+
+    /// Only the Paykit wallet lists the apps, with the key of the pubky.
+    static func showsAuthorizedApps(isPaykitEnabled: Bool, hasPaykitKey: Bool) -> Bool {
+        isPaykitEnabled && hasPaykitKey
+    }
+
+    private var authorizedAppsRow: some View {
+        Button {
+            navigation.navigate(.authorizedApps)
+        } label: {
+            SettingsRow(title: t("authorized_apps__title"))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("ProfileAuthorizedApps")
     }
 
     // MARK: - QR Code

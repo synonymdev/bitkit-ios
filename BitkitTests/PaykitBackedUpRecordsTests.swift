@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Combine
 import os
+import Paykit
 import XCTest
 
 /// `Fixtures/paykit-wallet-backup.json` is the same file in bitkit-android, with entries of both apps and a later one.
@@ -57,7 +58,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
             payer: XCTUnwrap(sample().usdtContacts[identity.hex]?.first { $0.key.hasSuffix(":12") }?.value), sats: 1500,
             note: "Coffee", createdAt: Date(timeIntervalSince1970: 1_766_361_600.123), expiresAt: Date(timeIntervalSince1970: 1_766_448_000.123),
             invoice: "lnbcrt15u1request", address: "bcrt1qrequest", requestHash: Data(repeating: 0x22, count: 32), status: .accepted,
-            paidAtMs: 1_766_365_200_000
+            paidAtMs: 1_766_365_200_000, paidWith: .lightning
         )
     }
 
@@ -73,6 +74,48 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         return count
     }
 
+    func testWhatWasTakenOverFrom32IsWrittenAsInTheSample() throws {
+        let sample = try sample()
+        let (alice, nameless) = (
+            "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady", "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo"
+        )
+        var backup = PaykitWalletBackup()
+        let payments = [
+            LegacyPaykitPayment(
+                id: "ccccdddd-1111-4222-8333-000000000001", contact: alice, amount: Amount(asset: "usd", value: "12.34"), at: 1_782_133_200_000,
+                kind: .paid
+            ),
+            LegacyPaykitPayment(
+                id: "ccccdddd-1111-4222-8333-000000000004", contact: nameless, amount: Amount(asset: "btc", value: "0.0002"),
+                at: 1_782_203_300_000, kind: .failed
+            ),
+            LegacyPaykitPayment(
+                id: "ccccdddd-1111-4222-8333-000000000002", contact: nameless, amount: Amount(asset: "btc", value: "0.00015"),
+                at: 1_782_203_400_250, kind: .pending
+            ),
+            LegacyPaykitPayment(
+                id: "ddddaabb-1111-4222-8333-000000000003", contact: alice, amount: Amount(asset: "usdt", value: "5"), at: 1_782_324_309_000,
+                kind: .received
+            ),
+        ]
+        XCTAssertFalse(backup.isLegacyNoticeShown(of: identity))
+
+        backup.addLegacyContacts([alice: "Alice", nameless: ""], except: [], of: identity)
+        backup.addLegacyPayments(payments, of: identity)
+        backup.setLegacyNoticeShown(of: identity)
+        backup.setLegacyImportDone(of: identity)
+
+        XCTAssertEqual(backup.parts["legacyImport"]?.object?[identity.hex], sample.parts["legacyImport"]?.object?[identity.hex])
+        XCTAssertEqual(sample.legacyContactNames(of: identity), [alice: "Alice", nameless: ""])
+        XCTAssertEqual(sample.legacyPayments(of: identity).sorted { $0.at < $1.at }, payments.filter { $0.kind != .failed })
+        XCTAssertTrue(sample.isLegacyNoticeShown(of: identity))
+        XCTAssertTrue(sample.isLegacyImportDone(of: identity))
+        XCTAssertEqual(sample.legacyContactNames(of: otherIdentity), [alice: "Bob"], "Each identity has its own")
+        XCTAssertEqual(sample.legacyPayments(of: otherIdentity), [])
+        XCTAssertFalse(sample.isLegacyNoticeShown(of: otherIdentity))
+        XCTAssertFalse(sample.isLegacyImportDone(of: otherIdentity))
+    }
+
     func testBothAppsRecordsComeBackAndTheNextBackupCarriesEveryPartOn() throws {
         let sample = try sample()
         try saved.update { $0.add(sample) }
@@ -83,7 +126,9 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertEqual(records.receipts.load(), sample.receipts.sorted())
         XCTAssertEqual(restored(iosRequest), try sampleOrder())
         XCTAssertEqual(restored(dollarRequest)?.sats, 5123)
-        XCTAssertNil(restored(dollarRequest)?.usdtUnits, "What a dollar request takes in USDT isn't its price")
+        XCTAssertEqual(restored(dollarRequest)?.price, PaykitAmount(asset: .usd, atomic: 500), "What it takes in USDT isn't its price")
+        XCTAssertEqual(restored(dollarRequest)?.usdtUnits, 5_000_000)
+        XCTAssertEqual(restored(dollarRequest)?.usdtReceived?.units, 5_000_000)
         XCTAssertEqual(restored(usdtRequest)?.usdtUnits, 2_500_000)
         XCTAssertEqual(orders.saved.count, 3, "Neither a status this version doesn't know nor another identity's request is shown")
         XCTAssertEqual(try records.snapshot().parts.filter { $0.key != "receipts" }, sample.parts.filter { $0.key != "receipts" })

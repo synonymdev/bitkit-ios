@@ -199,7 +199,7 @@ journey PR, which is what made this file conflict on every merge.
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker`, reached through Trezor Bridge on the host; the simulator has no Bluetooth LE and iOS cannot do WebUSB, so BLE pairing and USB are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | The OS notification-permission dialog | the one-shot `UNUserNotificationCenter` alert, reset with `xcrun simctl uninstall <device> to.bitkit` and a rebuild |
-| An incoming Payment Request from a contact | a second Bitkit instance saved as a contact, both built with Paykit UI enabled (`PaykitFeatureFlags.isUIEnabled`) — [payment-requests](payment-requests/README.md) |
+| An incoming Payment Request from a contact | a second Bitkit instance saved as a contact, both built with Paykit UI enabled (`PaykitFeatureFlags.isUIAvailable`) — [payment-requests](payment-requests/README.md) |
 | A Pubky identity and a two-wallet marketplace purchase | a Bitkit-generated Pubky profile, plus the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-auth](pubky-auth/README.md), [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, reached by a simulator app built with `E2E_BUILD`, whose default `E2E_BACKEND=local` targets the host at `127.0.0.1`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint |
 | Deep links handed to the app | `xcrun simctl openurl <device> "<uri>"`; only `bitkit://pubky-auth/setup` and `/signin`, `bitkit://contact?pubky=`, web URLs, Pubky callbacks and payment URIs route — there is no screen or sheet router — [pubky-auth](pubky-auth/README.md), [deeplinks](deeplinks), [Not ported](#not-ported) |
@@ -228,7 +228,7 @@ inset on the address-type toast, on both platforms.
 fixture the environment lacks; [payment-requests](payment-requests/README.md#retired-on-paykit-v02) says why for each:
 `payment-requests/absolute-payment-deadline.xml`, `accepted-device-ownership.xml`,
 `definite-pre-broadcast-retry.xml`, `delete-contact-with-active-subscription.xml`,
-`fixed-price-bitcoin.xml`, `fixed-quoted-confirmation.xml`, `issuer-interoperability.xml`,
+`fixed-price-bitcoin.xml`, `issuer-interoperability.xml`,
 `payment-deadline-history.xml`, `requested-resolution-failure.xml` and `unpayable-endpoint.xml`.
 
 **`subscriptions` Discover.** The subscriptions suite covers create, review, cancel/delete and
@@ -256,8 +256,8 @@ imported-contacts runs of `profile/delete-profile.xml`. They come back with the 
 contacts PR restores. The rest of `pubky-auth`, `profile` and `pubky-profile` keeps running.
 
 **`pubky-marketplace/paykit-only-approval.xml` and `paykit-reconnect.xml`.** They cover consent and
-cancellation for the Paykit-only `paykit-access-v1` claim. On Paykit v0.2 iOS accepts only the
-watch-only account claim and refuses `paykit-access-v1`, alone or combined, with the "Invalid auth
+cancellation for the Paykit-only `paykit-access-v1` claim. On Paykit v0.2 iOS accepts only a shop's
+watch-only account claim, alone or with its USDT address, and refuses `paykit-access-v1`, alone or combined, with the "Invalid auth
 request" toast (`PubkyAuthInvalidRequestToast`), so neither flow exists here. Android v0.2 still shows
 Paykit access for that claim.
 

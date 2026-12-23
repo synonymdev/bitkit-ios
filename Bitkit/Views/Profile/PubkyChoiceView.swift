@@ -14,6 +14,8 @@ struct PubkyChoiceView: View {
     /// Bumped to look the rows up again. The `.task` keyed on it stops the previous lookup, and SwiftUI stops it when the
     /// screen goes away.
     @State private var ringLoadGeneration = 0
+    /// One showing of the screen, during which Ring may open.
+    @State private var visit = PaykitOpenAttempt()
 
     private var hasRingIdentities: Bool {
         !ringPubkys.isEmpty
@@ -49,12 +51,16 @@ struct PubkyChoiceView: View {
     @MainActor
     static func adoptRingIdentity(
         _ pubky: String,
+        visit: PaykitOpenAttempt = PaykitOpenAttempt(),
         pubkyProfile: PubkyProfileManager,
+        shops: PaykitRingShopApproval? = nil,
         reloadRows: () -> Void
     ) async throws -> PubkyProfile? {
+        // A shop that waits for an earlier sign-in doesn't come back with this one.
+        (shops ?? .shared).signInEnded()
         pubkyProfile.cancelRingIdentityLookups(except: pubky)
         do {
-            return try await pubkyProfile.adoptRingIdentity(pubky: pubky)
+            return try await pubkyProfile.signInWithRingIdentity(pubky: pubky, visit: visit)
         } catch {
             reloadRows()
             throw error
@@ -76,8 +82,7 @@ struct PubkyChoiceView: View {
         contactsManager: ContactsManager,
         isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
     ) async -> Route? {
-        // A Ring identity has no contacts in Bitkit yet, so its follows aren't offered for import.
-        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending, !pubkyProfile.isRingAdoptedIdentity else {
+        guard isContactsEnabled, !pubkyProfile.isProfileSetupPending else {
             return destinationAfterAdoption(pubkyProfile: pubkyProfile)
         }
         // The adoption's own session: a sign-out or re-adoption of the same key during discovery replaces it.
@@ -127,6 +132,12 @@ struct PubkyChoiceView: View {
         .background(Color.customBlack)
         .navigationBarHidden(true)
         .task(id: ringLoadGeneration) { await loadIdentities() }
+        .onAppear { visit = PaykitOpenAttempt() }
+        .onDisappear {
+            visit.end()
+            // Back ends the wait for Ring. Its request stays open, for the next tap on the row or Ring's return.
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
+        }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
             pubkyProfile.forgetRingIdentityMisses()
@@ -209,14 +220,16 @@ struct PubkyChoiceView: View {
     private func startAdopting(_ pubky: String) {
         guard adoptingPubky == nil else { return }
         adoptingPubky = pubky
-        Task { await adopt(pubky) }
+        Task { [visit] in await adopt(pubky, visit: visit) }
     }
 
-    private func adopt(_ pubky: String) async {
+    private func adopt(_ pubky: String, visit: PaykitOpenAttempt) async {
         defer { adoptingPubky = nil }
 
         do {
-            guard let adopted = try await Self.adoptRingIdentity(pubky, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities) else {
+            guard let adopted = try await Self.adoptRingIdentity(
+                pubky, visit: visit, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities
+            ) else {
                 navigation.navigate(.createProfile)
                 return
             }

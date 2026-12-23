@@ -16,12 +16,22 @@ struct PaykitContactEntry: Equatable, Sendable {
 protocol PaykitContactsHost: Sendable {
     /// Kept peers, blocked ones left out, in the allow list's order.
     func contacts() async throws -> [PaykitContactEntry]
-    func saveContact(publicKey: String) async throws
+    /// Waits for a running block the user didn't pick, or that could block the contact right after. `onSaved` runs before
+    /// another one can.
+    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws
     /// Saves a contact the user didn't pick, such as a Shop seller. A blocked one stays blocked and one the user deleted stays
-    /// away, and it returns false.
-    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool
+    /// away, and it returns false. Throws once `isStillCurrent` no longer holds for the wallet it would save to.
+    func saveContactUnlessBlocked(
+        publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> Bool
     /// Waits for a running save the user didn't pick, or it could find nothing to remove yet.
     func removeContact(publicKey: String) async throws
+}
+
+extension PaykitContactsHost {
+    func saveContact(publicKey: String) async throws {
+        try await saveContact(publicKey: publicKey, onSaved: {})
+    }
 }
 
 enum PaykitContactsError: LocalizedError, Equatable {

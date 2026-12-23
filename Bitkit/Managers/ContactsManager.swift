@@ -58,13 +58,9 @@ enum ContactsManagerError: LocalizedError {
     case invalidPublicKey
     case cannotAddYourself
     case alreadyExists
-    /// A pubky adopted from Pubky Ring: Bitkit holds no key of its own to enroll its Paykit wallet with.
-    case ringIdentity
 
     var errorDescription: String? {
         switch self {
-        case .ringIdentity:
-            return t("contacts__unavailable_ring")
         case .invalidPublicKey:
             return t("contacts__add_error_invalid_key")
         case .cannotAddYourself:
@@ -172,6 +168,9 @@ class ContactsManager: ObservableObject {
     /// Sent whenever a load completes, the loader stops or a reset comes, so each waiting caller checks its turn again.
     private let loadSignal = CurrentValueSubject<Void, Never>(())
     private let shopContactImporter: ShopContactImporter
+    let legacyPaykitImport: LegacyPaykitImport
+    /// The names Bitkit 3.2 had for the owner's contacts, shown for those without an edit or a public name.
+    private var legacyNames: [String: String] = [:]
     private var isApplyingProfileRefresh = false
     private var profileRefresh: ContactProfileRefresh?
     private var profileRefreshCount = 0
@@ -207,7 +206,7 @@ class ContactsManager: ObservableObject {
     /// The sign-in in force now, nil while none is or one is changing. The loader's one check: a load applies only while
     /// the sign-in it was asked for is still this one.
     private let currentSignIn: @MainActor () -> AnyHashable?
-    private let isPaykitUIEnabled: Bool
+    private let isPaykitUIEnabled: () -> Bool
 
     init(
         contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
@@ -218,9 +217,10 @@ class ContactsManager: ObservableObject {
         currentIdentity: @escaping @Sendable () async -> String? = { await PubkyService.currentPublicKey() },
         currentDate: @escaping @Sendable () -> Date = { Date() },
         shopContactImporter: ShopContactImporter? = nil,
+        legacyPaykitImport: LegacyPaykitImport? = nil,
         walletStarts: PaykitWalletStarts? = nil,
         currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" },
-        isPaykitUIEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+        isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }
     ) {
         self.currentSignIn = currentSignIn
         self.isPaykitUIEnabled = isPaykitUIEnabled
@@ -234,6 +234,7 @@ class ContactsManager: ObservableObject {
         self.currentDate = currentDate
         self.shopContactImporter = shopContactImporter
             ?? ShopContactImporter(saveContacts: ShopContactImporter.saveContacts(to: contactsHost, deleted: deletedContacts))
+        self.legacyPaykitImport = legacyPaykitImport ?? LegacyPaykitImport(deleted: deletedContacts)
     }
 
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
@@ -247,7 +248,7 @@ class ContactsManager: ObservableObject {
             contactsRevision += 1
             forgetPaymentRequestReach(of: Set(oldValue.map(\.publicKey)).subtracting(contacts.map(\.publicKey)))
             // A contact added or imported here is checked at once, not only after the next load.
-            if isPaykitUIEnabled, Set(contacts.map(\.publicKey)) != Set(oldValue.map(\.publicKey)) {
+            if isPaykitUIEnabled(), Set(contacts.map(\.publicKey)) != Set(oldValue.map(\.publicKey)) {
                 refreshPaymentRequestReach()
             }
         }
@@ -331,6 +332,7 @@ class ContactsManager: ObservableObject {
 
     func reset() {
         shopContactImporter.reset()
+        legacyPaykitImport.reset()
         loaderEpoch += 1
         loader?.cancel()
         loader = nil
@@ -384,7 +386,12 @@ class ContactsManager: ObservableObject {
 
     // MARK: - Load Contacts
 
-    func importShopContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+    /// Saves the contacts the user didn't pick here: those from Bitkit 3.2, then the Shop's sellers. The Shop waits, or it
+    /// would bring back a seller the user deleted on 3.2 before that block is in.
+    func importSavedContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
+        guard try await legacyPaykitImport.run(for: publicKey, contactsSaved: {
+            try? await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
+        }, isStillCurrent: isSessionCurrent) else { return }
         _ = try await shopContactImporter.importPage(publicKey: publicKey, refreshContacts: {
             try await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
         }, isStillCurrent: isSessionCurrent)
@@ -509,13 +516,14 @@ class ContactsManager: ObservableObject {
                 let keys = entries.compactMap { PubkyPublicKeyFormat.normalized($0.publicKey) }.filter { seen.insert($0).inserted }
                 contactEdits.claim(seen, for: publicKey)
                 listOwner = publicKey
+                legacyNames = legacyPaykitImport.contactNames(of: publicKey)
                 list(keys, of: publicKey)
                 // A contact removed here and saved again, as from another device, is listed again and takes edits; an edit
                 // started before its removal is still refused by its removal count.
                 removedContactKeys.subtract(keys)
                 hasLoaded = true
 
-                if isPaykitUIEnabled {
+                if isPaykitUIEnabled() {
                     refreshPaymentRequestReach()
                 }
 
@@ -527,7 +535,7 @@ class ContactsManager: ObservableObject {
 
                 Logger.error("Failed to load contacts: \(error)", context: "ContactsManager")
                 if contacts.isEmpty || !hasLoaded {
-                    loadErrorMessage = error.localizedDescription
+                    loadErrorMessage = AppViewModel.toastDescription(for: error)
                 }
                 return .failed(error)
             }
@@ -535,10 +543,13 @@ class ContactsManager: ObservableObject {
         return .dropped
     }
 
-    /// Checks which contacts a payment can be requested from, all but those already known to be. A contact keeps what an
-    /// earlier check told until a later one tells more.
-    func refreshPaymentRequestReach(timeout: Duration = ContactsManager.paymentRequestReachTimeout) {
-        let keys = contacts.map(\.publicKey).filter { paymentRequestReach[$0] != .reachable && paymentRequestReachChecks[$0] == nil }
+    /// Checks which contacts a payment can be requested from, all or only `publicKey`, but those already known to be. A
+    /// contact keeps what an earlier check told until a later one tells more.
+    func refreshPaymentRequestReach(of publicKey: String? = nil, timeout: Duration = ContactsManager.paymentRequestReachTimeout) {
+        let keys = contacts.map(\.publicKey).filter { key in
+            paymentRequestReach[key] != .reachable && paymentRequestReachChecks[key] == nil
+                && publicKey.map { PubkyPublicKeyFormat.matches($0, key) } ?? true
+        }
         guard !keys.isEmpty else { return }
         lastPaymentRequestReachCheck += 1
         let number = lastPaymentRequestReachCheck
@@ -574,6 +585,21 @@ class ContactsManager: ObservableObject {
         Task { [weak self] in
             try? await Task.sleep(for: timeout)
             self?.offerUncheckedContacts(keys, number: number)
+        }
+    }
+
+    /// Whether a payment can be requested from this contact, once its check under way ended or after `timeout`. One not
+    /// known by then can be asked, as sending the request finds out.
+    func canRequestPayment(from publicKey: String, waitingAtMost timeout: Duration = .seconds(2)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            let key = contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }?.publicKey
+            let reach = key.flatMap { paymentRequestReach[$0] }
+            let isAnswered = key.map { reach == .reachable || (reach != nil && paymentRequestReachChecks[$0] == nil) } ?? hasLoaded
+            if isAnswered || ContinuousClock.now >= deadline {
+                return key != nil && reach != .unreachable
+            }
+            guard await (try? Task.sleep(for: .milliseconds(50))) != nil else { return false }
         }
     }
 
@@ -613,8 +639,11 @@ class ContactsManager: ObservableObject {
         if let edit = edits[publicKey] {
             return PubkyContact(publicKey: publicKey, profile: edit.profile.toProfile(publicKey: publicKey))
         }
-        let profile = resolvedProfiles[publicKey]?.profile ?? .forDisplay(publicKey: publicKey, name: name, imageUrl: nil)
-        return PubkyContact(publicKey: publicKey, profile: profile)
+        let name = name ?? legacyNames[publicKey]
+        return PubkyContact(
+            publicKey: publicKey,
+            profile: resolvedProfiles[publicKey]?.profile.withNameFallback(name) ?? .forDisplay(publicKey: publicKey, name: name, imageUrl: nil)
+        )
     }
 
     /// Keeps a running refresh that already looks up every one of `keys`, so reopening Contacts does not start the same
@@ -654,7 +683,9 @@ class ContactsManager: ObservableObject {
     /// Drops the result for a contact whose lookup a screen took over; the refresh leaves its own read of that contact
     /// running. Any other profile found joins the next batch.
     private func finishRefreshLookup(of publicKey: String, profile: PubkyProfile?, refreshID: Int) {
-        guard profileRefresh?.id == refreshID, profileRefresh?.pendingKeys.remove(publicKey) != nil, let profile else { return }
+        guard profileRefresh?.id == refreshID, profileRefresh?.pendingKeys.remove(publicKey) != nil,
+              let profile
+        else { return }
         rememberResolvedProfile(profile, for: publicKey)
         profileRefresh?.batchedProfiles[publicKey] = profile
         guard profileRefresh?.batchFlush == nil else { return }
@@ -754,7 +785,8 @@ class ContactsManager: ObservableObject {
         var hasChanges = false
         for index in refreshed.indices {
             let publicKey = refreshed[index].publicKey
-            guard let profile = profiles[publicKey],
+            // The old name can have come after the lookup.
+            guard let profile = profiles[publicKey]?.withNameFallback(legacyNames[publicKey]),
                   edits[publicKey] == nil,
                   !refreshed[index].profile.hasSameContent(as: profile)
             else { continue }
@@ -796,6 +828,7 @@ class ContactsManager: ObservableObject {
         removedContactKeys = []
         contactRemovals = [:]
         resolvedProfiles = [:]
+        legacyNames = [:]
         resolvedProfilesOwner = owner
         listOwner = nil
     }
@@ -858,7 +891,7 @@ class ContactsManager: ObservableObject {
             throw CancellationError()
         }
         try await overtaken(unless: isCurrent) {
-            try await contactsHost.saveContact(publicKey: prefixedKey)
+            try await savePicked(prefixedKey, of: owner, while: isCurrent)
         }
         guard isCurrent() else {
             Logger.info("Kept a contact add that a reset overtook out of the list", context: "ContactsManager")
@@ -875,6 +908,15 @@ class ContactsManager: ObservableObject {
         guard !contacts.contains(where: { $0.publicKey == prefixedKey }) else { return }
         contacts.append(PubkyContact(publicKey: prefixedKey, profile: profile))
         contacts.sort(by: Self.isOrderedByName)
+    }
+
+    /// Saves a contact the user picked, who then is none of those taken over from Bitkit 3.2 any more. Once a reset overtook
+    /// the save nothing is noted, as a wipe leaves nothing behind.
+    private func savePicked(_ publicKey: String, of owner: String?, while isCurrent: @escaping @MainActor () -> Bool) async throws {
+        try await contactsHost.saveContact(publicKey: publicKey) { @MainActor [legacyPaykitImport] in
+            guard let owner, isCurrent() else { return }
+            legacyPaykitImport.forget(publicKey, of: owner)
+        }
     }
 
     /// Runs `body`, reading its failure as a cancellation once the session it began in has ended.
@@ -923,7 +965,7 @@ class ContactsManager: ObservableObject {
             guard isCurrent() else { break }
             do {
                 try Task.checkCancellation()
-                try await contactsHost.saveContact(publicKey: contact.publicKey)
+                try await savePicked(contact.publicKey, of: owner, while: isCurrent)
                 imported.append(contact)
             } catch {
                 failure = error

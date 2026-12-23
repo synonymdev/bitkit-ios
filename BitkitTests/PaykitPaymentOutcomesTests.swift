@@ -244,12 +244,17 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data("not json".utf8))
     }
 
-    func testASwapRoutedOnchainPaymentUsesItsHoldPaymentsRow() async throws {
+    func testAnOnchainPaymentUsesTheRowTheActivityShowsForIt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
         var effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
-        effects.swapHoldHash = { $0 == "swap" ? "feed" : nil }
+        effects.onchainSend = { attemptId in
+            var send = PaykitRailOnchainSend(route: attemptId == "swap" ? .swap : .savings, address: "bcrt1q", sats: 1000, startedAt: 1)
+            send.holdHash = attemptId == "swap" ? "feed" : nil
+            send.candidateTxid = attemptId == "swap" ? nil : "prepared"
+            return send
+        }
         var swap = PaykitMethodAttempt(
             attemptId: "swap", endpoint: "bitcoin-p2wpkh", payload: "bcrt1q", amountValue: "0.00001", rail: .onchain, createdAtMs: 1
         )
@@ -264,6 +269,10 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap, isShown: false)
         XCTAssertEqual(checks.check(activityId: "feed")?.attemptId, "swap")
         XCTAssertNil(checks.check(activityId: "claim"))
+
+        savings.txid = nil
+        try await effects.apply(.uncertain(attemptId: "savings"), payment: nil, attempt: savings, isShown: false)
+        XCTAssertEqual(checks.check(activityId: "prepared")?.attemptId, "savings", "Its broadcast went unanswered, so it may be in the activity")
     }
 
     func testAHardwareWalletsPaymentIsShownInItsOwnActivityWithItsPayee() async throws {
@@ -284,8 +293,9 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let entry = try PaymentEntry(
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
             payee: BitkitCore.pubkyPublicKeyToBytes(value: BitkitCore.normalizePubkyPublicKey(value: payee)), requestHash: nil, period: nil,
-            amount: PaykitBitcoin.amount(sats: 1000),
-            endpoint: "bitcoin-p2wpkh", stage: .finished, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            allowance: nil, amount: PaykitBitcoin.amount(sats: 1000),
+            endpoint: "bitcoin-p2wpkh", stage: .finished, commitPending: false, restored: false, paidByMethod: true, recordHeld: false,
+            paid: nil, rate: nil, receipt: nil
         )
 
         try await effects.apply(failed, payment: entry, attempt: signed, isShown: false)

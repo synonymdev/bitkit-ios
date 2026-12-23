@@ -12,8 +12,8 @@ struct PaykitSentReceipt: Codable, Hashable {
     var payments: [String]?
 }
 
-/// The received payments whose receipt was sent before a restore, by payment hash or transaction ID in lower case: the
-/// orders that carry their receipts don't come back with it.
+/// The received payments whose receipt was sent before a restore, by payment hash, transaction ID or USDT transfer ID in
+/// lower case: the orders that carry their receipts don't come back with it.
 struct PaykitRestoredReceipts: @unchecked Sendable {
     var defaults: UserDefaults = .standard
     var orders: PaykitSentRequestStoring = PaykitSentRequestFile.live
@@ -48,17 +48,20 @@ struct PaykitRestoredReceipts: @unchecked Sendable {
 final class PaykitReceipts {
     static let shared = PaykitReceipts()
 
-    /// By payment hash or transaction ID, in lower case.
+    /// By payment hash, transaction ID or USDT transfer ID, in lower case.
     private(set) var states: [String: PaykitSentReceipt.State] = [:]
 
     private let restored: PaykitRestoredReceipts
+    private let isUIEnabled: () -> Bool
 
-    init(restored: PaykitRestoredReceipts = PaykitRestoredReceipts()) {
+    init(restored: PaykitRestoredReceipts = PaykitRestoredReceipts(), isUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }) {
         self.restored = restored
+        self.isUIEnabled = isUIEnabled
     }
 
+    /// Nil while Paykit is switched off. A view that reads it follows the switch.
     func state(_ payment: String) -> PaykitSentReceipt.State? {
-        states[payment.lowercased()]
+        isUIEnabled() ? states[payment.lowercased()] : nil
     }
 
     /// Reads the receipts, and again at each change until cancelled.

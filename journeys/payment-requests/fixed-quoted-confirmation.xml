@@ -1,0 +1,12 @@
+<journey name="fixed quoted request confirmation">
+  <description>
+    Verifies that a dollar request is confirmed in the bitcoin amount its own rate gives, and paid at exactly that amount. Bitkit iOS requests bitcoin only, so the requester is Bitkit Android on Paykit v0.2, whose dollar request carries the BTC/USD rate it was sent at. Requires two test wallets saved as each other's contacts, built with Paykit UI enabled, USDT turned off on the payer, and existing Bitcoin regtest funds on the payer; no mainnet payment is needed. Only the last step pays.
+  </description>
+  <actions>
+    <action>On the requester, send the payer a fixed 2.50 USD request accepting Bitcoin</action>
+    <action>On the payer, verify the request opens on Confirm (id "PaymentRequestConfirm") without an Amount screen, and that its BTC amount (id "ReviewAmount") cannot be edited</action>
+    <action>Note the BTC amount and close Send with a downward swipe from its drag indicator. Verify the request is still in the bell's sheet (id "PaymentRequestsBell", id "PaymentRequestsSheet")</action>
+    <action>Tap its Pay (id "PaymentRequestPay-&lt;requestHash&gt;") and verify Confirm shows the same BTC amount</action>
+    <action>Open an unpaid fixed 2.50 USD request accepting Bitcoin that the payer balance covers, note the exact BTC amount on Confirm and swipe to pay (id "GRAB"). Verify the success screen (id "SendSuccess") appears, the payer's activity shows that amount and the request reads paid on both sides.</action>
+  </actions>
+</journey>

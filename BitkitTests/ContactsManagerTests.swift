@@ -879,7 +879,7 @@ final class ContactsManagerTests: XCTestCase {
     // MARK: - Payment requests
 
     func testAContactAddedOrImportedIsCheckedForPaymentRequests() async throws {
-        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: true)
+        let manager = makeManager(host: FakeContactsHost(saved: []), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: { true })
         try await manager.loadContacts(for: ownerKey)
 
         try await manager.addContact(publicKey: aliceKey)
@@ -887,6 +887,18 @@ final class ContactsManagerTests: XCTestCase {
 
         try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
         try await waitUntilOffered(manager, [aliceKey, bobKey])
+    }
+
+    func testContactsAreCheckedForPaymentRequestsOncePaykitIsSwitchedOn() async throws {
+        nonisolated(unsafe) var isOn = false
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in publishedContactProfile }, isPaykitUIEnabled: { isOn })
+        try await manager.loadContacts(for: ownerKey)
+        XCTAssertTrue(manager.paymentRequestReach.isEmpty)
+
+        isOn = true
+        try await manager.loadContacts(for: ownerKey)
+
+        try await waitUntilOffered(manager, [aliceKey])
     }
 
     func testNoContactIsCheckedForPaymentRequestsWhilePaykitIsOff() async throws {
@@ -2071,7 +2083,7 @@ final class ContactsManagerTests: XCTestCase {
         identity: String = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
         signIn: TestSignIn? = nil,
-        isPaykitUIEnabled: Bool = false
+        isPaykitUIEnabled: @escaping () -> Bool = { false }
     ) -> ContactsManager {
         let signIn = signIn ?? TestSignIn()
         return ContactsManager(
@@ -2082,6 +2094,7 @@ final class ContactsManagerTests: XCTestCase {
             currentIdentity: { identity },
             currentDate: { clock.now() },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
+            legacyPaykitImport: LegacyPaykitImport(saved: PaykitWalletBackupStore(load: { nil }, save: { _ in })),
             walletStarts: walletStarts ?? PaykitWalletStarts(),
             currentSignIn: { signIn.current },
             isPaykitUIEnabled: isPaykitUIEnabled
@@ -2273,7 +2286,7 @@ private actor FakeContactsHost: PaykitContactsHost {
         return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
-    func saveContact(publicKey: String) async throws {
+    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws {
         saveAttempts.append(publicKey)
         if isHoldingSaves {
             await withCheckedContinuation { heldSaveContinuations.append($0) }
@@ -2285,9 +2298,13 @@ private actor FakeContactsHost: PaykitContactsHost {
         if !savedKeys.contains(publicKey) {
             savedKeys.append(publicKey)
         }
+        await onSaved()
     }
 
-    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
+    func saveContactUnlessBlocked(
+        publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> Bool {
+        guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
         guard !isDeleted(), !blockedKeys.contains(publicKey) else { return false }
         try await saveContact(publicKey: publicKey)
         return true

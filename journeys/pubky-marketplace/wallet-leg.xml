@@ -7,12 +7,11 @@
     Precondition: two clean simulator wallets and the integration fixture described in this suite's
     README. Publish fixture Fulcrum at tcp://127.0.0.1:60001 and build both wallets with the local
     E2E regtest settings before first launch. After creating both wallets, use the header profile
-    button and Create path to create a Pubky identity in each wallet; a pubky linked from Pubky Ring
-    cannot use contacts on Paykit v0.2. Start with the seller wallet open and the fixture's fresh
-    setup auth URL available. On Paykit v0.2 Bitkit refuses the fixture's setup claim (it accepts only
-    watch-only-account-v1 with capabilities exactly /pub/paykit/:rw) and does not receive Payment
-    Requests from its Paykit v0.1 server (see README), so a run stops at the first step until the
-    fixture moves to v0.2.
+    button and Create path to create a Pubky identity in each wallet. Start with the seller wallet
+    open and the fixture's fresh setup auth URL available. On Paykit v0.2 Bitkit refuses the
+    fixture's setup claim (it accepts only a watch-only account claim with the server's Pubky Dispatch
+    app request) and does not receive Payment Requests from its Paykit v0.1 server (see README), so a
+    run stops at the first step until the fixture moves to v0.2.
   </description>
   <actions>
     <action>Open the fixture setup auth URL in the seller wallet</action>

@@ -134,25 +134,14 @@ final class PaykitV01EndpointsTests: XCTestCase {
         XCTAssertEqual(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity)
         // A sign-out right after the restore, before the removal ran, keeps it owed for that identity.
         PaykitV01Endpoints.dropUnnamedOwedRemoval(defaults: defaults)
-        XCTAssertTrue(defaults.bool(forKey: PaykitV01Endpoints.owedKey))
         XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, defaults: defaults))
 
         PaykitV01Endpoints.settleOwedRemoval(removedFor: other, defaults: defaults)
-        XCTAssertTrue(defaults.bool(forKey: PaykitV01Endpoints.owedKey), "Another identity's removal settles nothing")
+        XCTAssertEqual(
+            PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity, "Another identity's removal settles nothing"
+        )
         PaykitV01Endpoints.settleOwedRemoval(removedFor: identity, defaults: defaults)
-        XCTAssertFalse(defaults.bool(forKey: PaykitV01Endpoints.owedKey))
         XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), "A later session of it removes nothing")
-    }
-
-    func testAnIdentityThatLeftWithItsRemovalFailedIsOwedNothingWhenItSignsInAgain() throws {
-        let defaults = try makeIsolatedDefaults()
-        let identity = "pubky" + String(repeating: "y", count: 52)
-        defaults.set(true, forKey: PaykitV01Endpoints.owedKey)
-        XCTAssertEqual(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity)
-
-        PaykitV01Endpoints.endOwedRemoval(defaults: defaults)
-
-        XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults))
     }
 
     func testAPageThatFailsStillLeavesThePagesBeforeItDeleted() async throws {
