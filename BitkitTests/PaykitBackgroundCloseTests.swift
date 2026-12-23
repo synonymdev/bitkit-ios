@@ -1,0 +1,150 @@
+@testable import Bitkit
+import SwiftUI
+import XCTest
+
+@MainActor
+final class PaykitBackgroundCloseTests: XCTestCase {
+    /// Work in the wallet, which runs until the test ends it.
+    private final class Wallet {
+        private(set) var events: [String] = []
+        private(set) var isWorking = false
+        var isStoreLost = false
+        private var ended: [CheckedContinuation<Void, Never>] = []
+
+        func startWork() {
+            isWorking = true
+        }
+
+        func endWork() {
+            isWorking = false
+            events.append("work ended")
+            ended.forEach { $0.resume() }
+            ended = []
+        }
+
+        var calls: PaykitBackgroundClose.Calls {
+            .init(
+                workEnded: {
+                    guard self.isWorking else { return }
+                    await withCheckedContinuation { self.ended.append($0) }
+                },
+                isStoreLost: { self.isStoreLost },
+                close: {
+                    self.events.append("close")
+                    self.isStoreLost = false
+                },
+                open: { self.events.append("open") }
+            )
+        }
+    }
+
+    private let wallet = Wallet()
+
+    private func close(limit: Duration = .seconds(60)) -> PaykitBackgroundClose {
+        PaykitBackgroundClose(calls: wallet.calls, limit: limit)
+    }
+
+    func testTheWalletClosesInTheBackgroundAndOpensOnReturn() async {
+        let close = close()
+        close.sceneChanged(to: .active)
+        close.sceneChanged(to: .inactive)
+        await close.sceneChanged(to: .background)?.value
+        XCTAssertEqual(wallet.events, ["close"])
+
+        await close.sceneChanged(to: .inactive)?.value
+        close.sceneChanged(to: .active)
+
+        XCTAssertEqual(wallet.events, ["close", "open"], "It opens before the app is in front, and once")
+    }
+
+    func testAnAppLaunchedInTheBackgroundOpensNothingUntilItIsInFront() async {
+        await close().sceneChanged(to: .background)?.value
+
+        XCTAssertEqual(wallet.events, ["close"])
+    }
+
+    func testWhatRunsEndsBeforeTheWalletCloses() async throws {
+        let close = close()
+        wallet.startWork()
+        let closing = close.sceneChanged(to: .background)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(wallet.events, [])
+
+        wallet.endWork()
+        await closing?.value
+
+        XCTAssertEqual(wallet.events, ["work ended", "close"])
+    }
+
+    func testAReturnBeforeTheWorkEndedLeavesTheWalletOpen() async {
+        let close = close()
+        wallet.startWork()
+        let closing = close.sceneChanged(to: .background)
+
+        await close.sceneChanged(to: .active)?.value
+        await closing?.value
+        wallet.endWork()
+
+        XCTAssertFalse(wallet.events.contains("close"), "A look at another app disturbs no payment")
+    }
+
+    func testTheWalletClosesOnceTheTimeIsUpWhateverRuns() async {
+        let close = close(limit: .milliseconds(20))
+        wallet.startWork()
+
+        await close.sceneChanged(to: .background)?.value
+
+        XCTAssertEqual(wallet.events, ["close"])
+        XCTAssertTrue(wallet.isWorking)
+        wallet.endWork()
+    }
+
+    func testAWalletThatLostItsStoreMeanwhileOpensAnew() async {
+        let close = close()
+        wallet.startWork()
+        let closing = close.sceneChanged(to: .background)
+        wallet.isStoreLost = true
+
+        await close.sceneChanged(to: .active)?.value
+        await closing?.value
+
+        XCTAssertEqual(wallet.events, ["close", "open"], "Every call of it would fail")
+        wallet.endWork()
+    }
+
+    func testASecondLeavingWaitsForTheWorkAsTheFirst() async throws {
+        let close = close()
+        wallet.startWork()
+        close.sceneChanged(to: .background)
+        close.sceneChanged(to: .active)
+        let closing = close.sceneChanged(to: .background)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(wallet.events.contains("close"))
+
+        wallet.endWork()
+        await closing?.value
+
+        XCTAssertEqual(wallet.events, ["work ended", "close"])
+    }
+
+    func testTheCloseHasBackgroundTimeFromTheStartToItsEnd() async {
+        let (begin, end) = (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask)
+        var running: Set<Int> = []
+        var count = 0
+        Bitkit.BackgroundTime.beginTask = { name, _ in
+            guard name == "paykit close" else { return .invalid }
+            count += 1
+            running.insert(count)
+            return UIBackgroundTaskIdentifier(rawValue: count)
+        }
+        Bitkit.BackgroundTime.endTask = { running.remove($0.rawValue) }
+        defer { (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask) = (begin, end) }
+
+        let closing = close().sceneChanged(to: .background)
+        XCTAssertEqual(running.count, 1, "iOS could suspend the app before the task runs")
+        await closing?.value
+
+        XCTAssertEqual(running, [])
+        XCTAssertEqual(wallet.events, ["close"])
+    }
+}

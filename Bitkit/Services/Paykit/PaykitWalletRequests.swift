@@ -1388,6 +1388,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
+    var isWalletAway: Bool {
+        PaykitWalletService.isWalletAway
+    }
+
     /// Returns once no payment, request send or cancel is under way.
     func ordersSettled() async {
         await pendingOrders.settled()

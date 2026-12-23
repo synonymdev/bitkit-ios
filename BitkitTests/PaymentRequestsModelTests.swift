@@ -21,6 +21,8 @@ final class PaymentRequestsModelTests: XCTestCase {
         /// Runs after the received requests were read and before the load ends.
         var whileReading: (@MainActor () async -> Void)?
 
+        var isWalletAway = false
+
         var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
             beingPaid
         }
@@ -119,6 +121,34 @@ final class PaymentRequestsModelTests: XCTestCase {
             [.sent(newer.id), .incoming(received(1).id), .sent(older.id), .incoming(received(3).id)]
         )
         XCTAssertEqual(model.history.map(\.id), [.sent(paid.id), .incoming(received(2).id)])
+    }
+
+    func testTheListsStayAsReadWhileTheWalletIsClosedForTheBackground() async {
+        host.sent = [sent(200)]
+        host.incoming = [received(1)]
+        await model.load()
+        let shown = model.active.map(\.id)
+
+        for failure in [PaykitRequestsError.walletUnavailable, WalletError.Closed] as [Error] {
+            host.failure = failure
+            host.isWalletAway = true
+            let isRead = await model.load()
+            XCTAssertFalse(isRead, "A reminder's payment doesn't open from an old list")
+            XCTAssertEqual(model.active.map(\.id), shown)
+        }
+
+        host.isWalletAway = false
+        await model.load()
+        XCTAssertEqual(model.active.map(\.id), [], "After a sign-out nothing shows")
+    }
+
+    func testListsNeverReadStayUnreadWhileTheWalletIsClosedForTheBackground() async {
+        host.failure = PaykitRequestsError.walletUnavailable
+        host.isWalletAway = true
+
+        await model.load()
+
+        XCTAssertFalse(model.hasLoaded, "Empty lists would say that there is nothing")
     }
 
     func testAReceivedRequestSaysWhenItWasMadeAndWhyItWasStopped() {

@@ -1121,6 +1121,25 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }, [])
     }
 
+    /// As when the app goes to the background and iOS leaves the payment no more time.
+    func testAPaymentTheCloseCutsShortStaysTheAllowances() async throws {
+        payer.answer(.failure(WalletError.Closed))
+        payer.holdNext()
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await wallet.set(requests: [request])
+        let pass = service.afterReceive(wallet)
+        await payer.waitUntilHeld()
+
+        service.stop()
+        await payer.release()
+        await pass.value
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id, request.id], "The next open wallet pays it without asking")
+        XCTAssertEqual(told.withLock { $0 }, [])
+    }
+
     func testTheCloseWaitsForAPassThatStillEnds() async throws {
         payer.answer(.success(.refused(code: "destination_changed")))
         payer.holdNext()

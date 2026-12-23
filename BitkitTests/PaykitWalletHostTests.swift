@@ -1733,6 +1733,235 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(restores.events.count, 2)
     }
 
+    // MARK: In the background
+
+    private func makePausable(
+        _ recorder: Recorder, open: @escaping @Sendable (PaykitOpenAttempt) async throws -> String? = { _ in "wallet" }
+    ) -> PaykitWalletLifecycle<String> {
+        PaykitWalletLifecycle(operations: .init(
+            open: open,
+            close: { recorder.record("close \($0)") },
+            identityLeaves: { recorder.record("identity leaves \($0)") },
+            feed: { _, _ in },
+            removeStore: { recorder.record("remove store") },
+            opened: { recorder.record("opened") },
+            nothingToOpen: { recorder.record("nothing to open") },
+            feedEnded: { recorder.record("forgotten") },
+            away: { recorder.record("away") },
+            gone: { recorder.record("gone") }
+        ))
+    }
+
+    func testAWalletClosesForTheBackgroundAndOpensAgainOnReturn() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder)
+        await lifecycle.start()
+        XCTAssertFalse(lifecycle.isAway)
+
+        await lifecycle.pause()
+
+        let closed = await lifecycle.wallet
+        XCTAssertNil(closed)
+        XCTAssertTrue(lifecycle.isAway, "It isn't gone, so the screens keep what they show")
+        XCTAssertEqual(recorder.events, ["opened", "close wallet", "away"], "Neither its identity nor what was read is forgotten")
+
+        await lifecycle.resume()
+        await waitUntil { await lifecycle.wallet != nil }
+
+        XCTAssertFalse(lifecycle.isAway)
+        XCTAssertEqual(recorder.events, ["opened", "close wallet", "away", "opened"])
+    }
+
+    func testAReturnOpensNoWalletThatWasClosedBefore() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder)
+        await lifecycle.start()
+        await lifecycle.shutdown()
+
+        await lifecycle.pause()
+        XCTAssertFalse(lifecycle.isAway)
+        await lifecycle.resume()
+        await lifecycle.stepsEnded()
+
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+        XCTAssertEqual(recorder.events.filter { $0 == "opened" }.count, 1)
+    }
+
+    func testASignOutInTheBackgroundOpensNothingOnReturn() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder)
+        await lifecycle.start()
+        await lifecycle.pause()
+
+        await lifecycle.shutdown(identityLeaves: true)
+        XCTAssertFalse(lifecycle.isAway)
+        await lifecycle.resume()
+        await lifecycle.stepsEnded()
+
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+        XCTAssertEqual(recorder.events, ["opened", "close wallet", "away", "forgotten"])
+    }
+
+    func testAStartInTheBackgroundOpensOnReturn() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder)
+        await lifecycle.pause()
+
+        let start = await lifecycle.queueStart()
+        try? await Task.sleep(for: .milliseconds(30))
+        let closed = await lifecycle.wallet
+        XCTAssertNil(closed, "iOS could suspend the app with the store open")
+
+        await lifecycle.resume()
+        await start.value
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet")
+    }
+
+    func testAStartTheBackgroundInterruptsGoesOnOnReturn() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            while !recorder.released {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            return name
+        })
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+        let interrupted = recorder.attempt
+
+        let pause = Task { await lifecycle.pause() }
+        await waitUntil { interrupted?.isCurrent == false }
+        recorder.release()
+        await pause.value
+        let closed = await lifecycle.wallet
+        XCTAssertNil(closed)
+        await lifecycle.resume()
+        let failure = await start.value
+
+        XCTAssertNil(failure)
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet2", "Whoever asked for the wallet has it once the start answers")
+    }
+
+    func testTheBackgroundAllowsNoOtherSignerRestore() async {
+        let restores = Recorder()
+        let lifecycle = makePausable(Recorder(), open: { attempt in
+            _ = try? await attempt.restoringSigner {
+                restores.record("restore")
+                return Data()
+            }
+            return "wallet"
+        })
+        await lifecycle.start()
+
+        await lifecycle.pause()
+        await lifecycle.resume()
+        await waitUntil { await lifecycle.wallet != nil }
+
+        XCTAssertEqual(restores.events.count, 1, "The device that signs by now keeps it")
+        let wallet = await lifecycle.wallet
+        XCTAssertNotNil(wallet)
+    }
+
+    func testAReturnThatCantOpenTheWalletTriesAgain() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            if name == "wallet2" {
+                throw WalletError.Storage(failure: .InUse)
+            }
+            return name
+        })
+        await lifecycle.start()
+        await lifecycle.pause()
+
+        await lifecycle.resume()
+        await waitUntil { await lifecycle.wallet != nil }
+
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet3")
+        XCTAssertFalse(recorder.events.contains("gone"))
+    }
+
+    func testAWalletThatDoesntComeBackIsGone() async {
+        for failure in [WalletError.NotSigner, nil] {
+            let recorder = Recorder()
+            let lifecycle = makePausable(recorder, open: { attempt in
+                guard recorder.opening(attempt) != "wallet1" else { return "wallet1" }
+                if let failure {
+                    throw failure
+                }
+                return nil
+            })
+            await lifecycle.start()
+            await lifecycle.pause()
+
+            await lifecycle.resume()
+            await waitUntil { recorder.events.contains("gone") }
+
+            XCTAssertFalse(lifecycle.isAway)
+            XCTAssertEqual(
+                recorder.events.filter { $0 == "forgotten" || $0 == "gone" }, ["forgotten", "gone"],
+                "The screens empty as for any closed wallet"
+            )
+        }
+    }
+
+    func testWhoeverAsksForAWalletThatOpensAgainWaitsForIt() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            while name == "wallet2", !recorder.released {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            return name
+        })
+        await lifecycle.start()
+        await lifecycle.pause()
+        let whileAway = await lifecycle.openedWallet()
+        XCTAssertNil(whileAway, "Nothing opens it in the background")
+        let first = recorder.attempt
+        await lifecycle.resume()
+        await waitUntil { recorder.attempt !== first }
+
+        let asked = Task { await lifecycle.openedWallet() }
+        try? await Task.sleep(for: .milliseconds(30))
+        recorder.release()
+
+        let wallet = await asked.value
+        XCTAssertEqual(wallet, "wallet2", "A tap right after the return works")
+    }
+
+    func testTheBackgroundWaitsForAnOpeningUnderWay() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            while !recorder.released {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            recorder.record("open ended")
+            return name
+        })
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+
+        let ended = Task {
+            await lifecycle.stepsEnded()
+            recorder.record("steps ended")
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertFalse(recorder.events.contains("steps ended"))
+        recorder.release()
+        await ended.value
+        _ = await start.value
+
+        XCTAssertEqual(recorder.events.filter { $0.hasSuffix("ended") }, ["open ended", "steps ended"])
+    }
+
     func testOnlyASignOutOrAWipeTellsThatTheIdentityLeaves() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
@@ -2109,6 +2338,32 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(try PaykitWalletService.signerKeyHex(adopted: ring, storedKey: { throw Locked() }), "Ring signs for it")
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { throw Locked() }))
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { nil }), "A sign-out removed it")
+    }
+
+    func testAWalletAwayInTheBackgroundKeepsItsIdentityButNoRead() {
+        let reads = PaykitFeedReads()
+        reads.opened(identity: "identity")
+        reads.read()
+
+        reads.away()
+
+        XCTAssertEqual(reads.openIdentity, "identity", "What the user is about to confirm is still theirs")
+        XCTAssertNil(reads.lastReadIdentity, "No request opens before the next read")
+        reads.closed()
+        XCTAssertNil(reads.openIdentity)
+    }
+
+    /// Its store has to be free, so nothing of the wallet may hold it.
+    func testAWalletAwayInTheBackgroundKeepsNothingOfItsRestore() {
+        final class Store: Sendable {}
+        var store: Store? = Store()
+        weak let held = store
+        PaykitWalletService.unfinishedRestore.withLock { [store] finish in finish = { _ = store } }
+        store = nil
+
+        PaykitWalletService.operations.away()
+
+        XCTAssertNil(held)
     }
 
     /// What is left of a restore holds the store, which a wipe deletes once the wallet closed.
