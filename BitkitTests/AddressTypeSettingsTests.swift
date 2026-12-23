@@ -161,6 +161,76 @@ final class AddressTypeSettingsTests: XCTestCase {
         }
     }
 
+    func testATypeAMergeAddsWhileTheUserChangesAnotherStaysOn() async {
+        struct Refused: Error {}
+        settings.addressTypesToMonitor = [.nativeSegwit, .legacy]
+        let isSwitchedOff = await settings.setMonitoring(.legacy, enabled: false, balance: { [settings] _ in
+            settings.ensureMonitoring([.taproot])
+            return 0
+        }, changeOnNode: {})
+        XCTAssertTrue(isSwitchedOff)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], "switched off")
+
+        settings.addressTypesToMonitor = [.nativeSegwit, .legacy]
+        let isStillOn = await settings.setMonitoring(.legacy, enabled: false, balance: { _ in 0 }, changeOnNode: { [settings] in
+            settings.ensureMonitoring([.taproot])
+            throw Refused()
+        })
+        XCTAssertFalse(isStillOn)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .legacy, .taproot], "not switched off")
+
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        let isSwitchedOn = await settings.setMonitoring(.legacy, enabled: true, changeOnNode: { [settings] in
+            settings.ensureMonitoring([.taproot])
+            throw Refused()
+        })
+        XCTAssertFalse(isSwitchedOn)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], "not switched on")
+
+        // Also when it is the very type the node then refuses.
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        _ = await settings.setMonitoring(.taproot, enabled: true, changeOnNode: { [settings] in
+            settings.ensureMonitoring([.taproot])
+            throw Refused()
+        })
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot], "refused, and asked for by the merge")
+    }
+
+    func testATypeAMergeAddsWhileTheUserSelectsAnotherStaysOn() async {
+        struct Refused: Error {}
+        settings.selectedAddressType = .nestedSegwit
+        settings.addressTypesToMonitor = [.nativeSegwit, .nestedSegwit]
+        let isRefused = await !settings.updateAddressType(.legacy, changeOnNode: { [settings] in
+            settings.ensureMonitoring([.taproot])
+            throw Refused()
+        })
+        XCTAssertTrue(isRefused)
+        XCTAssertEqual(settings.selectedAddressType, .nestedSegwit)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .nestedSegwit, .taproot], "refused")
+
+        // The node doesn't watch the merged type yet.
+        settings.addressTypesToMonitor = [.nativeSegwit, .nestedSegwit]
+        let isChanged = await settings.updateAddressType(.legacy, changeOnNode: { [settings] in settings.ensureMonitoring([.taproot]) })
+        XCTAssertTrue(isChanged)
+        XCTAssertEqual(settings.selectedAddressType, .legacy)
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), Set(AddressScriptType.allAddressTypes), "changed")
+    }
+
+    func testTheBalanceOfATypeThatStaysAnywayIsNotAskedFor() async throws {
+        let reservations = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults())
+        await reservations.restoreBackup(["taproot": 3])
+        settings.monitorAllAddressTypes()
+        var asked: Set<AddressScriptType> = []
+
+        await settings.pruneEmptyAddressTypesAfterRestore(reservations: reservations) {
+            asked.insert($0)
+            return 0
+        }
+
+        XCTAssertEqual(asked, [.legacy, .nestedSegwit])
+        XCTAssertEqual(Set(settings.addressTypesToMonitor), [.nativeSegwit, .taproot])
+    }
+
     func testATypeAMergeIsAboutToReserveAnAddressOfStaysOn() async throws {
         let reservations = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults())
         settings.monitorAllAddressTypes()

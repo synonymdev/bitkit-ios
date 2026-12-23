@@ -331,8 +331,6 @@ struct ContactsListView: View {
             return
         } catch {
             guard !Task.isCancelled else { return }
-            Logger.error("Failed to load contacts in view: \(error)", context: "ContactsListView")
-
             if !contactsManager.contacts.isEmpty {
                 app.hasSeenContactsIntro = true
             }

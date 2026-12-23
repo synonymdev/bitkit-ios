@@ -235,12 +235,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
     private let storeChanged: @Sendable () -> Void
+    private let isAway: @Sendable () -> Bool
     private let lock = NSLock()
     private var alarm: DispatchAlarm?
     /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
     private var announcedOffers: Set<String> = []
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
-    private let pendingProposals = PaykitPendingWork()
+    private let pendingChanges = PaykitPendingWork()
 
     init(
         wallet: @escaping @Sendable () async -> PaykitAllowancesWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -250,8 +251,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         automaticPayments: PaykitAutomaticPayments = .shared,
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
-        storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() }
+        storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
+        isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
+        self.isAway = isAway
         self.wallet = wallet
         self.state = state
         self.walletBackup = walletBackup
@@ -264,6 +267,11 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     static func tell(_ event: PaykitAllowanceEvent) {
         events.send(event)
+    }
+
+    /// Whether the wallet is closed only while the app is in the background, so the list stays as last read.
+    var isWalletAway: Bool {
+        isAway()
     }
 
     func allowances() async throws -> [PaykitAllowance] {
@@ -287,7 +295,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
     /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
     func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
-        try await pendingProposals.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
+        try await pendingChanges.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
     }
 
     private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
@@ -317,9 +325,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         notifyChanged()
     }
 
-    /// Returns once no proposal is under way, whose limits would else be kept after the wallet closed.
-    func proposalsSettled() async {
-        await pendingProposals.settled()
+    /// Returns once neither a proposal nor the user's answer to an Allowance is under way: they still write after their call.
+    func changesSettled() async {
+        await pendingChanges.settled()
     }
 
     /// An Allowance a contact asks this wallet to pay under, whose review didn't open by itself yet.
@@ -342,6 +350,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// Accepting as the payer grants this wallet's executor, on the user's yes.
     func accept(_ allowance: PaykitAllowance) async throws {
+        try await pendingChanges.run { try await acceptNow(allowance) }
+    }
+
+    private func acceptNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
         if allowance.isAllower {
             try await automaticPayments.leaveOpenRequests()
@@ -357,6 +369,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     func reject(_ allowance: PaykitAllowance) async throws {
+        try await pendingChanges.run { try await rejectNow(allowance) }
+    }
+
+    private func rejectNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
         _ = try await wallet.rejectAllowance(record: allowance.record)
         storeChanged()
@@ -364,6 +380,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     }
 
     func end(_ allowance: PaykitAllowance) async throws {
+        try await pendingChanges.run { try await endNow(allowance) }
+    }
+
+    private func endNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
         _ = try await wallet.endAllowance(record: allowance.record)
         storeChanged()
@@ -418,6 +438,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// can't go on doesn't stop the others, and what Paykit says of it stays on the screen, as does one that changed
     /// since: the screen reads it again, and the user can tap again.
     func resumeAutomaticPayments(_ paused: PaykitPausedPayments) async throws {
+        try await pendingChanges.run { try await resumeAutomaticPaymentsNow(paused) }
+    }
+
+    private func resumeAutomaticPaymentsNow(_ paused: PaykitPausedPayments) async throws {
         let wallet = try await openWallet()
         var failure: Error?
         for (record, offer) in paused.offers {
@@ -557,11 +581,12 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         if !counterparties.isEmpty {
             tell(.offersAccepted(counterparties: counterparties))
         }
-        // One still unanswered, or one Paykit can't read for now, keeps its mark; one ended or withdrawn meanwhile is never told.
-        let answered = Set(allowances.filter { $0.status != .proposed }.map(\.record.hex))
+        // One still unanswered, one accepted and still checked by Paykit, or one Paykit can't read for now keeps its mark; one
+        // ended or withdrawn meanwhile is never told.
+        let open = Set(allowances.filter { [.proposed, .awaitingConflictCheck].contains($0.status) }.map(\.record.hex))
         let listed = Set(allowances.map(\.record.hex))
         try mutateState { state in
-            state.unannouncedOffers = state.unannouncedOffers.filter { listed.contains($0) ? !answered.contains($0) : list.leftOut > 0 }
+            state.unannouncedOffers = state.unannouncedOffers.filter { listed.contains($0) ? open.contains($0) : list.leftOut > 0 }
         }
     }
 

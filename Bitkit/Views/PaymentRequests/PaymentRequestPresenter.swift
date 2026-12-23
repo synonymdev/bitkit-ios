@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Paykit
+import SwiftUI
 
 /// Opens Send for each new payable request once, when nothing else is on screen, at every trigger a feed read
 /// included, as master does after each refresh. It runs one check at a time: a trigger while one runs asks for one more
@@ -97,6 +98,18 @@ final class PaymentRequestPresenter {
             guard let destinations, !destinations.isEmpty else { continue }
             guard live.isReady() else { return }
             return live.present(request, destinations)
+        }
+    }
+}
+
+extension View {
+    /// Runs `action` when the list has a request to pay that it didn't have before. A subscription's payment falls due
+    /// without a feed read.
+    func onNewPaymentRequest(in requests: PaymentRequestsModel, perform action: @escaping () -> Void) -> some View {
+        onChange(of: requests.pending.map(\.id)) { before, now in
+            if !Set(now).isSubset(of: before) {
+                action()
+            }
         }
     }
 }

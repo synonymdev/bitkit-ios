@@ -42,15 +42,18 @@ enum PaymentRequestEndpoints {
     static let maxInvoiceDescriptionBytes = 639
 
     /// The rails a request for `sats` can offer. On-chain needs at least the dust limit, which payers refuse to go below.
-    /// `sats` is nil while no exchange rate tells them.
-    static func available(sats: UInt64?, canReceiveLightning: Bool, isUsdtEnabled: Bool) -> [PaykitPaymentOption] {
-        PaykitPaymentOption.allCases.filter { option in
+    /// `sats` is nil while no exchange rate tells them, and a request in bitcoin needs that rate for USDT. A rail that can't
+    /// be priced is left out, unless none can: then all stay, and sending says that the rate is missing.
+    static func available(sats: UInt64?, canPriceUsdt: Bool, canReceiveLightning: Bool, isUsdtEnabled: Bool) -> [PaykitPaymentOption] {
+        let rails = PaykitPaymentOption.allCases.filter { option in
             switch option {
             case .savings: sats.map { $0 >= UInt64(Env.dustLimit) } ?? true
             case .spending: canReceiveLightning
             case .usdt: isUsdtEnabled
             }
         }
+        let priced = rails.filter { $0 == .usdt ? canPriceUsdt : sats != nil }
+        return priced.isEmpty ? rails : priced
     }
 
     /// An invoice for exactly `sats` that lives as long as the request, a fresh on-chain address and this wallet's USDT address,
@@ -732,7 +735,10 @@ struct PaymentRequestDetailsView: View {
     }
 
     private var enabledOptions: [PaykitPaymentOption] {
-        let sats = try? PaykitRequestPricing.sats(for: initialDraft.amount, market: currency.paykitRate, at: Date())
+        let price = initialDraft.amount
+        let market = currency.paykitRate
+        let sats = try? PaykitRequestPricing.sats(for: price, market: market, at: Date())
+        let usdtRates = try? PaykitRequestPricing.rates(requested: price.asset, endpoints: [PaykitUsdt.identifier], market: market, at: Date())
         // As Receive decides: Spark makes the invoice when it can now, else the channels must take `sats` in.
         let canReceiveLightning = wallet.canReceiveWithSpark || ReceiveLiquidityDecision.canCreateLightningInvoice(
             hasReadyChannels: wallet.hasReadyChannels,
@@ -740,7 +746,8 @@ struct PaymentRequestDetailsView: View {
             invoiceAmountSats: sats.flatMap { $0 > 0 ? $0 : nil }
         )
         return PaymentRequestEndpoints.available(
-            sats: sats, canReceiveLightning: canReceiveLightning, isUsdtEnabled: Env.isUsdtEnabled && UsdtPreference.isEnabled()
+            sats: sats, canPriceUsdt: usdtRates != nil, canReceiveLightning: canReceiveLightning,
+            isUsdtEnabled: Env.isUsdtEnabled && UsdtPreference.isEnabled()
         )
     }
 
@@ -851,7 +858,7 @@ struct PaymentRequestDetailsView: View {
                 invoice: { sats, description, expirySecs in
                     try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
                 },
-                address: { try await ReceiveAddressReservationStore.shared.newAddress(for: target.publicKey) },
+                address: { try await ReceiveAddressReservationStore.shared.newRequestAddress(for: target.publicKey) },
                 usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() }
             )
             guard !endpoints.isEmpty else {

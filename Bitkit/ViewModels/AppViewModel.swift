@@ -253,6 +253,8 @@ class AppViewModel: ObservableObject {
     private var quickPaySuppressions: Set<UUID> = []
     /// Raised each time the app locks behind the PIN.
     private var appLockGeneration = 0
+    private var isLocked = false
+    private var afterUnlock: ((AppViewModel) -> Void)?
     /// The lock generation when QuickPay was last chosen for a request.
     private var quickPayChosenAtLockGeneration: Int?
 
@@ -271,6 +273,21 @@ class AppViewModel: ObservableObject {
     func noteAppLocked() {
         appLockGeneration += 1
         appLocks.withLock { $0 += 1 }
+        isLocked = true
+    }
+
+    func noteAppUnlocked() {
+        isLocked = false
+        let tell = afterUnlock
+        afterUnlock = nil
+        tell?(self)
+    }
+
+    /// Runs `tell` now or, while the app is locked, after the unlock: a toast would come and go behind the PIN screen. Only
+    /// the latest one is kept.
+    func onceUnlocked(_ tell: @escaping (AppViewModel) -> Void) {
+        guard isLocked else { return tell(self) }
+        afterUnlock = tell
     }
 
     /// A check for the moment a QuickPay payment is submitted, which can come after waits that outlast a lock and runs

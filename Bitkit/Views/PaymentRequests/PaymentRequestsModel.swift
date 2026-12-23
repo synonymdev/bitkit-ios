@@ -35,7 +35,8 @@ final class PaymentRequestsModel {
     @ObservationIgnored private var latestLoad: Task<Bool, Never>?
     /// The subscriptions as they were last read, which say when the next payment falls due.
     @ObservationIgnored private var subscriptions: [PaykitSubscription] = []
-    /// When the last load that worked began. A payment that fell due since isn't listed yet.
+    /// When the last load that worked began, `distantPast` without one since the wallet opened. A payment that fell due since
+    /// isn't listed yet.
     @ObservationIgnored private var listedAt = Date.distantPast
     @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
     @ObservationIgnored private var nextExpiration: Task<Void, Never>?
@@ -170,9 +171,10 @@ final class PaymentRequestsModel {
         return true
     }
 
-    /// Whether the request can't be paid any more, so its review closes. A payment under way ends the review itself.
+    /// Whether the request can't be paid any more, so its review closes: also once the wallet doesn't list it, as when its
+    /// subscription turned unavailable. A payment under way ends the review itself.
     func isOver(_ id: PaykitIncomingRequest.ID) -> Bool {
-        incoming.first { $0.id == id }?.isOver == true
+        incoming.first { $0.id == id }?.isOver ?? (listedAt != .distantPast)
     }
 
     /// Loads the requests, and again at each change until cancelled. A request being paid shows it at once, since the load
@@ -227,6 +229,9 @@ final class PaymentRequestsModel {
             self.subscriptions = subscriptions ?? self.subscriptions
             listedAt = started
             isRead = true
+        } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
+            // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
+            return false
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
             // notification loads them once it opens.
@@ -236,6 +241,7 @@ final class PaymentRequestsModel {
             legacy = []
             checked = []
             subscriptions = []
+            listedAt = .distantPast
         } catch {
             guard load == loads, !(error is CancellationError) else { return false }
             Logger.warn("Payment requests not loaded: \(PaykitWalletService.describe(error))", context: "PaymentRequestsModel")

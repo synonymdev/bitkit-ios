@@ -47,6 +47,13 @@ func pubkyAuthLiteralText(_ value: String) -> String {
     }
 }
 
+extension PubkyAuthRequest {
+    /// Who asks, empty when the request doesn't say. A shop without a name goes by its App ID, as in the list of apps.
+    var requesterName: String {
+        PaykitAuthorizedApp.displayName(clientID) ?? shop.map { PaykitAuthorizedApp.unnamedTitle(appId: $0.appId) } ?? ""
+    }
+}
+
 /// A homeserver that refuses the signup code and a failed connection get their own messages, since retrying is safe for both.
 func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
     switch error {
@@ -102,19 +109,21 @@ func pubkyAuthIsUnusableShopLink(_ error: Error) -> Bool {
 extension AppViewModel {
     /// Says why a shop's approval ended without connecting it, also when the user has left the sheet.
     func toastShopApprovalFailure(_ error: Error) {
-        if case PaykitAppApprovalError.unconfirmed = error {
-            toast(type: .warning, title: t("pubky_auth__service_unconfirmed_title"), description: pubkyAuthApprovalFailureDescription(error))
-        } else if pubkyAuthIsUnusableShopLink(error) {
-            toast(type: .error, title: t("pubky_auth__invalid_request"), accessibilityIdentifier: "PubkyAuthInvalidRequestToast")
-        } else {
-            toast(type: .error, title: t("pubky_auth__approval_failed"), description: pubkyAuthApprovalFailureDescription(error))
+        onceUnlocked { app in
+            if case PaykitAppApprovalError.unconfirmed = error {
+                app.toast(type: .warning, title: t("pubky_auth__service_unconfirmed_title"), description: pubkyAuthApprovalFailureDescription(error))
+            } else if pubkyAuthIsUnusableShopLink(error) {
+                app.toast(type: .error, title: t("pubky_auth__invalid_request"), accessibilityIdentifier: "PubkyAuthInvalidRequestToast")
+            } else {
+                app.toast(type: .error, title: t("pubky_auth__approval_failed"), description: pubkyAuthApprovalFailureDescription(error))
+            }
         }
     }
 
     /// Says how an approval ended that Bitkit finished by itself.
     func toastResumedShopApproval(_ outcome: AppApprovalOutcome) {
         switch outcome {
-        case .completed: toast(type: .success, title: t("pubky_auth__success_title"))
+        case .completed: onceUnlocked { $0.toast(type: .success, title: t("pubky_auth__success_title")) }
         case .pending: break
         case .unconfirmed: toastShopApprovalFailure(PaykitAppApprovalError.unconfirmed)
         case .dropped: toastShopApprovalFailure(PaykitAppApprovalError.dropped)
@@ -724,7 +733,7 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private var requesterText: String {
-        pubkyAuthLiteralText(config.request.clientID)
+        config.request.requesterName
     }
 
     private var descriptionText: some View {

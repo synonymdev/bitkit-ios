@@ -6,19 +6,27 @@ extension PaykitAuthorizedApp {
         if status == .thisDevice {
             return "Bitkit"
         }
-        return displayName ?? t("authorized_apps__unnamed", variables: ["id": shortId])
+        return displayName ?? Self.unnamedTitle(appId: appId)
+    }
+
+    static func unnamedTitle(appId: Data) -> String {
+        t("authorized_apps__unnamed", variables: ["id": shortId(appId)])
     }
 
     /// Nil when the title already shows the App ID.
     var subtitle: String? {
         guard status == .thisDevice || displayName != nil else { return nil }
-        return t("authorized_apps__app_id_short", variables: ["id": shortId])
+        return t("authorized_apps__app_id_short", variables: ["id": Self.shortId(appId)])
     }
 
-    /// The app chose its name itself, so it is shown literally. Nil when nothing of it can be seen.
     var displayName: String? {
-        guard let text = name.map(pubkyAuthLiteralText)?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
-        return text
+        name.flatMap(Self.displayName)
+    }
+
+    /// An app chose its name itself, so it is shown literally. Nil when nothing of it can be seen.
+    static func displayName(_ name: String) -> String? {
+        let text = pubkyAuthLiteralText(name).trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
     }
 
     var statusText: String? {
@@ -44,7 +52,7 @@ extension PaykitAuthorizedApp {
         }
     }
 
-    private var shortId: String {
+    private static func shortId(_ appId: Data) -> String {
         "\(appId.hex.prefix(4))…\(appId.hex.suffix(4))"
     }
 }

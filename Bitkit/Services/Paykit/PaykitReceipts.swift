@@ -87,9 +87,11 @@ final class PaykitReceipts {
     nonisolated static func states(of orders: [PaykitSentRequest]) -> [String: PaykitSentReceipt.State] {
         var states: [String: PaykitSentReceipt.State] = [:]
         for order in orders {
-            guard let state = order.receiptState else { continue }
-            for payment in order.receipt?.payments ?? [] {
-                states[payment.lowercased()] = state
+            let credited = order.receiptState == nil ? [] : [order.receipt].compactMap(\.self)
+            for receipt in credited + (order.periodReceipts ?? []) {
+                for payment in receipt.payments ?? [] {
+                    states[payment.lowercased()] = receipt.state
+                }
             }
         }
         return states

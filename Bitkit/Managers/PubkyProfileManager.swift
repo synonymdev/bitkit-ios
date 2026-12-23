@@ -1341,7 +1341,11 @@ class PubkyProfileManager: ObservableObject {
             status: profile?.status
         )
         commitProfile(updatedProfile)
+        let endsSetup = isProfileSetupPending
         setProfileSetupPending(false)
+        if endsSetup {
+            Self.publishPublicEndpoints()
+        }
         // The other fields are on pubky.app, so the screen shows them and a retry starts from their revision.
         if let tagsNotSavedAt {
             throw PubkyAppProfileError.tagsNotSaved(revision: tagsNotSavedAt)
@@ -2028,6 +2032,12 @@ class PubkyProfileManager: ObservableObject {
     static var startPaykitWallet: @MainActor () -> Void = {
         guard !Env.isUnitTest else { return }
         Task.detached { await PaykitWalletService.shared.start() }
+    }
+
+    /// Publishes where anyone can pay, which waits for the profile of a new pubky; a test seam.
+    static var publishPublicEndpoints: @MainActor () -> Void = {
+        guard !Env.isUnitTest else { return }
+        Task.detached { await PaykitWalletService.shared.syncPublicEndpoints() }
     }
 
     /// Starts a profile teardown, from which nothing signs in or opens the Paykit wallet until it ends; a test seam.

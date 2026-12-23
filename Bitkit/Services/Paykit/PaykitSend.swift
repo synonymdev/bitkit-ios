@@ -157,17 +157,21 @@ struct PaykitSend {
 
     /// How the Lightning payment ended, nil while it is open or can't be read.
     private func end(of payment: PaykitPayment, paymentHash: String) async -> SendSheetPendingResolution? {
-        switch try? await rails.lightningPayment(paymentHash: paymentHash)?.status {
+        let status = try? await rails.lightningPayment(paymentHash: paymentHash)?.status
+        switch status {
         case .succeeded:
             return SendSheetPendingResolution(paymentHash: paymentHash, success: true)
-        case .failed:
-            // An invoice may be tried twice, so only this attempt's own failure ends it. A swap's hold invoice is paid once.
+        case .failed, nil:
+            // An invoice may be tried twice, so only this attempt's own failure ends it, or its expiry when Spark never lists
+            // it. A swap's hold invoice is paid once.
             if let attempt = payment.attempt, attempt.rail == .lightning {
                 guard await rails.isLightningSendOver(attempt) else { return nil }
+            } else if status == nil {
+                return nil
             }
             let reason = await rails.lightningFailureReason(paymentHash: paymentHash)
             return SendSheetPendingResolution(paymentHash: paymentHash, success: false, failureReason: reason)
-        case .pending, nil:
+        case .pending:
             return nil
         }
     }

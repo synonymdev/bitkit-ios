@@ -180,7 +180,7 @@ struct SendAmountView: View {
     var body: some View {
         if app.paykitUsesUsdt, !settings.isUsdtEnabled {
             UsdtIntroContent(isEnablePrompt: true, onDecline: { dismiss() },
-                             onEnable: { settings.usdtPreference = .enabled })
+                             onEnable: { settings.setUsdtPreference(.enabled) })
         } else {
             content
         }

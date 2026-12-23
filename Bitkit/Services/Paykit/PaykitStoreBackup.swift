@@ -55,6 +55,21 @@ struct PaykitStoreBackup: Codable, Equatable {
 
     init() {}
 
+    /// A store that can't be read is left out and those of the other identities stay.
+    init(from decoder: Decoder) throws {
+        struct Entry: Decodable {
+            let store: Store?
+
+            init(from decoder: Decoder) {
+                store = try? Store(from: decoder)
+            }
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        createdAt = try container.decode(UInt64.self, forKey: .createdAt)
+        stores = try container.decode([String: Entry].self, forKey: .stores).compactMapValues(\.store)
+    }
+
     /// A stored copy that can't be read counts as an empty one. Throws for one a later version of the app wrote.
     init(stored: Data) throws {
         struct Version: Decodable { let version: Int }

@@ -54,8 +54,8 @@ final class PaykitSigningWallet: Sendable {
     /// The identity the wallet opened with.
     let publicKey: String
     /// The answers made for shops while the wallet is open, so none outlasts a sign-out or a wipe.
-    let shopAnswers = OSAllocatedUnfairLock(initialState: [PaykitShopAnswer.Key: PaykitShopAnswer]())
-    let progress = PaykitAppApprovalProgress()
+    let shopAnswers: OSAllocatedUnfairLock<[PaykitShopAnswer.Key: PaykitShopAnswer]>
+    let progress: PaykitAppApprovalProgress
     /// Whether a run goes on with the disconnects that were cut short.
     let isFinishingDisconnects = OSAllocatedUnfairLock(initialState: false)
     /// Nil where Pubky Ring signs for the identity.
@@ -68,10 +68,15 @@ final class PaykitSigningWallet: Sendable {
     /// - Parameters:
     ///   - sign: Signs a statement with the wallet's own app.
     ///   - revokeStore: Takes the wallet's store from the calls that still run.
+    ///   - earlier: The wallet that was closed while the app was in the background: that of the same identity goes on with its
+    ///     answers and the progress of its approvals.
     init(
         host: PaykitAppApprovalHost, publicKey: String, signerCare: SignerCare? = nil, sign: @escaping Sign,
-        revokeStore: @escaping @Sendable () -> Void
+        revokeStore: @escaping @Sendable () -> Void, continuing earlier: PaykitSigningWallet? = nil
     ) {
+        let earlier = earlier?.publicKey == publicKey ? earlier : nil
+        shopAnswers = earlier?.shopAnswers ?? OSAllocatedUnfairLock(initialState: [:])
+        progress = earlier?.progress ?? PaykitAppApprovalProgress()
         self.host = host
         self.signerCare = signerCare
         self.publicKey = publicKey
@@ -155,6 +160,12 @@ final class PaykitSigningWallet: Sendable {
     func callsEnded() async {
         _ = await withDeadline(close()) { await self.waitForCalls() }
         revokeStore()
+    }
+
+    /// Returns once nothing has the turn and no call runs, without closing the wallet.
+    func callsSettled() async {
+        await takeTurn {}
+        await waitForCalls()
     }
 
     private func waitForCalls() async {

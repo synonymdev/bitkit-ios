@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Foundation
+import os
 import Paykit
 import XCTest
 
@@ -14,6 +15,8 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         private var held: CheckedContinuation<Void, Never>?
         private let approved: PaykitApprovedPeriod?
         private let acceptError: Error?
+        private let away = OSAllocatedUnfairLock(initialState: false)
+        private var failure: Error?
         private(set) var reads = 0
         private(set) var accepted: [RequestId] = []
         private(set) var declined: [RequestId] = []
@@ -37,6 +40,15 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             self.acceptError = acceptError
         }
 
+        nonisolated var isWalletAway: Bool {
+            away.withLock { $0 }
+        }
+
+        func fail(with failure: Error, isAway: Bool) {
+            self.failure = failure
+            away.withLock { $0 = isAway }
+        }
+
         func release() {
             held?.resume()
             held = nil
@@ -48,6 +60,9 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
 
         func subscriptions() async throws -> [PaykitSubscription] {
             reads += 1
+            if let failure {
+                throw failure
+            }
             let answer = answers.count > 1 ? answers.removeFirst() : answers[0]
             if holdsFirst {
                 holdsFirst = false
@@ -113,8 +128,10 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         )
     }
 
-    private func subscription(_ hash: UInt8, status: RecurringRequestStatus = .subscribed) throws -> PaykitSubscription {
-        try XCTUnwrap(PaykitSubscription(recurring(hash, status: status), payee: payee))
+    private func subscription(_ hash: UInt8, status: RecurringRequestStatus = .subscribed, divergent: Bool = false) throws -> PaykitSubscription {
+        var request = recurring(hash, status: status)
+        request.divergent = divergent
+        return try XCTUnwrap(PaykitSubscription(request, payee: payee))
     }
 
     /// The payments due on the subscription's second day.
@@ -156,6 +173,23 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         await first.value
 
         XCTAssertEqual(model.subscriptions.map(\.id), [newer.id], "The older load's answer never overwrites the newer one")
+    }
+
+    func testTheSubscriptionsStayAsReadWhileTheWalletIsClosedForTheBackground() async throws {
+        let shown = try subscription(1)
+        let host = FakeHost(subscriptions: [[shown]])
+        let model = SubscriptionsModel(host: host)
+        await model.load()
+
+        for failure in [PaykitRequestsError.walletUnavailable, WalletError.Closed] as [Error] {
+            await host.fail(with: failure, isAway: true)
+            await model.load()
+            XCTAssertEqual(model.subscriptions.map(\.id), [shown.id])
+        }
+
+        await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
+        await model.load()
+        XCTAssertEqual(model.subscriptions.map(\.id), [], "After a sign-out nothing shows")
     }
 
     func testAcceptingASubscriptionGivesItsPaymentDueNow() async throws {
@@ -215,6 +249,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             FakeHost(subscriptions: [[proposal]]),
             FakeHost(subscriptions: [[subscription(1, status: .cancelled)]]),
             FakeHost(subscriptions: [[subscription(2)]]),
+            FakeHost(subscriptions: [[subscription(1, divergent: true)]]),
         ]
         for (index, host) in hosts.enumerated() {
             do {

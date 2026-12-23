@@ -689,7 +689,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Errors before `sendPayment` are `ChannelFreeRailSendRefused`, since nothing left the wallet, apart from a
     /// `recheckBeforeSubmission` refusal, which is rethrown as it is; a failure inside it stays uncertain, as the payment
-    /// may have been dispatched, unless it is one that shows it wasn't (`bolt11SendFailure`).
+    /// may have been dispatched, unless it shows the invoice expired first (`bolt11SendFailure`).
     nonisolated func send(
         bolt11: String,
         sats: UInt64?,
@@ -776,14 +776,7 @@ final class SparkManager: ChannelFreeLightningRail {
                         ))
                     }
                 } catch {
-                    throw await Self.bolt11SendFailure(error, isReusedKey: isReusedKey) {
-                        await Self.isUnsent(
-                            paysBySparkTransfer: Self.paysBySparkTransfer(
-                                prefersSpark: Self.prefersSpark, sparkTransferFeeSats: sparkTransferFeeSats
-                            ),
-                            lightningSendStatus: { try await self.lightningSendStatus(bolt11: bolt11) }
-                        )
-                    }
+                    throw Self.bolt11SendFailure(error, isReusedKey: isReusedKey)
                 }
             }
         } catch let refusal as ChannelFreeRailSendRefused {
@@ -833,48 +826,20 @@ final class SparkManager: ChannelFreeLightningRail {
         return false
     }
 
-    /// What a failure inside the BOLT11 `sendPayment` means for the caller. Under a key an earlier attempt used, it can
-    /// hide the transfer that attempt committed, so the send stays in doubt until Spark settles it. Under a new key an
-    /// expired invoice left nothing, as the SDK checks the expiry again before it sends. Spark selects leaves again after
-    /// an operator error, so a short balance, or leaves it still can't select, can follow a transfer this send committed:
-    /// the first is a refusal only once the operators show no send of the invoice (`isUnsent`), the second never is.
-    nonisolated static func bolt11SendFailure(_ error: Error, isReusedKey: Bool, isUnsent: () async -> Bool) async -> Error {
-        guard !isReusedKey else { return error }
-        if let refusal = expiredInvoiceRefusal(error) {
-            return refusal
-        }
-        if isShortBalance(error), await isUnsent() {
-            return shortBalanceRefusal(error)
-        }
-        return error
-    }
-
-    nonisolated static func shortBalanceRefusal(_ error: Error) -> ChannelFreeRailSendRefused {
-        ChannelFreeRailSendRefused(reason: t("other__pay_insufficient_spending_description"), underlying: error)
-    }
-
-    /// Whether the operators show no live or paid Lightning send of an invoice, which can't have been paid by a direct
-    /// Spark transfer either, as they don't show those. A failed one counts as unsent, as they show it failed only once
-    /// every attempt at the hash was returned. False when they can't be asked.
-    nonisolated static func isUnsent(
-        paysBySparkTransfer: Bool,
-        lightningSendStatus: () async throws -> LDKNode.PaymentStatus?
-    ) async -> Bool {
-        guard !paysBySparkTransfer else { return false }
-        do {
-            let status = try await lightningSendStatus()
-            return status == nil || status == .failed
-        } catch {
-            Logger.warn("Spark's operators couldn't show whether a send went out: \(error)", context: "SparkManager")
-            return false
-        }
+    /// What a failure inside the BOLT11 `sendPayment` means for the caller. Under a new key an expired invoice left
+    /// nothing, as the SDK checks the expiry again before it sends. Any other failure keeps the send in doubt until Spark
+    /// settles it, as does an expiry under a key an earlier attempt used, which can hide the transfer that one committed.
+    nonisolated static func bolt11SendFailure(_ error: Error, isReusedKey: Bool) -> Error {
+        // A short balance proves nothing here: Spark selects leaves again after an operator error, so it can follow a
+        // transfer this send committed.
+        guard !isReusedKey, let refusal = expiredInvoiceRefusal(error) else { return error }
+        return refusal
     }
 
     /// Sends again under the same key while Spark can't select the leaves to spend, as right after a payment to Spark lands.
     /// The operators return the transfer a key already committed, so a retry under the key can't pay twice. `canRetry`
-    /// is checked before each retry, which otherwise ends with the last failure. An invoice that expires or a short balance
-    /// on a retry ends it with the leaf failure, which may follow a committed transfer, so neither reads as a send that
-    /// never left.
+    /// is checked before each retry, which otherwise ends with the last failure. An invoice that expires on a retry ends it
+    /// with the leaf failure, which may follow a committed transfer, so it never reads as a send that never left.
     nonisolated static func sendRetryingLeafSelection<T>(
         retryDelay: Duration = .seconds(2),
         canRetry: () async -> Bool,
@@ -885,9 +850,9 @@ final class SparkManager: ChannelFreeLightningRail {
             do {
                 return try await send()
             } catch {
-                // A failed try can have committed a transfer before Spark selected leaves again, so an expiry or a
-                // short balance on a retry, which would read as nothing sent, ends with the leaf failure instead.
-                if retries > 0, expiredInvoiceRefusal(error) != nil || Self.isShortBalance(error) {
+                // A failed try can have committed a transfer before Spark selected leaves again, so an expiry on a retry,
+                // which would read as nothing sent, ends with the leaf failure instead.
+                if retries > 0, expiredInvoiceRefusal(error) != nil {
                     throw SdkError.SparkError("Failed to select leaves after all retries")
                 }
                 guard isLeafSelectionFailure(error), retries < leafSelectionRetries else { throw error }
@@ -1248,7 +1213,9 @@ final class SparkManager: ChannelFreeLightningRail {
     /// the send can follow a transfer it committed.
     nonisolated static func checkWithdrawalFits(amountSats: UInt64, fee: SendOnchainSpeedFeeQuote, balanceSats: UInt64) throws {
         guard withdrawalDebitSats(amountSats: amountSats, fee: fee) > balanceSats else { return }
-        throw shortBalanceRefusal(SdkError.InsufficientFunds(tokenIdentifier: nil))
+        throw ChannelFreeRailSendRefused(
+            reason: t("other__pay_insufficient_spending_description"), underlying: SdkError.InsufficientFunds(tokenIdentifier: nil)
+        )
     }
 
     /// Withdraws exactly `amountSats` to a contact's on-chain `address` at medium speed and returns its txid. The

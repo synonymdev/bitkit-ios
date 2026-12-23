@@ -21,6 +21,8 @@ final class PaymentRequestsModelTests: XCTestCase {
         /// Runs after the received requests were read and before the load ends.
         var whileReading: (@MainActor () async -> Void)?
 
+        var isWalletAway = false
+
         var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
             beingPaid
         }
@@ -141,6 +143,34 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertNil(model.obstacle(toPaying: received(1).id))
     }
 
+    func testTheListsStayAsReadWhileTheWalletIsClosedForTheBackground() async {
+        host.sent = [sent(200)]
+        host.incoming = [received(1)]
+        await model.load()
+        let shown = model.active.map(\.id)
+
+        for failure in [PaykitRequestsError.walletUnavailable, WalletError.Closed] as [Error] {
+            host.failure = failure
+            host.isWalletAway = true
+            let isRead = await model.load()
+            XCTAssertFalse(isRead, "A reminder's payment doesn't open from an old list")
+            XCTAssertEqual(model.active.map(\.id), shown)
+        }
+
+        host.isWalletAway = false
+        await model.load()
+        XCTAssertEqual(model.active.map(\.id), [], "After a sign-out nothing shows")
+    }
+
+    func testListsNeverReadStayUnreadWhileTheWalletIsClosedForTheBackground() async {
+        host.failure = PaykitRequestsError.walletUnavailable
+        host.isWalletAway = true
+
+        await model.load()
+
+        XCTAssertFalse(model.hasLoaded, "Empty lists would say that there is nothing")
+    }
+
     func testAReceivedRequestSaysWhenItWasMadeAndWhyItWasStopped() {
         func received(at createdAtMs: UInt64, _ reason: String?) -> PaymentRequestEntry {
             .incoming(PaykitIncomingRequest(
@@ -221,6 +251,26 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.expirations, 1, "One request's expiry is told once")
     }
 
+    func testARequestThatLeftTheListIsOver() async {
+        let request = received(1)
+        XCTAssertFalse(model.isOver(request.id), "Nothing was read yet")
+        host.incoming = [request]
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id))
+
+        host.incoming = []
+        host.failure = CocoaError(.fileReadUnknown)
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id), "A list that can't be read ends nothing")
+        host.failure = PaykitRequestsError.walletUnavailable
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id), "Nor does a wallet that closed")
+
+        host.failure = nil
+        await model.load()
+        XCTAssertTrue(model.isOver(request.id))
+    }
+
     /// A subscription renewed each day, next 0.2 seconds after `start`, whose first period is paid.
     private lazy var renewing: RecurringRequest = {
         let startsAt = start.addingTimeInterval(0.2).paykitMs - 86_400_000
@@ -261,6 +311,43 @@ final class PaymentRequestsModelTests: XCTestCase {
         try await waitForPending()
 
         XCTAssertEqual(model.pending.map { $0.actionable?.period?.startsAt }, [renewal], "Nothing else happened meanwhile")
+    }
+
+    private struct Scene: View {
+        let model: PaymentRequestsModel
+        let onNew: () -> Void
+
+        var body: some View {
+            Color.clear.onNewPaymentRequest(in: model, perform: onNew)
+        }
+    }
+
+    func testARenewalThatFallsDueAsksTheSceneToOpenItOnce() async throws {
+        try listRenewing()
+        await model.load()
+        var opened: [UInt64?] = []
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: Scene(model: model) { [unowned self] in
+            opened += model.pending.map { $0.actionable?.period?.startsAt }
+        })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        date = start.addingTimeInterval(1)
+        try listRenewing()
+        for _ in 0 ..< 300 where opened.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(opened, [renewal])
+
+        await model.load()
+        host.incoming = []
+        await model.load()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(opened, [renewal], "Neither the same list nor one it left opens anything")
     }
 
     func testARenewalThatFallsDueDuringALoadIsListedByItself() async throws {

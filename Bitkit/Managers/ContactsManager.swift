@@ -537,7 +537,11 @@ class ContactsManager: ObservableObject {
                 guard isCurrent() else { return .dropped }
                 guard contactsRevision == revision else { continue }
 
-                Logger.error("Failed to load contacts: \(error)", context: "ContactsManager")
+                if case PaykitContactsError.walletUnavailable = error {
+                    Logger.info("Contacts not loaded, as the Paykit wallet isn't open", context: "ContactsManager")
+                } else {
+                    Logger.error("Failed to load contacts: \(error)", context: "ContactsManager")
+                }
                 if contacts.isEmpty || !hasLoaded {
                     loadErrorMessage = AppViewModel.toastDescription(for: error)
                 }

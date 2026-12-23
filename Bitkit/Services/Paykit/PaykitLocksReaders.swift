@@ -19,13 +19,16 @@ final class PaykitLocksReaders: @unchecked Sendable {
     static let referencePrefix = "locks-"
     /// How long a reader whose profile couldn't be read waits for the next try.
     static let retryPause: TimeInterval = 10 * 60
-    /// How long after its deadline, in milliseconds, a request's payment is still looked for each time.
+    /// How long after its deadline, in milliseconds, the node has to have synced before a request's payment isn't looked for
+    /// again.
     private static let lateBlocks: Double = 24 * 60 * 60 * 1000
 
     private static let context = "PaykitLocksReaders"
 
     private let contacts: PaykitContactsHost
     private let received: PaykitReceivedPayments
+    /// When the node last synced its on-chain wallet, in Unix milliseconds.
+    private let syncedAtMs: @Sendable () async -> UInt64?
     private let backup: PaykitWalletBackupStore
     private let deleted: DeletedContacts
     private let readDeletions: @Sendable () async throws -> Void
@@ -54,6 +57,7 @@ final class PaykitLocksReaders: @unchecked Sendable {
     init(
         contacts: PaykitContactsHost = PaykitWalletContacts.shared,
         received: PaykitReceivedPayments = .live,
+        syncedAtMs: @escaping @Sendable () async -> UInt64? = { await LightningService.shared.lastOnchainSync().map { $0 * 1000 } },
         backup: PaykitWalletBackupStore = .keychain,
         deleted: DeletedContacts = DeletedContacts(),
         readDeletions: @escaping @Sendable () async throws -> Void = { try await BackupService.shared.mergeStoredDeletedContacts() },
@@ -66,6 +70,7 @@ final class PaykitLocksReaders: @unchecked Sendable {
     ) {
         self.contacts = contacts
         self.received = received
+        self.syncedAtMs = syncedAtMs
         self.backup = backup
         self.deleted = deleted
         self.readDeletions = readDeletions
@@ -165,6 +170,8 @@ final class PaykitLocksReaders: @unchecked Sendable {
                 try await readDeletions()
             }
             try await whileOpen(wallet) {
+                // Another phone's mark can have come in with its backup meanwhile.
+                guard try !backup.current().locksReaders(of: seller).contains(reader) else { return }
                 if hasProfile, try await contacts.saveContactUnlessBlocked(publicKey: publicKey, isDeleted: isDeleted, isStillCurrent: { true }) {
                     hasSaved = true
                 }
@@ -188,6 +195,8 @@ final class PaykitLocksReaders: @unchecked Sendable {
         if requests.contains(where: { $0.status == .receipted }) {
             return true
         }
+        // Read before the payments, which a sync completes.
+        let syncedAtMs = await syncedAtMs()
         for record in requests {
             guard let request = PaykitSentRequest(service: record), let hash = request.requestHash,
                   !lock.withLock({ state.overAndChecked.contains(hash) })
@@ -202,7 +211,7 @@ final class PaykitLocksReaders: @unchecked Sendable {
                 continue
             }
             // The wallet can learn of a block some time after it was mined.
-            if now().timeIntervalSince1970 * 1000 > Double(deadline) + Self.lateBlocks {
+            if let syncedAtMs, Double(syncedAtMs) > Double(deadline) + Self.lateBlocks {
                 lock.withLock { _ = state.overAndChecked.insert(hash) }
             }
         }

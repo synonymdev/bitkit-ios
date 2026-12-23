@@ -820,7 +820,7 @@ class BackupService {
                 guard !PaykitWalletPause.shared.stands else { throw CancellationError() }
                 try $0.set(taken.store, of: taken.identity)
             }
-        } catch let refusal as PaykitStoreBackup.Refusal {
+        } catch let refusal as PaykitStoreBackup.Refusal where refusal != .tooLarge {
             Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
         }
         try requireWipeGeneration(wipeGeneration)
@@ -1090,7 +1090,8 @@ class BackupService {
             try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
         }
         let addressTypes = await reservations.newlyReservedAddressTypes(
-            in: additions.reservedReceiveIndexCeilings, givenAddresses: additions.givenAddresses
+            in: additions.reservedReceiveIndexCeilings, givenAddresses: additions.givenAddresses,
+            legacyPublicAddresses: additions.legacyPublicAddresses
         )
         // Before the reservations are saved, so a stop in between can't leave a type unwatched for good.
         await SettingsViewModel.shared.ensureMonitoring(addressTypes)

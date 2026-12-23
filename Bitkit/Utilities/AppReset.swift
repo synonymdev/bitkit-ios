@@ -15,7 +15,7 @@ final class AppReset: WipeStepExecutor {
     private let wallet: WalletViewModel
     private let session: SessionManager
     private var usdtCleanupError: Error?
-    private let remoteCleanup = RemoteCleanup(isResumed: WipeCoordinator.shared.isResumed)
+    private var remoteCleanup = RemoteCleanup(opensSession: WipeCoordinator.shared.isResumed)
 
     private init(app: AppViewModel, wallet: WalletViewModel, session: SessionManager) {
         self.app = app
@@ -49,6 +49,10 @@ final class AppReset: WipeStepExecutor {
     }
 
     func withWipeScope(_ steps: () async throws -> Void) async throws {
+        // As from the PIN screen right after the launch.
+        if await PubkySessionService.shared.isSessionUnopened() {
+            remoteCleanup = RemoteCleanup(opensSession: true)
+        }
         // A restore of this wallet brings its Paykit app back as it was last.
         await remoteCleanup.run(leaving: .seconds(3)) { _ in await BackupService.shared.backUpChangedPaykitStore() }
         // Before waiting for Paykit work to drain, so nothing uploads or starts the node meanwhile.
@@ -180,6 +184,7 @@ final class AppReset: WipeStepExecutor {
             SettingsViewModel.shared.resetToDefaults()
             // Prevent RN migration from triggering after wipe
             MigrationsService.shared.markMigrationChecked()
+            VssExportFiles.remove()
             if Env.network == .regtest {
                 try Self.wipeLogs()
             }
@@ -267,9 +272,9 @@ final class RemoteCleanup {
         timeLeft = limit
     }
 
-    /// Nothing has started the Paykit client or restored the session when a wipe is resumed, so the first step needs longer.
-    convenience init(isResumed: Bool) {
-        self.init(limit: isResumed ? .seconds(17) : .seconds(5))
+    /// The first step needs longer when it also has to start the Paykit client and restore the session, as in a resumed wipe.
+    convenience init(opensSession: Bool) {
+        self.init(limit: opensSession ? .seconds(17) : .seconds(5))
     }
 
     /// Runs `step` with the time the steps before it left, passing the moment that ends; nil once it passed. `reserve`

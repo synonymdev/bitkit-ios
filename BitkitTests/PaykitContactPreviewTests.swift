@@ -124,6 +124,26 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(app.paykitDestination?.value, address)
     }
 
+    func testAnInvoiceReplacedByAnLnurlOrTheOtherWayRoundIsStillPaidFromSpending() async throws {
+        for (kind, payload, other, replacement) in [
+            (PaykitDestinationKind.bolt11, "invoice", PaykitDestinationKind.lnurl, "lnurl-a"), (.lnurl, "lnurl-a", .bolt11, "invoice"),
+        ] {
+            open([way(kind, payload, sats: 1), way(.onchain, address, sats: 1)])
+            app.scannedLightningInvoice = kind == .bolt11 ? invoice(payload) : nil
+            app.lnurlPayData = kind == .lnurl ? lnurl(minimumSats: 1, uri: payload) : nil
+            app.selectedWalletToPayFrom = .lightning
+            host.contactAnswer = { [ways = [way(other, replacement, sats: 1500), way(.onchain, address, sats: 1500)]] _, _ in ways }
+
+            let isUnchanged = try await preview(1500)
+
+            XCTAssertFalse(isUnchanged)
+            XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+            XCTAssertEqual(app.scannedLightningInvoice?.bolt11, other == .bolt11 ? replacement : nil)
+            XCTAssertEqual(app.lnurlPayData?.uri, other == .lnurl ? replacement : nil)
+            XCTAssertEqual(app.paykitDestination?.payload, replacement)
+        }
+    }
+
     func testAContactThatOffersNoneOfTheShownDetailsIsPaidAtTheOnesItHasNow() async throws {
         open([way(.onchain, address, sats: 1)])
         host.contactAnswer = { [way = way(.bolt11, "invoice", sats: 1500)] _, _ in [way] }

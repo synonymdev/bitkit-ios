@@ -39,6 +39,23 @@ final class PaykitStoreBackupTests: XCTestCase {
         }
     }
 
+    func testAStoreThatCannotBeReadLeavesThoseOfTheOtherIdentities() throws {
+        let other = Data(repeating: 0xCD, count: 32)
+        var backup = PaykitStoreBackup()
+        try backup.set(store(2, 57), of: identity)
+        try backup.set(store(1, 3), of: other)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: backup.encoded()) as? [String: Any])
+        var stores = try XCTUnwrap(json["stores"] as? [String: Any])
+        stores[identity.hex] = ["appId": "c1"]
+        json["stores"] = stores
+
+        let read = try PaykitStoreBackup(stored: JSONSerialization.data(withJSONObject: json))
+
+        XCTAssertNil(read.store(of: identity))
+        XCTAssertEqual(read.store(of: other), store(1, 3))
+        XCTAssertEqual(read.createdAt, backup.createdAt)
+    }
+
     func testAnOlderStateOfTheSameAppNeverReplacesANewerOne() throws {
         var backup = PaykitStoreBackup()
         try backup.set(store(2, 5, data: Data([1])), of: identity)
@@ -440,9 +457,9 @@ final class PaykitStoreUploadTests: XCTestCase {
         return stores
     }
 
-    private func entry(app: Data = Data([0xC1]), sequence: UInt64, of owner: Data) throws -> Data {
+    private func entry(app: Data = Data([0xC1]), sequence: UInt64, of owner: Data, data: Data = Data([9])) throws -> Data {
         var backup = PaykitStoreBackup()
-        try backup.set(.init(appId: app, cursor: .init(generation: 1, sequence: sequence), data: Data([9])), of: owner)
+        try backup.set(.init(appId: app, cursor: .init(generation: 1, sequence: sequence), data: data), of: owner)
         return try backup.encoded()
     }
 
@@ -530,6 +547,19 @@ final class PaykitStoreUploadTests: XCTestCase {
             XCTAssertFalse(service.getBackupStatus(category: .paykitStore).isRequired)
             defaults.removePersistentDomain(forName: suite)
         }
+    }
+
+    func testACopyThatIsTooLargeCountsAsFailed() async throws {
+        // In base64, the other identity's store just fits.
+        let room = try PaykitStoreBackup.maxSize - entry(sequence: 5, of: other).count
+        server.stored = try entry(sequence: 5, of: other, data: Data(count: room / 4 * 3))
+        let service = try await service(open())
+
+        let outcome = await service.triggerBackup(category: .paykitStore)
+
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertEqual(server.writes, 0)
+        XCTAssertTrue(service.getBackupStatus(category: .paykitStore).isRequired)
     }
 
     func testAnUnreachableServerKeepsTheBackupPending() async throws {

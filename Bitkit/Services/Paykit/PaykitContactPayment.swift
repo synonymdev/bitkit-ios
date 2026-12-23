@@ -14,6 +14,7 @@ enum PaykitContactPayment: Equatable {
             }
             return found.isEmpty ? .failure(messageKey: "slashtags__error_pay_not_opened_msg") : .open(found)
         } catch let error as WalletError where PaykitWalletRequests.failure(of: error) != nil {
+            Logger.warn("A contact can't be paid now: \(PaykitWalletService.describe(error))", context: "PaykitContactPayment")
             return .failure(messageKey: sharedNoDetails(error) ? "slashtags__error_pay_empty_msg" : messageKey(for: error))
         } catch is PaykitSendRefused {
             return .failure(messageKey: "wallet__contact_pay_refused")

@@ -1494,6 +1494,13 @@ class LightningService: NodeLifecycleService {
         return amountMsats % 1000 == 0 ? .rail(amountSats: amountMsats / 1000) : .refused
     }
 
+    /// What route hints call the node's channels; nil while the node isn't running, as its channels aren't read yet.
+    @MainActor
+    func runningNodesChannelIds() -> Set<UInt64>? {
+        guard node != nil, status?.isRunning == true, let channels else { return nil }
+        return Set(channels.flatMap { [$0.shortChannelId, $0.inboundScidAlias] }.compactMap(\.self))
+    }
+
     /// Whether a public Paykit invoice made now goes to the channel-free rail (`paykitEndpointGoesToRail(isNodeRunning:...)`).
     @MainActor
     func paykitEndpointGoesToRail() -> Bool? {
@@ -2954,16 +2961,26 @@ extension LightningService {
 
     func listPayments() async -> [PaymentDetails]? {
         try? await ServiceQueue.background(.ldk) { [self] in
-            node?.listPayments()
+            nodePaymentsInQueue()
         }
+    }
+
+    /// The node's payment list for what already runs in its queue, as `onAdmitted` of a send over it does.
+    func nodePaymentsInQueue() -> [PaymentDetails]? {
+        node?.listPayments()
     }
 
     /// Whether the node ever synced its on-chain wallet. Until then, as right after a restore, it lists none of its
     /// on-chain payments.
     func hasSyncedOnchain() async -> Bool {
+        await lastOnchainSync() != nil
+    }
+
+    /// When the node last synced its on-chain wallet, in this run or an earlier one, in Unix seconds.
+    func lastOnchainSync() async -> UInt64? {
         await (try? ServiceQueue.background(.ldk) { [self] in
-            node?.status().latestOnchainWalletSyncTimestamp != nil
-        }) ?? false
+            node?.status().latestOnchainWalletSyncTimestamp
+        }) ?? nil
     }
 
     /// Refresh all cached values asynchronously

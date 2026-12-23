@@ -24,11 +24,13 @@ final class PaykitAllowancesModel {
         let load = loads
         do {
             let entries = try await host.allowances()
-            guard load == loads else { return }
-            self.entries = entries
             let paused = try await host.pausedPayments()
             guard load == loads else { return }
+            self.entries = entries
             self.paused = paused
+        } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
+            // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
+            return
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             guard load == loads else { return }
             entries = []
@@ -157,6 +159,8 @@ private struct AllowancesPausedNotice: View {
     let model: PaykitAllowancesModel
     let paused: PaykitPausedPayments
 
+    @State private var isShown = false
+
     var body: some View {
         PaymentsPausedCard(title: t("subscriptions__allowances_paused_title"), descriptions: descriptions) {
             if paused.pause.canResume {
@@ -173,6 +177,8 @@ private struct AllowancesPausedNotice: View {
         }
         .accessibilityIdentifier("AllowancesPaused")
         .paymentAuthorization(authorization)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
     }
 
     private var descriptions: [String] {
@@ -188,7 +194,9 @@ private struct AllowancesPausedNotice: View {
     /// Resuming turns automatic payments back on, so it asks like the payer's other allowance actions.
     private func resume() async {
         let identity = PaykitWalletService.openWalletIdentity
-        guard await authorization.authorize(settings: settings), PaykitWalletService.openWalletIdentity == identity else { return }
+        guard await authorization.authorize(settings: settings) else { return }
+        // A list left, or a wallet that changed, during Face ID or the PIN resumes nothing.
+        guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
         do {
             try await model.resumeAutomaticPayments(paused)
         } catch {
@@ -717,13 +725,13 @@ struct AllowanceStepSlider: View {
 
 struct AllowanceReviewView: View {
     @EnvironmentObject private var app: AppViewModel
-    @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var contactsManager: ContactsManager
     @EnvironmentObject private var settings: SettingsViewModel
     @State private var authorization = PaymentAuthorization(pinMessage: t("security__pin_allowance"))
 
     let model: PaykitAllowancesModel
     let entry: PaykitAllowance
+    let onAnswered: () -> Void
 
     private enum Answer {
         case accept, decline
@@ -826,7 +834,7 @@ struct AllowanceReviewView: View {
             case .decline:
                 try await model.reject(entry)
             }
-            sheets.hideSheetIfActive(.subscription, reason: answer == .accept ? "Allowance accepted" : "Allowance declined")
+            onAnswered()
         } catch {
             // A wipe or sign-out ended it: nothing to report.
             guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
@@ -840,12 +848,12 @@ struct AllowanceReviewView: View {
 struct AllowanceDetailView: View {
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var currency: CurrencyViewModel
-    @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var settings: SettingsViewModel
     @State private var authorization = PaymentAuthorization(pinMessage: t("security__pin_allowance"))
 
     let model: PaykitAllowancesModel
     let entry: PaykitAllowance
+    let onEnded: () -> Void
 
     @State private var isEnding = false
     @State private var isShown = false
@@ -916,7 +924,7 @@ struct AllowanceDetailView: View {
         }
         do {
             try await model.end(reviewed)
-            sheets.hideSheetIfActive(.subscription, reason: "Allowance ended")
+            onEnded()
         } catch {
             if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
                 app.toast(error)

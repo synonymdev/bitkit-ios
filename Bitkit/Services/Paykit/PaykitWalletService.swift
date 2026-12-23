@@ -66,21 +66,24 @@ final class PaykitWalletService: Sendable {
         ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { try await lifecycle.shutdown(then: $0) }))
     }
 
-    /// The open wallet, for hosts that call it directly (paykit-wake).
+    /// The open wallet, for hosts that call it directly (paykit-wake). Waits for one that opens again on the app's return.
     var nativeWallet: NativeWallet? {
-        get async { await lifecycle.wallet }
+        get async { await lifecycle.openedWallet() }
     }
 
     private static let openSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)
+    /// The last one, which the next goes on with after a close for the background.
+    private static let closedSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)
+    private static let openStore = OSAllocatedUnfairLock<PaykitWalletStore?>(initialState: nil)
 
     /// The open wallet for the calls signed with the identity's key; nil while no wallet is open.
     var signingWallet: PaykitSigningWallet? {
-        get async { await lifecycle.wallet == nil ? nil : Self.openSigningWallet.withLock { $0 } }
+        get async { await lifecycle.openedWallet() == nil ? nil : Self.openSigningWallet.withLock { $0 } }
     }
 
-    /// The same, without waiting for an open or a close that runs.
+    /// The same, without waiting for an open or a close that runs. While the app is in the background it is the closed one.
     static var currentSigningWallet: PaykitSigningWallet? {
-        openSigningWallet.withLock { $0 }
+        openSigningWallet.withLock { $0 } ?? (isWalletAway ? closedSigningWallet.withLock { $0 } : nil)
     }
 
     /// Posted when a start opens the wallet, so screens that needed it load again.
@@ -110,7 +113,8 @@ final class PaykitWalletService: Sendable {
         PaykitWalletPause.shared.stands ? nil : feedReads.lastReadIdentity
     }
 
-    /// The identity the open wallet opened under, whose requests it lists; nil while none is open.
+    /// The identity the open wallet opened under, whose requests it lists; nil while none is open. One closed for the
+    /// background counts as open.
     static var openWalletIdentity: String? {
         feedReads.openIdentity
     }
@@ -161,6 +165,45 @@ final class PaykitWalletService: Sendable {
         return failure
     }
 
+    // MARK: In the background
+
+    /// Whether the wallet is closed only while the app is in the background, so what the screens show still holds.
+    static var isWalletAway: Bool {
+        shared.lifecycle.isAway
+    }
+
+    /// Whether iOS ended the background time under the open wallet, which can't use its store since.
+    static var isStoreLost: Bool {
+        openStore.withLock { $0?.isRevoked == true }
+    }
+
+    /// Returns once nothing that the user, an Allowance or a sign-out began runs in the wallet, it neither opens nor closes, and
+    /// its changes are backed up.
+    func workEnded() async {
+        await lifecycle.stepsEnded()
+        await PaykitWalletRequests.shared.ordersSettled()
+        await PaykitWalletRequests.shared.outcomesHandled()
+        await PaykitWalletAllowances.shared.changesSettled()
+        // After an answer to an Allowance, which can start its payments.
+        await PaykitAutomaticPayments.shared.ended()
+        await PaykitWalletContacts.shared.changesEnded()
+        await Self.currentSigningWallet?.callsSettled()
+        // Last, as what ended may have changed the store, which can't be backed up again before the wallet is open.
+        await BackupService.shared.backUpChangedPaykitStore()
+    }
+
+    /// Closes the wallet until `openAfterBackground`. The user stays signed in, and neither a request to Pubky Ring nor what
+    /// the screens show ends.
+    func closeForBackground() async {
+        // First, so an automatic payment the close cuts short isn't handed to the user: the next open wallet goes on with it.
+        PaykitAutomaticPayments.shared.stop()
+        await lifecycle.pause()
+    }
+
+    func openAfterBackground() async {
+        await lifecycle.resume()
+    }
+
     /// Whether `failure` kept the wallet closed because another installation signs for the identity, or removed this app. Paykit
     /// answers so before it changes anything, and only `takeOverSigning`, which Bitkit never calls, would take signing from it.
     static func isManagedElsewhere(_ failure: Error?) -> Bool {
@@ -195,9 +238,9 @@ final class PaykitWalletService: Sendable {
     /// contacts keep them.
     ///
     /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying
-    /// them. With no wallet open the one installed for it opens for that alone. That signs with the Pubky session, so it runs
-    /// before the session goes, and once no start can open another wallet. It gets the time `remoteCleanup` has left; a wipe
-    /// passes the one its other remote steps share.
+    /// them. With no wallet open the one installed for it opens for that and the payment lists alone. That signs with the Pubky
+    /// session, so it runs before the session goes, and once no start can open another wallet. It gets the time
+    /// `remoteCleanup` has left; a wipe passes the one its other remote steps share.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
         await shutdown(identityLeaves: identityLeaves, appLeaves: false, remoteCleanup: remoteCleanup)
     }
@@ -386,6 +429,7 @@ final class PaykitWalletService: Sendable {
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
         feedEnded: {
+            closedSigningWallet.withLock { $0 = nil }
             unfinishedRestore.withLock { $0 = nil }
             feedReads.closed()
             PaykitStoreBackups.shared.closed()
@@ -393,9 +437,18 @@ final class PaykitWalletService: Sendable {
         drain: {
             await PaykitContactLists.shared.passEnded()
             await PaykitWalletRequests.shared.walletClosed()
-            await PaykitWalletAllowances.shared.proposalsSettled()
+            await PaykitWalletAllowances.shared.changesSettled()
             await PaykitAutomaticPayments.shared.ended()
             PaykitPaymentWaits.setClosing(false)
+        },
+        away: {
+            unfinishedRestore.withLock { $0 = nil }
+            feedReads.away()
+            PaykitStoreBackups.shared.closed()
+        },
+        gone: {
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         }
     )
 
@@ -415,19 +468,21 @@ final class PaykitWalletService: Sendable {
             Logger.warn("Paykit wallet shutdown failed: \(describe(error))", context: context)
         }
         await signingWallet?.callsEnded()
+        closedSigningWallet.withLock { $0 = signingWallet }
+        openStore.withLock { $0 = nil }
     }
 
     /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.
     static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
 
-    /// The wallet installed for `identity`, opened only to withdraw its public endpoints while none is open, as before
-    /// the node started. It pays nothing. Nil when they are down already, no wallet is installed for the identity or no
-    /// session is left to write with.
+    /// The wallet installed for `identity`, opened only to withdraw its public endpoints and the contacts' payment lists while
+    /// none is open, as before the node started. It pays nothing. Nil when nothing is left to withdraw, no wallet is installed
+    /// for the identity or no session is left to write with.
     private static func openForWithdrawal(
         of identity: String?, session: (PaykitEnrollmentState) async -> String?
     ) async -> NativeWallet? {
         guard let identity, let enrollment = Self.enrollment(of: identity), let appId = enrollment.appId,
-              await !PaykitPublicEndpoints.shared.isTakenDown(identity: identity, appId: appId),
+              await hasLeftToWithdraw(of: identity, appId: appId),
               FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
               let session = await session(enrollment)
         else { return nil }
@@ -435,7 +490,7 @@ final class PaykitWalletService: Sendable {
             let store = try PaykitWalletStore(directory: Env.paykitStorage)
             return try await closedWalletHost(store: store, identity: identity, session: session).load(appId: appId)
         } catch {
-            Logger.warn("Paykit wallet not opened to withdraw its endpoints: \(describe(error))", context: context)
+            Logger.warn("Paykit wallet not opened to withdraw what it shares: \(describe(error))", context: context)
             return nil
         }
     }
@@ -449,8 +504,16 @@ final class PaykitWalletService: Sendable {
         )
     }
 
+    /// Whether the endpoints this app of `identity` published aren't down yet, or a contact may still hold a payment list of it.
+    static func hasLeftToWithdraw(
+        of identity: String, appId: Data, endpoints: PaykitPublicEndpoints = .shared, lists: PaykitContactListFile = .live
+    ) async -> Bool {
+        guard await endpoints.isTakenDown(identity: identity, appId: appId) else { return true }
+        return (try? lists.load())?.hasListsToWithdraw(of: identity) ?? false
+    }
+
     /// The enrollment kept on this phone when it is `identity`'s. A sign-out leaves it here, so it can also be that of
-    /// an identity that left before, whose endpoints are not for the next one to withdraw.
+    /// an identity that left before, whose endpoints and lists are not for the next one to withdraw.
     static func enrollment(of identity: String) -> PaykitEnrollmentState? {
         guard let state = try? KeychainPaykitEnrollmentStateStore().load(),
               PubkyPublicKeyFormat.matches(state.identity, identity),
@@ -649,9 +712,7 @@ final class PaykitWalletService: Sendable {
         if let identity = adopted.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
            let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
         {
-            openSigningWallet.withLock {
-                $0 = signingWallet(opened.wallet, host: opened.host, publicKey: identity, store: opened.store)
-            }
+            opens(signingWallet(opened.wallet, host: opened.host, publicKey: identity, store: opened.store), store: opened.store)
             await noteOpened(opened.wallet, identity: identity)
             return opened.wallet
         }
@@ -724,7 +785,7 @@ final class PaykitWalletService: Sendable {
             let signingWallet = signingWallet(
                 opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store
             )
-            openSigningWallet.withLock { $0 = signingWallet }
+            opens(signingWallet, store: opensWith.store)
             if let unfinished = opened.unfinished {
                 unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
             }
@@ -783,8 +844,15 @@ final class PaykitWalletService: Sendable {
     ) -> PaykitSigningWallet {
         PaykitSigningWallet(
             host: host, publicKey: publicKey, signerCare: signerCare, sign: { try await wallet.signStatement(label: $0, fields: $1) },
-            revokeStore: { store.revoke() }
+            revokeStore: { store.revoke() }, continuing: closedSigningWallet.withLock { $0 }
         )
+    }
+
+    private static func opens(_ signingWallet: PaykitSigningWallet, store: PaykitWalletStore) {
+        openSigningWallet.withLock { $0 = signingWallet }
+        // `signingWallet` took over what it goes on with.
+        closedSigningWallet.withLock { $0 = nil }
+        openStore.withLock { $0 = store }
     }
 
     // MARK: - Feed
@@ -1258,6 +1326,14 @@ final class PaykitFeedReads: @unchecked Sendable {
     func closed() {
         lock.withLock {
             walletIdentity = nil
+            lastRead = nil
+            woken = nil
+        }
+    }
+
+    /// The wallet closed for the background: it comes back with the same identity, whose requests it hasn't read again yet.
+    func away() {
+        lock.withLock {
             lastRead = nil
             woken = nil
         }

@@ -1194,6 +1194,10 @@ class WalletViewModel: ObservableObject {
             paymentHash = try await String(lightningService.send(bolt11: bolt11, sats: sats))
         } catch {
             guard let unsettledHash = await lightningService.unsettledRailSend(bolt11: bolt11) else { throw error }
+            // The earlier payment of an amountless invoice isn't this one when their amounts differ.
+            if let sats, let earlierSats = SparkSendAttempts.latestAmountSats(paymentHash: unsettledHash), earlierSats != sats {
+                throw error
+            }
             Logger.warn("Waiting for the outcome of '\(unsettledHash)', Spark may still pay it: \(error)", context: "WalletViewModel")
             paymentHash = unsettledHash
         }
@@ -1236,7 +1240,8 @@ class WalletViewModel: ObservableObject {
     /// Observes task cancellation so `waitForLightningPayment`'s task group can unwind after its
     /// timeout instead of awaiting a continuation that only an LDK event would resume.
     private func watchSend(hash: String) async throws -> SettledLightningPayment {
-        let eventId = hash
+        // Of its own, as a payment can be waited for twice at once.
+        let eventId = "watch-send-\(UUID().uuidString)"
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SettledLightningPayment, Error>) in
@@ -2393,8 +2398,11 @@ class WalletViewModel: ObservableObject {
         await refreshAndSyncState()
         await handleChannelClosed(channelId: channelId, reason: reason)
         await refreshAfterChannelAvailabilityChanged()
-        let openChannels = (lightningService.channels ?? []).flatMap { [$0.shortChannelId, $0.inboundScidAlias] }
-        if await publicEndpoints.channelClosed(openChannels: Set(openChannels.compactMap { $0 })) {
+        await withdrawUnpayablePublicInvoice(openChannels: lightningService.runningNodesChannelIds())
+    }
+
+    func withdrawUnpayablePublicInvoice(openChannels: Set<UInt64>?) async {
+        if await publicEndpoints.channelClosed(openChannels: openChannels) {
             await publishPublicEndpoints()
         }
     }

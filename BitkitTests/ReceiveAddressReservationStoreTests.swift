@@ -65,6 +65,66 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertNotEqual(nextRequest, nextReceive)
     }
 
+    func testARequestsAddressIsBackedUpBeforeTheRequestCanGoOut() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        for isBackedUp in [true, false] {
+            var backedUp: [PaykitGivenAddress]?
+
+            let address = try await store.newRequestAddress(for: bob) {
+                backedUp = await store.givenAddressesSnapshot()?.values.first
+                return isBackedUp
+            }
+
+            XCTAssertEqual(backedUp?.last?.address, address, "The backup holds it, and a server that can't be reached stops no request")
+        }
+    }
+
+    func testTheTypeOfAnAddressShownInPublicBeforeStaysWatched() async throws {
+        let taproot = "bcrt1ppublic"
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        await store.restoreBackup(nil, legacyPublicAddresses: [taproot])
+        let reserved = await store.reservedAddressTypes()
+        XCTAssertEqual(reserved, [.taproot])
+
+        let known = await store.newlyReservedAddressTypes(in: [:], givenAddresses: [:], legacyPublicAddresses: [taproot])
+        XCTAssertEqual(known, [], "One the user switched off since stays off")
+        let merged = await store.newlyReservedAddressTypes(in: [:], givenAddresses: [:], legacyPublicAddresses: [taproot, "mpublic"])
+        XCTAssertEqual(merged, [.legacy])
+    }
+
+    func testTheCaseOfALegacyAddressCountsThatOfASegwitAddressDoesNot() async throws {
+        let legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        await store.restoreBackup(nil, givenAddresses: [
+            bob: [PaykitGivenAddress(addressType: "legacy", receiveIndex: 1, address: legacy)],
+            carol: [PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 1, address: "bcrt1qlist")],
+        ])
+
+        let exact = await store.contact(forAddresses: [legacy])
+        let otherCase = await store.contact(forAddresses: [legacy.replacingOccurrences(of: "F", with: "f")])
+        let segwit = await store.contact(forAddresses: ["BCRT1QLIST"])
+        XCTAssertEqual(exact, bob)
+        XCTAssertNil(otherCase)
+        XCTAssertEqual(segwit, carol)
+    }
+
+    func testAMergeAsksForOneBackup() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        var changes = 0
+        let observation = ReceiveAddressReservationStore.walletBackupDataChangedPublisher.sink { changes += 1 }
+        defer { observation.cancel() }
+        let given = [bob: [PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 5, address: AddressWallet.address(5))]]
+
+        for _ in 0 ..< 2 {
+            await store.mergeBackup(["nativeSegwit": 7], givenAddresses: given, legacyPublicAddresses: ["bcrt1qpublic"])
+        }
+
+        XCTAssertEqual(changes, 1, "None when nothing is new")
+        let (highest, kept) = await (store.backupSnapshot(), store.givenAddressesSnapshot())
+        XCTAssertEqual(highest, ["nativeSegwit": 7])
+        XCTAssertEqual(kept, given)
+    }
+
     func testARequestNeverTakesTheAddressReceiveShows() async throws {
         let defaults = try makeIsolatedDefaults()
         defaults.set(AddressWallet.address(0), forKey: "onchainAddress")

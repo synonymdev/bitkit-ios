@@ -35,9 +35,13 @@ final class PubkySessionServiceTests: XCTestCase {
     func testRestoredSessionPublicKeyHasPubkyPrefix() async throws {
         try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
         let service = PubkySessionService(backend: .stub(importSession: { secret, _ in Self.grantSession(secret: secret) }))
+        var isUnopened = await service.isSessionUnopened()
+        XCTAssertTrue(isUnopened)
 
         let result = try await service.restorePersistedSession()
 
+        isUnopened = await service.isSessionUnopened()
+        XCTAssertFalse(isUnopened)
         XCTAssertEqual(result, .restored(publicKey: "pubky\(Self.rawPublicKey)"))
         let publicKey = await service.publicKey
         XCTAssertEqual(publicKey, "pubky\(Self.rawPublicKey)")

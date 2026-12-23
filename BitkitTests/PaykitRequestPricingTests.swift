@@ -76,15 +76,19 @@ final class PaykitRequestPricingTests: XCTestCase {
     }
 
     func testARequestOffersTheMethodsItsAmountAllows() {
-        func options(sats: UInt64?, lightning: Bool = true, usdt: Bool = true) -> [PaykitPaymentOption] {
-            PaymentRequestEndpoints.available(sats: sats, canReceiveLightning: lightning, isUsdtEnabled: usdt)
+        func options(sats: UInt64?, usdtRate: Bool = true, lightning: Bool = true, usdt: Bool = true) -> [PaykitPaymentOption] {
+            PaymentRequestEndpoints.available(sats: sats, canPriceUsdt: usdtRate, canReceiveLightning: lightning, isUsdtEnabled: usdt)
         }
         let dust = UInt64(Env.dustLimit)
         XCTAssertEqual(options(sats: dust), [.savings, .spending, .usdt])
         XCTAssertEqual(options(sats: dust - 1), [.spending, .usdt])
         XCTAssertEqual(options(sats: dust, lightning: false), [.savings, .usdt])
         XCTAssertEqual(options(sats: dust, usdt: false), [.savings, .spending])
-        XCTAssertEqual(options(sats: nil), [.savings, .spending, .usdt])
+        // Without a rate, a dollar amount can be asked for in USDT only, and one in bitcoin only in bitcoin.
+        XCTAssertEqual(options(sats: nil), [.usdt])
+        XCTAssertEqual(options(sats: dust, usdtRate: false), [.savings, .spending])
+        XCTAssertEqual(options(sats: nil, usdt: false), [.savings, .spending], "Sending says why it can't")
+        XCTAssertEqual(options(sats: dust - 1, usdtRate: false, lightning: false), [.usdt])
     }
 
     func testRatesAreRequiredOnlyWhenIssuingBitcoinConversions() throws {
