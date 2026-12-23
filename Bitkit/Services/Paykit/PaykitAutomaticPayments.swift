@@ -285,10 +285,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard requests.contains(where: { $0.status == .open }), let wallet = await wallet() else { return Covered() }
         do {
             let candidates = try await Set(candidates(requests, allowances: payingAllowances(wallet)).map(\.request.id))
-            let (due, deferred) = lock.withLock { (due, deferred) }
+            let (dueKeys, deferredSince) = lock.withLock { (due, deferred) }
             let date = now()
-            let hidden = candidates.filter { deferred[$0.key] != nil }.union(requests.map(\.id).filter { due.contains($0.key) })
-                .filter { deferred[$0.key].map { date.timeIntervalSince($0) < Self.hiddenWait } ?? true }
+            let hidden = candidates.filter { deferredSince[$0.key] != nil }.union(requests.map(\.id).filter { dueKeys.contains($0.key) })
+                .filter { deferredSince[$0.key].map { date.timeIntervalSince($0) < Self.hiddenWait } ?? true }
             return Covered(hidden: hidden, waiting: candidates.subtracting(hidden))
         } catch {
             Logger.warn("Covered requests not read: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -320,7 +320,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func candidates(_ requests: [OneTimeRequest], allowances: [AllowanceView]) throws -> [Candidate] {
-        let (state, handedBack) = try lock.withLock { try (file.load(), handedBack) }
+        let (state, handedBackKeys) = try lock.withLock { try (file.load(), handedBack) }
         let paying = allowances.filter { state.payingAllowances.contains($0.record.hex) }
         guard !paying.isEmpty else { return [] }
         let records = Set(allowances.map(\.record.hex))
@@ -329,7 +329,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return requests.compactMap { request in
             let covering = paying.filter { $0.counterparty == request.id.payee }
             guard !covering.isEmpty, request.status == .open, request.held == nil, !request.manualOnly,
-                  !state.manualRequests.contains(request.id.key), handedBack[request.id.key] != records,
+                  !state.manualRequests.contains(request.id.key), handedBackKeys[request.id.key] != records,
                   !attempted.contains(PaykitIncomingRequest.ID(request: request.id).journalKey),
                   let sats = PaykitBitcoin.sats(request.amount), sats > 0
             else { return nil }
