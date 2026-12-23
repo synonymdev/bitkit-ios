@@ -737,6 +737,72 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.addresses.count }, 1)
     }
 
+    /// Paykit counts the 30 days of a list from when it takes it.
+    func testAListThatWaitedMoreThanAnHourGoesOutWithAFreshInvoice() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        await wallet.failNextPublishes([Offline(), Offline()])
+        await receive(makeLists(), wallet)
+        source.update { $0.now += 60 * 60 }
+        await receive(makeLists(), wallet)
+        source.update { $0.now += 1 }
+
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        let tries = await wallet.tries
+        XCTAssertEqual(tries.map(\.address), Array(repeating: "bcrt1qlist1", count: 3))
+        XCTAssertEqual(tries.map(\.invoice), ["lnbcrt1", "lnbcrt1", "lnbcrt2"])
+        XCTAssertEqual(source.update { $0.backups }, 1, "A backup holds the address already")
+        for hash in ["hash1", "hash2"] {
+            XCTAssertEqual(lists.contact(forPaymentHash: hash), alice.publicKey)
+        }
+        source.update { $0.paid = ["hash2"] }
+        await receive(lists, wallet)
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"], "A payment to the fresh invoice counts")
+    }
+
+    /// It kept the list although the call failed. It takes a changed one only with another address, and this one unchanged.
+    func testAListPaykitHoldsAlreadyGoesOutUnchangedHoweverLongItWaited() async throws {
+        let wallet = try makeWallet([key(1)])
+        await wallet.failNextPublishes([Offline(), WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.now += 60 * 60 + 1 }
+
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt1"])
+        XCTAssertEqual(source.update { $0.addresses.count }, 1)
+    }
+
+    func testAListThatWaitedGoesOutAsItIsWhenNoInvoiceCanBeMade() async throws {
+        let withoutInvoice: [(inout FakeSources.State) -> Void] = [
+            { $0.failsInvoices = true }, { $0.hasRouteHints = false }, { $0.rails.lightning = .unavailable },
+        ]
+        for (index, change) in withoutInvoice.enumerated() {
+            try? FileManager.default.removeItem(at: file)
+            source.update { $0 = FakeSources.State() }
+            let wallet = try makeWallet([key(1)])
+            await wallet.failNextPublishes([Offline()])
+            await receive(makeLists(), wallet)
+            source.update {
+                $0.now += 60 * 60 + 1
+                change(&$0)
+            }
+
+            await receive(makeLists(), wallet)
+
+            let published = await wallet.published
+            XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"], "\(index)")
+            XCTAssertEqual(published.map(\.invoice), ["lnbcrt1"], "\(index)")
+        }
+    }
+
     func testAListPaykitRefusesAsReusedIsMadeAnew() async throws {
         let wallet = try makeWallet([key(1)])
         await wallet.failNextPublishes([WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
