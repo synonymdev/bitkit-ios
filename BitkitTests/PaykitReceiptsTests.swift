@@ -129,4 +129,17 @@ final class PaykitReceiptsTests: XCTestCase {
             XCTFail("What can't be read is not a payment that isn't there")
         } catch is PaykitRailUnavailable {}
     }
+
+    @MainActor
+    func testALateOnchainPaymentDoesntHideALightningReadThatFailed() async throws {
+        let request = PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 1500, note: "", createdAt: Date(timeIntervalSince1970: 50),
+            expiresAt: Date(timeIntervalSince1970: 100), invoice: ChannelFreeRailTests.invoice, address: "bcrt1qrequest", status: .requested,
+            usdCents: 150
+        )
+        do {
+            _ = try await received(1500, confirmedAt: 101 + 24 * 60 * 60).paidAt(request)
+            XCTFail("The invoice may have been paid in time")
+        } catch is PaykitRailUnavailable {}
+    }
 }
