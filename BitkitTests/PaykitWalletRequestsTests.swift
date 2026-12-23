@@ -1312,6 +1312,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(reviewed.refusal, .requestClosed)
     }
 
+    func testADismissedRequestsPaymentStopsBeforePaykitTookTheDismissal() async throws {
+        let seller = try key(5)
+        await wallet.set(requests: [request(from: seller.bytes)])
+        await wallet.set(rejectError: .RetryLater(failure: PaykitFakeFailure(code: "not_now")))
+        let host = host()
+        let incoming = try await host.incomingRequests()
+        let reviewed = try host.review(XCTUnwrap(incoming.first))
+
+        do {
+            try await host.decline(XCTUnwrap(incoming.first).requestId)
+            XCTFail("A dismissal Paykit didn't take is told")
+        } catch is WalletError {}
+
+        XCTAssertEqual(reviewed.refusal, .requestClosed)
+    }
+
     func testAnotherRequestsEndLeavesThePaymentAlone() async throws {
         let wallet = try XCTUnwrap(wallet)
         let (seller, other) = try (key(5), key(6))

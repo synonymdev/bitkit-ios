@@ -929,11 +929,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func stop(_ id: RequestId, answer: (PaykitRequestsWallet) async throws -> String) async throws {
+        // Before Paykit hears of it, so a payment being prepared stops. A subscription that ends takes the payments of its
+        // periods with it.
+        lock.withLock { reviewedRequests.filter { $0.key.request == id }.compactMap { $0.value() } }.forEach { $0.close() }
         try await orderWork {
-            let wallet = try await openWallet()
-            _ = try await answer(wallet)
-            // A subscription that ends takes the payments of its periods with it.
-            lock.withLock { reviewedRequests.filter { $0.key.request == id }.compactMap { $0.value() } }.forEach { $0.close() }
+            _ = try await answer(openWallet())
         }
         storeChanged()
         notifyChanged()
