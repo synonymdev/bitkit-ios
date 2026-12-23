@@ -2336,6 +2336,19 @@ class LightningService: NodeLifecycleService {
         eventCallbackLock.withLock { uncertainRailSendFailedAt() }
     }
 
+    /// The payment hash of `bolt11` when Spark may still pay it, or paid it meanwhile, although sending it threw. Nil when
+    /// that error is the payment's end.
+    func unsettledRailSend(bolt11: String) async -> PaymentHash? {
+        guard let hash = try? String(Bolt11Invoice.fromStr(invoiceStr: bolt11).paymentHash()) else { return nil }
+        // Known without Spark's list, which can't be read while Spark isn't connected.
+        if railSendHolds[hash.lowercased()] != nil {
+            return hash
+        }
+        let payments = await (try? channelFreeRailPayments()) ?? []
+        let status = ChannelFreeRailPayment.latestOutboundAttempt(payments, paymentHash: hash)?.status
+        return status == .pending || status == .succeeded ? hash : nil
+    }
+
     /// Ends the sends Spark lists a settled attempt of: a success, or a failure of the send's own attempt. Only the holds
     /// in `heldBefore`, read before the listing, as one taken since started after Spark's list was read.
     func settleListedRailSends(_ payments: [ChannelFreeRailPayment], heldBefore: [String: Int]) {
