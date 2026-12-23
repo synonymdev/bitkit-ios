@@ -120,6 +120,7 @@ struct PaykitShopConnection {
             try await signer.wallet.run { _ in try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice) }
             return nil
         }
+        signer.wallet.progress.beginApproval(shop.appId, link: request.rawUrl)
         guard let claim = request.bitkitClaim else {
             let outcome = try await approve(shop, of: request, by: approver, signer: signer)
             ring.end(request.rawUrl)

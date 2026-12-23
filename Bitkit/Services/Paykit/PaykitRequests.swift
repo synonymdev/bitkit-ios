@@ -287,10 +287,10 @@ struct PaykitFirstPayment {
 protocol PaykitRequestsHost: Sendable {
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
+    /// Every request the wallet has, subscriptions and those of a blocked payee included; nil while it can't read some.
+    func listedRequests() async throws -> Set<RequestId>?
     /// The recurring requests both ways, those the user pays and those the user created.
     func subscriptions() async throws -> [PaykitSubscription]
-    /// Whether the two lists held everything when they were last read. Paykit leaves out what it can't read for now.
-    func listsEverything() async -> Bool
     /// The requests and Billing Periods a payment is under way for, from the user's tap until Paykit's own record shows how
     /// it ended.
     var requestsBeingPaid: Set<PaykitIncomingRequest.ID> { get }
@@ -335,12 +335,12 @@ protocol PaykitRequestsHost: Sendable {
 }
 
 extension PaykitRequestsHost {
-    var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
-        []
+    func listedRequests() async throws -> Set<RequestId>? {
+        try await Set(incomingRequests().map(\.requestId))
     }
 
-    func listsEverything() async -> Bool {
-        true
+    var requestsBeingPaid: Set<PaykitIncomingRequest.ID> {
+        []
     }
 
     /// The ways a one-time request or a Billing Period can be paid now.

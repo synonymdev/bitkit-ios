@@ -663,12 +663,16 @@ final class PaykitRingSignInTests: XCTestCase {
 
     // MARK: - Leaving the wait
 
-    /// Leaves the wait of `signIn` after `seconds`, as the user does with Back.
-    private func leave(_ signIn: PaykitRingSignIn, after seconds: TimeInterval) -> XCTestExpectation {
+    /// Leaves the wait of `signIn` after `seconds`, as the user does with Back, from the screen that shows `visit`.
+    private func leave(_ signIn: PaykitRingSignIn, after seconds: TimeInterval, visit: PaykitOpenAttempt? = nil) -> XCTestExpectation {
         let left = expectation(description: "left")
         world.after(seconds) {
             Task {
-                await signIn.pause()
+                if let visit {
+                    await signIn.pause(visit)
+                } else {
+                    await signIn.pause()
+                }
                 left.fulfill()
             }
             // The wait ends at its next look, which this lets run.
@@ -819,6 +823,21 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertNotNil(saved)
         XCTAssertEqual(world.saved, saved)
         XCTAssertTrue(world.hasPendingStore)
+    }
+
+    func testLeavingTheScreenThatAskedEndsNothingBitkitGoesOnWithByItself() async throws {
+        let visit = PaykitOpenAttempt()
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30, visit: visit)
+        let leaving = await signIn.signIn(pubky: Self.pubky, visit: visit)
+        await fulfillment(of: [left], timeout: 10)
+        XCTAssertEqual(leaving, .cancelled)
+
+        let url = try XCTUnwrap(world.openedLinks.last)
+        world.after(10) { Task { await signIn.pause(visit) } }
+        world.after(30) { [world] in world.approve(url) }
+        let resumed = await signIn.resume()
+        XCTAssertEqual(resumed?.ending, .signedIn)
     }
 
     /// The sign-in is still open then, so a shop that waits for it keeps its turn.

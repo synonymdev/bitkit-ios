@@ -600,7 +600,8 @@ final class PaykitWalletService: Sendable {
             }
             return wallet
         } catch WalletError.NotSigner {
-            SharedSignerId.remove(for: adopted.pubky)
+            // As above: the entry of a sign-in made since stays.
+            try? attempt.write { SharedSignerId.remove(for: adopted.pubky) }
             throw WalletError.NotSigner
         }
     }
@@ -639,11 +640,13 @@ final class PaykitWalletService: Sendable {
     private static func openWallet(_ attempt: PaykitOpenAttempt) async throws -> NativeWallet? {
         unfinishedRestore.withLock { $0 = nil }
         guard await allowsOpen(), PaykitFeatureFlags.isUIEnabled, let dispatchOrigin = Env.paykitDispatchOrigin else { return nil }
-        if try PaykitRingRemoval.stands(for: AdoptedPubkyReference.current?.pubky) {
+        // Read once, so one open never mixes two identities.
+        let adopted = AdoptedPubkyReference.current
+        if try PaykitRingRemoval.stands(for: adopted?.pubky) {
             NotificationCenter.default.post(name: PaykitRingRemoval.removedNotification, object: nil)
             throw PaykitRingRemoval.RemovedByRing()
         }
-        if let identity = AdoptedPubkyReference.current.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
+        if let identity = adopted.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
            let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
         {
             openSigningWallet.withLock {
@@ -652,7 +655,7 @@ final class PaykitWalletService: Sendable {
             await noteOpened(opened.wallet, identity: identity)
             return opened.wallet
         }
-        guard let secretKeyHex = heldSecretKeyHex() else { return nil }
+        guard let secretKeyHex = heldSecretKeyHex(adopted: adopted) else { return nil }
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
         let stateStore = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
         let fileManager = FileManager.default
@@ -700,7 +703,7 @@ final class PaykitWalletService: Sendable {
             },
             removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true)) }
         )
-        let opened = try await sharingSignerId(signerIds, attempt: attempt) {
+        let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
             try await opening.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
         if let opensWith {

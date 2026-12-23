@@ -217,7 +217,8 @@ struct AppScene: View {
         appEventContent
     }
 
-    private var configuredContent: some View {
+    /// The compiler takes too long for one chain of all these modifiers, so each property adds some to the one before it.
+    private var contentWithStateChanges: some View {
         mainContent
             .sheet(
                 item: $sheets.forgotPinSheetItem,
@@ -295,6 +296,10 @@ struct AppScene: View {
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
             .onChange(of: wipeCoordinator.gate) { previous, gate in handleWipeGateChange(from: previous, to: gate) }
             .onOpenURL { url in receiveDeepLink(url) }
+    }
+
+    private var configuredContent: some View {
+        contentWithStateChanges
             // Bridge the vendor managers' device state into the watch-only manager without coupling them:
             // each bumps devicesRevision on any device or connection change.
             .onChange(of: trezorManager.devicesRevision) { _, _ in pushHardwareDevices() }
@@ -369,7 +374,7 @@ struct AppScene: View {
             .environment(paymentRequests)
     }
 
-    private var appEventContent: some View {
+    private var contentWithPaymentRequests: some View {
         configuredContent
             .onChange(of: wallet.usdtWallet.hasFundsOrPendingTransfers, initial: true) { _, hasFundsOrPendingTransfers in
                 settings.protectUsdtFunds(hasFundsOrPendingTransfers)
@@ -433,6 +438,10 @@ struct AppScene: View {
                     Task { await PaykitContactLists.shared.paymentsChanged() }
                 }
             }
+    }
+
+    private var contentWithSession: some View {
+        contentWithPaymentRequests
             .onChange(of: paymentRequests.expirations) { queueExpiryToast() }
             .onChange(of: app.showDrawer) { _, isShowing in
                 if !isShowing {
@@ -472,6 +481,10 @@ struct AppScene: View {
                 // The session becomes active as its last change ends, which no published value may show.
                 presentIfReady()
             }
+    }
+
+    private var appEventContent: some View {
+        contentWithSession
             .onReceive(PaykitAppApproval.ended) { app.tellResumedShopApproval($0) }
             // A read got through to the Dispatch, so an approval that couldn't may now.
             .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppChanges(onlyPendingApprovals: true) }

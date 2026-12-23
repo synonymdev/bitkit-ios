@@ -145,9 +145,15 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.legacyImport]?.object?[identity.hex]?.object ?? [:]
     }
 
-    /// The contacts taken over from Bitkit 3.2 with the names they had there, empty for one without a name.
+    /// The contacts taken over from Bitkit 3.2 with the names they had there, empty for one without a name. Whom the user
+    /// added since is none of them.
     func legacyContactNames(of identity: Data) -> [String: String] {
-        (legacyImport(of: identity)["names"]?.object ?? [:]).compactMapValues(\.string)
+        let added = legacyAdded(of: identity)
+        return legacyNames(of: identity).filter { added[$0.key] == nil }.compactMapValues(\.string)
+    }
+
+    private func legacyNames(of identity: Data) -> [String: JSONValue] {
+        legacyImport(of: identity)["names"]?.object ?? [:]
     }
 
     /// Everything Bitkit 3.2 left was taken over, which happens once.
@@ -155,12 +161,56 @@ struct PaykitWalletBackup: Codable, Equatable {
         legacyImport(of: identity)["done"] == .bool(true)
     }
 
-    /// Adds contacts taken over, keeping the names already here, and drops those that no longer are ones the import saved: the
-    /// blocked, and whom the user added here.
-    mutating func addLegacyContacts(_ names: [String: String], except dropped: Set<String>, of identity: Data) {
-        let kept = legacyContactNames(of: identity).merging(names) { here, new in here.isEmpty ? new : here }
-            .filter { !dropped.contains($0.key) }
-        setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
+    /// Adds contacts taken over, keeping the names already here, and drops the blocked, whom the import no longer saves.
+    mutating func addLegacyContacts(_ names: [String: String], except blocked: Set<String>, of identity: Data) {
+        let kept = Self.named(legacyNames(of: identity), names.mapValues { .string($0) }).filter { !blocked.contains($0.key) }
+        setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept), of: identity)
+    }
+
+    /// The names of both: one replaces only a missing one.
+    private static func named(_ here: [String: JSONValue], _ new: [String: JSONValue]) -> [String: JSONValue] {
+        here.merging(new) { $0.string?.isEmpty == false ? $0 : $1 }
+    }
+
+    /// Notes that the user added `contacts` since, whatever another phone's copy still says they were on Bitkit 3.2.
+    mutating func setLegacyAdded(_ contacts: Set<String>, of identity: Data) {
+        setLegacyAdded(legacyAdded(of: identity).merging(contacts.map { ($0, .bool(true)) }) { here, _ in here }, of: identity)
+    }
+
+    mutating func removeLegacyAdded(_ contacts: Set<String>, of identity: Data) {
+        setLegacyAdded(legacyAdded(of: identity).filter { !contacts.contains($0.key) }, of: identity)
+    }
+
+    private func legacyAdded(of identity: Data) -> [String: JSONValue] {
+        legacyImport(of: identity)["added"]?.object ?? [:]
+    }
+
+    private mutating func setLegacyAdded(_ added: [String: JSONValue], of identity: Data) {
+        setLegacyImport("added", to: added.isEmpty ? nil : .object(added), of: identity)
+    }
+
+    /// When a first try found something Bitkit 3.2 kept for `identity` unreadable, saved in Unix milliseconds.
+    func legacyImportWaitingSince(of identity: Data) -> Date? {
+        guard case let .int(time) = legacyImport(of: identity)["waitingSince"] else { return nil }
+        return Date(timeIntervalSince1970: Double(time) / 1000)
+    }
+
+    mutating func setLegacyImportWaiting(since now: Date, of identity: Data) {
+        guard legacyImport(of: identity)["waitingSince"] == nil else { return }
+        setLegacyImport("waitingSince", to: .int(Int64(now.timeIntervalSince1970 * 1000)), of: identity)
+    }
+
+    /// What the homeserver held when it was last read, which is newer than the wallet backup's copy. Nil if it never was, and
+    /// once the import is done.
+    func legacyState(of identity: Data) -> LegacyPaykitImportState? {
+        legacyImport(of: identity)["state"]?.string.flatMap { try? JSONDecoder().decode(LegacyPaykitImportState.self, from: Data($0.utf8)) }
+    }
+
+    /// Saves `state` as one string, so adding another phone's backup never mixes two states.
+    mutating func setLegacyState(_ state: LegacyPaykitImportState, of identity: Data) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        try setLegacyImport("state", to: .string(String(decoding: encoder.encode(state), as: UTF8.self)), of: identity)
     }
 
     /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
@@ -191,12 +241,15 @@ struct PaykitWalletBackup: Codable, Equatable {
         }
     }
 
-    /// `imports` of Bitkit 3.2 with each payment as `other` has it where that knows more.
-    private static func settlingPayments(in imports: JSONValue, from other: JSONValue) -> JSONValue {
+    /// `imports` of Bitkit 3.2 with each name and payment as `other` has it where that knows more.
+    private static func completing(_ imports: JSONValue, from other: JSONValue) -> JSONValue {
         guard let all = imports.object, let others = other.object else { return imports }
         return .object(all.merging(others) { here, theirs in
-            guard var fields = here.object, let payments = fields["rows"]?.object else { return here }
-            fields["rows"] = .object(settled(payments, theirs.object?["rows"]?.object ?? [:]))
+            guard var fields = here.object else { return here }
+            for (field, join) in [("names", named), ("rows", settled)] {
+                guard let own = fields[field]?.object, let added = theirs.object?[field]?.object else { continue }
+                fields[field] = .object(join(own, added))
+            }
             return .object(fields)
         })
     }
@@ -212,6 +265,7 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     mutating func setLegacyImportDone(of identity: Data) {
         setLegacyImport("done", to: .bool(true), of: identity)
+        setLegacyImport("state", to: nil, of: identity)
     }
 
     private mutating func setLegacyImport(_ field: String, to value: JSONValue?, of identity: Data) {
@@ -244,7 +298,7 @@ struct PaykitWalletBackup: Codable, Equatable {
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
     /// one saved later stays. USDT contacts, sent requests, what the user chose for Allowances and subscriptions, Locks readers
     /// and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a payment ends as the one that
-    /// knows more of it says, and a part this version doesn't know as a whole.
+    /// knows more of it says and a name replaces a missing one, and a part this version doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -257,7 +311,7 @@ struct PaykitWalletBackup: Codable, Equatable {
                  (Part.locksReaders, _, _):
                 own.addingMissing(from: theirs)
             case (Part.legacyImport, _, _):
-                Self.settlingPayments(in: own.addingMissing(from: theirs), from: theirs)
+                Self.completing(own.addingMissing(from: theirs), from: theirs)
             default:
                 own == .null ? theirs : own
             }
@@ -293,11 +347,11 @@ struct PaykitWalletBackupStore: Sendable {
     }
 
     /// Saves, and asks for a wallet backup, only when `change` changes something.
-    func update(_ change: (inout PaykitWalletBackup) -> Void) throws {
+    func update(_ change: (inout PaykitWalletBackup) throws -> Void) throws {
         let isChanged = try Self.lock.withLock {
             let saved = try current()
             var backup = saved
-            change(&backup)
+            try change(&backup)
             guard backup != saved else { return false }
             try save(JSONEncoder().encode(backup))
             return true

@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import enum BreezSdkSpark.SdkError
 import LDKNode
 import os
 import struct Paykit.ListEndpoint
@@ -493,6 +494,30 @@ final class PaykitOnchainRailTests: XCTestCase {
         }
     }
 
+    /// Spark selects leaves again after an operator error, so a short balance can follow a withdrawal that went out.
+    func testNoSwapPaysAWithdrawalSparkCallsShortOnceItsSendBegan() async {
+        let earlier = SparkManager.pendingContactWithdrawal
+        defer { SparkManager.pendingContactWithdrawal = earlier }
+        let withdrawal = SparkContactWithdrawal(address: address, amountSats: 1500, contact: nil, startedAt: 1)
+        SparkManager.pendingContactWithdrawal = withdrawal
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+
+        do {
+            try await SparkManager.sendJournaledWithdrawal(
+                spends: SparkSpends { false },
+                send: { throw SdkError.InsufficientFunds(tokenIdentifier: nil) },
+                closeUnsent: { SparkManager.closeUnsentWithdrawal(withdrawal) },
+                settleLater: {}
+            )
+            XCTFail("Spark called the balance short")
+        } catch {
+            XCTAssertNil(PaykitLivePaymentRails.sparkRefusal(error), "The payment stays in doubt")
+        }
+
+        await assertNotSent(PaykitPaymentRefusal.withdrawalSettling.rawValue, isRecorded: false) { _ = try await self.swap(swaps) }
+        XCTAssertEqual(swaps.steps, [])
+    }
+
     func testASwapIsRecordedBeforeItIsCommittedAndWithItsIdBeforeItIsPaid() async throws {
         let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
 
@@ -667,6 +692,31 @@ final class PaykitOnchainRailTests: XCTestCase {
         chain.isOut = true
         let sent = try await rails().onchainSend(attemptId: "attempt-1")
         XCTAssertEqual(sent, .sent(txid: signed.txid))
+    }
+
+    func testASignedTransactionAServerRefusedStaysInDoubtUntilTheChainShowsIt() async throws {
+        let signed = PaykitSignedTransaction.paying([(address, 1500)])
+        let refusals: [Error] = ["mempool min fee not met", "sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent"].map {
+            BroadcastError.ElectrumError(errorDetails: "broadcast failed: \($0)")
+        }
+
+        for refusal in refusals + refusals.map({ Bitkit.AppError(error: $0) as Error }) {
+            defaults.removeObject(forKey: PaykitRailOnchainSends.key)
+            chain.isOut = false
+            XCTAssertTrue(refusal.isHardwareBroadcastRefusal(), "\(refusal)")
+            chain.error = refusal
+            await assertInDoubt { _ = try await self.broadcast(signed) }
+
+            let unknown = try await rails().onchainSend(attemptId: "attempt-1")
+            XCTAssertEqual(unknown, .pending, "Another server may have taken it: \(refusal)")
+            await assertNotSent("transaction of another payment", attemptId: "attempt-2", isRecorded: false) {
+                _ = try await self.broadcast(signed, attemptId: "attempt-2")
+            }
+
+            chain.isOut = true
+            let sent = try await rails().onchainSend(attemptId: "attempt-1")
+            XCTAssertEqual(sent, .sent(txid: signed.txid))
+        }
     }
 
     func testASignedPaymentStoppedBeforeItsBroadcastReadsAsNeverSent() async throws {

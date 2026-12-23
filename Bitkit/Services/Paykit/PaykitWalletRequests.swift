@@ -316,10 +316,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     // MARK: Payer
 
-    func listsEverything() async -> Bool {
-        lock.withLock { lastRequests.isWhole && lastSubscriptions.isWhole }
-    }
-
     /// Tells the peers whose old rows stay hidden: the ones the user blocked, or everyone while a new app doesn't know them yet.
     private func hiddenPeers(_ wallet: PaykitRequestsWallet) async throws -> (Data) -> Bool {
         if try awaitsFirstRead() {
@@ -349,6 +345,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // holds as blocked.
         let listed = (periods + oneTime).filter { !isHidden($0.requestId.payee) || !$0.isOver && $0.status != .held }
         return await addingPaidEndpoints(listed, wallet: wallet)
+    }
+
+    func listedRequests() async throws -> Set<RequestId>? {
+        let wallet = try await openWallet()
+        let oneTime = try await wallet.requests()
+        let recurring = try await wallet.recurringRequests()
+        guard oneTime.leftOut == 0, recurring.leftOut == 0 else { return nil }
+        return Set(oneTime.entries.map(\.id) + recurring.entries.map(\.id))
     }
 
     /// The subscriptions the user pays or is offered, as the screens show them.

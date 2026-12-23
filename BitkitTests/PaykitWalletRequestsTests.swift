@@ -138,7 +138,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func identity() async throws -> Data {
             identityReads += 1
-            return try ownIdentity ?? PaykitWalletContacts.peer(PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "09", count: 32)))
+            return try ownIdentity
+                ?? PaykitWalletContacts.peer(PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "09", count: 32)))
         }
 
         private var begins: String?
@@ -752,6 +753,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let sent = try await host.sentRequests()
         XCTAssertEqual(incoming.map(\.payee), [other.publicKey, other.publicKey])
         XCTAssertEqual(sent.map(\.payer), [other.publicKey])
+        let listed = try await host.listedRequests()
+        XCTAssertEqual(listed?.filter { $0.payee == blocked.bytes }.count, 1, "Still the wallet's, so it doesn't open again as new")
 
         await wallet.set(requests: [
             oneTime(payee: blocked.bytes), oneTime(payee: blocked.bytes, status: .cancelled), oneTime(payee: other.bytes),
@@ -785,6 +788,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(subscriptions.count, 1)
             let ends = try await host.activeSubscriptionEnds(with: contact.publicKey)
             XCTAssertEqual(ends.count, 1)
+            let listed = try await host.listedRequests()
+            XCTAssertNil(listed, "Not all it has")
         }
 
         await wallet.set(requestsLeftOut: 0)
@@ -819,8 +824,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await wallet.set(recurring: [recurring(status: status, payee: contact.bytes, acceptedAt: startMs, paidPeriods: [day(0)])])
 
             let subscriptions = try await host().subscriptions()
+            let listed = try await host().listedRequests()
 
             XCTAssertTrue(subscriptions.isEmpty, "\(status)")
+            XCTAssertEqual(listed?.map(\.payee), [contact.bytes], "Still the wallet's, so its payments don't open again as new")
         }
     }
 
@@ -3897,7 +3904,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             []
         }
 
-        func saveContact(publicKey: String, onSaved _: @escaping @Sendable () async -> Void) async throws {
+        func saveContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
             save(publicKey)
         }
 
@@ -3908,7 +3915,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return true
         }
 
-        func removeContact(publicKey _: String) async throws {}
+        func removeContact(publicKey _: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {}
     }
 
     @MainActor

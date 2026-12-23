@@ -6,8 +6,6 @@ struct PaykitLastListed<ID: Hashable, Record> {
     private let id: (Record) -> ID
     private var records: [Record] = []
     private weak var wallet: AnyObject?
-    /// Whether the last list held every record.
-    private(set) var isWhole = true
 
     init(id: @escaping (Record) -> ID) {
         self.id = id
@@ -22,7 +20,6 @@ struct PaykitLastListed<ID: Hashable, Record> {
             records = entries
         }
         self.wallet = wallet
-        isWhole = leftOut == 0
         return records
     }
 }

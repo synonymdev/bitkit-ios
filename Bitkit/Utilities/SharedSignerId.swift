@@ -33,12 +33,15 @@ enum SharedSignerId {
     /// Writes only what differs. Best effort: an entry that can't be written now is written at the next start.
     static func share(_ signerId: Data, for pubky: String) {
         guard shared(for: pubky) != signerId.hex else { return }
-        remove(for: pubky)
+        let data = Data(signerId.hex.utf8)
         var item = query(pubky)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         item[kSecAttrSynchronizable as String] = false
-        item[kSecValueData as String] = Data(signerId.hex.utf8)
-        let status = SecItemAdd(item as CFDictionary, nil)
+        item[kSecValueData as String] = data
+        var status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            status = SecItemUpdate(query(pubky) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
         if status != errSecSuccess {
             Logger.error("Failed to share a signer ID. \(status.description)", context: "SharedSignerId")
         }

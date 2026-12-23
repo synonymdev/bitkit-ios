@@ -233,6 +233,53 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(backup.isEmpty, "Nothing left to say writes no part")
     }
 
+    func testANameFrom32IsNeverLostToAnotherPhoneThatHasNone() {
+        func named(_ names: [String: String]) -> PaykitWalletBackup {
+            var backup = PaykitWalletBackup()
+            backup.addLegacyContacts(names, except: [], of: identity)
+            return backup
+        }
+        let own = named(["a": "", "b": "Bob", "c": ""])
+        let stored = named(["a": "Alice", "b": "", "c": ""])
+
+        for (first, second) in [(own, stored), (stored, own)] {
+            var merged = first
+            merged.add(second)
+            XCTAssertEqual(merged.legacyContactNames(of: identity), ["a": "Alice", "b": "Bob", "c": ""])
+        }
+    }
+
+    func testWhomTheUserAddedSinceIsNoContactOf32WhicheverPhoneSaysSo() throws {
+        var named = PaykitWalletBackup()
+        named.addLegacyContacts(["a": "Alice"], except: [], of: identity)
+        var added = named
+        added.setLegacyAdded(["a", "b"], of: identity)
+
+        XCTAssertEqual(added, try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(
+            #"{"legacyImport":{"\#(identity.hex)":{"names":{"a":"Alice"},"added":{"a":true,"b":true}}}}"#.utf8
+        )))
+        for (first, second) in [(added, named), (named, added), (added, added)] {
+            var merged = first
+            merged.add(second)
+            XCTAssertEqual(merged.legacyContactNames(of: identity), [:])
+        }
+
+        added.removeLegacyAdded(["a", "b"], of: identity)
+        XCTAssertEqual(added, named)
+    }
+
+    func testTheFirstTryOfAnImportThatHasToWaitIsWhatCounts() throws {
+        var waiting = PaykitWalletBackup()
+        waiting.setLegacyImportWaiting(since: Date(timeIntervalSince1970: 5), of: identity)
+        waiting.setLegacyImportWaiting(since: Date(timeIntervalSince1970: 7), of: identity)
+
+        XCTAssertEqual(waiting, try JSONDecoder().decode(
+            PaykitWalletBackup.self, from: Data(#"{"legacyImport":{"\#(identity.hex)":{"waitingSince":5000}}}"#.utf8)
+        ))
+        XCTAssertEqual(waiting.legacyImportWaitingSince(of: identity), Date(timeIntervalSince1970: 5))
+        XCTAssertNil(waiting.legacyImportWaitingSince(of: other))
+    }
+
     func testAPaymentOf32AnotherVersionWroteIsCarriedOnAndNotShown() throws {
         func payment(_ id: String, _ kind: LegacyPaykitPayment.Kind) -> LegacyPaykitPayment {
             LegacyPaykitPayment(id: id, contact: "pubkya", amount: Amount(asset: "usd", value: "1"), at: 5, kind: kind)

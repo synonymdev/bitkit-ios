@@ -42,6 +42,15 @@ final class ContactEditsTests: XCTestCase {
         ])
     }
 
+    func testAnEditOfNoKnownIdentityStaysWhenOnlyTheWalletsOwnIdentityDeletedItsContact() throws {
+        let edits = try makeEdits()
+        let theirs = PubkyContactEdit(profile: profile("Theirs"), updatedAt: 5)
+
+        XCTAssertTrue(edits.merge(["": [bob: theirs, carol: theirs]], deleted: [me: [bob, carol], ring: [carol]], ownIdentity: me))
+
+        XCTAssertEqual(edits.all, ["": [bob: theirs]])
+    }
+
     func testAnEditOfNoKnownIdentityWaitsForTheFirstOneThatHasTheContact() throws {
         let edits = try makeEdits()
         let (one, other) = (PubkyContactEdit(profile: profile("Al")), PubkyContactEdit(profile: profile("Bobby")))

@@ -498,11 +498,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return transaction.txid
     }
 
-    /// Whether a broadcast's error proves the transaction isn't out: stopped before it, no server reached, or refused by
-    /// the network.
+    /// Whether a broadcast's error proves the transaction isn't out: stopped before it, not a transaction, or no server
+    /// reached. A server's refusal proves nothing, as the transaction may be sent more than once and an earlier copy taken.
     static func neverBroadcast(_ error: Error) -> Bool {
         let underlying = (error as? AppError)?.underlyingError ?? error
-        return underlying is PreparedOnchainSendNotSubmitted || error.isHardwareBroadcastRefusal() || error.isDefiniteElectrumConnectFailure()
+        return underlying is PreparedOnchainSendNotSubmitted || error.isDefiniteHardwarePreBroadcastFailure()
+            || error.isDefiniteElectrumConnectFailure()
     }
 
     private func settleSavingsSend(attemptId: String, requestId: OnchainSendRequestID, txid: String) async {

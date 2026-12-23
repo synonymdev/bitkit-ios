@@ -139,8 +139,8 @@ final class PaykitAppApprovalTests: XCTestCase {
                 let answered = try await approval(host).approve(shop, link: link())
 
                 XCTAssertEqual(answered, outcome)
-                let finish = outcome == .completed ? ["finish"] : []
-                XCTAssertEqual(host.calls, ["prepare", "resume", "review", "prepare", "approve", "resume", "resume"] + finish)
+                // The approval's own call finishes its account.
+                XCTAssertEqual(host.calls, ["prepare", "resume", "review", "prepare", "approve", "resume", "resume"])
             }
         }
     }

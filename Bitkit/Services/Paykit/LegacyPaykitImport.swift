@@ -16,11 +16,14 @@ protocol LegacyPaykitImportHost: Sendable {
 
 /// Takes over, once for each identity, what Bitkit 3.2 kept in Paykit v0.1: the people the user deleted there, which blocked
 /// them, the contacts with their names, the payments for the requests' history, and whom each USDT payment went to or came
-/// from. What the user did here since stands. It only reads the old data, and sends, accepts and pays nothing.
+/// from. What the user did here since stands. It only reads the old data, and sends, accepts and pays nothing. What still can't
+/// be read `waitLimit` after the first try is left to the next start, and what is there counts, so nothing waits for it for ever.
+/// What the homeserver held is kept until all is in, so the wallet backup's older copy never counts once that was read.
 @MainActor
 final class LegacyPaykitImport {
     private nonisolated static let context = "LegacyPaykitImport"
     private static let retryDelay: TimeInterval = 60
+    private static let waitLimit: TimeInterval = 24 * 3600
     private static let reloadsEvery = 20
 
     /// Where the old data comes from, so a test can stand in for it.
@@ -50,7 +53,9 @@ final class LegacyPaykitImport {
 
     /// What 3.2 left, as far as it could be read.
     private struct Old {
-        let state: LegacyPaykitBackup
+        var state = LegacyPaykitImportState()
+        /// Read on the homeserver just now.
+        var isNew = false
         /// The wallet backup's copy while the homeserver doesn't answer. Whom the user added back on 3.2 after that copy was made
         /// would stay blocked for good, so it blocks nobody. Also nothing at all, while the homeserver has no state and the
         /// backup, which can still name someone, couldn't be read.
@@ -70,11 +75,9 @@ final class LegacyPaykitImport {
     /// Identities whose blocks and names are in, and those with nothing left to take over before the next start.
     private var blocksIn: Set<String> = []
     private var finished: Set<String> = []
-    private var retryAt: Date?
+    private var retryAt: [String: Date] = [:]
     /// Whom to tell that the update ended their subscriptions and allowances, and whether everything else is in.
     private var dueNotice: (publicKey: String, identity: Data, isAll: Bool)?
-    /// Whom the user added here since the start, by identity, so a run that began before never counts them as contacts of 3.2.
-    private var addedHere: [String: Set<String>] = [:]
 
     /// `readDeletions` adds what the user deleted on another device.
     init(
@@ -100,8 +103,7 @@ final class LegacyPaykitImport {
     func reset() {
         blocksIn = []
         finished = []
-        addedHere = [:]
-        retryAt = nil
+        retryAt = [:]
         dueNotice = nil
     }
 
@@ -133,22 +135,35 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// The user added `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
-    /// block. Called once it is saved, before a run can block anyone else.
+    /// The user adds `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
+    /// block. Called before it is saved.
     func forget(_ contact: String, of publicKey: String) {
-        guard let publicKey = PubkyPublicKeyFormat.normalized(publicKey), let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
-        addedHere[publicKey, default: []].insert(contact)
+        changeAdded(contact, of: publicKey) { saved, contact, identity in
+            guard !saved.isLegacyImportDone(of: identity) || saved.legacyContactNames(of: identity)[contact] != nil else { return }
+            saved.setLegacyAdded([contact], of: identity)
+        }
+    }
+
+    /// `contact`, which the user was adding, could not be saved, so it stays what it was on 3.2.
+    func remember(_ contact: String, of publicKey: String) {
+        changeAdded(contact, of: publicKey) { saved, contact, identity in
+            saved.removeLegacyAdded([contact], of: identity)
+        }
+    }
+
+    private func changeAdded(_ contact: String, of publicKey: String, _ change: (inout PaykitWalletBackup, String, Data) -> Void) {
+        guard let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
         do {
             let identity = try PaykitWalletContacts.peer(publicKey)
-            try saved.update { $0.addLegacyContacts([:], except: [contact], of: identity) }
+            try saved.update { change(&$0, contact, identity) }
         } catch {
-            Logger.warn("A contact added again stays one from 3.2: \(PaykitWalletService.describe(error))", context: Self.context)
+            Logger.warn("Whom the user adds is not saved: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
     /// Takes over what is still missing for `publicKey`. Returns whether everyone the user deleted on 3.2 is blocked and the
     /// contacts' names are saved, so that others may save contacts too: false while the wallet is closed, a failed run waits,
-    /// the homeserver doesn't answer, or it has no state and the wallet backup can't be read.
+    /// the homeserver doesn't answer, or it has no state and the wallet backup can't be read, until the wait for them is over.
     /// Whatever a run cut short did stays, and the next one goes on from there.
     func run(
         for publicKey: String, contactsSaved: () async -> Void = {}, isStillCurrent: @escaping @MainActor @Sendable () -> Bool
@@ -166,17 +181,17 @@ final class LegacyPaykitImport {
             isStillCurrent() && PubkyPublicKeyFormat.matches(publicKey, openIdentity())
         }
         guard isCurrent() else { return false }
-        guard retryAt.map({ $0 <= currentDate() }) ?? true else { return blocksIn.contains(publicKey) }
+        guard retryAt[publicKey].map({ $0 <= currentDate() }) ?? true else { return blocksIn.contains(publicKey) }
         do {
             if try await takeOver(publicKey, identity: identity, contactsSaved: contactsSaved, isCurrent: isCurrent) {
                 finished.insert(publicKey)
             } else {
-                retryAt = currentDate().addingTimeInterval(Self.retryDelay)
+                retryAt[publicKey] = currentDate().addingTimeInterval(Self.retryDelay)
             }
             return blocksIn.contains(publicKey)
         } catch {
             if isCurrent(), !Task.isCancelled {
-                retryAt = currentDate().addingTimeInterval(Self.retryDelay)
+                retryAt[publicKey] = currentDate().addingTimeInterval(Self.retryDelay)
             }
             throw error
         }
@@ -193,14 +208,30 @@ final class LegacyPaykitImport {
         let backup = await walletBackup()
         try check()
         usdtContacts.restore([identity.hex: Self.usdtContacts(in: backup?.paykitPaymentState ?? [:], of: publicKey)])
-        let old = try await read(publicKey, backup: backup)
+        let since = try saved.current().legacyImportWaitingSince(of: identity)
+        let isOver = since.map { currentDate().timeIntervalSince($0) >= Self.waitLimit } ?? false
+        let old: Old
+        do {
+            old = try await read(publicKey, identity: identity, backup: backup, isOver: isOver)
+        } catch {
+            try check()
+            try saved.update { $0.setLegacyImportWaiting(since: currentDate(), of: identity) }
+            throw error
+        }
         try check()
+        if old.isNew {
+            try saved.update { try $0.setLegacyState(old.state, of: identity) }
+        }
+        let isMissing = old.isOutdated || backup == nil
+        if isMissing, !isOver {
+            try saved.update { $0.setLegacyImportWaiting(since: currentDate(), of: identity) }
+        }
 
         // Blocks first, so no import saves someone the user deleted on 3.2.
         var toBlock: [String] = []
         if !old.isOutdated {
             let blocked = try await host.savedAndBlocked().blocked
-            toBlock = try old.state.blockedPublicKeys.map(Self.contactKey).filter { $0 != publicKey && !blocked.contains($0) }
+            toBlock = old.state.blocked.filter { $0 != publicKey && !blocked.contains($0) }
             for person in toBlock {
                 try check()
                 let isTakenOver: @Sendable () throws -> Bool = { [saved] in
@@ -215,13 +246,12 @@ final class LegacyPaykitImport {
         let here = try await host.savedAndBlocked()
         try check()
         let taken = try saved.current().legacyContactNames(of: identity)
-        let names = try Dictionary(old.state.contacts.map { try (Self.contactKey($0.publicKey), Self.name(of: $0)) }) { first, _ in first }
-            .filter { $0.key != publicKey && !addedHere[publicKey, default: []].contains($0.key) }
+        let names = old.state.contacts.filter { $0.key != publicKey }
         let new = names.keys.filter { !here.saved.contains($0) && !here.blocked.contains($0) && !deleted.contains($0, of: publicKey) }.sorted()
         // Without those the user added here: a later run could take them for contacts of 3.2 and block them.
         try saved.update {
             $0.addLegacyContacts(names.filter { new.contains($0.key) || taken[$0.key] != nil }, except: here.blocked, of: identity)
-            $0.addLegacyPayments(LegacyPaykitPayment.payments(in: old.state), of: identity)
+            $0.addLegacyPayments(old.state.payments.compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }, of: identity)
         }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         if !old.isOutdated {
@@ -230,27 +260,33 @@ final class LegacyPaykitImport {
         if new.isEmpty, !toBlock.isEmpty {
             await contactsSaved()
         }
-        for (index, contact) in new.enumerated() {
-            try check()
-            _ = try await host.saveContactUnlessBlocked(
-                publicKey: contact, isDeleted: { [deleted] in deleted.contains(contact, of: publicKey) }, isStillCurrent: isCurrent
-            )
-            if index + 1 == new.count || (index + 1).isMultiple(of: Self.reloadsEvery) {
-                await contactsSaved()
+        do {
+            for (index, contact) in new.enumerated() {
+                try check()
+                _ = try await host.saveContactUnlessBlocked(
+                    publicKey: contact, isDeleted: { [deleted] in deleted.contains(contact, of: publicKey) }, isStillCurrent: isCurrent
+                )
+                if index + 1 == new.count || (index + 1).isMultiple(of: Self.reloadsEvery) {
+                    await contactsSaved()
+                }
             }
+        } catch {
+            // Those saved before it show too.
+            await contactsSaved()
+            throw error
         }
         try check()
 
         let paymentState = backup?.paykitPaymentState ?? [:]
         let hadPlans = Self.hadAllowance(in: paymentState, of: publicKey)
-            || Self.hasAcceptedSubscription(in: paymentState, of: publicKey) || Self.hadSubscription(in: old.state, at: currentDate())
+            || Self.hasAcceptedSubscription(in: paymentState, of: publicKey) || old.state.hadSubscription
         if try hadPlans && !saved.current().isLegacyNoticeShown(of: identity) {
             dueNotice = (publicKey, identity, old.isAll)
         } else if old.isAll {
             try saved.update { $0.setLegacyImportDone(of: identity) }
         }
         Logger.info("Took over what Paykit v0.1 left, all: \(old.isAll)", context: Self.context)
-        return !old.isOutdated && backup != nil
+        return isOver || !isMissing
     }
 
     /// Whether `publicKey` had granted an allowance that hadn't ended. 3.2 kept those the user proposed in groups and named one
@@ -302,25 +338,41 @@ final class LegacyPaykitImport {
         }
     }
 
-    /// The homeserver's state, or the older copy in the wallet backup. That isn't all there is while either couldn't be read, or
-    /// when 3.2 was used but its state is missing.
-    private func read(_ publicKey: String, backup: LegacyPaykitWalletBackup?) async throws -> Old {
+    /// The homeserver's state, else the one it had when it was last read, else the older copy in the wallet backup. That isn't
+    /// all there is while either couldn't be read, or when 3.2 was used but its state is missing. Once the wait `isOver`, what
+    /// can't be read counts as nothing.
+    private func read(_ publicKey: String, identity: Data, backup: LegacyPaykitWalletBackup?, isOver: Bool) async throws -> Old {
         let generation = try source.keyGeneration(publicKey)
+        let lastRead = try saved.current().legacyState(of: identity)
         let state: LegacyPaykitBackup?
         do {
             state = try await source.fetchState(publicKey, generation ?? 1)
         } catch {
-            guard !Task.isCancelled, let copy = try await copy(in: backup, of: publicKey) else { throw error }
+            guard !Task.isCancelled else { throw error }
+            if let lastRead {
+                return Old(state: lastRead)
+            }
+            if isOver {
+                return await Old(state: (try? copy(in: backup, of: publicKey)) ?? LegacyPaykitImportState())
+            }
+            guard let copy = try await copy(in: backup, of: publicKey) else { throw error }
             return Old(state: copy, isOutdated: !Self.isUnreadable(error))
         }
         if let state {
-            return Old(state: state, isAll: backup != nil)
+            return try Old(state: legacyState(in: state), isNew: true, isAll: backup != nil)
         }
-        if let copy = try await copy(in: backup, of: publicKey) {
-            return Old(state: copy)
+        if let lastRead {
+            return Old(state: lastRead)
         }
-        let nothing = LegacyPaykitBackup(contacts: [], blockedPublicKeys: [], paymentAttempts: [], receipts: [])
-        return Old(state: nothing, isOutdated: backup == nil, isAll: backup != nil && generation == nil)
+        do {
+            if let copy = try await copy(in: backup, of: publicKey) {
+                return Old(state: copy)
+            }
+        } catch {
+            guard isOver, !Task.isCancelled else { throw error }
+            return Old()
+        }
+        return Old(isOutdated: backup == nil && !isOver, isAll: backup != nil && generation == nil)
     }
 
     /// The homeserver answered with a state no later try reads.
@@ -332,7 +384,7 @@ final class LegacyPaykitImport {
     }
 
     /// Nil when the wallet backup has no copy, or another identity's.
-    private func copy(in backup: LegacyPaykitWalletBackup?, of publicKey: String) async throws -> LegacyPaykitBackup? {
+    private func copy(in backup: LegacyPaykitWalletBackup?, of publicKey: String) async throws -> LegacyPaykitImportState? {
         struct Fields: Decodable {
             let sdkState: String?
         }
@@ -340,10 +392,19 @@ final class LegacyPaykitImport {
               let state = try JSONDecoder().decode(Fields.self, from: Data(fields.utf8)).sdkState
         else { return nil }
         do {
-            return try await source.readCopy(state, publicKey)
+            return try await legacyState(in: source.readCopy(state, publicKey))
         } catch LegacyPaykitBackupError.IdentityMismatch {
             return nil
         }
+    }
+
+    private func legacyState(in old: LegacyPaykitBackup) throws -> LegacyPaykitImportState {
+        try LegacyPaykitImportState(
+            contacts: Dictionary(old.contacts.map { try (Self.contactKey($0.publicKey), Self.name(of: $0)) }) { first, _ in first },
+            blocked: old.blockedPublicKeys.map(Self.contactKey),
+            payments: Dictionary(LegacyPaykitPayment.payments(in: old).map { ($0.id, $0.json) }) { first, _ in first },
+            hadSubscription: Self.hadSubscription(in: old, at: currentDate())
+        )
     }
 
     private static func contactKey(_ publicKey: String) throws -> String {

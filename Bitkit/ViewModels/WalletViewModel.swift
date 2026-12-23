@@ -1181,6 +1181,7 @@ class WalletViewModel: ObservableObject {
     /// If the payment does not complete within `timeoutSeconds`, throws `PaymentTimeoutError.timedOut`.
     /// The payment continues in the background; caller should navigate to pending screen on timeout.
     /// `onTimeout` is called when the timeout fires (before throwing), so the UI can navigate even if the throw doesn't propagate.
+    /// A send that threw but that Spark may still pay is waited for the same way, so it never reads as failed too early.
     @discardableResult
     func sendWithTimeout(
         bolt11: String,
@@ -1188,8 +1189,14 @@ class WalletViewModel: ObservableObject {
         timeoutSeconds: TimeInterval = 10,
         onTimeout: (@MainActor (String) -> Void)? = nil
     ) async throws -> SettledLightningPayment {
-        let hash = try await lightningService.send(bolt11: bolt11, sats: sats)
-        let paymentHash = String(hash)
+        let paymentHash: String
+        do {
+            paymentHash = try await String(lightningService.send(bolt11: bolt11, sats: sats))
+        } catch {
+            guard let unsettledHash = await lightningService.unsettledRailSend(bolt11: bolt11) else { throw error }
+            Logger.warn("Waiting for the outcome of '\(unsettledHash)', Spark may still pay it: \(error)", context: "WalletViewModel")
+            paymentHash = unsettledHash
+        }
         return try await waitForLightningPayment(
             hash: paymentHash,
             timeoutSeconds: timeoutSeconds,

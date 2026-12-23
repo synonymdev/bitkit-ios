@@ -57,11 +57,11 @@ struct ContactEdits {
         }
     }
 
-    /// Adds a backup's or another device's edits, those of contacts their identity `deleted` left out. Returns whether
-    /// anything changed.
+    /// Adds a backup's or another device's edits, those of contacts their identity `deleted` left out; `ownIdentity` is the
+    /// wallet's own. Returns whether anything changed.
     @discardableResult
-    func merge(_ others: PubkyContactEdits, deleted: [String: [String]] = [:]) -> Bool {
-        update(notify: false) { $0 = $0.merged(with: others, deleted: deleted) }
+    func merge(_ others: PubkyContactEdits, deleted: [String: [String]] = [:], ownIdentity: String? = nil) -> Bool {
+        update(notify: false) { $0 = $0.merged(with: others, deleted: deleted, ownIdentity: ownIdentity) }
     }
 
     /// Moves the edits a version before 3.3 kept to the identity they were kept for. Called at launch, before that one can
