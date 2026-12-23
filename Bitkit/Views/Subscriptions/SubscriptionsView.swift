@@ -66,7 +66,7 @@ final class SubscriptionsModel {
         guard case let .incoming(request) = proposal.id else { throw PaykitRequestsError.unknownRequest }
         try await host.acceptSubscription(request, isHoldShown: proposal.isHeld)
         let accepted = try await host.subscriptions()
-        guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring }) else {
+        guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
         }
         return try? await host.incomingRequests().first { $0.requestId == request && $0.isPayable }
@@ -660,16 +660,7 @@ struct SubscriptionDetailView: View {
     }
 
     private var nextTransitionDate: Date? {
-        guard let subscription else { return nil }
-        return [
-            subscription.recurrence.startDate,
-            subscription.recurrence.endDate,
-            subscription.isActive(at: now) ? subscription.recurrence.nextPeriod(after: now)?.startDate : nil,
-            subscription.canceledPaidThroughDate(at: now),
-        ]
-        .compactMap { $0 }
-        .filter { $0 > now }
-        .min()
+        subscription.flatMap { subscriptionNextTransitionDate(subscriptions: [$0], now: now) }
     }
 
     private static let dateFormatter: DateFormatter = {

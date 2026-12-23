@@ -961,7 +961,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             .filter { [.cancelled, .declined, .paid].contains(PaykitIncomingRequest.status($0.status, receipted: $0.receipt != nil)) }
             .map { PaykitIncomingRequest.ID(request: $0.id) }
         let recurring = try await wallet.recurringRequests()
-        let stopped = Set(recurring.filter { [.cancelled, .rejected].contains($0.status) }.map(\.id))
+        let stopped = Set(recurring.filter { [.cancelled, .rejected].contains($0.status) || $0.isUnavailable }.map(\.id))
         let paidPeriods = recurring.flatMap { request in
             request.periods.filter(\.paid).map { PaykitIncomingRequest.ID(request: request.id, periodStart: $0.billingPeriod.startsAt) }
         }
@@ -1586,6 +1586,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
         }
+        let verified = lock.withLock { verifiedPayments }
         try mutateOrders { orders in
             orders += Self.unlistedSubscriptions(in: current, orders: orders)
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
@@ -1597,12 +1598,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     if record.recurring {
                         orders[index].paidPeriods = record.periods.filter(\.credited).map { .init($0.billingPeriod) }
                         orders[index].submittedPeriods = record.periods.filter { $0.paid && !$0.credited }.map { .init($0.billingPeriod) }
+                        orders[index].keepReceipts(of: record.periods, payments: verified)
                     }
                 }
                 // The payee's own record reads requested before the payer's inbox has the request: only its delivery says.
                 if wasSending, [.sending, .requested].contains(orders[index].status), let msgId = orders[index].msgId {
                     orders[index].status = deliveries[msgId].map(Self.status(sending:)) ?? .sending
                 }
+            }
+        }
+        lock.withLock {
+            for receipt in current.flatMap(\.periods).compactMap(\.receipt) {
+                verifiedPayments[receipt.attemptId] = nil
+                usdtTransfers[receipt.attemptId] = nil
             }
         }
         try await keepMissedReceipts(of: current, wallet)
@@ -1701,7 +1709,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private func followReceipts(_ wallet: PaykitRequestsWallet) async throws {
         var states: [String: PaykitSentReceipt.State] = [:]
-        for receipt in try lock.withLock({ try orders.load() }).compactMap(\.receipt) where receipt.state != .sent {
+        let sent = try lock.withLock { try orders.load() }.flatMap { [$0.receipt].compactMap(\.self) + ($0.periodReceipts ?? []) }
+        for receipt in sent where receipt.state != .sent {
             do {
                 switch try await wallet.messageDelivery(msgId: receipt.msgId) {
                 case .accepted: states[receipt.msgId] = .sent
@@ -1715,11 +1724,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         guard !states.isEmpty else { return }
+        func followed(_ receipt: PaykitSentReceipt) -> PaykitSentReceipt {
+            var receipt = receipt
+            receipt.state = states[receipt.msgId] ?? receipt.state
+            return receipt
+        }
         try mutateOrders { orders in
             for index in orders.indices {
-                if let receipt = orders[index].receipt, let state = states[receipt.msgId] {
-                    orders[index].receipt?.state = state
-                }
+                orders[index].receipt = orders[index].receipt.map(followed)
+                orders[index].periodReceipts = orders[index].periodReceipts?.map(followed)
             }
         }
     }

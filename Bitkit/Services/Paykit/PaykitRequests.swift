@@ -111,6 +111,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var paidWith: PaykitMethodAttempt.Rail?
     /// The receipt sent for its payment.
     var receipt: PaykitSentReceipt?
+    /// Those sent for the payments of a subscription's Billing Periods.
+    var periodReceipts: [PaykitSentReceipt]?
 
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
     /// whether the request was paid.
@@ -169,6 +171,15 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// nil until Paykit credited its payment: one without a proof gets no receipt.
     var receiptState: PaykitSentReceipt.State? {
         status == .paid ? receipt?.state : nil
+    }
+
+    /// Keeps the receipts of the credited `periods`, each with what its payment is known by, once that is known.
+    mutating func keepReceipts(of periods: [PeriodView], payments: [String: [String]]) {
+        for receipt in periods.compactMap(\.receipt) {
+            guard let payments = payments[receipt.attemptId], periodReceipts?.contains(where: { $0.msgId == receipt.messageId }) != true
+            else { continue }
+            periodReceipts = (periodReceipts ?? []) + [PaykitSentReceipt(msgId: receipt.messageId, payments: payments)]
+        }
     }
 
     /// The note of the sent request whose invoice has `paymentHash`, nil when none has or its note is empty.
