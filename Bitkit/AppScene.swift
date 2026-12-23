@@ -1534,14 +1534,12 @@ struct AppScene: View {
     /// A tapped subscription reminder opens the payment it was for before any other request opens on its own, once a payment
     /// request may be shown. One paid or ended meanwhile opens nothing.
     private func openDueSubscriptionPayment() async {
-        let tap = PaykitSubscriptionReminders.Tap.shared
-        guard let due = tap.due, canPresentPaymentRequest,
-              let requests = try? await PaykitWalletRequests.shared.incomingRequests(),
-              tap.due == due, canPresentPaymentRequest
-        else { return }
-        tap.due = nil
-        guard let request = requests.first(where: { due.isFor($0) && $0.isPayable }) else { return presentIfReady() }
-        openPaymentRequest(request)
+        let session = pubkyProfile.automaticPaykitSession
+        await paymentRequests.openDue(
+            of: .shared,
+            canOpen: { canPresentPaymentRequest && pubkyProfile.automaticPaykitSession == session },
+            onEnded: presentIfReady
+        )
     }
 
     private func handlePaykitAllowanceEvent(_ event: PaykitAllowanceEvent) {

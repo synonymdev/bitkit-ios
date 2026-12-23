@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import XCTest
 
@@ -780,6 +781,27 @@ final class PaykitRingSignInTests: XCTestCase {
 
         let next = await lifecycle.wallet
         XCTAssertNotNil(next, "The identity signed in next keeps its wallet")
+    }
+
+    /// Recovery Mode closes the wallet too, and there the user stays the same.
+    func testOnlyAnIdentityThatLeavesTakesBackWhatItPublished() async {
+        for identityLeaves in [false, true] {
+            let takenBack = OSAllocatedUnfairLock(initialState: [String]())
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { _ in "wallet" }, close: { _ in },
+                identityLeaves: { _ in takenBack.withLock { $0.append("lists") } },
+                feed: { _, _ in }, removeStore: {}
+            ))
+            await lifecycle.start()
+
+            await PaykitWalletService.shutDown(PaykitRingSignIn(calls: world.calls()), lifecycle, identityLeaves: identityLeaves) { _ in
+                takenBack.withLock { $0.append("endpoints") }
+            }
+
+            let wallet = await lifecycle.wallet
+            XCTAssertNil(wallet)
+            XCTAssertEqual(takenBack.withLock { $0.sorted() }, identityLeaves ? ["endpoints", "lists"] : [])
+        }
     }
 
     func testASignInLeftOpenEndsOnceAnotherIdentityIsSetUp() async {

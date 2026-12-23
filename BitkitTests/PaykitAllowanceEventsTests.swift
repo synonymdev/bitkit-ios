@@ -42,6 +42,20 @@ final class PaykitAllowanceEventsTests: XCTestCase {
         XCTAssertEqual(received.count, 1)
     }
 
+    func testWhatScreensReadAgainReachesThemWhileTheyUpdate() async {
+        let publishers: [(Notification.Name, () -> AnyPublisher<Void, Never>)] = [
+            (PaykitWalletService.walletOpenedNotification, { PaykitWalletService.walletOpenedPublisher }),
+            (PaykitWalletService.feedReadNotification, { PaykitWalletService.feedReadPublisher }),
+            (PaykitWalletRequests.changedNotification, { PaykitWalletRequests.changedPublisher }),
+        ]
+        for (name, publisher) in publishers {
+            let received: [Void] = await received(from: publisher()) {
+                [{ NotificationCenter.default.post(name: name, object: nil) }]
+            }
+            XCTAssertEqual(received.count, 1, name.rawValue)
+        }
+    }
+
     /// What a view gets of the values `sends` send, each followed at once by an update of the view.
     private func received<P: Combine.Publisher>(
         from publisher: @escaping @autoclosure () -> P, sends: () -> [() -> Void]

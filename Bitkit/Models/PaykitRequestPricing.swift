@@ -16,11 +16,13 @@ struct PaykitRequestOffer: Equatable {
         return rates.first { $0.asset == PaykitAsset.usdt.rawValue }.flatMap { try? price.quoted(to: .usdt, multiplier: $0.value).atomic }
     }
 
-    /// Whether every endpoint of another asset than the price's has its rate, without which the payer can't pay to it.
+    /// Whether every endpoint of another asset than the price's has its rate, and USDT an amount at it, without which the
+    /// payer can't pay to it.
     var hasEveryRate: Bool {
         endpoints.allSatisfy { endpoint in
             guard let asset = PaykitRequestPricing.asset(ofEndpoint: endpoint.identifier) else { return false }
-            return asset == price.asset || rates.contains { $0.asset == asset.rawValue }
+            guard asset != price.asset else { return true }
+            return asset == .usdt ? usdtUnits != nil : rates.contains { $0.asset == asset.rawValue }
         }
     }
 }

@@ -368,7 +368,7 @@ final class PaykitWalletContactsTests: XCTestCase {
     func testAContactAddedWhileTheirRemovalRunsIsAContactOnceBothEnded() async throws {
         let peer = try key(1)
         let wallet = ListsWallet(kept: [peer.bytes])
-        let host = PaykitWalletContacts(wallet: { wallet })
+        let host = contacts(wallet)
         let removing = expectation(description: "The removal reached the wallet")
         await wallet.holdNextRemoval { removing.fulfill() }
         let removal = Task { try await host.removeContact(publicKey: peer.publicKey) }

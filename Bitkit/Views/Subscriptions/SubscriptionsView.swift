@@ -169,7 +169,7 @@ struct SubscriptionsView: View {
             await model.load()
             await allowances.load()
         }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await model.load() }
         }
         .onReceive(PaykitWalletAllowances.changedPublisher) {
@@ -550,7 +550,7 @@ struct SubscriptionDetailView: View {
         .onReceive(PaykitWalletService.walletOpenedPublisher) {
             Task { await model.load() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await model.load() }
         }
         .task(id: nextTransitionDate) {
@@ -775,7 +775,7 @@ struct SubscriptionSheet: View {
             }
             now = Date()
         }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await closeEndedReview() }
         }
         .interactiveDismissDisabled(isCanceling || isProposing || isAccepting || allowances.isWorking)
@@ -814,20 +814,11 @@ struct SubscriptionSheet: View {
         defer { isAccepting = false }
         let due = try await model.accept(subscription)
         PushNotificationManager.shared.requestPermissionIfUndecided()
-        guard let due else {
+        // The first period is approved in a review of its own, as Paykit tells where its payment goes only once the
+        // subscription is accepted.
+        guard let due, await paymentRequests.openFirstPayment(due, from: config.presentationID, in: sheets) else {
             route = .success
             return
-        }
-        await openFirstPayment(due)
-    }
-
-    /// The first period is approved in a review of its own, as Paykit tells where its payment goes only once the subscription
-    /// is accepted.
-    private func openFirstPayment(_ due: PaykitIncomingRequest) async {
-        guard sheets.activeSheetConfiguration?.presentationID == config.presentationID else { return }
-        await paymentRequests.load()
-        sheets.hideSheetBeforePerforming(reason: "Subscription accepted") {
-            paymentRequests.open(due)
         }
     }
 

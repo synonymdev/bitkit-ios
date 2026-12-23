@@ -86,16 +86,16 @@ final class PaykitWalletService: Sendable {
     /// Posted when a start opens the wallet, so screens that needed it load again.
     static let walletOpenedNotification = Notification.Name("PaykitWalletOpened")
 
-    /// One publisher for good: with a new one each time, a view that redraws before the main thread's next turn misses the news.
-    static let walletOpenedPublisher: AnyPublisher<Void, Never> =
-        NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let walletOpenedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: walletOpenedNotification)
+        .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
     /// Posted after each feed read the open wallet handled to the end, with nothing more waiting to be read at once.
     static let feedReadNotification = Notification.Name("PaykitFeedRead")
 
-    /// One publisher for good, as `walletOpenedPublisher`.
-    static let feedReadPublisher: AnyPublisher<Void, Never> =
-        NotificationCenter.default.publisher(for: feedReadNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let feedReadPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: feedReadNotification)
+        .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
     /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back.
     private static let listWithdrawalLimit: Duration = .seconds(3)
@@ -191,7 +191,7 @@ final class PaykitWalletService: Sendable {
     /// sign-out, a profile deletion, a wipe and when Paykit is turned off, which take the contacts' payment lists back; after
     /// any other close the contacts keep them.
     ///
-    /// The identity's endpoints are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying them. That signs
+    /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying them. That signs
     /// with the Pubky session, so it runs before the session goes, and once no start can open another wallet. It gets the
     /// time `remoteCleanup` has left; a wipe passes the one its other remote steps share.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
@@ -227,7 +227,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
-    /// of the identity signed in next.
+    /// of the identity signed in next. `teardown` takes back what the identity published, so it runs only when that one leaves.
     static func shutDown<Wallet: Sendable>(
         _ ringSignIn: PaykitRingSignIn,
         _ lifecycle: PaykitWalletLifecycle<Wallet>,
@@ -235,7 +235,7 @@ final class PaykitWalletService: Sendable {
         teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil
     ) async {
         async let ended: Void = ringSignIn.stop()
-        await lifecycle.shutdown(identityLeaves: identityLeaves, teardown: teardown)
+        await lifecycle.shutdown(identityLeaves: identityLeaves, teardown: identityLeaves ? teardown : nil)
         await ended
     }
 
@@ -440,7 +440,9 @@ final class PaykitWalletService: Sendable {
             method: PaykitWalletPaymentMethod(
                 rails: PaykitLivePaymentRails.shared,
                 onUsdtReceived: { attemptId, payer, payment in
-                    PaykitWalletRequests.shared.usdtReceived(attemptId: attemptId, payment)
+                    if let attemptId {
+                        PaykitWalletRequests.shared.usdtReceived(attemptId: attemptId, payment)
+                    }
                     do {
                         try PaykitUsdtContacts.live.set(PaykitWalletContacts.publicKey(payer), forTransfer: payment.transfer)
                     } catch {
