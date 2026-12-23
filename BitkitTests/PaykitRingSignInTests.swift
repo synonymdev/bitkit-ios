@@ -177,6 +177,7 @@ final class PaykitRingSignInTests: XCTestCase {
                 },
                 install: { _, _ in
                     try self.step(.install, launch) {
+                        guard self.hasPendingStore else { throw PaykitRingWallet.StoreMissing() }
                         if !self.installFailures.isEmpty {
                             throw self.installFailures.removeFirst()
                         }
@@ -189,7 +190,8 @@ final class PaykitRingSignInTests: XCTestCase {
                 },
                 adoptStore: {
                     try self.step(.adoptStore, launch) {
-                        self.installs += self.hasPendingStore ? 1 : 0
+                        guard self.hasPendingStore else { throw PaykitRingWallet.StoreMissing() }
+                        self.installs += 1
                         self.hasPendingStore = false
                     }
                 },
@@ -512,6 +514,22 @@ final class PaykitRingSignInTests: XCTestCase {
             XCTAssertEqual(world.acceptedIdentities.count, 1, "\(failure)")
             XCTAssertEqual(world.revoked, [], "\(failure)")
         }
+    }
+
+    func testASignInWhoseStoreIsGoneFails() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky)
+        world.hasPendingStore = false
+
+        let resumed = await signIn.resume()
+
+        XCTAssertEqual(resumed?.ending, .failed)
+        XCTAssertNil(world.enrollment)
+        XCTAssertNil(world.saved)
+        await world.settle { !world.revoked.isEmpty }
+        XCTAssertEqual(world.revoked, ["session-s1"])
     }
 
     // MARK: - Return links

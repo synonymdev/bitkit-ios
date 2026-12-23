@@ -86,7 +86,7 @@ final class PaykitRingWalletTests: XCTestCase {
         XCTAssertTrue(url.absoluteString.hasPrefix("pubkyring://pubkyauth://signin_grant?"))
     }
 
-    func testTheApprovedStoreReplacesTheOldOneOnce() throws {
+    func testOnlyAnApprovedStoreReplacesTheOldOne() throws {
         let fileManager = FileManager.default
         let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
         defer { try? fileManager.removeItem(at: root) }
@@ -96,11 +96,12 @@ final class PaykitRingWalletTests: XCTestCase {
             try Data(content.utf8).write(to: directory.appendingPathComponent("file"))
         }
 
-        for _ in 0 ..< 2 {
-            try PaykitRingWallet.adoptStore(from: pending, to: storage)
-            XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
-            XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
-        }
+        try PaykitRingWallet.adoptStore(from: pending, to: storage)
+        XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
+        XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
+
+        XCTAssertThrowsError(try PaykitRingWallet.adoptStore(from: pending, to: storage), "There is no store to install")
+        XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
     }
 
     func testASignInIsInstalledOnceItsStoreIsTheWallets() throws {

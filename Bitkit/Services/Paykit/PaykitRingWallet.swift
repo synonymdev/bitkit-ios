@@ -11,6 +11,9 @@ enum PaykitRingWallet {
         Env.paykitStorage.deletingLastPathComponent().appendingPathComponent("paykit-ring")
     }
 
+    /// The store a sign-in enrolled in is gone, so there is nothing to install.
+    struct StoreMissing: Error {}
+
     /// The enrollment to open for `pubky`, or nil when Ring didn't approve this installation for it.
     static func enrollment(
         of pubky: String,
@@ -72,9 +75,9 @@ enum PaykitRingWallet {
         return installed == (state.appId, session)
     }
 
-    /// Replaces the wallet's store with the one at `pending`. Nothing is left to do once that one is gone.
+    /// Replaces the wallet's store with the one at `pending`.
     static func adoptStore(from pending: URL, to storage: URL, fileManager: FileManager = .default) throws {
-        guard fileManager.fileExists(atPath: pending.path) else { return }
+        guard fileManager.fileExists(atPath: pending.path) else { throw StoreMissing() }
         if fileManager.fileExists(atPath: storage.path) {
             try fileManager.removeItem(at: storage)
         }
@@ -106,7 +109,7 @@ extension PaykitRingSignInCalls {
             isInstalled: { try PaykitRingWallet.isInstalled($0, session: $1, marker: KeychainPaykitEnrollmentStateStore().load()) },
             install: { state, session in
                 let pending = PaykitRingWallet.pendingStorage
-                guard FileManager.default.fileExists(atPath: pending.path) else { return }
+                guard FileManager.default.fileExists(atPath: pending.path) else { throw PaykitRingWallet.StoreMissing() }
                 let wallet = try await PaykitRingWallet.host(pubky: state.pubky, session: session, storage: pending)
                     .completeEnrollment(reference: state.reference)
                 try await wallet.shutdown()
