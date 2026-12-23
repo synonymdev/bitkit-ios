@@ -80,7 +80,7 @@ struct PaykitShopConnection {
 
         // From here on in the wallet of the approval: once it closed, nothing is set up, signed or sent.
         let account = try await signer.wallet.run { _ in
-            try await account(for: request, owner: owner, made: made, choice: choice)
+            try await self.account(for: request, owner: owner, made: made, choice: choice)
         }
         let attempt = try accountManager.acquireSetupAuthorizationAttempt(id: account.id)
         defer { accountManager.finishSetupAuthorizationAttempt(attempt) }
