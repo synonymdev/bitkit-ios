@@ -1745,15 +1745,18 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         rails.lightningFailureReason = .routeNotFound
         rails.sparkAttemptCount = 1
         // An on-chain attempt is a swap's, whose hold invoice this is.
-        let cases: [(PaykitRailPayment.Status, PaykitMethodAttempt, SendSheetPendingResolution?)] = [
+        let cases: [(PaykitRailPayment.Status?, PaykitMethodAttempt, SendSheetPendingResolution?)] = [
             (.succeeded, openAttempt(.lightning), success), (.succeeded, openAttempt(.onchain), success),
             (.failed, openAttempt(.lightning), failure), (.failed, openAttempt(.onchain), failure),
             // Spark lists only an earlier attempt's failure yet.
             (.failed, openAttempt(.lightning, sparkAttemptsBefore: 1), nil), (.pending, openAttempt(.lightning), nil),
+            // Spark lists none, as once the invoice expired.
+            (nil, openAttempt(.lightning), failure), (nil, openAttempt(.lightning, sparkAttemptsBefore: 1), nil),
+            (nil, openAttempt(.onchain), nil),
         ]
 
         for (status, attempt, end) in cases {
-            rails.lightningPaymentStatus = PaykitRailPayment(status: status, preimage: nil, timestampMs: nil)
+            rails.lightningPaymentStatus = status.map { PaykitRailPayment(status: $0, preimage: nil, timestampMs: nil) }
             let app = AppViewModel()
 
             await PaykitSend(context: ContactPaymentContext(publicKey: "contact", destinations: []), rails: rails).follow(
@@ -1761,7 +1764,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
                 to: .pending(paymentHash: "aa", retryRoute: .confirm, paymentRequest: nil), in: app
             )
 
-            XCTAssertEqual(app.sendSheetPendingResolutions["aa"], end, "\(status), \(attempt.rail)")
+            XCTAssertEqual(app.sendSheetPendingResolutions["aa"], end, "\(status.map { "\($0)" } ?? "unlisted"), \(attempt.rail)")
         }
     }
 
