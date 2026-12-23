@@ -26,6 +26,17 @@ struct LegacyPaykitPayment: Equatable, Identifiable {
     }
 }
 
+/// What Bitkit 3.2 kept for one identity, as the import takes it over. Both apps save it the same way.
+struct LegacyPaykitImportState: Codable {
+    /// The contacts' names by their public keys, empty for one without a name.
+    var contacts: [String: String] = [:]
+    var blocked: [String] = []
+    /// By their IDs, as `LegacyPaykitPayment` writes them.
+    var payments: [String: JSONValue] = [:]
+    /// Whether a subscription was still running when this was read.
+    var hadSubscription = false
+}
+
 extension LegacyPaykitPayment {
     /// Reads what `json` wrote; nil for a payment this version doesn't know.
     init?(id: String, json: JSONValue) {

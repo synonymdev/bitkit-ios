@@ -148,6 +148,19 @@ struct PaykitWalletBackup: Codable, Equatable {
         setLegacyImport("waitingSince", to: .int(Int64(now.timeIntervalSince1970 * 1000)), of: identity)
     }
 
+    /// What the homeserver held when it was last read, which is newer than the wallet backup's copy. Nil if it never was, and
+    /// once the import is done.
+    func legacyState(of identity: Data) -> LegacyPaykitImportState? {
+        legacyImport(of: identity)["state"]?.string.flatMap { try? JSONDecoder().decode(LegacyPaykitImportState.self, from: Data($0.utf8)) }
+    }
+
+    /// Saves `state` as one string, so adding another phone's backup never mixes two states.
+    mutating func setLegacyState(_ state: LegacyPaykitImportState, of identity: Data) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        try setLegacyImport("state", to: .string(String(decoding: encoder.encode(state), as: UTF8.self)), of: identity)
+    }
+
     /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
     func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
         (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
@@ -200,6 +213,7 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     mutating func setLegacyImportDone(of identity: Data) {
         setLegacyImport("done", to: .bool(true), of: identity)
+        setLegacyImport("state", to: nil, of: identity)
     }
 
     private mutating func setLegacyImport(_ field: String, to value: JSONValue?, of identity: Data) {
@@ -269,11 +283,11 @@ struct PaykitWalletBackupStore: Sendable {
     }
 
     /// Saves, and asks for a wallet backup, only when `change` changes something.
-    func update(_ change: (inout PaykitWalletBackup) -> Void) throws {
+    func update(_ change: (inout PaykitWalletBackup) throws -> Void) throws {
         let isChanged = try Self.lock.withLock {
             let saved = try current()
             var backup = saved
-            change(&backup)
+            try change(&backup)
             guard backup != saved else { return false }
             try save(JSONEncoder().encode(backup))
             return true

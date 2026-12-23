@@ -789,6 +789,100 @@ final class LegacyPaykitImportTests: XCTestCase {
         await assertRunFails(start())
     }
 
+    func testOnceTheHomeserverWasReadTheBackupsOlderCopyNeverCountsAgain() async throws {
+        // Since that copy the user unblocked one person, deleted Robin, and paid for a subscription.
+        let read = LegacyPaykitBackup(
+            contacts: [contact(Self.alex, "Alex work"), contact(Self.blocked, "Back")], blockedPublicKeys: [Self.robin],
+            paymentAttempts: [attempt("a1", for: "r", .succeeded, period: .july)], receipts: []
+        )
+        let laterAnswers: [Result<LegacyPaykitBackup?, Error>] = [
+            .failure(LegacyPaykitBackupError.StateUnavailable), .failure(LegacyPaykitBackupError.InvalidBackup), .success(nil),
+        ]
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        for stop in [Self.robin, Self.blocked] {
+            for answer in laterAnswers {
+                saved.withLock { $0 = nil }
+                wallet = FakeWallet()
+                now = try XCTUnwrap(BackupTimestamp.date("2026-08-20T12:00:00Z"))
+                state = .failure(LegacyPaykitBackupError.StateUnavailable)
+                try await run(start())
+
+                state = .success(read)
+                await wallet.fail([stop])
+                await assertRunFails(start())
+
+                await wallet.fail([])
+                state = answer
+                now += 48 * 3600
+                let legacyImport = start()
+                let isIn = try await run(legacyImport)
+
+                XCTAssertTrue(isIn)
+                await assertLists(saved: [Self.alex, Self.blocked], blocked: [Self.robin], "Stopped at \(stop), then \(answer)")
+                XCTAssertEqual(try payments, ["a1": .paid])
+                XCTAssertEqual(noticesShown(legacyImport), 1)
+                XCTAssertFalse(try isDone, "The next start asks the homeserver again")
+
+                state = .success(read)
+                try await run(start())
+                XCTAssertTrue(try isDone)
+                XCTAssertNil(try readState, "Not needed any more")
+            }
+        }
+    }
+
+    func testWhatTheUsersOtherPhoneReadOnTheHomeserverCountsHereUntilThisOneReadIt() async throws {
+        // As both apps write it.
+        let payment = #"{"contact":"pubky\#(Self.alex)","value":"12.34","asset":"usd","at":1782133200000,"kind":"paid"}"#
+        let read = #"{"contacts":{"pubky\#(Self.alex)":"Alex","pubky\#(Self.blocked)":""},"blocked":["pubky\#(Self.robin)"],"#
+            + #""payments":{"a1":\#(payment)},"hadSubscription":true}"#
+        let identity = try PaykitWalletContacts.peer(Self.owner).hex
+        let otherPhones = try JSONDecoder().decode(PaykitWalletBackup.self, from: JSONEncoder().encode(
+            ["legacyImport": [identity: ["state": read]]]
+        ))
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        try store.update { $0.add(otherPhones) }
+
+        try await run(start())
+
+        await assertLists(saved: [Self.alex, Self.blocked], blocked: [Self.robin])
+        XCTAssertEqual(try payments, ["a1": .paid])
+
+        saved.withLock { $0 = nil }
+        wallet = FakeWallet()
+        state = .success(LegacyPaykitBackup(
+            contacts: [contact(Self.alex, "Alex"), contact(Self.blocked, nil)], blockedPublicKeys: [Self.robin],
+            paymentAttempts: [attempt("a1", for: "r", .succeeded, period: .july)], receipts: []
+        ))
+        now = try XCTUnwrap(BackupTimestamp.date("2026-08-20T12:00:00Z"))
+        await wallet.fail([Self.robin])
+        await assertRunFails(start())
+        XCTAssertEqual(try readState, try JSONDecoder().decode(JSONValue.self, from: Data(read.utf8)))
+
+        saved.withLock { $0 = nil }
+        wallet = FakeWallet()
+        state = .success(uploaded)
+        await wallet.fail([Self.blocked])
+        await assertRunFails(start())
+        try store.update { $0.add(otherPhones) }
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        await wallet.fail([])
+        try await run(start())
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked], "This phone's own, and none of the other's")
+    }
+
+    /// What the wallet backup holds of the homeserver's state.
+    private var readState: JSONValue? {
+        get throws {
+            let backup = try saved.withLock { $0 }.map { try JSONDecoder().decode(JSONValue.self, from: $0) }
+            let imports = try backup?.object?["legacyImport"]?.object?[PaykitWalletContacts.peer(Self.owner).hex]?.object
+            return try imports?["state"]?.string.map { try JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+        }
+    }
+
     func testAFailedTryHoldsUpOnlyItsOwnIdentity() async throws {
         state = .failure(LegacyPaykitBackupError.StateUnavailable)
         let legacyImport = start()
