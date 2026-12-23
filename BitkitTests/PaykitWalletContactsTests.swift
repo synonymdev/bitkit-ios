@@ -98,6 +98,8 @@ final class PaykitWalletContactsTests: XCTestCase {
         private var failsNextRemoval = false
         private var onKeep: (() -> Void)?
         private var heldKeep: CheckedContinuation<Void, Never>?
+        private var onRemoval: (() -> Void)?
+        private var heldRemoval: CheckedContinuation<Void, Never>?
         private var kept: Set<Data>
         private var granted: Set<Data> = []
         private var denied: Set<Data>
@@ -116,6 +118,16 @@ final class PaykitWalletContactsTests: XCTestCase {
         func releaseKeep() {
             heldKeep?.resume()
             heldKeep = nil
+        }
+
+        /// Holds the next removal, which calls `onRemoval`, until `releaseRemoval`.
+        func holdNextRemoval(onRemoval: @escaping @Sendable () -> Void) {
+            self.onRemoval = onRemoval
+        }
+
+        func releaseRemoval() {
+            heldRemoval?.resume()
+            heldRemoval = nil
         }
 
         func failNextRemoval() {
@@ -161,6 +173,13 @@ final class PaykitWalletContactsTests: XCTestCase {
             if failsNextRemoval {
                 failsNextRemoval = false
                 throw Failed()
+            }
+            if let onRemoval {
+                self.onRemoval = nil
+                await withCheckedContinuation {
+                    heldRemoval = $0
+                    onRemoval()
+                }
             }
             kept.remove(peer)
         }
@@ -284,6 +303,24 @@ final class PaykitWalletContactsTests: XCTestCase {
             }
             try await assertContact(seller, isListedAndAdmitted: false, in: wallet, "deleted")
         }
+    }
+
+    func testAContactAddedWhileTheirRemovalRunsIsAContactOnceBothEnded() async throws {
+        let peer = try key(1)
+        let wallet = ListsWallet(kept: [peer.bytes])
+        let host = PaykitWalletContacts(wallet: { wallet })
+        let removing = expectation(description: "The removal reached the wallet")
+        await wallet.holdNextRemoval { removing.fulfill() }
+        let removal = Task { try await host.removeContact(publicKey: peer.publicKey) }
+        await fulfillment(of: [removing], timeout: 5)
+
+        let save = Task { try await host.saveContact(publicKey: peer.publicKey) }
+        try await Task.sleep(for: .milliseconds(100))
+        await wallet.releaseRemoval()
+        try await removal.value
+        try await save.value
+
+        try await assertContact(peer, isListedAndAdmitted: true, in: wallet, "added after the removal began")
     }
 
     func testADeletedContactTheUserPaidCannotWriteAnyMore() async throws {

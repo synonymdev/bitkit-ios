@@ -54,12 +54,14 @@ struct PaykitWalletContacts: PaykitContactsHost {
     func saveContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        if try await wallet.allowList().deny.contains(peer) {
-            try await wallet.unblock(peer: peer)
-            unblocked()
+        try await turns.run {
+            if try await wallet.allowList().deny.contains(peer) {
+                try await wallet.unblock(peer: peer)
+                unblocked()
+            }
+            try await wallet.keepPeer(peer: peer)
+            await lists.contactSaved(publicKey)
         }
-        try await wallet.keepPeer(peer: peer)
-        await lists.contactSaved(publicKey)
     }
 
     func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
