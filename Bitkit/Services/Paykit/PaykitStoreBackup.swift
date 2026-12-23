@@ -78,6 +78,14 @@ struct PaykitStoreBackup: Codable, Equatable {
         createdAt = UInt64(now.timeIntervalSince1970 * 1000)
     }
 
+    /// Takes out what `identity` has, unless that is of another app than `appId`. False when it has nothing of that app.
+    mutating func remove(appId: Data, of identity: Data, at now: Date = Date()) -> Bool {
+        guard store(of: identity)?.appId == appId.hex else { return false }
+        stores[identity.hex] = nil
+        createdAt = UInt64(now.timeIntervalSince1970 * 1000)
+        return true
+    }
+
     func encoded() throws -> Data {
         let data = try JSONEncoder().encode(self)
         guard data.count <= Self.maxSize else { throw Refusal.tooLarge }

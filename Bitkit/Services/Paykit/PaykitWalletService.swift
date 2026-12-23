@@ -99,6 +99,8 @@ final class PaykitWalletService: Sendable {
 
     /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back.
     private static let listWithdrawalLimit: Duration = .seconds(3)
+    /// How long the app of a deleted profile gets to leave its identity, once those are taken back. Paykit allows no more.
+    static let leaveLimit: Duration = .seconds(5)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     private static let feedReads = PaykitFeedReads()
 
@@ -186,16 +188,31 @@ final class PaykitWalletService: Sendable {
         return failure.code() == "app_removed"
     }
 
-    /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
-    /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
+    /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out stops here: the store and its
+    /// enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     /// A sign-in through Pubky Ring that still waits ends too, and so does a shop's approval. `identityLeaves` is true at a
-    /// sign-out, a profile deletion, a wipe and when Paykit is turned off, which take the contacts' payment lists back; after
-    /// any other close the contacts keep them.
+    /// sign-out, a wipe and when Paykit is turned off, which take the contacts' payment lists back; after any other close the
+    /// contacts keep them.
     ///
     /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying them. That signs
     /// with the Pubky session, so it runs before the session goes, and once no start can open another wallet. It gets the
     /// time `remoteCleanup` has left; a wipe passes the one its other remote steps share.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
+        await shutdown(identityLeaves: identityLeaves, appLeaves: false, remoteCleanup: remoteCleanup)
+    }
+
+    /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store, its
+    /// enrollment marker and its copy in the wallet backup go, whether or not Paykit could tell the Dispatch. The same pubky
+    /// enrolls a new app when it is used again. The signer ID the wallet backup keeps stays for that.
+    func deleteApp() async {
+        let marker = try? KeychainPaykitEnrollmentStateStore().load()
+        await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
+        guard let appId = marker?.appId, let identity = marker?.identity.flatMap({ try? PaykitWalletContacts.peer($0) }) else { return }
+        // The deletion doesn't wait for the backup server.
+        Task.detached { await BackupService.shared.removePaykitStore(appId: appId, of: identity) }
+    }
+
+    private func shutdown(identityLeaves: Bool, appLeaves: Bool, remoteCleanup: RemoteCleanup?) async {
         let cleanup = if let remoteCleanup {
             remoteCleanup
         } else {
@@ -204,9 +221,13 @@ final class PaykitWalletService: Sendable {
         // The wake unregistration of a wipe still has to reach its own server.
         let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
         async let ended: Void = PaykitRingShopApproval.shared.end()
-        await Self.shutDown(ringSignIn, lifecycle, identityLeaves: identityLeaves) { wallet in
+        await Self.shutDown(ringSignIn, lifecycle, identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: { wallet in
             await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
-        }
+        }, then: {
+            if appLeaves {
+                try Self.removeLeftStore()
+            }
+        })
         await ended
         await Self.forgetIdentityState()
     }
@@ -233,11 +254,29 @@ final class PaykitWalletService: Sendable {
         _ ringSignIn: PaykitRingSignIn,
         _ lifecycle: PaykitWalletLifecycle<Wallet>,
         identityLeaves: Bool = false,
-        teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil
+        appLeaves: Bool = false,
+        teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil,
+        then body: @escaping @Sendable () throws -> Void = {}
     ) async {
         async let ended: Void = ringSignIn.stop()
-        await lifecycle.shutdown(identityLeaves: identityLeaves, teardown: identityLeaves ? teardown : nil)
+        do {
+            try await lifecycle.shutdown(
+                identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: identityLeaves ? teardown : nil, then: body
+            )
+        } catch {
+            Logger.error("The store of a deleted profile's Paykit wallet not removed: \(describe(error))", context: context)
+        }
         await ended
+    }
+
+    /// The store of an app that left its identity, with its enrollment marker, but not what the wallet backup carries of it. One
+    /// whose app Pubky Ring removed stays as it is, until Ring approves another.
+    private static func removeLeftStore() throws {
+        let marker = KeychainPaykitEnrollmentStateStore()
+        guard try marker.load()?.isRemoved != true else { return }
+        keepBackedUpRecords()
+        try removeStore()
+        try Keychain.delete(key: .paykitEnrollment)
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe. The endpoints were withdrawn when the wipe
@@ -258,22 +297,12 @@ final class PaykitWalletService: Sendable {
 
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
-        close: { wallet in
-            let signingWallet = openSigningWallet.withLock { open in
-                defer { open = nil }
-                return open
+        close: { wallet in await close { try await wallet.shutdown() } },
+        leave: { wallet in
+            await close {
+                let outcome = try await wallet.leaveDispatch(limitMs: UInt64(leaveLimit.components.seconds) * 1000)
+                Logger.info("Asked to leave the identity of a deleted profile: \(outcome)", context: PaykitWalletService.context)
             }
-            signingWallet?.close()
-            PaykitAutomaticPayments.shared.stop()
-            // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
-            PaykitPaymentWaits.setClosing(true)
-            await PaykitContactLists.shared.walletClosed()
-            do {
-                try await wallet.shutdown()
-            } catch {
-                Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
-            }
-            await signingWallet?.callsEnded()
         },
         identityLeaves: { wallet in
             // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
@@ -316,6 +345,24 @@ final class PaykitWalletService: Sendable {
             PaykitPaymentWaits.setClosing(false)
         }
     )
+
+    private static func close(_ end: () async throws -> Void) async {
+        let signingWallet = openSigningWallet.withLock { open in
+            defer { open = nil }
+            return open
+        }
+        signingWallet?.close()
+        PaykitAutomaticPayments.shared.stop()
+        // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
+        PaykitPaymentWaits.setClosing(true)
+        await PaykitContactLists.shared.walletClosed()
+        do {
+            try await end()
+        } catch {
+            Logger.warn("Paykit wallet shutdown failed: \(describe(error))", context: context)
+        }
+        await signingWallet?.callsEnded()
+    }
 
     /// What is left to do for a restored wallet beside its feed.
     private static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)

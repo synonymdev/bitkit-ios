@@ -180,7 +180,7 @@ final class PaykitWalletStoreTests: XCTestCase {
 
 final class PaykitEnrollmentFlowTests: XCTestCase {
     private enum Step: Equatable {
-        case begin, prepare, approve, restoreSigner, accept, complete, load, restore, read
+        case begin, prepare, approve, restoreSigner, runSigner, accept, complete, load, restore, read
     }
 
     /// The identity's account, which one installation at a time signs for, and its signer's ID.
@@ -200,7 +200,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         var closed: [String] = []
         var restored: [Data] = []
         /// What the restored app's reads of the feed tell, in order.
-        var removals: [Bool?] = []
+        var feed: [PaykitRestoredFeed] = []
         var onApprove: () -> Void = {}
         var onComplete: () -> Void = {}
         let account: Account
@@ -289,10 +289,16 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             return "restored"
         }
 
-        func readsRemoval(_ wallet: String) async throws -> Bool? {
+        func readFeed(_ wallet: String) async throws -> PaykitRestoredFeed {
             XCTAssertEqual(wallet, calls.contains(.restore) ? "restored" : "wallet")
             try run(.read)
-            return removals.isEmpty ? false : removals.removeFirst()
+            return feed.isEmpty ? .current : feed.removeFirst()
+        }
+
+        func runSigner(identitySecret: Data) async throws {
+            XCTAssertEqual(identitySecret, Data([9]))
+            XCTAssertTrue(isSigner)
+            try run(.runSigner)
         }
 
         func close(_ wallet: String) async {
@@ -518,7 +524,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(unread.unfinished)
 
         steps.calls = []
-        steps.removals = [nil]
+        steps.feed = [.unread]
         let partlyRead = try await open(opening(steps, stateStore, backup) { self.stored })
         XCTAssertNil(partlyRead.unfinished)
         XCTAssertEqual(steps.calls, [.load, .read])
@@ -532,7 +538,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     func testARestoredAppThatWasRemovedIsReplacedByANewOne() async throws {
         let steps = FakeSteps()
         let stateStore = MemoryStateStore()
-        steps.removals = [true]
+        steps.feed = [.ended]
         var callsAtRemoval: [Step] = []
 
         let opened = try await open(opening(steps, stateStore, storeRemoved: { callsAtRemoval = steps.calls }) { self.stored })
@@ -544,6 +550,66 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(steps.calls, [.restore, .read, .begin, .prepare, .approve, .accept, .complete])
         XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
         XCTAssertNil(stateStore.state?.isRestoring)
+    }
+
+    /// As after a profile deletion while the backup server couldn't be reached.
+    func testARestoredAppThatLeftIsReplacedByANewOneOnceItsSignerRan() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = steps.account.signerId
+        steps.feed = [.stopped, .ended]
+
+        // The signer's records go with the store.
+        let opened = try await open(opening(steps, stateStore, backup, storeRemoved: { steps.account.signer = UUID() }) { self.stored })
+
+        XCTAssertEqual(opened.wallet, "wallet")
+        XCTAssertNil(opened.unfinished)
+        XCTAssertEqual(steps.closed, ["restored"])
+        XCTAssertEqual(steps.calls, [
+            .restore, .read, .restoreSigner, .runSigner, .read, .begin, .prepare, .approve, .restoreSigner, .approve, .accept, .complete,
+        ])
+        XCTAssertEqual(backup.signerId, steps.account.signerId)
+        XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
+        XCTAssertNil(stateStore.state?.isRestoring)
+    }
+
+    func testARestoredAppWhoseFeedStoppedStaysUnlessItLeft() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = steps.account.signerId
+        steps.feed = [.stopped]
+        steps.killAt = .runSigner
+        let unknown = try await open(opening(steps, stateStore, backup) { self.stored })
+        XCTAssertEqual(unknown.wallet, "restored")
+        XCTAssertNil(unknown.unfinished)
+        XCTAssertEqual(stateStore.state?.isRestoring, true, "The next opening asks again")
+
+        steps.calls = []
+        steps.feed = [.stopped, .stopped]
+        let stopped = try await open(opening(steps, stateStore, backup) { self.stored })
+        XCTAssertEqual(steps.calls, [.load, .read, .restoreSigner, .runSigner, .read])
+        XCTAssertNil(stopped.unfinished)
+        XCTAssertEqual(stateStore.state?.appId, Data([0xC1]))
+        XCTAssertNil(stateStore.state?.isRestoring)
+        XCTAssertEqual(steps.closed, [])
+    }
+
+    func testAProfileDeletionCutShortBeforeItsStoreWentEnrollsANewApp() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        _ = try await open(flow(steps, stateStore))
+        steps.calls = []
+        steps.killAt = .load
+        steps.killWith = WalletError.Recovery(failure: PaykitFakeFailure(code: "left"))
+        var removals = 0
+
+        let opened = try await open(opening(steps, stateStore, storeRemoved: { removals += 1 }) { self.stored })
+
+        XCTAssertEqual(opened.wallet, "wallet")
+        XCTAssertEqual(removals, 1)
+        XCTAssertEqual(steps.calls, [.load, .begin, .prepare, .approve, .accept, .complete])
     }
 
     func testASignerThatDoesNotComeBackIsTriedAgainAtALaterOpening() async throws {
@@ -1171,6 +1237,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 return name
             },
             close: { recorder.record("close \($0)") },
+            leave: { recorder.record("leave \($0)") },
             identityLeaves: { recorder.record("identity leaves \($0)") },
             feed: { wallet, _ in
                 recorder.record("feed \(wallet)")
@@ -1566,6 +1633,38 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(paused, ["close wallet1"], "The contacts keep their payment lists")
         XCTAssertEqual(signedOut, ["identity leaves wallet2", "close wallet2"])
         XCTAssertEqual(wiped, ["identity leaves wallet3", "close wallet3"])
+    }
+
+    func testAnAppThatLeavesItsIdentityForGoodIsNotClosedAsWell() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        try await lifecycle.shutdown(identityLeaves: true, appLeaves: true) { recorder.record("teardown \($0)") } then: {
+            recorder.record("store and marker go")
+        }
+
+        let events = recorder.events
+        XCTAssertFalse(events.contains("close wallet1"))
+        XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "teardown wallet1")), try XCTUnwrap(events.firstIndex(of: "leave wallet1")))
+        XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "identity leaves wallet1")), try XCTUnwrap(events.firstIndex(of: "leave wallet1")))
+        XCTAssertEqual(events.last, "store and marker go")
+    }
+
+    func testAnAppWhoseWalletWasStillOpeningLeavesTheIdentityToo() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, holdOpen: true)
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+
+        let deletion = Task { try await lifecycle.shutdown(identityLeaves: true, appLeaves: true) { recorder.record("store and marker go") } }
+        await waitUntil { recorder.attempt?.isCurrent == false }
+        recorder.release()
+        _ = await start.value
+        try await deletion.value
+
+        XCTAssertEqual(recorder.events, ["marker refused", "identity leaves wallet1", "leave wallet1", "store and marker go"])
     }
 
     func testAShutdownKeepsTheStoreAndOnlyAWipeRemovesIt() async throws {

@@ -559,6 +559,55 @@ final class PaykitStoreUploadTests: XCTestCase {
         } catch is VssError {}
     }
 
+    func testTheStoreOfADeletedProfileGoesAndThoseOfOthersStay() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        _ = await service.triggerBackup(category: .paykitStore)
+        var stored = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+        let left = try XCTUnwrap(stored.store(of: identity))
+        try stored.set(left, of: other)
+        server.stored = try stored.encoded()
+        stores.closed()
+
+        await service.removePaykitStore(appId: Data([0xFF]), of: identity)
+        let kept = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+        XCTAssertEqual(kept.store(of: identity), left, "Another app of the pubky has its own")
+
+        await service.removePaykitStore(appId: left.appId.hexaData, of: identity)
+        let remaining = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+        XCTAssertNil(remaining.store(of: identity))
+        XCTAssertEqual(remaining.store(of: other), left)
+        let writes = server.writes
+
+        server.error = VssMergeError.Unavailable(errorDetails: "offline")
+        await service.removePaykitStore(appId: left.appId.hexaData, of: other)
+        XCTAssertEqual(server.writes, writes)
+    }
+
+    func testAnUploadUnderWayPutsNoDeletedProfilesStoreBack() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        let (writing, isWriting) = AsyncStream<Void>.makeStream()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        server.beforeWrite = {
+            isWriting.yield()
+            for await _ in held {}
+        }
+        let running = Task { await service.triggerBackup(category: .paykitStore) }
+        for await _ in writing {
+            break
+        }
+        stores.closed()
+
+        let removal = Task { [identity] in await service.removePaykitStore(appId: Data([0xC1]), of: identity) }
+        try await Task.sleep(for: .milliseconds(100))
+        release.finish()
+        _ = await running.value
+        await removal.value
+
+        XCTAssertNil(try PaykitStoreBackup(stored: XCTUnwrap(server.stored)).store(of: identity))
+    }
+
     func testBeforeAResetOnlyAChangedStoreIsBackedUp() async throws {
         let stores = try await open()
         let service = service(stores)

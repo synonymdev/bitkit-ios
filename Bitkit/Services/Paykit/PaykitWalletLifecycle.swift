@@ -8,6 +8,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         /// Opens the wallet, or returns nil when there is nothing to open; its keychain and file writes go through the attempt.
         var open: @Sendable (PaykitOpenAttempt) async throws -> Wallet?
         var close: @Sendable (Wallet) async -> Void
+        /// Called in place of `close` at a profile deletion: the app leaves the identity for good, which closes the wallet too.
+        var leave: @Sendable (Wallet) async -> Void = { _ in }
         /// Called before `close` when the wallet's identity leaves this device: at a sign-out, a profile deletion or a wipe.
         var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
         /// Runs while the wallet is open; the attempt it opened in ends once a shutdown or wipe begins.
@@ -27,7 +29,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close(identityLeaves: Bool, Teardown?, then: @Sendable () throws -> Void)
+        case open(PaykitOpenAttempt), close(identityLeaves: Bool, appLeaves: Bool, Teardown?, then: @Sendable () throws -> Void)
     }
 
     typealias Teardown = @Sendable (Wallet) async -> Void
@@ -76,12 +78,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         try? await shutdown(identityLeaves: identityLeaves, teardown: teardown, then: {})
     }
 
-    /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it.
+    /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it. With `appLeaves` the app
+    /// leaves its identity for good.
     func shutdown(
-        identityLeaves: Bool = false, teardown: Teardown? = nil, then body: @escaping @Sendable () throws -> Void
+        identityLeaves: Bool = false, appLeaves: Bool = false, teardown: Teardown? = nil, then body: @escaping @Sendable () throws -> Void
     ) async throws {
-        endAttempt(identityLeaves: identityLeaves)
-        try await run(.close(identityLeaves: identityLeaves, teardown, then: body))
+        attempt?.end(identityLeaves: identityLeaves, appLeaves: appLeaves)
+        attempt = nil
+        try await run(.close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, then: body))
     }
 
     /// Shuts down, then deletes the store; throws when it could not be deleted.
@@ -108,11 +112,6 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         wallet == nil
     }
 
-    private func endAttempt(identityLeaves: Bool) {
-        attempt?.end(identityLeaves: identityLeaves)
-        attempt = nil
-    }
-
     private func run(_ step: Step) async throws {
         let previous = tail
         let task = Task {
@@ -127,8 +126,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             try await open(attempt)
-        case let .close(identityLeaves, teardown, body):
-            await close(identityLeaves: identityLeaves, teardown: teardown)
+        case let .close(identityLeaves, appLeaves, teardown, body):
+            await close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: teardown)
             try body()
         }
     }
@@ -144,7 +143,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 if attempt.identityLeft {
                     await operations.identityLeaves(opened)
                 }
-                await operations.close(opened)
+                await attempt.appLeft ? operations.leave(opened) : operations.close(opened)
                 return
             }
             wallet = opened
@@ -161,7 +160,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// The wallet shuts down before the feed is awaited: Paykit's calls ignore task cancellation, and a closed wallet ends
     /// a feed call in progress sooner than its wait would.
-    private func close(identityLeaves: Bool, teardown: Teardown?) async {
+    private func close(identityLeaves: Bool, appLeaves: Bool, teardown: Teardown?) async {
         let feed = feedTask
         feed?.cancel()
         feedTask = nil
@@ -172,7 +171,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             async let left: Void? = identityLeaves ? operations.identityLeaves(wallet) : nil
             async let tornDown: Void? = teardown?(wallet)
             _ = await (left, tornDown)
-            await operations.close(wallet)
+            await appLeaves ? operations.leave(wallet) : operations.close(wallet)
         }
         // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.
         operations.endFeedWait()
@@ -191,6 +190,7 @@ final class PaykitOpenAttempt: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
     private var endedByLeaving = false
+    private var endedByAppLeaving = false
     private var mayRestoreSigner = true
 
     var isCurrent: Bool {
@@ -202,10 +202,16 @@ final class PaykitOpenAttempt: @unchecked Sendable {
         lock.withLock { endedByLeaving }
     }
 
-    func end(identityLeaves: Bool = false) {
+    /// Whether it ended because the wallet's app leaves its identity for good.
+    var appLeft: Bool {
+        lock.withLock { endedByAppLeaving }
+    }
+
+    func end(identityLeaves: Bool = false, appLeaves: Bool = false) {
         lock.withLock {
             ended = true
             endedByLeaving = identityLeaves
+            endedByAppLeaving = appLeaves
         }
     }
 

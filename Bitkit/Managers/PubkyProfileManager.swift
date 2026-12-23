@@ -1424,7 +1424,7 @@ class PubkyProfileManager: ObservableObject {
         Self.sessionRevision = UUID()
         // Sign-up may have started the Paykit wallet on this session, so it stops before the session goes, as at sign-out.
         await Self.beginProfileTeardown()
-        await Self.stopPaykitWallet()
+        await Self.stopPaykitWallet(false)
         var isCleared = false
         do {
             try await revokeSessionAccess()
@@ -1759,7 +1759,7 @@ class PubkyProfileManager: ObservableObject {
         isWalletStartOwedAfterDeletion = false
         // The Paykit wallet runs on this identity's key and session, so it stops before they go, as at sign-out.
         await beginProfileTeardown()
-        await stopPaykitWallet()
+        await stopPaykitWallet(false)
         do {
             try await forgetSessionAccess()
         } catch {
@@ -1789,7 +1789,7 @@ class PubkyProfileManager: ObservableObject {
 
     /// A profile deletion signs out here too, so both remove the v0.1 endpoints while the session still allows it.
     private func signOut(allowDuringProfileDeletion: Bool) async throws {
-        let deadline = PubkySessionService.signOutDeadline()
+        let deadline = PubkySessionService.signOutDeadline() + (allowDuringProfileDeletion ? PaykitWalletService.leaveLimit : .zero)
         let (forget, end) = (Self.forgetUnrestoredSession, Self.endSignedInSession)
         try await signOutOrForget(
             allowDuringProfileDeletion: allowDuringProfileDeletion,
@@ -1889,7 +1889,7 @@ class PubkyProfileManager: ObservableObject {
         // opens it again until they are gone.
         await Self.beginProfileTeardown()
         // Its records are saved as they are written, so one that stops later loses nothing.
-        _ = await withDeadline(deadline) { await Self.stopPaykitWallet() }
+        _ = await withDeadline(deadline) { await Self.stopPaykitWallet(allowDuringProfileDeletion) }
         let clearAppState = Self.clearAppStateAfterSignOut
         do {
             try await Task.detached {
@@ -1994,11 +1994,15 @@ class PubkyProfileManager: ObservableObject {
     static var beginProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.beginProfileTeardown() }
     /// Ends it once the identity's keys, session and local state are gone; a test seam.
     static var endProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.endProfileTeardown() }
-    /// Voids session work in flight, then stops the Paykit wallet; a test seam.
-    static var stopPaykitWallet: @MainActor () async -> Void = {
+    /// Voids session work in flight, then stops the Paykit wallet, for good when its profile is deleted; a test seam.
+    static var stopPaykitWallet: @MainActor (_ isProfileDeleted: Bool) async -> Void = { isProfileDeleted in
         await Task.detached {
             await PubkySessionService.shared.invalidatePendingWork()
-            await PaykitWalletService.shared.shutdown(identityLeaves: true)
+            if isProfileDeleted {
+                await PaykitWalletService.shared.deleteApp()
+            } else {
+                await PaykitWalletService.shared.shutdown(identityLeaves: true)
+            }
             await PubkySwapsRouteService.stopBackgroundWork()
         }.value
     }
