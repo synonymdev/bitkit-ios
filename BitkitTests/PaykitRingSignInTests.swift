@@ -488,17 +488,22 @@ final class PaykitRingSignInTests: XCTestCase {
     }
 
     func testAnInstallThatCouldNotFinishGoesOnLaterWithoutRing() async {
-        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
-        world.ring = { [world] url in world.approve(url) }
-        let signIn = PaykitRingSignIn(calls: world.calls())
+        let failures: [Error] = [WalletError.Storage(failure: .Unavailable), StorageError.Unavailable, CocoaError(.fileWriteUnknown)]
+        for failure in failures {
+            let world = World()
+            world.installFailures = [failure]
+            world.ring = { url in world.approve(url) }
+            let signIn = PaykitRingSignIn(calls: world.calls())
 
-        let failed = await signIn.signIn(pubky: Self.pubky)
-        let resumed = await signIn.resume()
+            let failed = await signIn.signIn(pubky: Self.pubky)
+            let resumed = await signIn.resume()
 
-        XCTAssertEqual(failed, .failed)
-        XCTAssertEqual(resumed?.ending, .signedIn)
-        XCTAssertEqual(world.openedLinks.count, 1)
-        XCTAssertEqual(world.acceptedIdentities.count, 1)
+            XCTAssertEqual(failed, .failed, "\(failure)")
+            XCTAssertEqual(resumed?.ending, .signedIn, "\(failure)")
+            XCTAssertEqual(world.openedLinks.count, 1, "\(failure)")
+            XCTAssertEqual(world.acceptedIdentities.count, 1, "\(failure)")
+            XCTAssertEqual(world.revoked, [], "\(failure)")
+        }
     }
 
     // MARK: - Return links

@@ -363,7 +363,9 @@ actor PaykitRingSignIn {
         switch error {
         case PubkyError.Transport, DispatchApprovalError.Unavailable, DispatchApprovalError.Server, is KeychainError,
              WalletError.Storage, WalletError.RuntimeUnavailable, WalletError.RetryLater,
-             WalletError.OutcomeUnknown, WalletError.NotSent, WalletError.Closed, WalletError.Reentrant: true
+             WalletError.OutcomeUnknown, WalletError.NotSent, WalletError.Closed, WalletError.Reentrant,
+             // The store itself, before Paykit has it: opening it, or putting it in the place of the wallet's.
+             is StorageError, is CocoaError: true
         default: false
         }
     }
