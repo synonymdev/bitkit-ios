@@ -874,6 +874,7 @@ final class PaykitContactListsTests: XCTestCase {
         try await contacts.blockContact(publicKey: alice.publicKey, evenIfSaved: { true }, isStillCurrent: { true })
         await receive(lists, wallet)
         try await wallet.unblock(peer: alice.bytes)
+        source.update { $0.now += PaykitContactLists.contactsReadPauseSecs }
         await receive(lists, wallet)
 
         let published = await wallet.published
