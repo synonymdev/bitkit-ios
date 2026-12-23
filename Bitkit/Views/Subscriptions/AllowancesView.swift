@@ -6,8 +6,8 @@ import SwiftUI
 final class PaykitAllowancesModel {
     private(set) var entries: [PaykitAllowance] = []
     private(set) var hasLoaded = false
-    /// Why automatic payments are paused, or nil while they run.
-    private(set) var pause: PaykitAllowancePause?
+    /// The automatic payments that are paused, or nil while they run.
+    private(set) var paused: PaykitPausedPayments?
     /// An action the user started, which its sheet waits for.
     private(set) var isWorking = false
 
@@ -26,13 +26,13 @@ final class PaykitAllowancesModel {
             let entries = try await host.allowances()
             guard load == loads else { return }
             self.entries = entries
-            let pause = try await host.automaticPaymentPause()
+            let paused = try await host.pausedPayments()
             guard load == loads else { return }
-            self.pause = pause
+            self.paused = paused
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             guard load == loads else { return }
             entries = []
-            pause = nil
+            paused = nil
         } catch {
             // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
             guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
@@ -62,9 +62,9 @@ final class PaykitAllowancesModel {
         try await working { try await self.host.end(allowance) }
     }
 
-    /// The user's yes to the `pause` they saw.
-    func resumeAutomaticPayments(after pause: PaykitAllowancePause?) async throws {
-        try await working { try await self.host.resumeAutomaticPayments(after: pause) }
+    /// The user's yes to what they saw as `paused`.
+    func resumeAutomaticPayments(_ paused: PaykitPausedPayments) async throws {
+        try await working { try await self.host.resumeAutomaticPayments(paused) }
     }
 
     func markProposalPresented(_ allowance: PaykitAllowance) {
@@ -117,8 +117,8 @@ struct AllowancesTab: View {
 
     @ViewBuilder
     private var pausedNotice: some View {
-        if let pause = model.pause {
-            AllowancesPausedNotice(model: model, pause: pause)
+        if let paused = model.paused {
+            AllowancesPausedNotice(model: model, paused: paused)
         }
     }
 
@@ -155,18 +155,18 @@ private struct AllowancesPausedNotice: View {
     @State private var authorization = PaymentAuthorization(pinMessage: t("security__pin_allowance"))
 
     let model: PaykitAllowancesModel
-    let pause: PaykitAllowancePause
+    let paused: PaykitPausedPayments
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             BodyMSBText(t("subscriptions__allowances_paused_title"))
             BodySText(description, textColor: .white64)
                 .padding(.top, 4)
-            if pause == .walletRestored(mayHaveEnded: true) {
+            if paused.pause == .walletRestored(mayHaveEnded: true) {
                 BodySText(t("subscriptions__allowances_paused_ended_description"), textColor: .white64)
                     .padding(.top, 4)
             }
-            if pause.canResume {
+            if paused.pause.canResume {
                 CustomButton(
                     title: t("subscriptions__allowances_paused_resume"),
                     variant: .secondary,
@@ -189,7 +189,7 @@ private struct AllowancesPausedNotice: View {
     }
 
     private var description: String {
-        switch pause {
+        switch paused.pause {
         case .walletRestored: t("subscriptions__allowances_paused_restore_description")
         case .needsConfirmation: t("subscriptions__allowances_paused_description")
         case .unavailable: t("subscriptions__allowance_error_unavailable")
@@ -201,7 +201,7 @@ private struct AllowancesPausedNotice: View {
         let identity = PaykitWalletService.openWalletIdentity
         guard await authorization.authorize(settings: settings), PaykitWalletService.openWalletIdentity == identity else { return }
         do {
-            try await model.resumeAutomaticPayments(after: pause)
+            try await model.resumeAutomaticPayments(paused)
         } catch {
             guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
             app.toast(error)

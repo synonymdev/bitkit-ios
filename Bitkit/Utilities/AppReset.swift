@@ -265,14 +265,17 @@ final class RemoteCleanup {
         timeLeft = limit
     }
 
-    /// Runs `step` with the time the steps before it left, passing the moment that ends. `reserve` stays for the steps after
-    /// it, which may reach another server.
-    func run(leaving reserve: Duration = .zero, _ step: @escaping (ContinuousClock.Instant) async -> Void) async {
+    /// Runs `step` with the time the steps before it left, passing the moment that ends; nil once it passed. `reserve`
+    /// stays for the steps after it, which may reach another server.
+    @discardableResult
+    func run<T>(leaving reserve: Duration = .zero, _ step: @escaping (ContinuousClock.Instant) async -> T) async -> T? {
         let started = ContinuousClock.now
         let deadline = started.advanced(by: max(timeLeft - reserve, .zero))
-        if await withDeadline(deadline, { await step(deadline) }) == nil {
+        let result = await withDeadline(deadline) { await step(deadline) }
+        if result == nil {
             Logger.warn("Remote cleanup timed out, continuing without it", context: "AppReset")
         }
         timeLeft = max(timeLeft - (ContinuousClock.now - started), .zero)
+        return result
     }
 }
