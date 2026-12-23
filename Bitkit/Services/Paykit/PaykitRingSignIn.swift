@@ -103,6 +103,8 @@ actor PaykitRingSignIn {
     private let calls: PaykitRingSignInCalls
     private var attempt: PaykitOpenAttempt?
     private var run: Task<Ending, Never>?
+    /// The screen that waits for the run; nil when none does.
+    private var visit: PaykitOpenAttempt?
     private var acknowledging: Task<Void, Never>?
     private var requestId: String?
     /// The last return from Ring no look has followed yet.
@@ -128,6 +130,7 @@ actor PaykitRingSignIn {
             return .cancelled
         }
         if let state = openState(for: pubky) {
+            self.visit = visit
             return await start { attempt in try await self.reopen(state, attempt: attempt) }
         }
         repeat {
@@ -136,11 +139,13 @@ actor PaykitRingSignIn {
         guard visit.isCurrent else {
             return .cancelled
         }
+        self.visit = visit
         return await start { attempt in try await self.request(pubky: pubky, attempt: attempt) }
     }
 
     /// Goes on with a sign-in an earlier launch, a wait the user left or a failure Ring may still turn around left open. Nil
-    /// when there is none, when it is running already, or when this phone has another identity by now, which ends it.
+    /// when there is none, when it is running already, when it is left again before it ended, or when this phone has another
+    /// identity by now, which ends it.
     func resume() async -> (pubky: String, ending: Ending)? {
         guard run == nil, let state = loadState() else { return nil }
         if case let .acknowledging(receipt) = state.step {
@@ -151,7 +156,10 @@ actor PaykitRingSignIn {
             await stop()
             return nil
         }
+        visit = nil
+        let attempt = currentAttempt()
         let ending = await start { _ in state }
+        guard ending == .signedIn || attempt.isCurrent else { return nil }
         return (state.pubky, ending)
     }
 
@@ -179,6 +187,12 @@ actor PaykitRingSignIn {
             }
             _ = await run.value
         }
+    }
+
+    /// Ends the wait of the screen the user left. A newer one's goes on.
+    func pause(_ visit: PaykitOpenAttempt) async {
+        guard self.visit === visit else { return }
+        await pause()
     }
 
     /// Ends the sign-in for good, as for a sign-out, a wipe or a new sign-in: nothing it does from now on is saved, and a
@@ -443,7 +457,7 @@ actor PaykitRingSignIn {
                 limit = min(limit, calls.now().addingTimeInterval(Self.sentLimit))
                 pause = 1
                 unanswered = .failed
-            case .pending: unanswered = .failed
+            case .pending, .unconfirmed: unanswered = .failed
             case nil: break
             }
             guard calls.now() < limit else { return .ended(unanswered, canStillSucceed: false) }

@@ -15,7 +15,7 @@ final class AppReset: WipeStepExecutor {
     private let wallet: WalletViewModel
     private let session: SessionManager
     private var usdtCleanupError: Error?
-    private let remoteCleanup = RemoteCleanup()
+    private let remoteCleanup = RemoteCleanup(isResumed: WipeCoordinator.shared.isResumed)
 
     private init(app: AppViewModel, wallet: WalletViewModel, session: SessionManager) {
         self.app = app
@@ -49,6 +49,8 @@ final class AppReset: WipeStepExecutor {
     }
 
     func withWipeScope(_ steps: () async throws -> Void) async throws {
+        // A restore of this wallet brings its Paykit app back as it was last.
+        await remoteCleanup.run(leaving: .seconds(3)) { _ in await BackupService.shared.backUpChangedPaykitStore() }
         // Before waiting for Paykit work to drain, so nothing uploads or starts the node meanwhile.
         BackupService.shared.setWiping(true)
         wallet.closeStartAdmissionForWipe()
@@ -261,6 +263,11 @@ final class RemoteCleanup {
 
     init(limit: Duration = .seconds(5)) {
         timeLeft = limit
+    }
+
+    /// Nothing has started the Paykit client or restored the session when a wipe is resumed, so the first step needs longer.
+    convenience init(isResumed: Bool) {
+        self.init(limit: isResumed ? .seconds(17) : .seconds(5))
     }
 
     /// Runs `step` with the time the steps before it left, passing the moment that ends. `reserve` stays for the steps after

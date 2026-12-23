@@ -220,6 +220,7 @@ class PubkyProfileManager: ObservableObject {
         cachedName = UserDefaults.standard.string(forKey: Self.cachedNameKey)
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
+        ContactEdits().moveOlderEdits()
         isProfileSetupPending = UserDefaults.standard.bool(forKey: Self.profileSetupPendingKey)
     }
 
@@ -342,7 +343,7 @@ class PubkyProfileManager: ObservableObject {
         guard !Task.isCancelled, Self.sessionMutationCount == 0 else { return }
         guard publicKey == nil else {
             // Signed in already: a Paykit open that failed earlier, such as offline, is tried again on the return or reconnect.
-            Self.startPaykitWalletIfNodeRunning()
+            Self.startPaykitWallet()
             if let session = automaticPaykitSession, isInitialized, profile == nil, !isProfileSetupPending {
                 Task {
                     guard automaticPaykitSession == session, isInitialized, profile == nil, !isProfileSetupPending else { return }
@@ -461,8 +462,8 @@ class PubkyProfileManager: ObservableObject {
             updatePromptRevision = nil
             Logger.info("Paykit session restored for \(pk)", context: "PubkyProfileManager")
             Task { await loadProfile() }
-            // Once after the update from v0.1, for the identity the first restore names, with this session's secret, so a
-            // sign-out stops it. A session change before that restore drops it (`beginSessionMutation`).
+            // With this session's secret, so a sign-out stops it. After the update from v0.1 the first restore names the
+            // identity; a session change before that restore drops that removal (`beginSessionMutation`).
             Self.removeV01EndpointsOnce(pk)
         case .restorationFailed, .restorationNeedsUpdate:
             sessionRestorationDeferred = false
@@ -709,9 +710,10 @@ class PubkyProfileManager: ObservableObject {
     struct RingManagesIdentity: Error {}
 
     /// Whether another installation signs for the pubky just adopted, by Paykit's answer to Bitkit setting its wallet up. No
-    /// answer in time, or a wallet that doesn't open now, counts as no: the sign-in goes on, and the wallet opens later.
+    /// answer in time, or a wallet that doesn't open now, counts as no: the sign-in goes on, and the wallet opens later. The unit
+    /// suite never opens the live one.
     static var isAdoptedIdentityManagedElsewhere: @MainActor () async -> Bool = {
-        guard isNodeRunning() else { return false }
+        guard !Env.isUnitTest else { return false }
         let failure = await withDeadline(.seconds(20)) { await PaykitWalletService.shared.start() }
         return PaykitWalletService.isManagedElsewhere(failure ?? nil)
     }
@@ -779,33 +781,39 @@ class PubkyProfileManager: ObservableObject {
 
     /// Goes on with a sign-in through Pubky Ring that is still open, at launch and at Ring's return, and signs in with its
     /// pubky once Ring approved Bitkit. Throws when it failed; one the user closed ends without a word.
+    /// - Returns: Whether the pubky is signed in through it.
     func resumeRingSignIn(
         resume: () async -> (pubky: String, ending: PaykitRingSignIn.Ending)? = { await PaykitWalletService.shared.ringSignIn.resume() },
-        adopt: ((String) async throws -> Void)? = nil
-    ) async throws {
-        guard isInitialized else { return }
+        adopt: ((String) async throws -> Void)? = nil,
+        shops: PaykitRingShopApproval? = nil
+    ) async throws -> Bool {
+        guard isInitialized else { return false }
         let revision = Self.sessionRevision
-        guard let (pubky, ending) = await resume() else { return }
+        guard let (pubky, ending) = await resume() else { return false }
+        if ending != .signedIn {
+            (shops ?? .shared).signInEnded()
+        }
         switch ending {
         case .signedIn:
             guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else {
                 // Asked by a retry: the pubky is signed in already, and its wallet opens with Ring's approval now.
-                Self.startPaykitWalletIfNodeRunning()
-                return
+                Self.startPaykitWallet()
+                return true
             }
             // A sign-out, a wipe or another identity the user set up meanwhile stands.
             guard publicKey == nil, revision == Self.sessionRevision, Self.sessionMutationCount == 0,
                   WipeCoordinator.shared.allowsWalletWork
-            else { return }
+            else { return false }
             if let adopt {
                 try await adopt(pubky)
             } else {
                 _ = try await adoptRingIdentity(pubky: pubky)
             }
-        case .cancelled: return
+            return true
+        case .cancelled: return false
         case .failed:
             // The user has gone on with another identity.
-            guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else { return }
+            guard publicKey == nil || PubkyPublicKeyFormat.matches(publicKey, pubky) else { return false }
             throw PaykitRingSignIn.Failed()
         }
     }
@@ -842,6 +850,7 @@ class PubkyProfileManager: ObservableObject {
             throw CancellationError()
         }
         clearRingIdentityProfiles()
+        Self.removeV01EndpointsOnce(adoptedPublicKey)
 
         setProfileSetupPending(adoptedProfile == nil)
         if let adoptedProfile {
@@ -975,6 +984,7 @@ class PubkyProfileManager: ObservableObject {
         authState = .authenticated
         commitProfile(createdProfile)
         setProfileSetupPending(false)
+        Self.removeV01EndpointsOnce(publicKey)
     }
 
     func approveSignupAuth(request: PubkyAuthRequest) async throws {
@@ -1038,6 +1048,7 @@ class PubkyProfileManager: ObservableObject {
         authState = .authenticated
         setProfileSetupPending(true)
         Self.notifyAppStateBackupChanged()
+        Self.removeV01EndpointsOnce(publicKey)
     }
 
     private func approveSignupWithTimeout(_ timeout: Duration, operation: @escaping () async throws -> Void) async throws {
@@ -1258,7 +1269,7 @@ class PubkyProfileManager: ObservableObject {
             Self.isProfileDeletionInFlight = false
             if Self.isWalletStartOwedAfterDeletion {
                 Self.isWalletStartOwedAfterDeletion = false
-                Self.startPaykitWalletIfNodeRunning()
+                Self.startPaykitWallet()
             }
         }
         try await operation()
@@ -1704,7 +1715,6 @@ class PubkyProfileManager: ObservableObject {
     }
 
     static func clearLocalAppState() async {
-        endV01Removal()
         SharedPubkyKeychain.removeAllOwn()
         SharedSignerId.removeAll()
         AdoptedPubkyReference.current = nil
@@ -1836,7 +1846,7 @@ class PubkyProfileManager: ObservableObject {
             if Self.isProfileDeletionInFlight {
                 Self.isWalletStartOwedAfterDeletion = true
             } else {
-                Self.startPaykitWalletIfNodeRunning()
+                Self.startPaykitWallet()
             }
             throw error
         }
@@ -1853,7 +1863,7 @@ class PubkyProfileManager: ObservableObject {
     // MARK: - Cached Profile Metadata
 
     private static let cachedNameKey = "pubky_profile_name"
-    private static let cachedIdentityKey = "pubky_profile_identity"
+    nonisolated static let cachedIdentityKey = "pubky_profile_identity"
     private static let cachedImageUriKey = "pubky_profile_image_uri"
     private static let cachedProfileOwnerKey = "pubky_profile_owner"
     private static let profileSetupPendingKey = "pubky_profile_setup_pending"
@@ -1904,7 +1914,7 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.set(profile.publicKey, forKey: Self.cachedProfileOwnerKey)
     }
 
-    /// Removes the v0.1 endpoints the update owes for a restored identity, in the background; a test seam.
+    /// Removes the v0.1 endpoints while that is owed for a restored or signed-in identity, in the background; a test seam.
     static var removeV01EndpointsOnce: @MainActor (String) -> Void = { identity in
         guard let owed = PaykitV01Endpoints.claimOwedRemoval(identity: identity) else { return }
         Task.detached { await PaykitV01Endpoints.removeClaimed(identity: owed) }
@@ -1913,13 +1923,13 @@ class PubkyProfileManager: ObservableObject {
     /// Drops the owed v0.1 removal before a session change, unless a restore named its identity; a test seam.
     static var dropUnnamedV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.dropUnnamedOwedRemoval() }
 
-    /// Ends the owed v0.1 removal once the identity left the device; a test seam.
-    static var endV01Removal: @MainActor () -> Void = { PaykitV01Endpoints.endOwedRemoval() }
+    /// Opens the Paykit wallet of the signed-in identity, whether or not the node runs; a test seam. The unit suite never
+    /// opens the live one.
+    static var startPaykitWallet: @MainActor () -> Void = {
+        guard !Env.isUnitTest else { return }
+        Task.detached { await PaykitWalletService.shared.start() }
+    }
 
-    /// Whether the node runs now; a test seam.
-    static var isNodeRunning: @MainActor () -> Bool = { LightningService.shared.status?.isRunning == true }
-    /// Starts the Paykit wallet; a test seam.
-    static var startPaykitWallet: @MainActor () -> Void = { Task.detached { await PaykitWalletService.shared.start() } }
     /// Starts a profile teardown, from which nothing signs in or opens the Paykit wallet until it ends; a test seam.
     static var beginProfileTeardown: @MainActor () async -> Void = { await PubkySessionService.shared.beginProfileTeardown() }
     /// Ends it once the identity's keys, session and local state are gone; a test seam.
@@ -1941,19 +1951,12 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.set(publicKey, forKey: cachedIdentityKey)
     }
 
-    /// A node start opens the Paykit wallet; an identity that becomes active after that (sign-in, create, adopt) opens it here.
-    static func startPaykitWalletIfNodeRunning() {
-        if isNodeRunning() {
-            startPaykitWallet()
-        }
-    }
-
     static func clearCachedIdentityMetadata() {
         UserDefaults.standard.removeObject(forKey: cachedIdentityKey)
         UserDefaults.standard.removeObject(forKey: cachedNameKey)
         UserDefaults.standard.removeObject(forKey: cachedImageUriKey)
         UserDefaults.standard.removeObject(forKey: cachedProfileOwnerKey)
-        BackupService.restoreContactProfileOverrides(nil)
+        UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
     }
 
     private func reloadCachedProfileMetadata() {
@@ -1992,6 +1995,7 @@ class PubkyProfileManager: ObservableObject {
         }
         if clearCachedProfile {
             clearCachedProfileMetadata()
+            UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
             restorationNeedsUpdate = false
             sessionRestorationNeedsUpdate = false
         }
@@ -2215,8 +2219,7 @@ class PubkyProfileManager: ObservableObject {
                 let secretKeyHex = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
                 try persistKeychainString(.pubkySecretKey, secretKeyHex)
                 try? deleteKeychainValue(.paykitSession)
-                // The restored identity owns the cached metadata from here, so a sign-in deferred by a failure below keeps
-                // the contact overrides restored after this.
+                // The restored identity owns the cached metadata from here, also when the sign-in below fails and is deferred.
                 let publicKey = try publicKeyFromSecretKey(secretKeyHex)
                 await activateRestoredIdentity(publicKey)
                 _ = try await signInWithSecretKey(secretKeyHex)
@@ -2250,6 +2253,11 @@ class PubkyProfileManager: ObservableObject {
         }
 
         return try PubkyService.derivePubkySecretKey(mnemonic: mnemonic)
+    }
+
+    /// The identity this wallet's seed gives, whether or not it is signed in.
+    nonisolated static func walletSeedPublicKey() throws -> String {
+        try publicKeyFromSecretKey(deriveLocalSecretKeyFromWalletSeed())
     }
 
     nonisolated static func publicKeyFromSecretKey(_ secretKeyHex: String) throws -> String {

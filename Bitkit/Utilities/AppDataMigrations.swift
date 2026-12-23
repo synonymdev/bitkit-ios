@@ -24,7 +24,15 @@ enum AppDataMigrations {
             defaults.set(1, forKey: versionKey)
         }
 
-        // Migrations 2 and 3 moved Paykit v0.1 settings, which Paykit v0.2 does not read.
+        // Migration 2 moved a Paykit v0.1 setting, which Paykit v0.2 does not read.
+
+        // Migration 3: Show Paykit to every wallet once. A stored off came from 2.x wipes or the Dev Settings switch, before
+        // Paykit was public. An off set after 3.2 ran this stays.
+        if current < 3 {
+            defaults.removeObject(forKey: PaykitUISwitch.key)
+            defaults.set(3, forKey: versionKey)
+        }
+
         if current < 4 {
             migration4(defaults: defaults)
             defaults.set(4, forKey: versionKey)

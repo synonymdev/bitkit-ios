@@ -1,4 +1,5 @@
 import BitkitCore
+import Paykit
 import SwiftUI
 
 // MARK: - Config & Sheet Item
@@ -53,10 +54,64 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
         pubkyAuthOtherPubkyDescription(expectedSigner)
     case PubkyError.SignupCodeRejected:
         t("profile__auth_error_signup_code_rejected")
-    case PubkyError.Transport:
+    case PubkyError.Transport, PubkyCompanionClaimError.RelayDeliveryFailure:
+        t("pubky_auth__identity_unavailable_desc")
+    case PaykitAppApprovalError.dropped, WalletError.ApprovalRefused,
+         PaykitRingShopApproval.Ending.refused, PaykitRingShopApproval.Ending.timedOut, PaykitRingShopApproval.Ending.unusable:
+        t("pubky_auth__service_sign_in_again")
+    case PaykitRingShopApproval.Ending.failed:
+        t("other__try_again")
+    case _ where PaykitShopConnection.isBeforeSending(error):
+        t("pubky_auth__service_sign_in_again")
+    case PaykitAppApprovalError.unconfirmed:
+        t("pubky_auth__service_unconfirmed")
+    case PaykitAppApprovalError.labelTaken:
+        t("pubky_auth__service_label_taken")
+    case WalletError.NotSigner:
+        t("pubky_auth__service_other_signer")
+    case is WalletError, is PaykitAppApprovalError:
         t("pubky_auth__identity_unavailable_desc")
     default:
         AppViewModel.toastDescription(for: error)
+    }
+}
+
+/// Whether a shop's link is used up, so there is nothing left to authorize with it.
+func pubkyAuthEndsShopLink(_ error: Error) -> Bool {
+    switch error {
+    case PaykitAppApprovalError.dropped, PaykitAppApprovalError.unconfirmed, PaykitAppApprovalError.labelTaken,
+         WalletError.ApprovalRefused, PaykitRingShopApproval.Ending.refused, PaykitRingShopApproval.Ending.timedOut,
+         PaykitRingShopApproval.Ending.unusable: true
+    default: pubkyAuthIsUnusableShopLink(error) || PaykitShopConnection.isBeforeSending(error)
+    }
+}
+
+/// Whether Paykit takes no approval for a shop's link, such as one whose relay isn't a public HTTPS address.
+func pubkyAuthIsUnusableShopLink(_ error: Error) -> Bool {
+    guard case let .InvalidInput(field) = error as? WalletError else { return false }
+    return field.hasPrefix("sign-in link")
+}
+
+extension AppViewModel {
+    /// Says why a shop's approval ended without connecting it, also when the user has left the sheet.
+    func toastShopApprovalFailure(_ error: Error) {
+        if case PaykitAppApprovalError.unconfirmed = error {
+            toast(type: .warning, title: t("pubky_auth__service_unconfirmed_title"), description: pubkyAuthApprovalFailureDescription(error))
+        } else if pubkyAuthIsUnusableShopLink(error) {
+            toast(type: .error, title: t("pubky_auth__invalid_request"), accessibilityIdentifier: "PubkyAuthInvalidRequestToast")
+        } else {
+            toast(type: .error, title: t("pubky_auth__approval_failed"), description: pubkyAuthApprovalFailureDescription(error))
+        }
+    }
+
+    /// Says how an approval ended that Bitkit finished by itself.
+    func toastResumedShopApproval(_ outcome: AppApprovalOutcome) {
+        switch outcome {
+        case .completed: toast(type: .success, title: t("pubky_auth__success_title"))
+        case .pending: break
+        case .unconfirmed: toastShopApprovalFailure(PaykitAppApprovalError.unconfirmed)
+        case .dropped: toastShopApprovalFailure(PaykitAppApprovalError.dropped)
+        }
     }
 }
 
@@ -89,9 +144,71 @@ struct PubkyAuthApprovalSheetItem: SheetItem {
     let presentationID: UUID
 }
 
+// MARK: - Shop Authorization
+
+/// One shop's approval as the sheet shows it. When it takes longer than `patience`, the user is told that it goes on by itself
+/// and can leave.
+@MainActor
+struct PubkyAuthShopAuthorization {
+    var patience: Duration = .seconds(5)
+    /// Nil once Pubky Ring has the shop's link: its return starts the approval again.
+    let approve: @MainActor () async throws -> AppApprovalOutcome?
+    /// Has Pubky Ring approve Bitkit itself; nil for a pubky that isn't linked from Ring.
+    var signIn: (@MainActor () async throws -> Void)?
+    /// Whether Pubky Ring approved the shop before `approve` returned.
+    var isApprovedByRing: @MainActor () -> Bool = { false }
+    /// Ends the shop's turn, so that a later sign-in through Ring doesn't bring it back. `signIn` sees to that itself: a lock can
+    /// interrupt it, and then the shop keeps its turn.
+    var endTurn: @MainActor () -> Void = {}
+    let show: (PubkyAuthApprovalSheet.ApprovalState) -> Void
+
+    func run() async throws {
+        do {
+            return try await authorize()
+        } catch WalletError.NotSigner where signIn != nil {
+            show(.signingIn)
+        } catch {
+            endTurn()
+            throw error
+        }
+        try await signIn?()
+        show(.authorizing)
+        try await authorize()
+    }
+
+    private func authorize() async throws {
+        let slow = Task {
+            try await Task.sleep(for: patience)
+            try Task.checkCancellation()
+            show(.finishing)
+        }
+        defer { slow.cancel() }
+        let outcome: AppApprovalOutcome?
+        do {
+            outcome = try await BackgroundTime.during("paykit app approval") { try await approve() }
+        } catch is CancellationError {
+            slow.cancel()
+            // Whoever was told that it goes on by itself has to hear that it doesn't.
+            guard case .success = await slow.result else { throw CancellationError() }
+            throw PaykitRingShopApproval.Ending.failed
+        }
+        slow.cancel()
+        switch outcome {
+        case .completed: show(.success)
+        case .pending: show(.finishing)
+        case nil:
+            guard isApprovedByRing() else { return show(.authorize) }
+            try await authorize()
+        case .unconfirmed: throw PaykitAppApprovalError.unconfirmed
+        case .dropped: throw PaykitAppApprovalError.dropped
+        }
+    }
+}
+
 // MARK: - Sheet View
 
 struct PubkyAuthApprovalSheet: View {
+    @Environment(UsdtWalletManager.self) private var usdt
     @EnvironmentObject private var app: AppViewModel
     @EnvironmentObject private var sheets: SheetViewModel
     @EnvironmentObject private var pubkyProfile: PubkyProfileManager
@@ -100,13 +217,39 @@ struct PubkyAuthApprovalSheet: View {
     let config: PubkyAuthApprovalSheetItem
 
     @State private var state: ApprovalState
-    @State private var isShowingAuthCheck = false
+    /// The tap whose PIN is asked for.
+    @State private var tapToCheck: AuthorizeTap?
+    /// What was already made for this link. A retry sends it again, so the user's choices are no longer offered.
+    @State private var answer: PaykitShopAnswer?
+    @State private var usdtAddress: String?
+    @State private var usdtUnavailable = false
+    @State private var shareUsdt: Bool
     @State private var existingAccounts: [WatchOnlyAccountRecord] = []
     @State private var selectedAccountId: UUID?
-    @State private var deliveredAccountId: UUID?
+    /// Whether this sheet asked what to share. One that opened with an answer already made, or with Ring's approval, didn't.
+    @State private var hasChosen = false
+    /// The user's stay for the approval that runs. Pubky Ring isn't opened once it ended.
+    @State private var visit = PaykitOpenAttempt()
+    /// Whether this approval's own call still runs. One that ends meanwhile is an earlier approval.
+    @State private var isApproving = false
+
+    private let ring = PaykitRingShopApproval.shared
+
+    private var isApprovedByRing: Bool {
+        ring.approvedLink == config.request.rawUrl
+    }
 
     private var createsIdentity: Bool {
         Self.requiresIdentityCreation(for: config.request, profile: pubkyProfile)
+    }
+
+    /// What the sheet showed when the user tapped Authorize. The PIN or Face ID comes after, and the profile can change behind it.
+    struct AuthorizeTap: Identifiable {
+        let id = UUID()
+        let publicKey: String?
+        /// Nil when the user has still to be asked what to share.
+        let choice: PaykitShopConnection.Choice?
+        let isStillUnlocked: () -> Bool
     }
 
     enum ApprovalState: Equatable {
@@ -114,7 +257,11 @@ struct PubkyAuthApprovalSheet: View {
         case chooseAccount
         case authorize
         case authorizing
+        /// Pubky Ring is asked to approve Bitkit itself first.
+        case signingIn
         case success
+        /// A shop's approval that goes on by itself, whether or not the user stays.
+        case finishing
 
         var canDismiss: Bool {
             self != .authorizing
@@ -137,11 +284,19 @@ struct PubkyAuthApprovalSheet: View {
 
     init(config: PubkyAuthApprovalSheetItem) {
         self.config = config
-        _state = State(initialValue: Self.initialState(for: config.request))
+        let answer = PaykitShopConnection().answer(for: config.request)
+        _answer = State(initialValue: answer)
+        let isApprovedByRing = PaykitRingShopApproval.shared.approvedLink == config.request.rawUrl
+        let state = Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing)
+        _state = State(initialValue: state)
+        _shareUsdt = State(
+            initialValue: state == .watchOnlyConsent && config.request.bitkitClaim?.sharesUsdt == true && Env.isUsdtEnabled
+                && UsdtPreference.isEnabled()
+        )
     }
 
-    static func initialState(for request: PubkyAuthRequest) -> ApprovalState {
-        request.bitkitClaim?.sharesBitcoin == true ? .watchOnlyConsent : .authorize
+    static func initialState(for request: PubkyAuthRequest, answer: PaykitShopAnswer? = nil, isApprovedByRing: Bool = false) -> ApprovalState {
+        request.bitkitClaim != nil && answer == nil && !isApprovedByRing ? .watchOnlyConsent : .authorize
     }
 
     static func requiresIdentityCreation(for request: PubkyAuthRequest, profile: PubkyProfileManager) -> Bool {
@@ -154,23 +309,29 @@ struct PubkyAuthApprovalSheet: View {
             t("pubky_auth__watch_only_intro_nav_title")
         case .chooseAccount:
             t("pubky_auth__account_nav_title")
-        case .authorize, .authorizing:
+        case .authorize, .authorizing, .signingIn:
             t("pubky_auth__title")
         case .success:
             t("pubky_auth__success_title")
+        case .finishing:
+            t("pubky_auth__authorizing")
         }
     }
 
+    private var showsOutcome: Bool {
+        state == .success || state == .finishing
+    }
+
     private var hasReceivingDetails: Bool {
-        Self.initialState(for: config.request) == .watchOnlyConsent
+        Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing) == .watchOnlyConsent
     }
 
     private var showsBackButton: Bool {
-        state == .chooseAccount || state == .authorize || state == .success
+        state == .chooseAccount || state == .authorize || state == .signingIn || showsOutcome
     }
 
     private var offersAccountChoice: Bool {
-        config.request.bitkitClaim?.sharesBitcoin == true && !existingAccounts.isEmpty
+        hasReceivingDetails && !existingAccounts.isEmpty
     }
 
     var body: some View {
@@ -181,25 +342,59 @@ struct PubkyAuthApprovalSheet: View {
                 authorizationFlowContent
             }
         }
+        .task(id: settings.isUsdtEnabled) {
+            if !settings.isUsdtEnabled {
+                shareUsdt = false
+                usdtAddress = nil
+            }
+            await loadUsdtAddress()
+        }
         .task {
-            guard config.request.bitkitClaim?.sharesBitcoin == true,
-                  !WatchOnlyAccountManager.shared.hasIncompleteSetup(authUrl: config.request.rawUrl)
-            else { return }
-            existingAccounts = WatchOnlyAccountManager.shared.accounts(for: LightningService.shared.currentWalletIndex)
-                .filter { $0.setupState == .active }
-            // Every server's request has the same default name, so no account is preselected: sharing one needs a pick.
+            loadAccounts()
+        }
+        .onReceive(PaykitAppApproval.ended) { approval in
+            guard approval.appId == config.request.shop?.appId else { return }
+            let isOwn = state == .finishing && !isApproving
+            if approval.outcome == .completed {
+                guard isOwn else { return app.toastResumedShopApproval(.completed) }
+                state = .success
+            } else if isOwn {
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop approval ended")
+            }
+        }
+        .onChange(of: isApprovedByRing, initial: true) { _, isApproved in
+            guard isApproved else {
+                // A sheet that opened with Ring's approval asked nothing, so it does once that approval is gone.
+                if state == .authorize {
+                    loadAnswer()
+                    state = startOver
+                }
+                return
+            }
+            // Whatever the sheet shows by now: the user has authorized the shop here and in Ring.
+            guard state.canDismiss, !showsOutcome else { return }
+            state = .authorizing
+            let tap = authorizeTap(ring.approvedPubky(for: config.request.rawUrl))
+            Task { await authorizeShop(tap) }
+        }
+        .onDisappear {
+            leaveRing()
+            // A lock closes the sheet too, and it would open again at its start.
+            if state == .finishing {
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop approval goes on")
+            }
         }
         .interactiveDismissDisabled(!state.canDismiss)
-        .fullScreenCover(isPresented: $isShowingAuthCheck) {
+        .fullScreenCover(item: $tapToCheck) { tap in
             AuthCheck(
                 onCancel: {
-                    isShowingAuthCheck = false
+                    tapToCheck = nil
                     state = .authorize
                 },
                 onPinVerified: {
-                    isShowingAuthCheck = false
+                    tapToCheck = nil
                     Task {
-                        await performAuthorization()
+                        await performAuthorization(tap)
                     }
                 }
             )
@@ -236,11 +431,21 @@ struct PubkyAuthApprovalSheet: View {
             }
             .frame(maxHeight: .infinity, alignment: .bottom)
 
+            if config.request.bitkitClaim?.sharesUsdt == true, settings.isUsdtEnabled {
+                usdtSharingConsent
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 32)
+            }
+
             HStack(spacing: 16) {
                 CustomButton(title: t("common__cancel"), variant: .secondary, titleKerning: 0, titleLineHeight: 20) { sheets.hideSheet() }
                     .accessibilityIdentifier("PubkyAuthWatchOnlyCancel")
-                CustomButton(title: t("pubky_auth__watch_only_intro_approve"), titleKerning: 0, titleLineHeight: 20) {
-                    _ = state.approveWatchOnlyConsent(offersAccountChoice: offersAccountChoice)
+                CustomButton(title: t("pubky_auth__watch_only_intro_approve"), isDisabled: receivingDetailsUnavailable,
+                             titleKerning: 0, titleLineHeight: 20)
+                {
+                    if state.approveWatchOnlyConsent(offersAccountChoice: offersAccountChoice) {
+                        hasChosen = true
+                    }
                 }
                 .accessibilityIdentifier("PubkyAuthWatchOnlyApprove")
             }
@@ -268,6 +473,31 @@ struct PubkyAuthApprovalSheet: View {
         }
     }
 
+    private var receivingDetailsUnavailable: Bool {
+        answer == nil && shareUsdt && usdtAddress == nil
+    }
+
+    private var usdtSharingConsent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle(isOn: $shareUsdt) {
+                BodyMText(t("pubky_auth__share_usdt_optional"), kerning: 0, lineHeight: 22)
+            }
+            .tint(.blueAccent)
+            .accessibilityIdentifier("PubkyAuthShareUsdt")
+            if shareUsdt {
+                if usdtUnavailable {
+                    BodySText(t("pubky_auth__usdt_unavailable"), textColor: .white64)
+                    Button(t("common__retry")) { Task { await loadUsdtAddress() } }
+                        .tint(.blueAccent)
+                } else if usdtAddress == nil {
+                    ProgressView()
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("PubkyAuthUsdtDetails")
+    }
+
     // MARK: - Authorization
 
     private var authorizationFlowContent: some View {
@@ -275,7 +505,7 @@ struct PubkyAuthApprovalSheet: View {
             SheetHeader(
                 title: headerTitle,
                 showBackButton: showsBackButton,
-                topPadding: 28, bottomPadding: state == .success ? 30 : 22, dragIndicatorTopPadding: 8,
+                topPadding: 28, bottomPadding: showsOutcome ? 30 : 22, dragIndicatorTopPadding: 8,
                 onBack: onBack
             )
 
@@ -286,10 +516,12 @@ struct PubkyAuthApprovalSheet: View {
                 chooseAccountContent
             case .authorize:
                 authorizeContent
-            case .authorizing:
+            case .authorizing, .signingIn:
                 authorizingContent
             case .success:
-                successContent
+                outcomeContent(successDescriptionText, illustration: "check")
+            case .finishing:
+                outcomeContent(outcomeText(t("pubky_auth__service_finishing")), illustration: "hourglass")
             }
         }
         .padding(.horizontal, 16)
@@ -308,6 +540,7 @@ struct PubkyAuthApprovalSheet: View {
                 CustomButton(title: t("pubky_auth__title"), titleKerning: 0, titleLineHeight: 20) {
                     await onAuthorize()
                 }
+                .disabled(receivingDetailsUnavailable)
                 .accessibilityIdentifier("PubkyAuthAuthorize")
             }
         }
@@ -377,20 +610,20 @@ struct PubkyAuthApprovalSheet: View {
         }
     }
 
-    // MARK: - Success
+    // MARK: - Outcome
 
-    private var successContent: some View {
+    private func outcomeContent(_ description: some View, illustration: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        successDescriptionText
+                        description
                             .padding(.horizontal, 16)
                             .accessibilityIdentifier("PubkyAuthSharedDetails")
 
                         Spacer(minLength: 32)
 
-                        Image("check")
+                        Image(illustration)
                             .resizable()
                             .scaledToFit()
                             .frame(width: 256, height: 256)
@@ -478,14 +711,32 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private var descriptionText: some View {
-        BodyMText(
-            requesterText.isEmpty
+        let shopDescription = config.request.shop.map { _ in
+            pubkyAuthFilledText(t("pubky_auth__service_description"), variables: ["clientId": requesterText])
+        }
+        return BodyMText(
+            shopDescription ?? (requesterText.isEmpty
                 ? t("pubky_auth__description_prefix") + "<accent>" + serviceText + "</accent>" + t("pubky_auth__description_suffix")
-                : pubkyAuthFilledText(t("pubky_auth__description_named"), variables: ["clientId": requesterText, "service": serviceText]),
+                : pubkyAuthFilledText(t("pubky_auth__description_named"), variables: ["clientId": requesterText, "service": serviceText])),
             accentColor: .textPrimary,
             accentFont: Fonts.bold,
             kerning: 0, lineHeight: 22
         )
+    }
+
+    private func loadUsdtAddress() async {
+        guard config.request.bitkitClaim?.sharesUsdt == true, settings.isUsdtEnabled else { return }
+        usdtAddress = nil
+        usdtUnavailable = false
+        do {
+            let address = try await usdt.receiveAddress()
+            guard settings.isUsdtEnabled else { return }
+            usdtAddress = address
+        } catch {
+            usdtAddress = nil
+            usdtUnavailable = true
+            shareUsdt = false
+        }
     }
 
     private func relaySection(_ relayUrl: String) -> some View {
@@ -516,6 +767,13 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private var successDescriptionText: some View {
+        if config.request.shop != nil {
+            let sharedDetails = answer.map { "\n\n" + t($0.sharesUsdt ? "pubky_auth__shared_both" : "pubky_auth__shared_bitcoin") }
+            return outcomeText(pubkyAuthFilledText(
+                t("pubky_auth__service_success"),
+                variables: ["pubky": truncatedPublicKey, "clientId": requesterText]
+            ) + (sharedDetails ?? ""))
+        }
         let authorization = requesterText.isEmpty
             ? t("pubky_auth__success_prefix") + "<accent>" + truncatedPublicKey + "</accent>"
             + t("pubky_auth__success_middle") + "<accent>" + serviceText + "</accent>"
@@ -524,41 +782,25 @@ struct PubkyAuthApprovalSheet: View {
                 t("pubky_auth__success_named"),
                 variables: ["pubky": truncatedPublicKey, "clientId": requesterText, "service": serviceText]
             )
-        let sharedDetails = config.request.bitkitClaim?.sharesBitcoin == true ? "\n\n" + t("pubky_auth__shared_bitcoin") : ""
-        return BodyMText(
-            authorization + sharedDetails,
-            accentColor: .textPrimary,
-            accentFont: Fonts.bold,
-            kerning: 0, lineHeight: 22
-        )
+        return outcomeText(authorization)
+    }
+
+    private func outcomeText(_ text: String) -> BodyMText {
+        BodyMText(text, accentColor: .textPrimary, accentFont: Fonts.bold, kerning: 0, lineHeight: 22)
     }
 
     private var permissionsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             CaptionMText(t("pubky_auth__requested_permissions"), textColor: .white64).frame(minHeight: 18)
 
-            ForEach(Array(config.request.permissions.enumerated()), id: \.offset) { _, permission in
-                permissionRow(permission)
+            if config.request.shop != nil {
+                PubkyServicePermissions()
+            } else {
+                ForEach(Array(config.request.permissions.enumerated()), id: \.offset) { _, permission in
+                    PubkyPermissionRow(title: permission.displayPath, access: permission.displayAccess)
+                }
             }
         }
-    }
-
-    private func permissionRow(_ permission: PubkyAuthPermission) -> some View {
-        HStack(spacing: 4) {
-            Image("permission-folder")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 13, height: 11)
-                .frame(width: 16, height: 16)
-                .foregroundColor(.white)
-
-            BodySSBText(permission.displayPath)
-                .lineLimit(1)
-
-            Spacer()
-
-            CaptionMText(permission.displayAccess, textColor: .gray1)
-        }.frame(minHeight: 20)
     }
 
     private var trustWarning: some View {
@@ -616,6 +858,7 @@ struct PubkyAuthApprovalSheet: View {
     @MainActor
     private func onAuthorize() async {
         guard state.beginAuthorization() else { return }
+        let tap = authorizeTap(shownPublicKey)
 
         switch resolvePubkyApprovalLocalAuthMode(
             isPinEnabled: settings.pinEnabled,
@@ -623,21 +866,21 @@ struct PubkyAuthApprovalSheet: View {
             isBiometrySupported: BiometricAuth.isAvailable
         ) {
         case .authCheck:
-            isShowingAuthCheck = true
+            tapToCheck = tap
         case .biometrics:
-            await authorizeWithBiometrics()
+            await authorizeWithBiometrics(tap)
         case .none:
-            await performAuthorization()
+            await performAuthorization(tap)
         }
     }
 
     @MainActor
-    private func authorizeWithBiometrics() async {
+    private func authorizeWithBiometrics(_ tap: AuthorizeTap) async {
         let biometricResult = await BiometricAuth.authenticate()
 
         switch biometricResult {
         case .success:
-            await performAuthorization()
+            await performAuthorization(tap)
         case .cancelled:
             state = .authorize
         case let .failed(message):
@@ -647,8 +890,12 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     @MainActor
-    private func performAuthorization() async {
+    private func performAuthorization(_ tap: AuthorizeTap) async {
         guard state == .authorizing else { return }
+        guard config.request.shop == nil else {
+            await authorizeShop(tap)
+            return
+        }
         do {
             if createsIdentity {
                 try await pubkyProfile.approveSignupAuth(request: config.request)
@@ -668,8 +915,6 @@ struct PubkyAuthApprovalSheet: View {
             try await PubkyService.approveAuthRequest(
                 request: config.request,
                 authUrl: config.request.rawUrl,
-                accountName: watchOnlyAccountName,
-                reusedAccountId: reusedAccountId,
                 secretKeyHex: secretKey
             )
 
@@ -691,21 +936,122 @@ struct PubkyAuthApprovalSheet: View {
                 Logger.error("Failed to approve pubky auth: \(error)", context: "PubkyAuthApprovalSheet")
             }
             app.toast(type: .error, title: t("pubky_auth__approval_failed"), description: pubkyAuthApprovalFailureDescription(error))
-            // A retry resumes an unfinished new account, or shares again the account the server already holds,
-            // so the choice is no longer offered.
-            if WatchOnlyAccountManager.shared.hasIncompleteSetup(authUrl: config.request.rawUrl) {
-                existingAccounts = []
-                selectedAccountId = nil
-            } else if let reusedAccountId, PubkyService.didDeliverCompanionClaim(error: error) {
-                deliveredAccountId = reusedAccountId
-                existingAccounts = []
-            }
             state = .authorize
         }
     }
 
-    private var reusedAccountId: UUID? {
-        deliveredAccountId ?? (offersAccountChoice ? selectedAccountId : nil)
+    /// Approves the shop, whether or not the user stays to see how it ends.
+    @MainActor
+    private func authorizeShop(_ tap: AuthorizeTap) async {
+        let visit = PaykitOpenAttempt()
+        self.visit = visit
+        isApproving = true
+        defer { isApproving = false }
+        do {
+            try await PubkyAuthShopAuthorization(
+                approve: { [request = config.request, shownPublicKey = tap.publicKey, choice = tap.choice, usdt, settings] in
+                    try await PaykitShopConnection(visit: visit).connect(
+                        request, shownPublicKey: shownPublicKey, choice: choice,
+                        usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
+                    )
+                },
+                signIn: ringSignIn(tap, visit: visit),
+                isApprovedByRing: { isApprovedByRing },
+                endTurn: { ring.signInEnded(of: config.request.rawUrl) },
+                show: {
+                    loadAnswer()
+                    state = $0 == .authorize ? startOver : $0
+                    if $0 == .success {
+                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
+                    } else if $0 == .finishing {
+                        app.shopApprovalGoesOn(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
+                    }
+                }
+            ).run()
+        } catch {
+            loadAnswer()
+            guard !(error is CancellationError) else {
+                state = startOver
+                return
+            }
+            Logger.error("Failed to approve a shop: \(PaykitWalletService.describe(error))", context: "PubkyAuthApprovalSheet")
+            app.toastShopApprovalFailure(error)
+            if pubkyAuthEndsShopLink(error) {
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop link is used up")
+            } else {
+                state = startOver
+            }
+        }
+    }
+
+    /// Where the user can try again. A sheet that hasn't asked what to share does so first when no answer is left and what they
+    /// chose before Ring had the link doesn't count anymore.
+    private var startOver: ApprovalState {
+        hasChosen ? .authorize : Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing)
+    }
+
+    /// Has Ring approve Bitkit itself, as the contacts do; nil for a pubky that isn't linked from Ring.
+    private func ringSignIn(_ tap: AuthorizeTap, visit: PaykitOpenAttempt) -> (@MainActor () async throws -> Void)? {
+        guard let pubky = tap.publicKey, ring.isLinked(pubky) else { return nil }
+        return { [ring, pubkyProfile, link = config.request.rawUrl] in
+            guard let choice = tap.choice else { throw CancellationError() }
+            // Nothing is kept for a shop whose sheet has closed by now.
+            try visit.check()
+            try await ring.signIn(link: link, pubky: pubky, choice: choice, isLockedSince: { !tap.isStillUnlocked() }) {
+                try await pubkyProfile.retryPaykitWallet(visit: visit)
+            }
+        }
+    }
+
+    /// Ends a wait for Ring to approve Bitkit itself; `authorizeShop` then goes back to the start.
+    private func leaveRing() {
+        visit.end()
+        if state == .signingIn {
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
+        }
+    }
+
+    private func loadAnswer() {
+        answer = PaykitShopConnection().answer(for: config.request)
+        loadAccounts()
+    }
+
+    /// The accounts to choose from; none once an account's setup for this shop has started, since that one goes on.
+    private func loadAccounts() {
+        guard hasReceivingDetails, let owner = shopOwner,
+              WatchOnlyAccountManager.shared.unfinishedAccount(authUrl: config.request.rawUrl, shop: owner) == nil
+        else {
+            existingAccounts = []
+            return
+        }
+        existingAccounts = WatchOnlyAccountManager.shared.reusableAccounts
+        // Only the account this shop already has is preselected: every server's request has the same default name, so sharing
+        // another shop's account needs a pick.
+        if !hasChosen {
+            selectedAccountId = WatchOnlyAccountManager.shared.reusableAccount(of: owner)?.id
+        }
+    }
+
+    private var shopOwner: WatchOnlyAccountShop? {
+        guard let shop = config.request.shop, let secretKeyHex = PaykitWalletService.heldSecretKeyHex() else { return nil }
+        return try? PaykitShopConnection.Seller(secretKeyHex: secretKeyHex).shop(appId: shop.appId)
+    }
+
+    private func authorizeTap(_ publicKey: String?) -> AuthorizeTap {
+        AuthorizeTap(publicKey: publicKey, choice: choice, isStillUnlocked: app.lockCheck())
+    }
+
+    /// What the user chose to share: before Ring had the link, whatever the sheet shows by now, or else here.
+    private var choice: PaykitShopConnection.Choice? {
+        if let approvedChoice = ring.approvedChoice(for: config.request.rawUrl) {
+            return approvedChoice
+        }
+        guard hasChosen || config.request.bitkitClaim == nil else { return nil }
+        return PaykitShopConnection.Choice(
+            accountName: watchOnlyAccountName,
+            accountId: selectedAccountId,
+            usdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil
+        )
     }
 
     private var watchOnlyAccountName: String {
@@ -714,13 +1060,19 @@ struct PubkyAuthApprovalSheet: View {
         } ?? t("pubky_auth__watch_only_account_fallback_name")
     }
 
+    private var shownPublicKey: String? {
+        pubkyProfile.publicKey ?? pubkyProfile.profile?.publicKey
+    }
+
     private var truncatedPublicKey: String {
-        pubkyAuthDisplayPublicKey(pubkyProfile.publicKey ?? pubkyProfile.profile?.publicKey)
+        pubkyAuthDisplayPublicKey(shownPublicKey)
     }
 
     private func onBack() {
         guard state.canDismiss else { return }
-        if state == .chooseAccount {
+        if state == .signingIn {
+            leaveRing()
+        } else if state == .chooseAccount {
             state = .watchOnlyConsent
         } else if state == .authorize, offersAccountChoice {
             state = .chooseAccount

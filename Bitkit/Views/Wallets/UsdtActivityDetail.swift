@@ -5,14 +5,18 @@ struct UsdtActivityRow: View {
     let transfer: UsdtTransfer
     let hideBalance: Bool
     @EnvironmentObject private var contacts: ContactsManager
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
 
     var body: some View {
         ActivityRowContainer {
             ActivityRowContent(
-                title: PaykitUsdtContacts.displayName(forTransfer: transfer.id, in: contacts.contacts) ?? transfer.title,
+                title: PaykitUsdtContacts.displayName(
+                    forTransfer: transfer.id, of: pubkyProfile.publicKeyForDisplay, in: contacts.contacts
+                ) ?? transfer.title,
                 subtitle: transfer.status == .bridging
                     ? t("usdt__to_network", variables: ["network": transfer.destination.label])
-                    : DateFormatterHelpers.getActivityItemDate(transfer.timestamp)
+                    : DateFormatterHelpers.getActivityItemDate(transfer.timestamp),
+                receiptPayment: transfer.isIncoming ? transfer.id : nil
             ) {
                 UsdtActivityIcon(transfer: transfer)
             } amount: {
@@ -51,6 +55,7 @@ struct UsdtActivityDetail: View {
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var contacts: ContactsManager
+    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -158,7 +163,9 @@ struct UsdtActivityDetail: View {
             UsdtDetailCell(title: t("wallet__activity_payment"), value: displayedAmount(transfer.amount), icon: "user")
             UsdtDetailCell(title: t("wallet__activity_fee"), value: transfer.fee.map(displayedAmount) ?? "—", icon: "speed-normal")
         }
-        if let name = PaykitUsdtContacts.displayName(forTransfer: transfer.id, in: contacts.contacts) {
+        if let name = PaykitUsdtContacts.displayName(
+            forTransfer: transfer.id, of: pubkyProfile.publicKeyForDisplay, in: contacts.contacts
+        ) {
             SendSectionView(t("wallet__activity_contact"), dividerSpacing: 15, labelKerning: 1, labelLineHeight: 18) {
                 BodySSBText(name, lineHeight: 20)
             }

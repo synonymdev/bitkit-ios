@@ -49,6 +49,23 @@ final class WipeCoordinatorTests: XCTestCase {
         }
     }
 
+    func testOnlyAWipeFromBeforeTheLaunchCountsAsResumed() async {
+        let firstRun = RecordingWipeExecutor(device: device)
+        firstRun.killedAfter = .quiesce
+        let killed = makeCoordinator(firstRun)
+        try? killed.begin(.userReset)
+        await killed.waitForCurrentAttempt()
+        XCTAssertFalse(killed.isResumed)
+
+        let relaunched = makeCoordinator(RecordingWipeExecutor(device: device))
+        _ = await relaunched.prepareForLaunch()
+        XCTAssertTrue(relaunched.isResumed)
+
+        try? relaunched.begin(.userReset)
+        XCTAssertFalse(relaunched.isResumed, "A new wipe after it starts afresh")
+        await relaunched.waitForCurrentAttempt()
+    }
+
     func testRelaunchAfterTheCommitLaunchesNormally() async {
         let executor = RecordingWipeExecutor(device: device)
         let coordinator = makeCoordinator(executor)

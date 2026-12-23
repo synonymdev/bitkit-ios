@@ -23,7 +23,7 @@ final class PubkySwapsRecovery {
     private var recovered: Set<String> = []
     private var reservedAddress: String?
 
-    /// Whether every provider listed all of its swaps.
+    /// Whether every provider listed all of its swaps, those among the saved contacts included.
     private(set) var isComplete = false
 
     init(
@@ -45,17 +45,22 @@ final class PubkySwapsRecovery {
     }
 
     /// Hands each swap to `found` once, as soon as its provider listed it. `candidates` is read at each scan, as contacts
-    /// that weren't loaded in time may be by the next.
+    /// that weren't loaded in time may be by the next. Those that load during the last one still get a scan, and before they
+    /// have loaded the recovery isn't complete.
     func run(
         candidates: () -> [String],
+        haveContactsLoaded: () -> Bool,
         isCurrent: () -> Bool,
         found: (_ restored: [String], _ known: [String]) -> Void
     ) async {
         var scans = 0
         var waits = 0
-        while !isComplete, scans < Self.scans {
+        var hadContacts = false
+        while !isComplete, scans < Self.scans || (!hadContacts && haveContactsLoaded()) {
             do {
-                try await scan(candidates(), isCurrent: isCurrent, found: found)
+                hadContacts = haveContactsLoaded()
+                let isEachReadInFull = try await scan(candidates(), isCurrent: isCurrent, found: found)
+                isComplete = isEachReadInFull && hadContacts
                 scans += 1
                 if !isComplete, scans < Self.scans {
                     await pause(Self.scanInterval)
@@ -72,15 +77,16 @@ final class PubkySwapsRecovery {
         }
     }
 
+    /// Whether each of `candidates` has now listed all of its swaps.
     private func scan(
         _ candidates: [String], isCurrent: () -> Bool, found: (_ restored: [String], _ known: [String]) -> Void
-    ) async throws {
+    ) async throws -> Bool {
         let remaining = candidates.filter { !readInFull.contains(Self.key($0)) }
         var isEachReadInFull = true
         for start in stride(from: 0, to: remaining.count, by: Self.maxProvidersPerRestore) {
             let asked = remaining[start ..< min(start + Self.maxProvidersPerRestore, remaining.count)]
             let report = try await restore(Array(asked), self)
-            guard isCurrent() else { return }
+            guard isCurrent() else { return false }
             let incomplete = Set(report.incompleteProviders.map(Self.key))
             readInFull.formUnion(asked.map(Self.key).filter { !incomplete.contains($0) })
             isEachReadInFull = isEachReadInFull && incomplete.isEmpty
@@ -89,7 +95,7 @@ final class PubkySwapsRecovery {
             Logger.info("Restored \(restored.count) Pubky Swaps routes, \(known.count) known", context: "PubkySwapsRecovery")
             found(restored, known)
         }
-        isComplete = isEachReadInFull
+        return isEachReadInFull
     }
 
     private static func key(_ provider: String) -> String {

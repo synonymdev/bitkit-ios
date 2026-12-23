@@ -177,8 +177,8 @@ final class BackupWalletMergeTests: XCTestCase {
         let ours = try state(
             [
                 ("started", lightning + started), ("unstarted", onchain + unstarted), ("paid", lightning + started + #","proofData":"mine""#),
-                // Its send is still under way on this phone, which settles it.
-                ("sending", onchain + started),
+                // This phone has no send under way that could still settle it.
+                ("ended", onchain + started),
             ],
             [
                 ("started", #""paymentStarted":true,"proofQueued":false"#),
@@ -188,7 +188,7 @@ final class BackupWalletMergeTests: XCTestCase {
         let theirs = try state(
             [
                 ("started", lightning + started + paid), ("unstarted", onchain + started + verified), ("paid", lightning + started + paid),
-                ("sending", onchain + started + verified),
+                ("ended", onchain + started + verified),
             ],
             [
                 ("started", #""paymentStarted":true,"proof":"theirs","proofQueued":false"#),
@@ -207,17 +207,13 @@ final class BackupWalletMergeTests: XCTestCase {
         for payload in try await uploads(from: storage, over: legacyCopy(sdkState: nil, theirs)) {
             let written = try XCTUnwrap(payload.paykitPaymentState?.legacyPaykitState)
             XCTAssertEqual(
-                proofs(written["pendingProofs"], id: requestId, "proofData"), ["started": "theirs", "unstarted": "theirs", "paid": "mine"],
-                "A started on-chain proof goes up only with its send"
+                proofs(written["pendingProofs"], id: requestId, "proofData"),
+                ["started": "theirs", "unstarted": "theirs", "paid": "mine", "ended": "theirs"]
             )
             XCTAssertEqual(
                 proofs(written["usdt"]?.object?["attempts"], id: { $0["quoteId"]?.string }, "proof"), ["started": "theirs", "delivered": "mine"]
             )
         }
-        let kept = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
-        XCTAssertEqual(
-            proofs(kept.paykitPaymentState?["pendingProofs"], id: requestId, "proofData")["sending"], "none", "This phone's send settles it"
-        )
     }
 
     func testTheFirstBackupLeavesTheProofOfAnotherPhonesSendForThatPhoneToFinish() async throws {
@@ -324,6 +320,7 @@ final class BackupWalletMergeTests: XCTestCase {
         }
         let writes = WrittenCopies()
         let defaults = try makeIsolatedDefaults()
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore(), legacyPaykit: storage.storage)
         let service = BackupService(
             defaults: defaults,
             backupData: { _ in try await build() },
@@ -333,7 +330,9 @@ final class BackupWalletMergeTests: XCTestCase {
                 }
                 return try await writes.add(build())
             },
-            applyWalletAdditions: { try await BackupService.applyMergedWallet($0, legacyPaykit: storage.storage, defaults: defaults) }
+            applyWalletAdditions: {
+                try await BackupService.applyMergedWallet($0, attempts: attempts, legacyPaykit: storage.storage, defaults: defaults)
+            }
         )
         for _ in 0 ..< 2 {
             let outcome = await service.triggerBackup(category: .wallet)
@@ -350,6 +349,8 @@ final class BackupWalletMergeTests: XCTestCase {
             "version": 1, "createdAt": 2, "tagMetadata": [],
             "pubkySession": ["secret": "theirs"],
             "pubkyContactProfileOverrides": ["pubkycontact": ["name": "Theirs"]],
+            "pubkyContactEdits": ["pubkyme": ["pubkycontact": ["profile": ["name": "Theirs"], "updatedAt": 1]]],
+            "pubkyRingContacts": ["pubkyme": [["publicKey": "pubkycontact", "name": "Theirs"]]],
         ])
         let merged = try vssMergeJson(category: "METADATA", local: local, stored: stored)
         XCTAssertNotNil(try (JSONSerialization.jsonObject(with: merged) as? [String: Any])?["pubkySession"])
@@ -359,6 +360,9 @@ final class BackupWalletMergeTests: XCTestCase {
         let written = try XCTUnwrap(JSONSerialization.jsonObject(with: upload) as? [String: Any])
         XCTAssertNil(written["pubkySession"])
         XCTAssertNil(written["pubkyContactProfileOverrides"])
+        // Merged into this phone's own beforehand, less what was deleted here.
+        XCTAssertNil(written["pubkyContactEdits"])
+        XCTAssertNil(written["pubkyRingContacts"])
     }
 
     func testAnotherPhonesSparkExitInProgressTravelsButIsNotAppliedHere() throws {

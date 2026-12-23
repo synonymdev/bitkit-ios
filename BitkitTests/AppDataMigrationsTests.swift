@@ -27,6 +27,22 @@ final class AppDataMigrationsTests: XCTestCase {
         XCTAssertEqual(deletions, 1, "The cleanup runs once")
     }
 
+    func testAnOffFromBefore32ShowsPaykitOnceAndALaterOffStays() throws {
+        for (version, isOn) in [(0, true), (1, true), (2, true), (3, false), (5, false), (6, false)] {
+            let defaults = try makeIsolatedDefaults()
+            defaults.set(version, forKey: AppDataMigrations.versionKey)
+            let paykit = PaykitUISwitch(defaults: defaults)
+            paykit.isOn = false
+
+            AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { true })
+            XCTAssertEqual(paykit.isOn, isOn, "version \(version)")
+
+            paykit.isOn = false
+            AppDataMigrations.run(defaults: defaults, deleteLegacyKeychainEntries: {}, hasPubkySession: { true })
+            XCTAssertFalse(paykit.isOn, "The next start leaves the switch alone")
+        }
+    }
+
     func testAnUpdateWithAPubkySessionOwesTheV01EndpointRemovalAndAFirstInstallDoesNot() throws {
         for (version, hasSession, owed) in [(4, true, true), (4, false, false), (0, true, false)] {
             let defaults = try makeIsolatedDefaults()

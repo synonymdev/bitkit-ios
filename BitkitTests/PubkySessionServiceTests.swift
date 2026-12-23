@@ -147,26 +147,19 @@ final class PubkySessionServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testSignInStartsThePaykitWalletOnlyWhileTheNodeRuns() async throws {
-        let savedIsNodeRunning = PubkyProfileManager.isNodeRunning
+    func testSignInStartsThePaykitWalletWhetherOrNotTheNodeRuns() async throws {
         let savedStart = PubkyProfileManager.startPaykitWallet
-        defer {
-            PubkyProfileManager.isNodeRunning = savedIsNodeRunning
-            PubkyProfileManager.startPaykitWallet = savedStart
-        }
+        defer { PubkyProfileManager.startPaykitWallet = savedStart }
         var starts = 0
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        XCTAssertFalse(LightningService.shared.isRunning)
         let service = PubkySessionService(backend: .stub(
             signIn: { _ in Self.grantSession(secret: "new-secret") },
-            startPaykitWallet: { await PubkyProfileManager.startPaykitWalletIfNodeRunning() }
+            startPaykitWallet: { await PubkyProfileManager.startPaykitWallet() }
         ))
 
-        PubkyProfileManager.isNodeRunning = { false }
         _ = try await service.signIn(secretKeyHex: "secret-key")
-        XCTAssertEqual(starts, 0)
 
-        PubkyProfileManager.isNodeRunning = { true }
-        _ = try await service.signIn(secretKeyHex: "secret-key")
         XCTAssertEqual(starts, 1)
 
         _ = try await service.signIn(secretKeyHex: "secret-key", startsPaykitWallet: false)
@@ -934,6 +927,37 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(session, "It stays inactive")
     }
 
+    func testV01EndpointsADisconnectCouldNotRemoveGoAtTheIdentitysNextSignInHere() async throws {
+        let identity = "pubky\(Self.rawPublicKey)"
+        let other = "pubky" + String(repeating: "b", count: 52)
+        let removals: [(name: String, isOwed: Bool, run: @Sendable () async throws -> Void)] = [
+            ("fails", true, { throw URLError(.notConnectedToInternet) }),
+            ("times out", true, { try await Task.sleep(for: .seconds(60)) }),
+            ("is done", false, {}),
+        ]
+        for removal in removals {
+            nonisolated(unsafe) let defaults = try makeIsolatedDefaults("\(#function) \(removal.name)")
+            let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "secret") }))
+            _ = try await service.signIn(secretKeyHex: "secret-key")
+
+            await PaykitV01Endpoints.removeBeforeSessionEnds(
+                by: .now.advanced(by: .milliseconds(200)), service: service, defaults: defaults
+            ) { _ in
+                XCTAssertEqual(
+                    PaykitV01Endpoints.claimOwedRemoval(identity: identity, defaults: defaults), identity, "Owed also when the app ends here"
+                )
+                try await removal.run()
+            }
+
+            XCTAssertNil(PaykitV01Endpoints.claimOwedRemoval(identity: other, defaults: defaults), removal.name)
+            let removed = TeardownEvents()
+            for _ in 0 ..< 2 {
+                await PaykitV01Endpoints.removeOnce(identity: identity, defaults: defaults) { removed.record($0) }
+            }
+            XCTAssertEqual(removed.take(), removal.isOwed ? [identity] : [], "A Disconnect whose removal \(removal.name)")
+        }
+    }
+
     func testASignOutEndsOnThisPhoneWhenTheServerCannotEndTheSession() async throws {
         let service = PubkySessionService(backend: .stub(
             signIn: { _ in Self.grantSession(secret: "secret") },
@@ -1199,7 +1223,7 @@ private extension PubkySessionService.Backend {
             revoke: revoke,
             startRepublish: { _ in },
             activateCachedIdentity: activateCachedIdentity,
-            startPaykitWalletIfNodeRunning: startPaykitWallet,
+            startPaykitWallet: startPaykitWallet,
             joinedClientSetup: joinedClientSetup,
             queuedSignInChange: queuedSignInChange
         )

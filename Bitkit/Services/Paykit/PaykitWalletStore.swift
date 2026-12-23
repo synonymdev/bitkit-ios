@@ -11,6 +11,7 @@ import SQLite3
 /// the kernel releases when the process ends.
 final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     private let lock = NSLock()
+    /// Nil once the store was revoked.
     private var db: OpaquePointer?
     private let lockDirectory: URL
     private var owners: [String: (owner: Data, fd: Int32)] = [:]
@@ -50,12 +51,33 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         directory.appendingPathComponent("paykit.sqlite")
     }
 
+    /// Which state of the store the wallet backup holds, see `PaykitStoreBackups`. Beside the store, so it goes with it, and a
+    /// wake in the notification extension can remove it.
+    static func backedUpUrl(in directory: URL) -> URL {
+        directory.appendingPathComponent("backed-up.json")
+    }
+
     deinit {
-        for (_, held) in owners {
+        releaseAll()
+        sqlite3_close_v2(db)
+    }
+
+    /// Takes the store from every call that still has it: from here on it reads and writes nothing, while another handle can
+    /// acquire the store.
+    func revoke() {
+        lock.withLock {
+            releaseAll()
+            sqlite3_close_v2(db)
+            db = nil
+        }
+    }
+
+    private func releaseAll() {
+        for held in owners.values {
             flock(held.fd, LOCK_UN)
             close(held.fd)
         }
-        sqlite3_close_v2(db)
+        owners = [:]
     }
 
     func get(namespace: String, key: Data) throws -> Data? {
@@ -101,6 +123,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
 
     func acquire(namespace: String, owner: Data) throws -> Bool {
         try lock.withLock {
+            guard db != nil else { throw StorageError.Unavailable }
             if let held = owners[namespace] {
                 return held.owner == owner
             }
@@ -170,12 +193,12 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     }
 
     private func exec(_ sql: String) throws {
-        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw StorageError.Unavailable }
+        guard db != nil, sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw StorageError.Unavailable }
     }
 
     private func prepare(_ sql: String) throws -> OpaquePointer? {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw StorageError.Unavailable }
+        guard db != nil, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw StorageError.Unavailable }
         return stmt
     }
 

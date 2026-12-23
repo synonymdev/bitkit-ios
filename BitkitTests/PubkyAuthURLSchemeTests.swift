@@ -33,9 +33,9 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
 
         let sheets = SheetViewModel()
         let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
-        let url = try XCTUnwrap(URL(string: "bitkit://pubky-auth/setup?caps=\(PubkyAuthClaim.requiredCapabilities)" +
+        let url = try XCTUnwrap(URL(string: "bitkit://pubky-auth/signin?caps=/pub/locks.app/:rw" +
                 "&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2F" +
-                "&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s\(grantRequester)&x-bitkit-claim=watch-only-account-v1"))
+                "&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s\(grantRequester)"))
         var routeCount = 0
 
         app.retainDeepLink(url)
@@ -62,7 +62,7 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
         XCTAssertNil(app.pendingDeepLinkURL)
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .pubkyAuthApproval)
         let config = try XCTUnwrap(sheets.activeSheetConfiguration?.data as? PubkyAuthApprovalConfig)
-        XCTAssertEqual(config.request.bitkitClaim, .watchOnlyAccountV1)
+        XCTAssertNil(config.request.bitkitClaim)
         XCTAssertTrue(config.request.rawUrl.hasPrefix("pubkyauth://signin_grant?"))
 
         sheets.hideSheet()
@@ -73,13 +73,13 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
 
         XCTAssertNil(sheets.activeSheetConfiguration)
 
-        let duplicateRelayURL = "bitkit://pubky-auth/setup?caps=\(PubkyAuthClaim.requiredCapabilities)" +
+        let duplicateRelayURL = "bitkit://pubky-auth/setup?caps=/pub/paykit/:rw" +
             "&relay=https%3A%2F%2Fa&relay=https%3A%2F%2Fb" +
             "&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s\(grantRequester)&x-bitkit-claim=watch-only-account-v1"
         try await app.handleScannedData(duplicateRelayURL)
         XCTAssertNil(sheets.activeSheetConfiguration)
 
-        let duplicateSecretURL = "bitkit://pubky-auth/setup?caps=\(PubkyAuthClaim.requiredCapabilities)" +
+        let duplicateSecretURL = "bitkit://pubky-auth/setup?caps=/pub/paykit/:rw" +
             "&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2F" +
             "&secret=first&secret=second\(grantRequester)&x-bitkit-claim=watch-only-account-v1"
         try await app.handleScannedData(duplicateSecretURL)
@@ -117,7 +117,7 @@ final class PubkyAuthURLSchemeTests: XCTestCase {
     @MainActor
     func testNonNodeDeepLinksReleaseAfterStartupGatesWithoutWaitingForLDK() async throws {
         let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel())
-        let pubkyURL = try XCTUnwrap(URL(string: "bitkit://pubky-auth/setup?caps=\(PubkyAuthClaim.requiredCapabilities)" +
+        let pubkyURL = try XCTUnwrap(URL(string: "bitkit://pubky-auth/setup?caps=/pub/paykit/:rw" +
                 "&relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2F" +
                 "&secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s\(grantRequester)&x-bitkit-claim=watch-only-account-v1"))
         let lightningPubkyAuthURL = try XCTUnwrap(URL(string: "lightning:pubkyauth://signin"))

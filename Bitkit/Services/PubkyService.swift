@@ -88,39 +88,6 @@ enum PubkyService {
         }
     }
 
-    static func approveAuthWithCompanionClaim(
-        authUrl: String,
-        approvedClientID: String,
-        claim: PubkyAuthClaim,
-        accountPayload: Data?,
-        secretKeyHex: String,
-        republisher: PubkyIdentityRepublisher = .shared
-    ) async throws {
-        try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex) }
-        try await configureClient()
-        try await republisher.republishBeforeApproval(publicKey: pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex))
-        try Task.checkCancellation()
-        try await BitkitCore.pubkyApproveAuthWithCompanionClaim(
-            authUrl: authUrl,
-            expectedCapabilities: PubkyAuthClaim.requiredCapabilities,
-            clientId: approvedClientID,
-            secretKeyHex: secretKeyHex,
-            claim: PubkyAuthCompanionClaim(
-                queryParameter: PubkyAuthClaim.queryParameter,
-                claimType: claim.rawValue,
-                unsignedPayload: claim.encode(accountPayload: accountPayload)
-            )
-        )
-    }
-
-    static func didDeliverCompanionClaim(error: Error) -> Bool {
-        // bitkit-core documents AuthorizationFailure as the post-delivery case; other errors do not imply delivery.
-        if case .AuthorizationFailure = error as? PubkyCompanionClaimError {
-            return true
-        }
-        return false
-    }
-
     static func approveSignupAuthorization(
         request: PubkyAuthRequest,
         secretKeyHex: String,
@@ -145,16 +112,12 @@ enum PubkyService {
     }
 
     typealias OrdinaryAuthApproval = (String, String, String, String) async throws -> Void
-    typealias CompanionAuthApproval = (String, String, PubkyAuthClaim, Data?, String) async throws -> Void
 
     @MainActor
     static func approveAuthRequest(
         request: PubkyAuthRequest,
         authUrl: String,
-        accountName: String,
-        reusedAccountId: UUID? = nil,
         secretKeyHex: String,
-        accountManager: WatchOnlyAccountManager? = nil,
         signerPublicKey: (String) throws -> String = { try pubkyPublicKeyFromSecret(secretKeyHex: $0) },
         ordinaryApproval: @escaping OrdinaryAuthApproval = { authUrl, capabilities, clientID, secretKeyHex in
             try await approveAuth(
@@ -163,70 +126,11 @@ enum PubkyService {
                 approvedClientID: clientID,
                 secretKeyHex: secretKeyHex
             )
-        },
-        companionApproval: @escaping CompanionAuthApproval = { authUrl, clientID, claim, accountPayload, secretKeyHex in
-            try await approveAuthWithCompanionClaim(
-                authUrl: authUrl,
-                approvedClientID: clientID,
-                claim: claim,
-                accountPayload: accountPayload,
-                secretKeyHex: secretKeyHex
-            )
         }
     ) async throws {
         guard authUrl == request.rawUrl else { throw PubkyServiceError.invalidAuthUrl }
         try PubkyAuthRequest.requireExpectedSigner(authUrl: authUrl) { try signerPublicKey(secretKeyHex) }
-        guard let claim = request.bitkitClaim else {
-            try await ordinaryApproval(authUrl, request.capabilities, request.clientID, secretKeyHex)
-            return
-        }
-        let accountManager = accountManager ?? .shared
-        // An unfinished setup for this request is resumed; otherwise a chosen active account only needs tracking on.
-        if let reusedAccountId, !accountManager.hasIncompleteSetup(authUrl: authUrl) {
-            let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: reusedAccountId)
-            defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
-            let account = try await accountManager.reusableAccount(id: reusedAccountId)
-            let payload = try claim.unsignedPayload(account: account)
-            // The server can hold the claim as soon as it is sent, so the account is tracked before delivery and
-            // stays tracked whatever the outcome.
-            try await accountManager.trackReusedAccount(id: account.id)
-            try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
-            return
-        }
-        let preparedClaim = try await accountManager.prepareUnsignedClaim(authUrl: authUrl, name: accountName)
-        let authorizationAttempt = try accountManager.acquireSetupAuthorizationAttempt(id: preparedClaim.0.id)
-        defer { accountManager.finishSetupAuthorizationAttempt(authorizationAttempt) }
-
-        do {
-            try await accountManager.beginSetupAuthorization(attempt: authorizationAttempt)
-        } catch {
-            await cancelIncompleteAuthorization(accountManager: accountManager, authorizationAttempt: authorizationAttempt)
-            throw error
-        }
-
-        do {
-            let payload = try claim.unsignedPayload(account: preparedClaim.0)
-            try await companionApproval(authUrl, request.clientID, claim, payload, secretKeyHex)
-        } catch {
-            if !didDeliverCompanionClaim(error: error) {
-                await cancelIncompleteAuthorization(accountManager: accountManager, authorizationAttempt: authorizationAttempt)
-            }
-            throw error
-        }
-
-        try await accountManager.markSetupActive(attempt: authorizationAttempt)
-    }
-
-    @MainActor
-    private static func cancelIncompleteAuthorization(
-        accountManager: WatchOnlyAccountManager,
-        authorizationAttempt: WatchOnlyAccountAuthorizationAttempt
-    ) async {
-        do {
-            try await accountManager.cancelSetupAuthorization(attempt: authorizationAttempt)
-        } catch {
-            Logger.error("Failed to unload incomplete watch-only account: \(error)", context: "PubkyService")
-        }
+        try await ordinaryApproval(authUrl, request.capabilities, request.clientID, secretKeyHex)
     }
 
     // MARK: - Key Derivation
@@ -423,7 +327,7 @@ actor PubkySessionService {
         var revoke: @Sendable (_ sessionSecret: String) async throws -> Void
         var startRepublish: @Sendable (_ publicKey: String?) -> Void
         var activateCachedIdentity: @Sendable (_ publicKey: String, _ previousPublicKey: String?) async -> Void
-        var startPaykitWalletIfNodeRunning: @Sendable () async -> Void
+        var startPaykitWallet: @Sendable () async -> Void
         /// Stores the identity's secret key; a test seam.
         var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
@@ -464,7 +368,7 @@ actor PubkySessionService {
             revoke: { try await BitkitCore.pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
             startRepublish: { PubkyIdentityRepublisher.shared.startRepublish(publicKey: $0) },
             activateCachedIdentity: { await PubkyProfileManager.activateCachedIdentity(publicKey: $0, previousPublicKey: $1) },
-            startPaykitWalletIfNodeRunning: { await PubkyProfileManager.startPaykitWalletIfNodeRunning() }
+            startPaykitWallet: { await PubkyProfileManager.startPaykitWallet() }
         )
     }
 
@@ -863,7 +767,7 @@ actor PubkySessionService {
         }
         backend.startRepublish(publicKey ?? newSession.publicKey)
         if startsPaykitWallet {
-            await backend.startPaykitWalletIfNodeRunning()
+            await backend.startPaykitWallet()
             // A teardown during the start owns the state from here; the sign-in never reports done.
             try check(epoch)
         }

@@ -84,6 +84,7 @@ final class HwWalletManagerTests: XCTestCase {
 
     /// The metadata a removal asked to keep, per wallet id, and whether reading it should fail.
     private var tagMetadataByWallet: [String: [PreActivityMetadata]] = [:]
+    private var paymentContacts: [String: String] = [:]
     private var tagMetadataReadError: Error?
     private var tagMetadataWriteError: Error?
 
@@ -92,6 +93,7 @@ final class HwWalletManagerTests: XCTestCase {
     private enum CoreOp: Equatable {
         case delete(String)
         case upsert([String])
+        case replaceContacts(String, [String: String])
     }
 
     private var coreOps: [CoreOp] = []
@@ -188,6 +190,8 @@ final class HwWalletManagerTests: XCTestCase {
                     throw error
                 }
             },
+            readPaymentContacts: { [weak self] in self?.paymentContacts ?? [:] },
+            replacePaymentContacts: { [weak self] in self?.coreOps.append(.replaceContacts($0, $1)) },
             keptTagMoves: keptTagMoves ?? SnapshotPersistQueue(),
             retainedSends: retainedSends
         )
@@ -1486,7 +1490,47 @@ final class HwWalletManagerTests: XCTestCase {
         try await vm.removeWallet(walletId: walletId, keepBackupData: true)
         await vm.drainPendingPersists()
 
-        XCTAssertEqual(coreOps, [.delete(walletId), .upsert(["p1"])])
+        XCTAssertEqual(coreOps, [.replaceContacts(walletId, [:]), .delete(walletId), .upsert(["p1"])])
+    }
+
+    /// They are written before the delete, so an app that ends in between loses none.
+    func testRemovingAWalletKeepsThePaymentContactsOnlyWithItsData() async throws {
+        let xpubs = ["nativeSegwit": "z"]
+        let walletId = try HwWalletId.derive(xpubs: xpubs)
+        paymentContacts = ["\(walletId):p1": "pubkyalice", "trezor:other:p1": "pubkybob"]
+        for keeps in [true, false] {
+            coreOps = []
+            let vm = makeViewModel(monitored: ["nativeSegwit"])
+            vm.updateDevices(knownDevices: [makeDevice(id: "dev1", xpubs: xpubs)], connectedDeviceId: nil)
+
+            try await vm.removeWallet(walletId: walletId, keepBackupData: keeps)
+            await vm.drainPendingPersists()
+
+            XCTAssertEqual(coreOps, [
+                .replaceContacts(walletId, keeps ? ["\(walletId):p1": "pubkyalice"] : [:]), .delete(walletId),
+            ])
+        }
+    }
+
+    /// The wipe forgets the devices, and the push that follows deletes a wallet of theirs once more.
+    func testAWipeLeavesNothingToWriteBackOfAWalletRemovedWithItsData() async throws {
+        let xpubs = ["nativeSegwit": "z"]
+        let walletId = try HwWalletId.derive(xpubs: xpubs)
+        let device = makeDevice(id: "dev1", xpubs: xpubs)
+        tagMetadataByWallet[walletId] = [makeTagMetadata(walletId: walletId, paymentId: "p1")]
+        paymentContacts = ["\(walletId):p1": "pubkyalice"]
+        let vm = makeViewModel(monitored: ["nativeSegwit"])
+        vm.updateDevices(knownDevices: [device], connectedDeviceId: nil)
+        try await vm.removeWallet(walletId: walletId, keepBackupData: true)
+
+        await vm.resetForWipe()
+        XCTAssertTrue(coreOps.contains(.delete(walletId)), "The wipe waits for the removal")
+        coreOps = []
+        vm.updateDevices(knownDevices: [device], connectedDeviceId: nil)
+        vm.updateDevices(knownDevices: [], connectedDeviceId: nil)
+        await vm.drainPendingPersists()
+
+        XCTAssertEqual(coreOps, [.delete(walletId)])
     }
 
     /// A wired connect queues the move of a Jade's tags kept under its older wallet id. A removal confirmed
@@ -1508,7 +1552,7 @@ final class HwWalletManagerTests: XCTestCase {
         try await vm.removeWallet(walletId: walletId, keepBackupData: true)
         await vm.drainPendingPersists()
 
-        XCTAssertEqual(coreOps, [.delete(walletId), .upsert(["p1", "legacy"])])
+        XCTAssertEqual(coreOps, [.replaceContacts(walletId, [:]), .delete(walletId), .upsert(["p1", "legacy"])])
     }
 
     /// A reconnect can queue a move while the removal reads the wallet's rows; the rows are read again after it.
@@ -1527,7 +1571,7 @@ final class HwWalletManagerTests: XCTestCase {
         try await vm.removeWallet(walletId: walletId, keepBackupData: true)
         await vm.drainPendingPersists()
 
-        XCTAssertEqual(coreOps, [.delete(walletId), .upsert(["p1", "legacy"])])
+        XCTAssertEqual(coreOps, [.replaceContacts(walletId, [:]), .delete(walletId), .upsert(["p1", "legacy"])])
     }
 
     /// Without keeping data, a queued move lands before the delete, so the tags it brings go with the
@@ -1546,7 +1590,7 @@ final class HwWalletManagerTests: XCTestCase {
         try await vm.removeWallet(walletId: walletId, keepBackupData: false)
         await vm.drainPendingPersists()
 
-        XCTAssertEqual(coreOps, [.upsert(["legacy"]), .delete(walletId)])
+        XCTAssertEqual(coreOps, [.upsert(["legacy"]), .replaceContacts(walletId, [:]), .delete(walletId)])
     }
 
     func testRemovingAWalletKeepingItsDataDropsBlankTags() async throws {
@@ -1614,7 +1658,7 @@ final class HwWalletManagerTests: XCTestCase {
         try await vm.removeWallet(walletId: walletId, keepBackupData: false)
         await vm.drainPendingPersists()
 
-        XCTAssertEqual(coreOps, [.delete(walletId)])
+        XCTAssertEqual(coreOps, [.replaceContacts(walletId, [:]), .delete(walletId)])
     }
 
     /// Raised before anything is deleted, so the wallet has to come through it untouched.
@@ -1677,7 +1721,7 @@ final class HwWalletManagerTests: XCTestCase {
         try await vm.removeWallet(walletId: walletId, keepBackupData: false)
         await vm.drainPendingPersists()
 
-        XCTAssertEqual(coreOps, [.delete(walletId)])
+        XCTAssertEqual(coreOps, [.replaceContacts(walletId, [:]), .delete(walletId)])
     }
 
     /// `deviceGroups()` used to keep yielding the removed group until the next push, so an event

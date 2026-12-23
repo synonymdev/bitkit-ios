@@ -61,6 +61,9 @@ class ActivityService {
         }
         entries[walletId] = ids.isEmpty ? nil : Array(ids)
         UserDefaults.standard.set(entries, forKey: Self.detachedContactsKey)
+        if detached {
+            Self.keptHardwareContacts["\(walletId):\(activityId)"] = nil
+        }
         metadataChangedSubject.send()
     }
 
@@ -79,6 +82,100 @@ class ActivityService {
             entries[walletId, default: []].append(activityId)
         }
         UserDefaults.standard.set(entries, forKey: Self.detachedContactsKey)
+    }
+
+    /// The contacts a backup or another device brought for hardware wallets' payments, keyed `<wallet id>:<activity id>` and
+    /// kept until a wallet shows the payment. Written only on the core queue, but for a restore.
+    private static var keptHardwareContacts: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "hwActivityContacts") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "hwActivityContacts") }
+    }
+
+    /// The contacts of hardware wallets' payments for the metadata backup, as no backup holds their activities: those the
+    /// payments have, and those kept for payments a wallet has yet to show.
+    func hardwareContacts() async throws -> [String: String] {
+        try await ServiceQueue.background(.core) {
+            var contacts = Self.keptHardwareContacts
+            for walletId in try Self.storedWalletIds().subtracting([WalletScope.default]) {
+                for payment in try Self.storedOnchainActivities(walletId: walletId) where payment.contact != nil {
+                    contacts["\(walletId):\(payment.id)"] = payment.contact
+                }
+            }
+            return contacts
+        }
+    }
+
+    /// Sets `contacts`, as `hardwareContacts` gives them, on the hardware payments without one, and keeps those of payments
+    /// still to be shown. A contact the user set or removed here stays that way. Returns whether anything changed; without
+    /// `notify` the caller marks the backup required.
+    @discardableResult
+    func keepHardwareContacts(_ contacts: [String: String], notify: Bool = true) async throws -> Bool {
+        guard !contacts.isEmpty else { return false }
+        return try await ServiceQueue.background(.core) {
+            guard try self.addHardwareContacts(contacts) else { return false }
+            if notify {
+                self.metadataChangedSubject.send()
+            }
+            return true
+        }
+    }
+
+    /// Runs on the core queue. Stored only once the payments shown have theirs, so what Core couldn't store is tried again
+    /// when it comes again.
+    private func addHardwareContacts(_ contacts: [String: String]) throws -> Bool {
+        let detached = detachedContactsBackupSnapshot()
+        let before = Self.keptHardwareContacts
+        var kept = before.merging(contacts.filter { !detached.contains($0.key) }) { own, _ in own }
+        guard kept != before else { return false }
+        var shown: [Activity] = []
+        for walletId in try Self.storedWalletIds().subtracting([WalletScope.default]) {
+            for var payment in try Self.storedOnchainActivities(walletId: walletId) {
+                let key = "\(walletId):\(payment.id)"
+                guard let contact = kept[key] else { continue }
+                if let own = payment.contact {
+                    kept[key] = own
+                } else {
+                    payment.contact = contact
+                    shown.append(.onchain(payment))
+                }
+            }
+        }
+        if !shown.isEmpty {
+            try upsertActivities(activities: shown)
+            activitiesChangedSubject.send()
+        }
+        Self.keptHardwareContacts = kept
+        return true
+    }
+
+    /// Moves the contacts kept under a wallet's older id with its tags, in one step, so one kept there meanwhile isn't lost.
+    func moveHardwareContacts(fromWalletId: String, toWalletId: String) async throws {
+        guard fromWalletId != toWalletId else { return }
+        try await ServiceQueue.background(.core) {
+            let moving = Self.keptHardwareContacts.filter { $0.key.hasPrefix("\(fromWalletId):") }
+            guard !moving.isEmpty else { return }
+            _ = try self.addHardwareContacts(Dictionary(uniqueKeysWithValues: moving.map {
+                ("\(toWalletId):\($0.key.dropFirst(fromWalletId.count + 1))", $0.value)
+            }))
+            Self.keptHardwareContacts = Self.keptHardwareContacts.filter { moving[$0.key] == nil }
+            self.metadataChangedSubject.send()
+        }
+    }
+
+    /// Replaces the contacts kept for the payments of a wallet that is removed with `contacts`, those it showed if its data
+    /// is kept, by the id it is found under again.
+    func replaceHardwareContacts(ofWallet walletId: String, with contacts: [String: String]) async throws {
+        try await ServiceQueue.background(.core) {
+            let detached = self.detachedContactsBackupSnapshot()
+            Self.keptHardwareContacts = Self.keptHardwareContacts.filter { !$0.key.hasPrefix("\(walletId):") }
+                .merging(contacts.filter { !detached.contains($0.key) }) { $1 }
+            self.metadataChangedSubject.send()
+        }
+    }
+
+    /// The wallets that contacts are kept for.
+    var keptContactWalletIds: Set<String> {
+        Set(Self.keptHardwareContacts.keys.compactMap { key in key.lastIndex(of: ":").map { String(key[..<$0]) } })
     }
 
     private let activitiesChangedSubject = PassthroughSubject<Void, Never>()
@@ -560,7 +657,8 @@ class ActivityService {
             incoming: activities,
             pruneMissing: pruneMissing,
             currentTimestamp: currentTimestamp,
-            transferChannelIdsByFundingTxId: transferChannelIdsByFundingTxId
+            transferChannelIdsByFundingTxId: transferChannelIdsByFundingTxId,
+            keptContacts: keptHardwareContacts
         )
 
         for activity in plan.toDelete {
@@ -614,13 +712,13 @@ class ActivityService {
     }
 
     /// Delete every activity scoped to a watch-only hardware wallet, e.g. when the device is
-    /// unpaired. Returns the number of rows removed.
+    /// unpaired. The contacts kept for its payments stay, see `replaceHardwareContacts`. Returns the number of rows removed.
     @discardableResult
     func deleteByWalletId(_ walletId: String) async throws -> UInt32 {
         try await ServiceQueue.background(.core) {
             let deleted = try deleteActivitiesByWalletId(walletId: walletId)
             self.activitiesChangedSubject.send()
-            self.notifyHardwareTagsChanged(walletId: walletId)
+            self.notifyHardwareMetadataChanged(walletId: walletId)
             return deleted
         }
     }
@@ -1853,8 +1951,14 @@ class ActivityService {
                     normalizedContact: normalizedContact,
                     walletId: walletId
                 )
+                // The contact kept for the payment follows, or it would come back once the payment is stored anew.
+                let key = "\(walletId):\(onchain.id)"
+                if Self.keptHardwareContacts[key] != nil {
+                    Self.keptHardwareContacts[key] = normalizedContact
+                }
                 if contactChanged || replacementContactChanged {
                     self.activitiesChangedSubject.send()
+                    self.notifyHardwareMetadataChanged(walletId: walletId)
                 }
             }
         }
@@ -1899,7 +2003,7 @@ class ActivityService {
 
             let result = try deleteActivityById(walletId: walletId, activityId: id)
             self.activitiesChangedSubject.send()
-            self.notifyHardwareTagsChanged(walletId: walletId)
+            self.notifyHardwareMetadataChanged(walletId: walletId)
             return result
         }
     }
@@ -1910,7 +2014,7 @@ class ActivityService {
         try await ServiceQueue.background(.core) {
             try addTags(walletId: walletId, activityId: id, tags: tags)
             self.activitiesChangedSubject.send()
-            self.notifyHardwareTagsChanged(walletId: walletId)
+            self.notifyHardwareMetadataChanged(walletId: walletId)
         }
     }
 
@@ -1918,14 +2022,14 @@ class ActivityService {
         try await ServiceQueue.background(.core) {
             try removeTags(walletId: walletId, activityId: id, tags: tags)
             self.activitiesChangedSubject.send()
-            self.notifyHardwareTagsChanged(walletId: walletId)
+            self.notifyHardwareMetadataChanged(walletId: walletId)
         }
     }
 
-    /// Hardware wallet tags ride in the metadata backup rather than the activity one, so a change
-    /// to them has to mark that envelope stale. Default-wallet tags are carried by the activity
+    /// Hardware wallet tags and contacts ride in the metadata backup rather than the activity one, so a
+    /// change to them has to mark that envelope stale. Default-wallet ones are carried by the activity
     /// backup, which `activitiesChangedSubject` already covers.
-    private func notifyHardwareTagsChanged(walletId: String) {
+    private func notifyHardwareMetadataChanged(walletId: String) {
         guard walletId != WalletScope.default else { return }
         metadataChangedSubject.send()
     }
