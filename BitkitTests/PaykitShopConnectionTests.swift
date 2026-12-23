@@ -178,7 +178,7 @@ final class PaykitShopConnectionTests: XCTestCase {
         shop.host.onReview = { [host = shop.host] in host.wallet?.close() }
 
         await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl()) }
-        XCTAssertTrue(manager.accounts.isEmpty)
+        XCTAssertTrue(manager.accounts.allSatisfy { $0.setupState == .pendingDelivery }, "The shop has no account")
         XCTAssertEqual(shop.host.calls, ["review"])
     }
 

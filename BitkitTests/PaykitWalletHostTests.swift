@@ -64,6 +64,22 @@ final class PaykitWalletStoreTests: XCTestCase {
         XCTAssertTrue(try second.acquire(namespace: "ns", owner: Data([2])))
     }
 
+    /// A call of a closed wallet can outlast it, while the next wallet opens the same store.
+    func testRevokedHandleWritesNothingAndLeavesTheStoreToAnother() throws {
+        let first = try PaykitWalletStore(directory: directory)
+        let second = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try first.acquire(namespace: "ns", owner: Data([1])))
+
+        first.revoke()
+
+        XCTAssertFalse(try first.commitIf(namespace: "ns", owner: Data([1]), writes: [.put(key: Data([1]), value: Data([1]))]))
+        XCTAssertThrowsError(try first.acquire(namespace: "ns", owner: Data([1])))
+        XCTAssertTrue(try second.acquire(namespace: "ns", owner: Data([2])))
+        try first.release(namespace: "ns", owner: Data([1]))
+        XCTAssertTrue(try second.commitIf(namespace: "ns", owner: Data([2]), writes: [.put(key: Data([1]), value: Data([2]))]))
+        XCTAssertEqual(try second.get(namespace: "ns", key: Data([1])), Data([2]))
+    }
+
     func testScanIsAscendingByteOrderWithAfterLimitAndPrefixDelete() throws {
         let store = try PaykitWalletStore(directory: directory)
         let owner = Data([1])
