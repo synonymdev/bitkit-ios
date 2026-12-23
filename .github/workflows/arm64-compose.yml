@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/arm64-compose.yml
+      - .github/native-trezor/**
   workflow_dispatch:
 
 permissions:
@@ -19,6 +20,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native-trezor:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      FIRMWARE: ac0b9396ef4f54b5d546758159ab7bb6aeb2529b
+      BRIDGE: a58468e4f70619d4ca7dd6404bdf9bdcff8011f0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/native-trezor
+      - uses: actions/cache@v5
+        id: binaries
+        with:
+          path: native
+          key: trezor-t2t1-macos26-arm64-v1-${{ env.FIRMWARE }}-${{ env.BRIDGE }}
+      - uses: actions/checkout@v7
+        if: steps.binaries.outputs.cache-hit != 'true'
+        with:
+          repository: trezor/trezor-firmware
+          ref: ${{ env.FIRMWARE }}
+          submodules: recursive
+          path: firmware
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: steps.binaries.outputs.cache-hit != 'true'
+        with:
+          repository: trezor/trezord-go
+          ref: ${{ env.BRIDGE }}
+          submodules: recursive
+          path: bridge
+          persist-credentials: false
+      - name: Build native Model T emulator, Python client and Bridge
+        if: steps.binaries.outputs.cache-hit != 'true'
+        env:
+          RUSTUP_TOOLCHAIN: nightly-2026-03-16
+        run: |
+          brew install uv sdl3 sdl3_image jpeg-turbo pkgconf protobuf
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src,rustfmt
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          export PKG_CONFIG_PATH="$(brew --prefix jpeg-turbo)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig"
+          pkg-config --modversion sdl3 sdl3-image libjpeg
+          mkdir native
+          go -C bridge build -o ../native/trezord .
+          cd firmware
+          uv sync --frozen --python 3.13
+          uv build --wheel python --out-dir "$GITHUB_WORKSPACE/native"
+          uv run --no-sync make -C core build_unix_frozen TREZOR_MODEL=T2T1 PYOPT=0
+          cp core/build/artifacts/latest/firmware-emu ../native/
+      - run: |
+          lipo -verify_arch arm64 native/firmware-emu
+          lipo -verify_arch arm64 native/trezord
+          tar -cf native.tar -C native . -C "$GITHUB_WORKSPACE/.github/native-trezor" launcher device.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-trezor
+          path: native.tar
+          retention-days: 1
+
   build-local:
     runs-on: macos-26
     timeout-minutes: 60
@@ -53,7 +113,7 @@ jobs:
           retention-days: 1
 
   regtest:
-    needs: build-local
+    needs: [build-local, native-trezor]
     runs-on: macos-26
     timeout-minutes: 180
     env:
@@ -81,7 +141,25 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: brew install ffmpeg
+      - run: brew install ffmpeg uv sdl3 sdl3_image jpeg-turbo
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-trezor
+      - name: Verify native Trezor startup, address and signing through Bridge
+        timeout-minutes: 5
+        run: |
+          ./scripts/local-backend prepare
+          native="$RUNNER_TEMP/native-trezor"
+          mkdir "$native"
+          tar -xf native.tar -C "$native"
+          uv venv --python 3.13 "$native/venv"
+          uv pip install --python "$native/venv/bin/python" "$native"/*.whl
+          install -m 755 "$native/launcher" scripts/trezor-emulator
+          trap './scripts/trezor-emulator stop' EXIT
+          ./scripts/trezor-emulator start --json
+          ./scripts/trezor-emulator status --json
+          "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
+          ./scripts/trezor-emulator send-json '{"type":"emulator-press-yes"}'
 
       - name: Install Colima, QEMU and Docker Compose
         run: |
@@ -111,7 +189,6 @@ jobs:
 
       - name: Keep writable LND data off Colima's SSHFS mount
         run: |
-          ./scripts/local-backend prepare
           cd "$(./scripts/local-backend path)"
           cat > docker-compose.override.yml <<'YAML'
           services:
@@ -179,10 +256,15 @@ jobs:
         if: failure()
         timeout-minutes: 2
         run: |
+          tail -50 "$RUNNER_TEMP/native-trezor/"*.log || true
           colima status || true
           docker ps -a || true
           df -h
           vm_stat
+
+      - name: Stop native Trezor
+        if: always() && steps.gate.outcome != 'skipped'
+        run: ./scripts/trezor-emulator stop
 
       - name: Remove regtest containers and volumes
         if: always() && steps.backend.outcome != 'skipped'
@@ -195,7 +277,7 @@ jobs:
         run: colima stop
 
   timings:
-    needs: [build-local, regtest]
+    needs: [build-local, native-trezor, regtest]
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     permissions:
@@ -208,6 +290,7 @@ jobs:
               ...context.repo, run_id: context.runId
             })
             const build = jobs.find(job => job.name === 'build-local')
+            const native = jobs.find(job => job.name === 'native-trezor')
             const test = jobs.find(job => job.name === 'regtest')
             const step = prefix => test?.steps.find(s => s.name.startsWith(prefix))
             const seconds = (item, from = 'started_at', to = 'completed_at') =>
@@ -223,12 +306,14 @@ jobs:
               .addTable([
                 ['Stage', 'Hosted (iOS 26.5)', 'Existing pipeline', 'Difference'].map(data => ({data, header: true})),
                 row('Build job', seconds(build), 1239),
+                row('Native Trezor job (parallel)', seconds(native), undefined),
+                row('Trezor smoke test', seconds(step('Verify native Trezor')), undefined),
                 row('E2E queue', seconds(test, 'created_at', 'started_at'), 3393),
                 row('Colima startup', seconds(step('Start ARM64 Docker')), undefined),
                 row('Regtest startup', seconds(step('Start Bitkit regtest')), 4),
                 row('Appium test step', seconds(step('Run E2E Tests')), 3448),
                 row('Entire E2E job including setup and cleanup', seconds(test), 3518),
-                row('Build + E2E excluding queues', seconds(build) + seconds(test), 4757)
+                row('Longest build + E2E excluding queues', Math.max(seconds(build), seconds(native)) + seconds(test), 4757)
               ])
               .addRaw('Only successful stages are timed. Both pipelines build on GitHub; the reference runs E2E on a self-hosted Mac.')
               .write()

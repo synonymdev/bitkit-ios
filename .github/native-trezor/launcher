@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$RUNNER_TEMP/native-trezor"
+stop() {
+  for pidfile in bridge.pid emulator.pid; do
+    [[ -f "$pidfile" ]] || continue
+    pid=$(cat "$pidfile")
+    kill "$pid" 2>/dev/null || true
+    for _ in {1..50}; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    rm "$pidfile"
+  done
+}
+
+case "$1" in
+  stop) stop ;;
+  start)
+    stop
+    trap stop ERR
+    export TREZOR_PROFILE_DIR
+    TREZOR_PROFILE_DIR=$(mktemp -d "$PWD/profile.XXXXXX")
+    export SDL_VIDEODRIVER=dummy TREZOR_DISABLE_ANIMATION=1 TREZOR_DISABLE_FADE=1
+    ./firmware-emu -O0 -X heapsize=20M -m main </dev/null >emulator.log 2>&1 &
+    echo $! > emulator.pid
+    ./trezord -e 21324 -u=false -r=false </dev/null >bridge.log 2>&1 &
+    echo $! > bridge.pid
+    venv/bin/python device.py start
+    ;;
+  status) venv/bin/python device.py status ;;
+  send-json) venv/bin/python device.py send-json "$2" ;;
+  *) exit 2 ;;
+esac
