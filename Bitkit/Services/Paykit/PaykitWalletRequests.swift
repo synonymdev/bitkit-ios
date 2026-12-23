@@ -51,13 +51,14 @@ extension PaykitFeedReadEnd {
                 false
             }
         }
-        // Entries a refused certificate holds back aren't in the records either.
-        self = if report.stopped || report.certificateRefused != nil {
+        // Entries a refused certificate or a missing key holds back aren't in the records either. A key can come with the next
+        // read, but an account that is gone shows nothing more.
+        self = if report.stopped || report.certificateRefused != nil || report.accountGone {
             .incomplete
         } else if report.more {
             .more
         } else {
-            report.recordsUnlisted == nil && !keepsBatches ? .complete : .incomplete
+            report.recordsUnlisted == nil && !keepsBatches && !report.scopeKeysAwaited ? .complete : .incomplete
         }
     }
 }
