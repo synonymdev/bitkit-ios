@@ -1,6 +1,6 @@
+import BitkitCore
 import CryptoKit
 import ImageIO
-import Paykit
 import SwiftUI
 
 /// Loads and displays an image from a `pubky://` URI using Paykit's Pubky file fetch.
@@ -320,14 +320,10 @@ final class PubkyImageCache: @unchecked Sendable {
         if case .fileTooLarge? = error as? PubkyImageError {
             return true
         }
-        switch error as? PaykitError {
-        case .NotFound?:
-            return true
-        case let .Protocol(_, context)?:
-            return context.contains("exceeds maximum size")
-        default:
-            return false
+        if case let .InvalidInput(reason)? = error as? PubkyError {
+            return reason.contains("exceeds")
         }
+        return false
     }
 
     func clear() async {

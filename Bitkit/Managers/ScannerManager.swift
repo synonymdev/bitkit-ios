@@ -2,7 +2,6 @@ import PhotosUI
 import SwiftUI
 
 enum ScannerContext {
-    case addContact
     case main
     case send
     case electrum
@@ -12,7 +11,6 @@ enum ScannerContext {
 class ScannerManager: ObservableObject {
     private let playScanSuccess: () -> Void
     private var app: AppViewModel?
-    private var contactsManager: ContactsManager?
     private var currency: CurrencyViewModel?
     private var settings: SettingsViewModel?
     private var navigation: NavigationViewModel?
@@ -23,7 +21,7 @@ class ScannerManager: ObservableObject {
     private let nfcReader: NfcPaymentReading
     /// The scan holding the scan lock. A main or Send scan holds it only while its scanner visit lasts, so a scan still
     /// waiting on a lookup (e.g. an LNURL fetch) after the user left the scanner does not block a scan on the next
-    /// visit. An Electrum or Add Contact scan holds it until it finishes.
+    /// visit. An Electrum scan holds it until it finishes.
     private var scanOwner: ScanOwner?
 
     private struct ScanOwner {
@@ -72,7 +70,6 @@ class ScannerManager: ObservableObject {
 
     func configure(
         app: AppViewModel,
-        contactsManager: ContactsManager? = nil,
         currency: CurrencyViewModel? = nil,
         settings: SettingsViewModel? = nil,
         navigation: NavigationViewModel? = nil,
@@ -82,7 +79,6 @@ class ScannerManager: ObservableObject {
         hwWalletManager: HwWalletManager? = nil
     ) {
         self.app = app
-        self.contactsManager = contactsManager
         self.currency = currency
         self.settings = settings
         self.navigation = navigation
@@ -97,7 +93,7 @@ class ScannerManager: ObservableObject {
         // the user left the scanner or unlocked. The origin check covers both.
         let isCurrentOrigin = originCheck()
         let isOnVisit = { isCurrent() && isCurrentOrigin() }
-        // Electrum and contact scans act on the screen under the scanner (they update settings and pop the scanner)
+        // Electrum scans act on the screen under the scanner (they update settings and pop the scanner)
         // whatever visit is shown when they finish, so they keep the lock until they finish.
         let holdsUntilDone = context != .main && context != .send
         guard isOnVisit(), let scanID = beginUserScan(isOnVisit: holdsUntilDone ? { true } : isOnVisit) else { return }
@@ -116,9 +112,6 @@ class ScannerManager: ObservableObject {
         guard !uri.isEmpty else { return }
 
         switch context {
-        case .addContact:
-            playScanSuccess()
-            handleAddContactScan(uri)
         case .main:
             playScanSuccess()
             await handleMainScan(uri, scope: scope, isCurrent: isCurrent)
@@ -138,26 +131,16 @@ class ScannerManager: ObservableObject {
         await handleScan(uri, context: context, isCurrent: isCurrent)
     }
 
-    private func handleAddContactScan(_ input: String) {
-        navigation?.navigateBack()
-
-        guard !handlePubkyRouteIfNeeded(input) else {
-            return
-        }
-
-        navigation?.navigate(.addContact(publicKey: input))
-    }
-
     private func handleMainScan(_ uri: String, scope: ScanHandlingScope = .unrestricted, isCurrent: () -> Bool) async {
         didOpenScanFlow = false
         guard let app else { return }
         do {
             if let route = try resolveUsdtPaymentRoute(input: uri) {
-                guard app.contactPaymentContext == nil, wallet?.usdtWallet.isSendPresented == false else { return }
+                guard wallet?.usdtWallet.isSendPresented == false else { return }
                 let path = navigation?.path
                 let replacementBefore = sheets?.latestReplacementID
                 sheets?.hideSheetBeforePerforming(reason: "Scanner routed USDT payment") { [weak self] in
-                    guard let self, app.contactPaymentContext == nil, wallet?.usdtWallet.isSendPresented == false,
+                    guard let self, wallet?.usdtWallet.isSendPresented == false,
                           navigation?.path == path else { return }
                     navigation?.navigate(route)
                 }
@@ -165,10 +148,6 @@ class ScannerManager: ObservableObject {
                 didOpenScanFlow = true
                 return
             }
-            if handlePubkyRouteIfNeeded(uri) {
-                return
-            }
-
             try await app.handleScannedData(
                 uri,
                 scope: scope,
@@ -208,32 +187,6 @@ class ScannerManager: ObservableObject {
     private func recordRouteReplacement(since before: Int?) {
         guard let replacement = sheets?.latestReplacementID, replacement != before else { return }
         pendingRouteReplacement = replacement
-    }
-
-    private func handlePubkyRouteIfNeeded(_ input: String, hiding sheetId: SheetID? = .scanner, reason: String = "Scanner routed pubky key") -> Bool {
-        guard let navigation,
-              let route = resolvePastedPubkyRoute(
-                  input: input,
-                  ownPublicKey: pubkyProfile?.publicKey,
-                  contacts: contactsManager?.contacts ?? []
-              )
-        else {
-            return false
-        }
-
-        if let sheetId {
-            sheets?.hideSheetIfActive(sheetId, reason: reason)
-        }
-        navigation.navigate(route)
-        if case let .contactDetail(publicKey) = route,
-           let contactsManager,
-           let wallet
-        {
-            Task {
-                await contactsManager.refreshContactLink(publicKey: publicKey, wallet: wallet)
-            }
-        }
-        return true
     }
 
     func handleSendScan(
@@ -280,15 +233,11 @@ class ScannerManager: ObservableObject {
 
         do {
             if scope != .onchainPayments, case let .usdtPayment(recipient, amount)? = try resolveUsdtPaymentRoute(input: uri) {
-                guard app.contactPaymentContext == nil, wallet?.usdtWallet.isSendPresented == false else {
+                guard wallet?.usdtWallet.isSendPresented == false else {
                     completion(nil)
                     return
                 }
                 completion(.usdtAddress(recipient: recipient, amount: amount))
-                return
-            }
-            if handlePubkyRouteIfNeeded(uri, hiding: .send, reason: "Send scanner routed pubky key") {
-                completion(nil)
                 return
             }
 
@@ -475,7 +424,7 @@ class ScannerManager: ObservableObject {
     }
 
     /// Takes the scan lock for a QR code or NFC read the user started, held while `isOnVisit` holds: the scanner visit
-    /// for main and Send scans, always (until the scan ends) for Electrum and Add Contact scans. A Bluetooth request
+    /// for main and Send scans, always (until the scan ends) for Electrum scans. A Bluetooth request
     /// still decoding gives the lock up, and so does a scan whose `isOnVisit` no longer holds.
     /// - Returns: the id that owns the lock, or nil while another user scan whose `isOnVisit` still holds has it.
     private func beginUserScan(isOnVisit: @escaping () -> Bool) -> UUID? {

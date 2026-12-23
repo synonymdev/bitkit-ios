@@ -62,46 +62,6 @@ final class ChannelFreeRailTests: XCTestCase {
         XCTAssertEqual(received, [hash])
     }
 
-    func testPaykitProofSettlesFromTheRailWhenTheEventWasMissed() async {
-        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: "bb", direction: .outbound, status: .succeeded, preimage: "cc")]
-
-        let status = await PaykitLightningPaymentProofLookup().status(paymentHash: "BB")
-
-        guard case let .succeeded(preimage) = status else { return XCTFail("Expected a settled proof, got \(status)") }
-        XCTAssertEqual(preimage, "cc")
-    }
-
-    func testPrivatePaykitSeesRailReceivesAndSends() async throws {
-        rail.payments = [
-            Bitkit.ChannelFreeRailPayment(paymentHash: "in", direction: .inbound, status: .succeeded, preimage: nil),
-            Bitkit.ChannelFreeRailPayment(paymentHash: "out", direction: .outbound, status: .pending, preimage: nil),
-            Bitkit.ChannelFreeRailPayment(paymentHash: "failed", direction: .outbound, status: .failed, preimage: nil),
-        ]
-        let service = Bitkit.LightningService.shared
-        let nodePayments = service.nodePayments
-        service.nodePayments = { [] }
-        defer { service.nodePayments = nodePayments }
-
-        let received = await PrivatePaykitService.shared.receivedSettledPaymentHashes()
-        let attempted = try await PrivatePaykitService.shared.attemptedOutboundBolt11PaymentHashes()
-
-        XCTAssertTrue(received.contains("in"))
-        XCTAssertEqual(attempted.intersection(["out", "failed"]), ["out"])
-    }
-
-    func testAContactListInvoicePaidOnSparkReadsAsSettled() async {
-        // The private payment list's invoice was created on Spark, so only Spark's list shows it paid.
-        let hash = String(repeating: "ab", count: 32)
-        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .inbound, status: .pending, preimage: nil)]
-        let pending = await PrivatePaykitService.shared.isReceivedInvoiceSettled(paymentHash: hash)
-        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .inbound, status: .succeeded, preimage: nil)]
-
-        let paid = await PrivatePaykitService.shared.isReceivedInvoiceSettled(paymentHash: hash)
-
-        XCTAssertFalse(pending)
-        XCTAssertTrue(paid, "A paid Spark invoice would leave the private list unrotated")
-    }
-
     func testLightningWaitFinishesWhenTheRailSettledBeforeWatching() async throws {
         rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: "ff", direction: .outbound, status: .succeeded, preimage: nil)]
 
@@ -177,7 +137,7 @@ extension ChannelFreeRailTests {
             _ = try await service.send(bolt11: Self.invoice)
             XCTFail("Expected the pending node payment to refuse the retry")
         } catch {
-            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)")
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
         }
         XCTAssertNil(rail.sentBolt11)
     }
@@ -195,7 +155,7 @@ extension ChannelFreeRailTests {
             _ = try await service.send(bolt11: Self.invoice)
             XCTFail("Expected the node attempt it can't list to refuse the Spark send")
         } catch {
-            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)")
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
         }
         XCTAssertNil(rail.sentBolt11)
     }
@@ -257,7 +217,7 @@ extension ChannelFreeRailTests {
             _ = try await service.send(bolt11: Self.invoice)
             XCTFail("Expected the node's pending payment to hold Spark while the node can't list it")
         } catch {
-            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)")
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
         }
         XCTAssertNil(rail.sentBolt11)
     }
@@ -919,9 +879,6 @@ extension ChannelFreeRailTests {
         service.now = { Date(timeIntervalSince1970: TimeInterval(expiresAt - 600)) }
         rail.balanceSats = 0
 
-        let status = await PaykitLightningPaymentProofLookup.railStatus(paymentHash: hash)
-
-        XCTAssertEqual(status, .pending, "a send Spark can still resume was read as never made")
         await assertRefusedAsDuplicate()
         service.now = { Date(timeIntervalSince1970: TimeInterval(expiresAt)) }
         await assertReachesTheNode()
@@ -930,31 +887,6 @@ extension ChannelFreeRailTests {
     private static func invoiceExpiresAt() throws -> TimeInterval {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: invoice)
         return TimeInterval(invoice.secondsSinceEpoch() + invoice.expiryTimeSeconds())
-    }
-
-    func testPaykitReadsSparkBeforeItsFirstSyncAsUnavailable() async {
-        // A restored wallet fills Spark's list on its first sync, so the list before it lacks sends Spark made.
-        rail.syncedAfter = { _ in false }
-
-        let status = await PaykitLightningPaymentProofLookup.railStatus(paymentHash: "aa")
-
-        XCTAssertEqual(status, .unavailable, "Spark's unsynced list was read as complete")
-    }
-
-    func testPaykitReadsAnOlderFailedAttemptOfAnUnknownSparkSendAsPending() async throws {
-        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
-        Bitkit.LightningService.shared.now = { Date(timeIntervalSince1970: 1000) }
-        rail.balanceSats = 100_000
-        rail.errorAfterSubmission = NSError(domain: "spark", code: 2)
-        _ = try? await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
-        rail.errorAfterSubmission = nil
-        // Spark lists only an earlier attempt that failed, and has not synced since this send failed.
-        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil)]
-        rail.syncedAfter = { ($0 ?? 0) < 1000 }
-
-        let status = await PaykitLightningPaymentProofLookup.railStatus(paymentHash: hash)
-
-        XCTAssertEqual(status, .pending, "an earlier attempt's failure ended a send Spark may still finish")
     }
 
     func testARefusedRetryKeepsAnUnknownSparkSendHeldPastAnOlderFailedAttempt() async throws {
@@ -1116,17 +1048,6 @@ extension ChannelFreeRailTests {
         String(format: "%064x", index)
     }
 
-    func testPaykitReadsAnUnlistableNodeAsUnknownNotAsNeverPaid() async {
-        let service = Bitkit.LightningService.shared
-        let nodePayments = service.nodePayments
-        service.nodePayments = { nil }
-        defer { service.nodePayments = nodePayments }
-
-        let attempted = await PrivatePaykitService.shared.hasAttemptedOutboundBolt11Payment(paymentHash: "out")
-
-        XCTAssertNil(attempted)
-    }
-
     func testQuickPayWaitsWhileTheNodeCantListItsPayments() async throws {
         let sparkFailure = Bitkit.ChannelFreeRailPayment(paymentHash: "aa", direction: .outbound, status: .failed, preimage: nil)
 
@@ -1145,7 +1066,7 @@ extension ChannelFreeRailTests {
             _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
             XCTFail("Expected the pending Spark payment to refuse the retry")
         } catch {
-            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)")
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
         }
         XCTAssertNil(rail.sentBolt11)
     }
@@ -1164,7 +1085,7 @@ extension ChannelFreeRailTests {
             _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
             XCTFail("Expected the pending Spark payment to refuse the retry")
         } catch {
-            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)")
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
         }
         XCTAssertNil(rail.sentBolt11)
     }
@@ -1196,7 +1117,7 @@ extension ChannelFreeRailTests {
             _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
             XCTFail("Expected the Spark send in flight to refuse the retry")
         } catch {
-            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)")
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)")
         }
         release?.resume()
         _ = try await first.value
@@ -1299,17 +1220,18 @@ extension ChannelFreeRailTests {
     }
 
     func testASendRefusedAtTheRecheckBeforeSubmissionLeavesNoHold() async {
+        struct RecheckRefused: Error {}
         rail.balanceSats = 100_000
         var submissionChecks = 0
         do {
             _ = try await Bitkit.LightningService.shared.send(
                 bolt11: Self.invoice,
-                recheckBeforeSubmission: { throw PaykitPaymentRequestError.requestUnavailable },
+                recheckBeforeSubmission: { throw RecheckRefused() },
                 beforeSubmission: { submissionChecks += 1 }
             )
             XCTFail("Expected the recheck to stop the payment")
         } catch {
-            XCTAssertEqual(error as? PaykitPaymentRequestError, .requestUnavailable)
+            XCTAssertTrue(error is RecheckRefused, "\(error)")
         }
         XCTAssertEqual(rail.sends, 0)
         XCTAssertEqual(submissionChecks, 0)
@@ -1325,10 +1247,6 @@ extension ChannelFreeRailTests {
             _ = try await Bitkit.LightningService.shared.channelFreeRailPayments()
             XCTFail("A disconnected Spark must not read as holding no payments")
         } catch {}
-        let proof = await PaykitLightningPaymentProofLookup.railStatus(paymentHash: "out")
-        guard case .unavailable = proof else { return XCTFail("Expected an unavailable proof, got \(proof)") }
-        // After a restart an older failed channel attempt must not settle a Spark retry Spark can't list yet.
-        XCTAssertEqual(PaykitLightningPaymentProofLookup.combined(ldk: .failed, rail: proof, latestAttempt: nil), .unavailable)
     }
 
     func testSparkHistoryReadsAsEmptyWhereSparkDoesNotRun() async throws {
@@ -1908,7 +1826,7 @@ extension ChannelFreeRailTests {
             _ = try await sendOverACompetingSparkSend(listedAs: .failed, afterCompeting: afterCompeting)
             XCTFail("A send refused for a competing one reported success", file: file, line: line)
         } catch {
-            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)", file: file, line: line)
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)", file: file, line: line)
         }
         XCTAssertEqual(rail.sends, 1, file: file, line: line)
     }
@@ -1943,8 +1861,6 @@ extension ChannelFreeRailTests {
 
         // Spark took the retry but lists only the attempt before it.
         await assertRefusedAsDuplicate()
-        let status = await PaykitLightningPaymentProofLookup.railStatus(paymentHash: hash)
-        XCTAssertEqual(status, .pending, "the retry read as failed by the earlier attempt's failure")
 
         rail.payments.append(
             Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .failed, preimage: nil, timestamp: Self.sparkNow())
@@ -2301,7 +2217,7 @@ extension ChannelFreeRailTests {
             _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
             XCTFail("Expected the send to be refused as a duplicate", file: file, line: line)
         } catch {
-            XCTAssertTrue(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)", file: file, line: line)
+            XCTAssertTrue(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)", file: file, line: line)
         }
         XCTAssertNil(rail.sentBolt11, file: file, line: line)
     }
@@ -2312,7 +2228,7 @@ extension ChannelFreeRailTests {
             _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
             XCTFail("Expected the send to reach the missing node", file: file, line: line)
         } catch {
-            XCTAssertFalse(PrivatePaykitService.isDuplicatePaymentError(error), "\(error)", file: file, line: line)
+            XCTAssertFalse(QuickPayPaymentCoordinator.isDuplicatePayment(error), "\(error)", file: file, line: line)
             XCTAssertTrue("\(error)".contains("nodeNotSetup"), "\(error)", file: file, line: line)
         }
     }
@@ -2344,30 +2260,6 @@ extension ChannelFreeRailTests {
             XCTAssertGreaterThan(next + nextFee, balance, "\(balance) leaves room for more")
         }
         XCTAssertEqual(Bitkit.ChannelFreeRailFees.sendableSats(balanceSats: 100_000), 99750)
-    }
-
-    func testDuplicatePaymentCheckFailsClosedWhenTheRailCannotListItsPayments() async {
-        rail.listError = NSError(domain: "spark", code: 1)
-
-        let attempted = await PrivatePaykitService.shared.hasAttemptedOutboundBolt11Payment(paymentHash: "out")
-        let proof = await PaykitLightningPaymentProofLookup.railStatus(paymentHash: "out")
-
-        XCTAssertNil(attempted, "An unknown attempt must not read as never paid")
-        guard case .unavailable = proof else { return XCTFail("Expected an unavailable proof, got \(proof)") }
-    }
-
-    func testDuplicatePaymentCheckSeesARailAttempt() async {
-        rail.payments = [Bitkit.ChannelFreeRailPayment(paymentHash: "out", direction: .outbound, status: .pending, preimage: nil)]
-        let service = Bitkit.LightningService.shared
-        let nodePayments = service.nodePayments
-        service.nodePayments = { [] }
-        defer { service.nodePayments = nodePayments }
-
-        let attempted = await PrivatePaykitService.shared.hasAttemptedOutboundBolt11Payment(paymentHash: "out")
-        let fresh = await PrivatePaykitService.shared.hasAttemptedOutboundBolt11Payment(paymentHash: "new")
-
-        XCTAssertEqual(attempted, true)
-        XCTAssertEqual(fresh, false)
     }
 
     func testRetriedInvoiceSettlesFromItsLiveAttempt() {
@@ -2422,7 +2314,7 @@ extension ChannelFreeRailTests {
     }
 
     func testTheSendSheetNeverWaitsForTheNodeBeforeARecipientIsDecoded() {
-        for route in [SendRoute.options, .contact, .manual, .comingSoon] {
+        for route in [SendRoute.options, .manual, .comingSoon] {
             XCTAssertTrue(SendSheet.isRecipientStep(route), "\(route)")
         }
         for route in [SendRoute.amount, .confirm, .quickpay, .lnurlPayAmount] {
@@ -2472,10 +2364,9 @@ extension ChannelFreeRailTests {
     }
 
     func testDeferredValidationChecksTheEnteredAmountOfAnAmountlessInvoice() {
-        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 0, enteredSats: 200_000), 200_000)
-        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 0, enteredSats: nil), 0)
-        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: nil, invoiceSats: 1000, enteredSats: 200_000), 1000)
-        XCTAssertEqual(SendSheet.deferredLightningAmount(requested: 5000, invoiceSats: 0, enteredSats: 200_000), 5000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(invoiceSats: 0, enteredSats: 200_000), 200_000)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(invoiceSats: 0, enteredSats: nil), 0)
+        XCTAssertEqual(SendSheet.deferredLightningAmount(invoiceSats: 1000, enteredSats: 200_000), 1000)
     }
 
     func testASyncMissedOnARecipientStepIsValidatedWhenItsTargetOpens() {
@@ -2506,8 +2397,6 @@ extension ChannelFreeRailTests {
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: true))
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: false, hasSavingsHistory: false))
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .amount, paysFromSavings: true, hasSavingsHistory: false))
-        // An incoming request's Confirm picks its source itself, and may move it to Spark
-        XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false, isContactPayment: true))
         // A funded hardware wallet can be chosen on Confirm before the software sync
         XCTAssertFalse(SendSheet.waitsForSavingsSync(route: .confirm, paysFromSavings: true, hasSavingsHistory: false, hasHardwareFunding: true))
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: 100_000, invoiceAmountSats: nil, hardwareFundingSats: 150_000))
@@ -2557,37 +2446,6 @@ extension ChannelFreeRailTests {
         // A 30,120-sat balance in one coin pays 30,000 with no change at 1 sat/vbyte (fee 120), so From must stay reachable
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30110))
         XCTAssertTrue(SendSheet.hardwareCovers(amountSats: nil, invoiceAmountSats: 30000, hardwareFundingSats: 30120))
-    }
-
-    func testAContactPaymentWaitsForSavingsOnceConfirmHasRoutedIt() {
-        let generation = UUID()
-        let settled = SettledContactRoute(generation: generation, source: .onchain)
-        // Confirm still picks the source, and may move it to Spark
-        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: nil, generation: generation, source: .onchain))
-        XCTAssertTrue(SendSheet.contactRoutePending(
-            hasContactPayment: true, settled: SettledContactRoute(generation: UUID(), source: .onchain), generation: generation, source: .onchain
-        ))
-        // Routed and left on Savings: the overlay and its timeout apply
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: settled, generation: generation, source: .onchain))
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: false, settled: nil, generation: generation, source: .onchain))
-    }
-
-    func testASpendingSettlementDoesNotHoldASavingsSelection() {
-        let generation = UUID()
-        let spending = SettledContactRoute(generation: generation, source: .lightning)
-        // Savings picked after Spark or a direct Lightning route stays on Confirm until its own route settles: a stored
-        // balance can't vouch for Savings before the first sync, so From stays usable
-        XCTAssertTrue(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .onchain))
-        XCTAssertFalse(SendSheet.contactRoutePending(hasContactPayment: true, settled: spending, generation: generation, source: .lightning))
-    }
-
-    func testOnlyAnIncomingRequestRoutedToAPayingSourceSettles() {
-        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .direct))
-        XCTAssertTrue(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .leg))
-        // A refusal must stay mounted on Confirm, where its state keeps the swipe off
-        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .refused))
-        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: true, outcome: .stale))
-        XCTAssertFalse(SendConfirmationView.settlesContactRoute(hasRequest: false, outcome: .direct))
     }
 
     func testOnlyTheActiveQuickpayRouteMayStart() {
@@ -2693,12 +2551,6 @@ extension ChannelFreeRailTests {
             hasUsableChannels: false,
             sparkCanPay: false
         ))
-    }
-
-    func testAFundingSwitchKeepsTheTypedBitcoinAmount() {
-        XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: false), 12345)
-        XCTAssertEqual(SendAmountView.draftToKeep(amountSats: 0, usesUsdt: false), 0)
-        XCTAssertNil(SendAmountView.draftToKeep(amountSats: 12345, usesUsdt: true))
     }
 
     func testASpendingConfirmIsHeldWhileItsFallbackWaitsForTheFirstSavingsSync() {
@@ -2955,18 +2807,6 @@ extension ChannelFreeRailTests {
         }
     }
 
-    func testProofSettlesFromTheRailOfTheLatestAttempt() {
-        typealias Lookup = PaykitLightningPaymentProofLookup
-        XCTAssertEqual(Lookup.combined(ldk: .failed, rail: .pending, latestAttempt: .channelFree), .pending)
-        XCTAssertEqual(Lookup.combined(ldk: .failed, rail: .succeeded(preimage: "pp"), latestAttempt: .channelFree), .succeeded(preimage: "pp"))
-        XCTAssertEqual(Lookup.combined(ldk: .failed, rail: .succeeded(preimage: "pp"), latestAttempt: nil), .succeeded(preimage: "pp"))
-        XCTAssertEqual(Lookup.combined(ldk: .pending, rail: .failed, latestAttempt: .ldk), .pending)
-        XCTAssertEqual(Lookup.combined(ldk: .failed, rail: .pending, latestAttempt: nil), .pending, "A retry may still be in flight")
-        XCTAssertEqual(Lookup.combined(ldk: .failed, rail: .unavailable, latestAttempt: nil), .unavailable, "Spark could hold a retry")
-        XCTAssertEqual(Lookup.combined(ldk: .failed, rail: .unknown, latestAttempt: nil), .failed)
-        XCTAssertEqual(Lookup.combined(ldk: .unknown, rail: .unknown, latestAttempt: nil), .unknown)
-    }
-
     func testQuickPayPrefersTheLiveAttemptAcrossRails() {
         let record = QuickPayLedgerRecord(amountCents: 100, dayKey: "2026-11-06", invoicePaymentHash: "cc", paymentId: "cc")
         let ldkFailed = QuickPayReconcileRow(paymentId: "cc", invoicePaymentHash: "cc", isOutboundBolt11: true, status: .failed)
@@ -2990,19 +2830,6 @@ extension ChannelFreeRailTests {
         XCTAssertTrue(Bitkit.LightningService.receivesOnRail(amountSats: nil, readyInboundSats: nil, isPaykitEndpoint: false))
         XCTAssertFalse(Bitkit.LightningService.receivesOnRail(amountSats: 40000, readyInboundSats: 50000, isPaykitEndpoint: false))
         XCTAssertTrue(Bitkit.LightningService.receivesOnRail(amountSats: 60000, readyInboundSats: 50000, isPaykitEndpoint: true))
-    }
-
-    func testAllowanceAutoPayGoesOverSparkWhenTheNodeCantPay() throws {
-        let small = try PaykitAllowanceFixtures.paymentRequest(id: "550e8400-e29b-41d4-a716-446655440011", amount: "0.00001")
-        let large = try PaykitAllowanceFixtures.paymentRequest(id: "550e8400-e29b-41d4-a716-446655440012", amount: "0.001")
-
-        let nodeCanPay = PaykitAllowanceManager.payable([small, large], nodeCanPay: true, sparkSendableSats: nil)
-        let sparkOnly = PaykitAllowanceManager.payable([small, large], nodeCanPay: false, sparkSendableSats: 5000)
-        let neither = PaykitAllowanceManager.payable([small, large], nodeCanPay: false, sparkSendableSats: nil)
-
-        XCTAssertEqual(nodeCanPay.map(\.id), [small.id, large.id])
-        XCTAssertEqual(sparkOnly.map(\.id), [small.id], "Spark pays what it covers; the rest waits")
-        XCTAssertTrue(neither.isEmpty)
     }
 
     func testSparkReadyTriggersOnceUntilItDropsAgain() {

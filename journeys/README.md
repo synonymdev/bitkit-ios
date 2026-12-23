@@ -254,6 +254,26 @@ inset on the address-type toast, on both platforms.
 the Payments tab, but not Discover — it is unimplemented on iOS. Two linked Bitkit instances are
 required to run the suite.
 
+**Paykit journeys during the Paykit v0.2 move.** The Paykit v0.1 screens are removed and
+`PaykitFeatureFlags` keeps the v0.2 ones unreachable, so these journeys can't run until the v0.2 cutover
+PR turns Paykit on. Each suite's flows come back in this stack:
+
+- `contacts`, `pubky-marketplace` and `deeplinks/pubky-contact.xml`: the contacts PR
+  ([bitkit-ios#1680](https://github.com/synonymdev/bitkit-ios/pull/1680)).
+- `payment-requests`, `paykit-amount-layout.xml`, `paykit-quoted-usdt.xml`, `paykit-spark-route.xml` and the
+  contact sends in `send` (`contact-reselect-after-back.xml`, `lightning-fee-review.xml`,
+  `onchain-accepted-result.xml`, `onchain-single-activity.xml`): the requests PR
+  ([bitkit-ios#1683](https://github.com/synonymdev/bitkit-ios/pull/1683)).
+- `allowances` and `subscriptions`: the allowances PR, stacked on the endpoints PR.
+- The Paykit steps of `backup-restore/restore-waits-for-extra-wallets.xml` and
+  `security/wallet-wipe-new-profile.xml`: the backup PR.
+
+The profile journeys that reach the removed contact import and contacts screens wait too:
+`pubky-profile/contact-import-after-leaving.xml`, `pubky-profile/contacts-list-loading.xml`,
+`pubky-profile/ring-choice-rows.xml`, `profile/create-profile.xml` (it waits for Pay Contacts) and the
+imported-contacts runs of `profile/delete-profile.xml`. They come back with the Ring contact import that the
+contacts PR restores. The rest of `pubky-auth`, `profile` and `pubky-profile` keeps running.
+
 ## Porting from Android
 
 When you port an Android feature, port its journeys too — see the Journeys section in `AGENTS.md`.
@@ -273,9 +293,7 @@ outcomes, not parity between the two scheduling implementations.
 
 Some suites are adapted rather than ported verbatim: `pubky-marketplace` because the two-wallet payment runs on regtest here. In `pubky-auth`, the
 watch-only OS handoff journey is iOS-only; `grant-signup.xml` and
-`grant-signup-existing-identity.xml` are shared with Android. `paykit-swap-restore.xml` checks the
-"Payment returned to Savings" toast right after the first block, before the claim confirms, because on
-iOS the toast shows once the claim is broadcast and hides before the Received sheet opens.
+`grant-signup-existing-identity.xml` are shared with Android.
 
 `profile/signup-create-profile.xml` is currently iOS-only. It covers the iOS Profile Error regression
 after staging signup. Android also supports this signup flow, but this journey has not been ported there.

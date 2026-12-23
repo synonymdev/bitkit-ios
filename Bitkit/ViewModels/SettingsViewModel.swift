@@ -239,13 +239,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         quickpayAmount = 5
         quickpayDailyLimitMultiplier = 5
         enableNotifications = false
-        UserDefaults.standard.set(PaykitFeatureFlags.uiEnabledByDefault, forKey: PaykitFeatureFlags.uiEnabledKey)
-        UserDefaults.standard.set(false, forKey: PrivatePaykitService.publishingEnabledKey)
-        UserDefaults.standard.set(false, forKey: PublicPaykitService.publishingEnabledKey)
-        UserDefaults.standard.set(false, forKey: PublicPaykitService.cleanupPendingKey)
-        UserDefaults.standard.set(false, forKey: ContactPaymentsService.confirmedPreferenceKey)
-        UserDefaults.standard.set(true, forKey: PublicPaykitService.lightningPaymentOptionEnabledKey)
-        UserDefaults.standard.set(true, forKey: PublicPaykitService.onchainPaymentOptionEnabledKey)
         ignoresSwitchUnitToast = false
         ignoresHideBalanceToast = false
         requirePinForPayments = false
@@ -524,6 +517,9 @@ class SettingsViewModel: NSObject, ObservableObject {
                     Logger.info("Node already monitors \(addressType); keeping it in the persisted list")
                 }
 
+                // A newly monitored type's reserved addresses may lie past its gap limit, as after a restore: revealed first,
+                // the sync below sees their funds.
+                await ReceiveAddressReservationStore.revealReservedForWallet()
                 // The type is monitored at this point, so a failed sync only delays balances.
                 do {
                     try await lightningService.sync()
@@ -571,10 +567,6 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         wallet?.syncState()
-        if !enabled, let wallet {
-            await PrivatePaykitService.shared.refreshKnownSavedContactEndpoints(wallet: wallet, reason: "address type monitoring changed")
-            await wallet.refreshPublicPaykitAddressIfNeeded()
-        }
         return true
     }
 
@@ -743,6 +735,8 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
 
         syncMonitoredTypesFromNode()
+        // A type monitored only now may hold reserved addresses past its gap limit; revealed first, the sync sees them.
+        await ReceiveAddressReservationStore.revealReservedForWallet()
 
         // The node's primary type is already changed, so a failed sync only delays balances.
         do {
@@ -759,7 +753,9 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     private func generateAndUpdateAddress(addressType: AddressScriptType, wallet: WalletViewModel?) async {
         do {
-            let newAddress = try await PrivatePaykitAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType)
+            let newAddress = try await ReceiveAddressReservationStore.shared.nextNonReservedReceiveAddress(addressType: addressType) {
+                try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1)
+            }
             guard addressType.matchesAddressFormat(newAddress, network: Env.network) else {
                 Logger.error("Generated address did not match expected format for \(addressType.stringValue): \(newAddress)")
                 return
@@ -1095,10 +1091,11 @@ class SettingsViewModel: NSObject, ObservableObject {
 
     /// Restores app cache data from backup
     func restoreAppCacheData(_ cache: AppCacheData) {
+        // The restored receive address may have been published as a Paykit endpoint, so Receive must not hand it out again.
         if let address = cache.onchainAddress, !address.isEmpty {
-            var addresses = Set(defaults.stringArray(forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey) ?? [])
+            var addresses = Set(defaults.stringArray(forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey) ?? [])
             addresses.insert(address)
-            defaults.set(addresses.sorted(), forKey: PrivatePaykitAddressReservationStore.legacyPublicAddressesKey)
+            defaults.set(addresses.sorted(), forKey: ReceiveAddressReservationStore.legacyPublicAddressesKey)
         }
 
         defaults.set(cache.hasSeenContactsIntro, forKey: "hasSeenContactsIntro")

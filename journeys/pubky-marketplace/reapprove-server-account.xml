@@ -2,7 +2,8 @@
   <description>
     Verifies that re-approving a Paykit server offers the existing server accounts instead of
     always creating a new one. Precondition: an isolated wallet with one active server account
-    created by approving the setup fixture once (combined x-bitkit-claim=paykit-access-v1.watch-only-account-v1)
+    created by approving the setup fixture once (x-bitkit-claim=watch-only-account-v1; Paykit v0.2 refuses the
+    fixture's earlier combined claim with paykit-access-v1)
     and completing it with ./pubky-marketplace setup-wait &lt;flow&gt;.
     The server rejects a second /setup flow once the creator exists, while Bitkit can still show success,
     so each later approval uses a fresh reconnect auth URL for the same creator. Fetch the Paykit Server's
@@ -10,13 +11,16 @@
     (with the marketplace profile: curl 'http://127.0.0.1:23101/setup/reconnect?return_to=http%3A%2F%2Flocalhost%3A8080&amp;state=…&amp;creator=…', or the MARKETPLACE_PAYKIT_PORT override)
     and take the auth URL from its "Continue with Bitkit" link (on iOS its data-ios-href, the bitkit://pubky-auth/setup
     form, since Bitkit for iOS has no pubkyauth scheme) HTML-decoded (&amp;amp; becomes &amp;, or Bitkit rejects the request), and the flow id from its flowId. Without an asset
-    parameter it requests the same claims as /setup, the watch-only account included, so the account step is shown;
-    a Paykit-only reconnect has none.
+    parameter it requests the same claims as /setup, the watch-only account included, so the account step is shown.
     The cancel steps need no live authorization relay; the authorize steps need the same fixture runtime as wallet-leg.xml.
+    On Paykit v0.2 Bitkit accepts only watch-only-account-v1 with capabilities exactly /pub/paykit/:rw and refuses
+    this fixture's setup and reconnect claims with the "Invalid auth request" toast, so neither reaches the account
+    step (see README).
   </description>
   <actions>
     <action>Open Settings, Advanced, Server Accounts and record the existing account's name, derivation path and xpub</action>
     <action>Open a reconnect auth URL in the wallet</action>
+    <action>If the toast "Invalid auth request" (id "PubkyAuthInvalidRequestToast") appears instead of the Earn introduction, record it, verify Server Accounts is unchanged and stop the run</action>
     <action>Verify the Earn introduction is visible and tap Approve (id "PubkyAuthWatchOnlyApprove")</action>
     <action>Verify the account choice (id "PubkyAuthChooseAccount") lists the existing account (id "PubkyAuthAccount_1") with its name and derivation path, and a "New account" row (id "PubkyAuthAccountNew")</action>
     <action>Verify "New account" is selected and the existing account is not</action>

@@ -4,8 +4,9 @@ import XCTest
 
 final class UsdtPaymentLinkTests: XCTestCase {
     private let recipient = "0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E"
+    private let usdtToken = "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9"
     private var uri: String {
-        "ethereum:\(PaykitUsdt.token)@42161/transfer?address=\(recipient)"
+        "ethereum:\(usdtToken)@42161/transfer?address=\(recipient)"
     }
 
     func testPaymentLinkPreservesOptionalAtomicAmount() throws {
@@ -21,7 +22,7 @@ final class UsdtPaymentLinkTests: XCTestCase {
             XCTAssertEqual(try resolveUsdtPaymentRoute(input: input, isEnabled: true),
                            .usdtPayment(recipient: recipient, amount: ""))
         }
-        for input in ["0x1234", "0x" + String(repeating: "g", count: 40), PaykitUsdt.token] {
+        for input in ["0x1234", "0x" + String(repeating: "g", count: 40), usdtToken] {
             XCTAssertThrowsError(try resolveUsdtPaymentRoute(input: input, isEnabled: true), input)
         }
         XCTAssertThrowsError(try resolveUsdtPaymentRoute(input: recipient, isEnabled: false))
@@ -37,7 +38,7 @@ final class UsdtPaymentLinkTests: XCTestCase {
                            .usdtPayment(recipient: recipient, amount: amount))
             for enabled in [false, true] {
                 let clipboardSupported = await ClipboardPromptValidator.isSupportedURI(
-                    input, ownPublicKey: nil, contacts: [], isUsdtEnabled: enabled
+                    input, isUsdtEnabled: enabled
                 ) { _ in
                     XCTFail("USDT clipboard inputs must be validated locally")
                     return false
@@ -50,7 +51,7 @@ final class UsdtPaymentLinkTests: XCTestCase {
     func testUnsupportedPaymentLinksCannotOpenTheWallet() {
         for input in [
             uri.replacingOccurrences(of: "@42161", with: "@1"),
-            uri.replacingOccurrences(of: PaykitUsdt.token, with: recipient),
+            uri.replacingOccurrences(of: usdtToken, with: recipient),
             uri + "&uint256=1&uint256=2",
             uri + "&uint256=-1",
             uri + "&unknown=1",

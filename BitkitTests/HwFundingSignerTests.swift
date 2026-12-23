@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import Paykit
 import XCTest
 
 /// Device-signing orchestration coverage for `HwFundingSigner`, exercised in isolation from
@@ -10,55 +9,6 @@ final class HwFundingSignerTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
         try Keychain.deleteAllRetainedHwSends()
-    }
-
-    private func paymentRequestRecord(
-        endpoints: [String] = [PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue],
-        paymentProofs: [PaymentProofRecord] = [],
-        paymentRequestId: String = "550e8400-e29b-41d4-a716-446655440000",
-        state: PaymentRequestLifecycleState = .proposed,
-        recurrence: PaymentRequestRecurrence? = nil
-    ) throws -> PaymentRequestRecord {
-        try PaymentRequestRecord(
-            counterparty: "pubky" + String(repeating: "y", count: 52),
-            paymentRequestId: paymentRequestId,
-            localRole: .payer,
-            state: state,
-            proposalStreamItemId: 1,
-            proposalOutboundMessageId: nil,
-            proposalOutboundStatus: nil,
-            proposalEventId: "650e8400-e29b-41d4-a716-446655440000",
-            proposalAppId: "bitkit",
-            proposalRecordedAt: nil,
-            payerAppId: nil,
-            executionClaimAppId: nil,
-            terms: PaymentRequestTerms(
-                amount: PaymentRequestAmount(value: "0.00001", asset: "btc"),
-                paymentReference: PaymentReference(text: "invoice-123"),
-                proposalExpiresAt: nil,
-                recurrence: recurrence,
-                acceptedPaymentEndpointIdentifiers: endpoints,
-                paymentEndpoints: nil,
-                requiredAppId: "bitkit",
-                conversion: nil,
-                paymentDeadline: nil,
-                metadata: PrivateJsonObject(text: "{}")
-            ),
-            acceptedEventId: nil,
-            acceptedOutboundStatus: nil,
-            acceptanceRecordedAt: nil,
-            rejectedEventId: nil,
-            rejectedOutboundStatus: nil,
-            canceledEventId: nil,
-            canceledOutboundStatus: nil,
-            conversionQuotes: [],
-            paymentProofs: paymentProofs,
-            lastStreamItemId: 1,
-            lastOutboundMessageId: nil,
-            lastOutboundStatus: nil,
-            lastEventAt: "2027-01-15T08:00:00Z",
-            invalidReason: nil
-        )
     }
 
     private func makeSigner(
@@ -191,8 +141,7 @@ final class HwFundingSignerTests: XCTestCase {
                 manager: manager,
                 address: "bc1qtest",
                 sats: 42000,
-                satsPerVByte: 2,
-                hasIncomingRequest: false
+                satsPerVByte: 2
             )
         }
         await Task.yield()
@@ -227,8 +176,7 @@ final class HwFundingSignerTests: XCTestCase {
                 manager: manager,
                 address: "bc1qtest",
                 sats: 42000,
-                satsPerVByte: 2,
-                hasIncomingRequest: false
+                satsPerVByte: 2
             )
             XCTFail("Expected preview preparation to fail")
         } catch {
@@ -267,7 +215,7 @@ final class HwFundingSignerTests: XCTestCase {
             feeSats: 321
         )
 
-        let fee = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, hasIncomingRequest: false)
+        let fee = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2)
 
         XCTAssertEqual(fee, 321)
         XCTAssertEqual(coordinator.previewFeeSats, 321)
@@ -289,7 +237,7 @@ final class HwFundingSignerTests: XCTestCase {
             feeSats: 321
         )
 
-        let fee = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 5, hasIncomingRequest: false)
+        let fee = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 5)
 
         XCTAssertEqual(fee, funding.funding.miningFeeSats)
         XCTAssertEqual(funding.estimateCalls.count, 1)
@@ -302,8 +250,8 @@ final class HwFundingSignerTests: XCTestCase {
         let coordinator = makePreviewCoordinator(funding: funding)
         coordinator.selectWallet("trezor:wallet")
 
-        _ = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, hasIncomingRequest: false)
-        let fee = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, hasIncomingRequest: false)
+        _ = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2)
+        let fee = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2)
 
         XCTAssertEqual(fee, funding.funding.miningFeeSats)
         XCTAssertEqual(funding.estimateCalls.count, 1)
@@ -323,7 +271,7 @@ final class HwFundingSignerTests: XCTestCase {
             feeSats: 321
         )
 
-        let fee = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, hasIncomingRequest: false)
+        let fee = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2)
 
         XCTAssertEqual(fee, funding.funding.miningFeeSats)
         XCTAssertEqual(funding.estimateCalls.count, 1)
@@ -345,7 +293,7 @@ final class HwFundingSignerTests: XCTestCase {
         coordinator.selectWallet("trezor:other")
         coordinator.selectWallet("trezor:wallet")
 
-        _ = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, hasIncomingRequest: false)
+        _ = try await coordinator.preparePreview(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2)
 
         XCTAssertEqual(funding.estimateCalls.count, 1)
     }
@@ -354,162 +302,10 @@ final class HwFundingSignerTests: XCTestCase {
         try await assertCoordinatorRetryReusesSignedPayment(error: HwTransferError.broadcastUncertain)
     }
 
-    func testCoordinatorRoutesOnlyUnverifiedShopBroadcastToPending() async throws {
-        let requestId = PaykitPaymentRequest.ID(
-            paymentRequestId: UUID().uuidString, counterparty: "merchant", billingPeriodStartsAt: nil
-        )
-        for (request, verified) in [(Optional(requestId), false), (Optional(requestId), true), (nil, false)] {
-            let funding = MockHwFunding()
-            let connecting = MockHwConnecting()
-            let coordinator = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: connecting)
-            var route: SendRoute?
-            var completionTxids: [String] = []
-            let result = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qoriginal", sats: 42000, satsPerVByte: 2,
-                afterBroadcast: { result in
-                    route = await coordinator.completionRoute(
-                        result: result, walletId: "trezor:original-ios-wallet", requestId: request, paymentIdentity: "original-payer",
-                        completeContactPayment: { txid in
-                            completionTxids.append(txid)
-                            return verified
-                        }
-                    )
-                }
-            )
-            if let request, !verified {
-                XCTAssertEqual(
-                    route,
-                    .hardwarePending(
-                        requestId: request,
-                        walletId: "trezor:original-ios-wallet",
-                        transactionId: result.txId,
-                        paymentIdentity: "original-payer"
-                    )
-                )
-            } else {
-                XCTAssertEqual(route, .success(paymentId: result.txId, walletId: "trezor:original-ios-wallet"))
-            }
-            XCTAssertEqual(completionTxids, [result.txId])
-            XCTAssertEqual(funding.broadcastCalls, 1)
-            XCTAssertEqual(funding.signCalls, 1)
-        }
-    }
-
     func testCoordinatorRetryReusesSignedPaymentAfterConnectivityFailure() async throws {
         try await assertCoordinatorRetryReusesSignedPayment(
             error: BroadcastError.ElectrumError(errorDetails: "offline")
         )
-    }
-
-    func testCoordinatorDeniedRetryPreservesAttemptedPayment() async throws {
-        let broadcastErrors: [Error] = [
-            HwTransferError.broadcastUncertain,
-            BroadcastError.ElectrumError(errorDetails: "offline"),
-        ]
-
-        for broadcastError in broadcastErrors {
-            let funding = MockHwFunding()
-            let connecting = MockHwConnecting()
-            let manager = HwWalletManager()
-            let coordinator = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: connecting)
-            let identity = "pubky" + String(repeating: "z", count: 52)
-            let request = try XCTUnwrap(PaykitPaymentRequest(record: paymentRequestRecord(
-                endpoints: [PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue]
-            ), now: Date()))
-            let store = PaymentProofMemoryStore()
-            let sdk = PaymentProofSdkMock(identity: identity, records: [])
-            let proofService = PaykitPaymentProofService(sdk: sdk, store: store, logInfo: { _ in }, logWarning: { _ in })
-            var failureOutcomes: [PrivatePaymentListSendOutcome] = []
-            var releases = 0
-            let releaseBeforeDispatch: () async -> Void = {
-                releases += 1
-                await proofService.cancelHardwarePaymentBeforeDispatch(request, paymentIdentity: identity, walletId: "trezor:original-ios-wallet")
-            }
-            var preparationCalls = 0
-            var authorizationCalls = 0
-            var isPaymentAllowed = true
-            let preparePayment: (HwFundingSignedTx) async throws -> Void = { _ in
-                preparationCalls += 1
-                await store.seed([PendingPaykitPaymentProof(
-                    identity: identity, requestId: request.id, paymentAppId: "bitkit",
-                    paymentEndpointIdentifier: PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue,
-                    kind: .onchain, paymentStarted: true, paymentIdentifier: nil, proofData: nil, onchainWalletId: "trezor:original-ios-wallet"
-                )])
-            }
-            let authorizePayment: () async throws -> Void = {
-                authorizationCalls += 1
-                if !isPaymentAllowed {
-                    throw MockHwFunding.TestError()
-                }
-            }
-            funding.broadcastError = broadcastError
-
-            await assertThrowsAsync {
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager,
-                    address: "bc1qtest",
-                    sats: 42000,
-                    satsPerVByte: 2,
-                    beforeFirstBroadcast: preparePayment,
-                    beforeBroadcastAttempt: authorizePayment,
-                    afterFailure: { outcome in
-                        failureOutcomes.append(outcome)
-                        if outcome == .definitePreBroadcastFailure {
-                            await releaseBeforeDispatch()
-                        }
-                    }
-                )
-            }
-
-            funding.broadcastError = nil
-            isPaymentAllowed = false
-            await assertThrowsAsync {
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager,
-                    address: "bc1qtest",
-                    sats: 42000,
-                    satsPerVByte: 2,
-                    beforeFirstBroadcast: preparePayment,
-                    beforeBroadcastAttempt: authorizePayment,
-                    afterFailure: { outcome in
-                        failureOutcomes.append(outcome)
-                        if outcome == .definitePreBroadcastFailure {
-                            await releaseBeforeDispatch()
-                        }
-                    }
-                )
-            }
-
-            XCTAssertTrue(coordinator.hasPendingBroadcast)
-            XCTAssertEqual(funding.broadcastCalls, 1)
-
-            let durableProofs = await store.snapshot()
-            XCTAssertEqual(durableProofs.count, 1)
-            XCTAssertEqual(durableProofs.first?.paymentStarted, true, "Denied attempted retry must retain its durable original proof")
-            XCTAssertEqual(failureOutcomes, [.uncertain, .uncertain])
-            XCTAssertEqual(releases, 0, "Attempted retry incorrectly invoked pre-dispatch proof release")
-            isPaymentAllowed = true
-            _ = try await coordinator.signAndBroadcast(
-                manager: manager,
-                address: "bc1qtest",
-                sats: 42000,
-                satsPerVByte: 2,
-                beforeFirstBroadcast: preparePayment,
-                beforeBroadcastAttempt: authorizePayment,
-                afterFailure: { outcome in
-                    failureOutcomes.append(outcome)
-                    if outcome == .definitePreBroadcastFailure {
-                        await releaseBeforeDispatch()
-                    }
-                }
-            )
-
-            XCTAssertEqual(preparationCalls, 1)
-            XCTAssertEqual(authorizationCalls, 3)
-            XCTAssertEqual(funding.signCalls, 1)
-            XCTAssertEqual(funding.broadcastCalls, 2)
-            XCTAssertEqual(funding.broadcastTransactions, [funding.signedTx.serializedTx, funding.signedTx.serializedTx])
-        }
     }
 
     func testConfirmedBroadcastCompletesProofBeforeReturningToCancelledCaller() async throws {
@@ -531,9 +327,6 @@ final class HwFundingSignerTests: XCTestCase {
         }
         await waitUntil { completionStarted }
         XCTAssertTrue(completionStarted)
-        let wasPaused = await PrivatePaykitService.shared.isBackgroundWorkPaused
-        addTeardownBlock { await PrivatePaykitService.shared.setBackgroundWorkPaused(wasPaused) }
-        await PrivatePaykitService.shared.setBackgroundWorkPaused(true)
         manager.onAppBackgrounded()
         payment.cancel()
         coordinator.cancel()
@@ -544,65 +337,6 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(result.txId, funding.broadcastTxId)
         XCTAssertEqual(funding.broadcastCalls, 1)
         coordinator.completeBroadcast()
-    }
-
-    func testCoordinatorDeniedFirstAttemptDropsPreparedPayment() async throws {
-        let funding = MockHwFunding()
-        let manager = HwWalletManager()
-        let coordinator = makeCoordinator(walletId: "trezor:original-ios-wallet", funding: funding, connecting: MockHwConnecting())
-
-        let identity = "pubky" + String(repeating: "z", count: 52)
-        let request = try XCTUnwrap(PaykitPaymentRequest(record: paymentRequestRecord(
-            endpoints: [PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue]
-        ), now: Date()))
-        let store = PaymentProofMemoryStore()
-        let sdk = PaymentProofSdkMock(identity: identity, records: [])
-        let proofService = PaykitPaymentProofService(sdk: sdk, store: store,
-                                                     hardwareTransactionLookup: PaymentProofHardwareLookup(result: .failure(MockHwFunding
-                                                             .TestError())), logInfo: { _ in }, logWarning: { _ in })
-        let originalProof = PendingPaykitPaymentProof(
-            identity: identity, requestId: request.id, paymentAppId: "bitkit",
-            paymentEndpointIdentifier: PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue,
-            kind: .onchain, paymentStarted: true, paymentIdentifier: nil, proofData: nil,
-            onchainAddress: "bc1qtest", onchainAmountSats: 42000, onchainWalletId: "trezor:original-ios-wallet"
-        )
-        await assertThrowsAsync {
-            _ = try await coordinator.signAndBroadcast(
-                manager: manager,
-                address: "bc1qtest",
-                sats: 42000,
-                satsPerVByte: 2,
-                beforeFirstBroadcast: { _ in
-                    try await proofService.prepare(
-                        request: request, paymentAppId: "bitkit",
-                        paymentEndpointIdentifier: originalProof.paymentEndpointIdentifier,
-                        kind: .onchain
-                    )
-                    try await proofService.markOnchainPaymentStarted(
-                        request,
-                        address: "bc1qtest",
-                        hardwareWalletId: "trezor:original-ios-wallet",
-                        paymentIdentity: identity
-                    )
-                },
-                beforeBroadcastAttempt: { throw MockHwFunding.TestError() },
-                afterFailure: { outcome in
-                    if outcome == .definitePreBroadcastFailure {
-                        await proofService.cancelHardwarePaymentBeforeDispatch(
-                            request,
-                            paymentIdentity: identity,
-                            walletId: "trezor:original-ios-wallet"
-                        )
-                    }
-                }
-            )
-        }
-
-        XCTAssertEqual(funding.signCalls, 1)
-        XCTAssertEqual(funding.broadcastCalls, 0)
-        XCTAssertFalse(coordinator.hasPendingBroadcast)
-        let durableProofs = await store.snapshot()
-        XCTAssertTrue(durableProofs.isEmpty, "Denied first attempt retained its started durable hardware proof despite zero dispatch")
     }
 
     func testCoordinatorCancelKeepsSignedPaymentAfterFailedBroadcast() async throws {
@@ -645,7 +379,6 @@ final class HwFundingSignerTests: XCTestCase {
             let manager = HwWalletManager()
             let coordinator = makeCoordinator(walletId: "trezor:wallet", funding: funding, connecting: MockHwConnecting())
             var preparationCalls = 0
-            var failureOutcomes: [PrivatePaymentListSendOutcome] = []
 
             await assertThrowsAsync {
                 _ = try await coordinator.signAndBroadcast(
@@ -654,15 +387,13 @@ final class HwFundingSignerTests: XCTestCase {
                     sats: 42000,
                     satsPerVByte: 2,
                     beforeFirstBroadcast: { _ in preparationCalls += 1 },
-                    beforeBroadcastAttempt: { throw authorizationError },
-                    afterFailure: { failureOutcomes.append($0) }
+                    beforeBroadcastAttempt: { throw authorizationError }
                 )
             }
 
             XCTAssertEqual(funding.signCalls, 1)
             XCTAssertEqual(funding.broadcastCalls, 0)
             XCTAssertFalse(coordinator.hasPendingBroadcast)
-            XCTAssertEqual(failureOutcomes, [.definitePreBroadcastFailure])
 
             _ = try await coordinator.signAndBroadcast(
                 manager: manager,
@@ -677,75 +408,12 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
-    func testPaymentDeadlineRejectionPreservesOnlyPriorBroadcastUncertainty() async throws {
-        for hadPriorAttempt in [false, true] {
-            for expiresInQueue in [false, true] {
-                let funding = MockHwFunding()
-                let manager = HwWalletManager()
-                let coordinator = makeCoordinator(walletId: "trezor:wallet", funding: funding, connecting: MockHwConnecting())
-                if hadPriorAttempt {
-                    funding.broadcastError = HwTransferError.broadcastUncertain
-                    await assertThrowsAsync {
-                        _ = try await coordinator.signAndBroadcast(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2)
-                    }
-                    funding.broadcastError = nil
-                }
-                let priorNavigationWasUnresolved = coordinator.isBroadcastUnresolved
-                let deadline = PaykitPreciseInstant(date: Date().addingTimeInterval(expiresInQueue ? 60 : -60))
-                funding.broadcastNow = { deadline.date.addingTimeInterval(1) }
-                var outcomes: [PrivatePaymentListSendOutcome] = []
-                do {
-                    _ = try await coordinator.signAndBroadcast(
-                        manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                        paymentDeadline: deadline, afterFailure: { outcomes.append($0) }
-                    )
-                    XCTFail("Expired payment must not broadcast")
-                } catch {
-                    XCTAssertEqual(error as? PaykitPaymentRequestError, .requestExpired)
-                }
-                XCTAssertEqual(funding.broadcastCalls, hadPriorAttempt ? 1 : 0)
-                XCTAssertEqual(outcomes, [hadPriorAttempt ? .uncertain : .definitePreBroadcastFailure])
-                XCTAssertEqual(coordinator.hasPendingBroadcast, hadPriorAttempt)
-                XCTAssertEqual(coordinator.isBroadcastUnresolved, priorNavigationWasUnresolved)
-            }
-        }
-    }
-
-    func testHardwareSubmissionRechecksDeadlineAfterAwaitedPreparation() async throws {
-        let deadline = PaykitPreciseInstant(date: Date().addingTimeInterval(1))
-        let gate = AsyncGate()
-        var callbackEnteredBeforeDeadline = false
-        var nativeCalls = 0
-        let task = Task { @MainActor in
-            do {
-                _ = try await OnChainHwService.broadcastAtBoundary(
-                    paymentDeadline: deadline,
-                    beforeDispatch: {
-                        callbackEnteredBeforeDeadline = Date() < deadline.date
-                        await gate.wait()
-                    },
-                    nativeBroadcast: { nativeCalls += 1; return "unexpected" }
-                )
-                XCTFail("Expiry during preparation must not enter native broadcast")
-            } catch {
-                XCTAssertEqual((error as? PreparedOnchainSendNotSubmitted)?.underlying as? PaykitPaymentRequestError, .requestExpired)
-            }
-        }
-        await waitUntil { callbackEnteredBeforeDeadline }
-        XCTAssertTrue(callbackEnteredBeforeDeadline, "The callback must start while authorization remains valid")
-        try await Task.sleep(nanoseconds: UInt64(max(0, deadline.date.timeIntervalSinceNow + 0.02) * 1_000_000_000))
-        gate.open()
-        await task.value
-        XCTAssertEqual(nativeCalls, 0)
-    }
-
     func testHardwareSubmissionRechecksCancellationAfterAwaitedPreparation() async {
         var prepared = false
         var nativeCalls = 0
         let task = Task { @MainActor in
             do {
                 _ = try await OnChainHwService.broadcastAtBoundary(
-                    paymentDeadline: nil,
                     beforeDispatch: { prepared = true; withUnsafeCurrentTask { $0?.cancel() } },
                     nativeBroadcast: { nativeCalls += 1; return "unexpected" }
                 )
@@ -759,63 +427,10 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(nativeCalls, 0)
     }
 
-    func testRefusedShopRetryExpiryDuringDispatchPreparationKeepsHintAndOriginalBytes() async {
-        let funding = MockHwFunding()
-        let manager = HwWalletManager()
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-        let receipt = funding.signedTx
-        var stored = RetainedHardwareOnchainPayment(signedTx: receipt, hasAttemptedBroadcast: true, isRefusedForNavigation: true)
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let deadline = PaykitPreciseInstant(date: Date().addingTimeInterval(60))
-        let gate = AsyncGate()
-        var preparing = false
-        let task = Task { @MainActor in
-            do {
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                    paymentDeadline: deadline, paymentRequestId: requestId, loadSignedPayment: { stored },
-                    markSignedPaymentRefused: { _, refused in
-                        stored.isRefusedForNavigation = refused
-                        if !refused {
-                            preparing = true; await gate.wait()
-                        }
-                    }
-                )
-                XCTFail("An expiry after awaited preparation must not dispatch")
-            } catch { XCTAssertEqual(error as? PaykitPaymentRequestError, .requestExpired) }
-        }
-        await waitUntil { preparing }
-        XCTAssertTrue(preparing)
-        funding.broadcastNow = { deadline.date.addingTimeInterval(1) }
-        gate.open()
-        await task.value
-        XCTAssertEqual(funding.broadcastCalls, 0)
-        XCTAssertEqual(funding.signCalls, 0)
-        XCTAssertEqual(stored.signedTx, receipt)
-        XCTAssertTrue(stored.isRefusedForNavigation)
-        XCTAssertTrue(coordinator.hasPendingBroadcast)
-        XCTAssertTrue(coordinator.canLeave)
-    }
-
-    func testHardwareSubmissionRejectsExpiredDeadlineBeforeCallingElectrum() async throws {
-        do {
-            _ = try await OnChainHwService.shared.broadcastRawTx(
-                serializedTx: "invalid", electrumUrl: "invalid",
-                paymentDeadline: PaykitPreciseInstant(date: Date().addingTimeInterval(-1))
-            )
-            XCTFail("Expired payment must not reach Electrum")
-        } catch {
-            let underlying = (error as? Bitkit.AppError)?.underlyingError ?? error
-            let failure = (underlying as? PreparedOnchainSendNotSubmitted)?.underlying ?? underlying
-            XCTAssertEqual(failure as? PaykitPaymentRequestError, .requestExpired)
-        }
-    }
-
     func testCoordinatorUnknownBroadcastFailureRemainsUncertainAndKeepsPendingPayment() async throws {
         let funding = MockHwFunding()
         let manager = HwWalletManager()
         let coordinator = makeCoordinator(walletId: "trezor:wallet", funding: funding, connecting: MockHwConnecting())
-        var failureOutcomes: [PrivatePaymentListSendOutcome] = []
         funding.broadcastError = MockHwFunding.TestError()
 
         await assertThrowsAsync {
@@ -823,14 +438,12 @@ final class HwFundingSignerTests: XCTestCase {
                 manager: manager,
                 address: "bc1qtest",
                 sats: 42000,
-                satsPerVByte: 2,
-                afterFailure: { failureOutcomes.append($0) }
+                satsPerVByte: 2
             )
         }
 
         XCTAssertTrue(coordinator.hasPendingBroadcast)
         XCTAssertEqual(funding.broadcastCalls, 1)
-        XCTAssertEqual(failureOutcomes, [.uncertain])
 
         funding.broadcastError = nil
         _ = try await coordinator.signAndBroadcast(
@@ -838,13 +451,11 @@ final class HwFundingSignerTests: XCTestCase {
             address: "bc1qtest",
             sats: 42000,
             satsPerVByte: 2,
-            beforeFirstBroadcast: { _ in XCTFail("An attempted payment must not be prepared again") },
-            afterFailure: { failureOutcomes.append($0) }
+            beforeFirstBroadcast: { _ in XCTFail("An attempted payment must not be prepared again") }
         )
 
         XCTAssertEqual(funding.signCalls, 1)
         XCTAssertEqual(funding.broadcastTransactions, [funding.signedTx.serializedTx, funding.signedTx.serializedTx])
-        XCTAssertEqual(failureOutcomes, [.uncertain])
     }
 
     func testCoordinatorRetriesPreparationFailureBeforeBroadcast() async throws {
@@ -991,7 +602,7 @@ final class HwFundingSignerTests: XCTestCase {
             funding.broadcastError = nil
             let connects = connecting.ensureCalls
             let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: connecting, retainedSends: service)
-            let status = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+            let status = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000)
             XCTAssertEqual(status, .retry(funding.signedTx))
             _ = try await reopened.signAndBroadcast(
                 manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
@@ -1039,9 +650,9 @@ final class HwFundingSignerTests: XCTestCase {
                 ? makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
                 : original
             _ = try await retry.preparePreview(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 9, hasIncomingRequest: false
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 9
             )
-            let status = await retry.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+            let status = await retry.retainedSendStatus(address: "bc1qtest", sats: 42000)
             XCTAssertEqual(status, .retry(funding.signedTx))
             try await send(retry, satsPerVByte: 9)
 
@@ -1068,7 +679,7 @@ final class HwFundingSignerTests: XCTestCase {
             feeSats: seededFee
         )
         let fee = try await reopened.preparePreview(
-            manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 99, hasIncomingRequest: false
+            manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 99
         )
 
         XCTAssertEqual(fee, funding.signedTx.miningFeeSats)
@@ -1111,7 +722,7 @@ final class HwFundingSignerTests: XCTestCase {
         reopened.selectWallet("trezor:other")
         reopened.selectWallet("jade:wallet", showsLoading: true)
         let fee = try await reopened.preparePreview(
-            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 99, hasIncomingRequest: false
+            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 99
         )
 
         XCTAssertEqual(fee, funding.signedTx.miningFeeSats)
@@ -1135,7 +746,7 @@ final class HwFundingSignerTests: XCTestCase {
             funding.composeError = MockHwFunding.TestError()
             await assertThrowsAsync {
                 _ = try await coordinator.preparePreview(
-                    manager: HwWalletManager(), address: payment.address, sats: payment.sats, satsPerVByte: 9, hasIncomingRequest: false
+                    manager: HwWalletManager(), address: payment.address, sats: payment.sats, satsPerVByte: 9
                 )
             } _: { error in
                 XCTAssertTrue(error is MockHwFunding.TestError)
@@ -1145,38 +756,11 @@ final class HwFundingSignerTests: XCTestCase {
 
             funding.composeError = nil
             let fee = try await coordinator.preparePreview(
-                manager: HwWalletManager(), address: payment.address, sats: payment.sats, satsPerVByte: 9, hasIncomingRequest: false
+                manager: HwWalletManager(), address: payment.address, sats: payment.sats, satsPerVByte: 9
             )
             XCTAssertEqual(fee, funding.funding.miningFeeSats)
             XCTAssertEqual(funding.estimateCalls.count, 2)
         }
-    }
-
-    func testPreviewComposesWhenTheRetainedSendCannotBeRetried() async throws {
-        let funding = MockHwFunding()
-        let store = MockHwRetainedSendStore()
-        let coordinator = makeCoordinator(
-            walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: HwRetainedSendService(store: store)
-        )
-        funding.broadcastErrors = [Failure.unknown, Failure.refused]
-        await failSend(coordinator)
-        _ = try await coordinator.preparePreview(
-            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 9, hasIncomingRequest: true
-        )
-        XCTAssertEqual(funding.estimateCalls.count, 1, "A Shop payment never reuses an ordinary retained send")
-
-        // A new fee rate each time, so a repeat cannot reuse the fee already composed for the same request.
-        await failSend(coordinator)
-        _ = try await coordinator.preparePreview(
-            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 10, hasIncomingRequest: false
-        )
-        XCTAssertEqual(funding.estimateCalls.count, 2, "A refused retry goes through the warning and signs anew")
-
-        store.setFailures(load: true)
-        _ = try await coordinator.preparePreview(
-            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 11, hasIncomingRequest: false
-        )
-        XCTAssertEqual(funding.estimateCalls.count, 3, "An unreadable store is not a retry")
     }
 
     func testRetainedRetrySatsOnlyCoversARetryToTheSameAddress() async {
@@ -1185,21 +769,19 @@ final class HwFundingSignerTests: XCTestCase {
         let coordinator = makeCoordinator(
             walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: HwRetainedSendService(store: store)
         )
-        let noRecord = await coordinator.retainedRetrySats(address: "bc1qtest", hasIncomingRequest: false)
+        let noRecord = await coordinator.retainedRetrySats(address: "bc1qtest")
         XCTAssertNil(noRecord)
 
         funding.broadcastError = Failure.unknown
         await failSend(coordinator)
 
-        let sameAddress = await coordinator.retainedRetrySats(address: "bc1qtest", hasIncomingRequest: false)
-        let otherAddress = await coordinator.retainedRetrySats(address: "bc1qother", hasIncomingRequest: false)
-        let incoming = await coordinator.retainedRetrySats(address: "bc1qtest", hasIncomingRequest: true)
+        let sameAddress = await coordinator.retainedRetrySats(address: "bc1qtest")
+        let otherAddress = await coordinator.retainedRetrySats(address: "bc1qother")
         XCTAssertEqual(sameAddress, 42000)
         XCTAssertNil(otherAddress)
-        XCTAssertNil(incoming)
 
         store.setFailures(load: true)
-        let unreadable = await coordinator.retainedRetrySats(address: "bc1qtest", hasIncomingRequest: false)
+        let unreadable = await coordinator.retainedRetrySats(address: "bc1qtest")
         XCTAssertNil(unreadable)
     }
 
@@ -1210,7 +792,7 @@ final class HwFundingSignerTests: XCTestCase {
         await failSend(coordinator)
         await failSend(coordinator)
 
-        let refused = await coordinator.retainedRetrySats(address: "bc1qtest", hasIncomingRequest: false)
+        let refused = await coordinator.retainedRetrySats(address: "bc1qtest")
         XCTAssertNil(refused)
     }
 
@@ -1255,7 +837,7 @@ final class HwFundingSignerTests: XCTestCase {
             XCTAssertEqual(record?.serializedTx, funding.signedTx.serializedTx)
             XCTAssertTrue(coordinator.hasPendingBroadcast)
             XCTAssertFalse(coordinator.isBroadcastUnresolved)
-            let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+            let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
             XCTAssertEqual(status, .blocking)
             assertSingleSignature(funding, broadcasts: 2)
         }
@@ -1272,7 +854,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertNil(record)
         XCTAssertTrue(coordinator.hasPendingBroadcast, "The bytes stay in memory for Retry in this sheet")
         XCTAssertTrue(coordinator.canLeave)
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .none)
 
         funding.broadcastError = nil
@@ -1323,7 +905,7 @@ final class HwFundingSignerTests: XCTestCase {
             let connecting = MockHwConnecting()
             let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: connecting, retainedSends: service)
             for coordinator in [original, reopened] {
-                let status = await coordinator.retainedSendStatus(address: address, sats: sats, hasIncomingRequest: false)
+                let status = await coordinator.retainedSendStatus(address: address, sats: sats)
                 XCTAssertEqual(status, .blocking)
                 await assertThrowsAsync {
                     try await self.send(coordinator, address: address, sats: sats)
@@ -1355,7 +937,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(record, original)
         XCTAssertTrue(store.deletedWalletIds.isEmpty)
         XCTAssertFalse(coordinator.hasPendingBroadcast)
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 50000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 50000)
         XCTAssertEqual(status, .none)
         try await send(coordinator, address: "bc1qother", sats: 50000)
         XCTAssertEqual(funding.signCalls, 2)
@@ -1379,7 +961,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertTrue(coordinator.hasPendingBroadcast)
         broadcast.open()
         await assertThrowsAsync { try await payment.value }
-        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(rebroadcastTx, funding.signedTx)
     }
 
@@ -1546,7 +1128,7 @@ final class HwFundingSignerTests: XCTestCase {
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record?.retryWasRefused, true)
         XCTAssertTrue(coordinator.hasPendingBroadcast)
-        let rebroadcast = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let rebroadcast = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(rebroadcast, observableTx, "The sign button stays Retry and needs no current fee rate")
 
         try await send(coordinator)
@@ -1564,7 +1146,7 @@ final class HwFundingSignerTests: XCTestCase {
         let connects = connecting.ensureCalls
 
         let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: connecting, retainedSends: service)
-        let status = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000)
 
         XCTAssertEqual(status, .blocking)
         XCTAssertEqual(connecting.ensureCalls, connects)
@@ -1579,7 +1161,7 @@ final class HwFundingSignerTests: XCTestCase {
         let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
         reopened.consentToNewSignature(address: "bc1qtest", sats: 42000)
 
-        let status = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .none)
         funding.signedTx = newSignedTx
         try await send(reopened)
@@ -1596,10 +1178,10 @@ final class HwFundingSignerTests: XCTestCase {
         await failSend(coordinator)
         funding.broadcastError = nil
 
-        let locked = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let locked = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(locked.retrySignedTx, observableTx)
         try await markObserved(service)
-        let warned = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let warned = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(warned, .blocking)
         let original = try await service.record(walletId: "jade:wallet")
 
@@ -1607,16 +1189,16 @@ final class HwFundingSignerTests: XCTestCase {
         coordinator.discardPreviewFee()
 
         // The fee reload must not lock again from the record that is still there.
-        let reloaded = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
-        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
-        let retrySats = await coordinator.retainedRetrySats(address: "bc1qtest", hasIncomingRequest: false)
+        let reloaded = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
+        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000)
+        let retrySats = await coordinator.retainedRetrySats(address: "bc1qtest")
         XCTAssertEqual(reloaded, .none, "No lock and no second warning")
         XCTAssertNil(rebroadcastTx, "Neither the fee nor the Retry label comes from the old bytes")
         XCTAssertNil(retrySats)
         XCTAssertFalse(coordinator.hasPendingBroadcast)
         XCTAssertEqual(coordinator.previewFeeSats, 0)
         let fee = try await coordinator.preparePreview(
-            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 9, hasIncomingRequest: false
+            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 9
         )
         XCTAssertEqual(funding.estimateCalls.count, 1)
         XCTAssertEqual(fee, funding.funding.miningFeeSats)
@@ -1637,11 +1219,11 @@ final class HwFundingSignerTests: XCTestCase {
         funding.broadcastError = MockHwFunding.TestError()
         await failSend(coordinator)
 
-        let same = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let same = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertNotNil(same.retrySignedTx)
         for payment in [(address: "bc1qother", sats: UInt64(42000)), (address: "bc1qtest", sats: UInt64(50000))] {
-            let status = await coordinator.retainedSendStatus(address: payment.address, sats: payment.sats, hasIncomingRequest: false)
-            let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: payment.address, sats: payment.sats, hasIncomingRequest: false)
+            let status = await coordinator.retainedSendStatus(address: payment.address, sats: payment.sats)
+            let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: payment.address, sats: payment.sats)
             XCTAssertNil(status.retrySignedTx)
             XCTAssertNil(rebroadcastTx)
         }
@@ -1658,7 +1240,7 @@ final class HwFundingSignerTests: XCTestCase {
                     ? makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
                     : original
 
-                let status = await coordinator.retainedSendStatus(address: payment.address, sats: payment.sats, hasIncomingRequest: false)
+                let status = await coordinator.retainedSendStatus(address: payment.address, sats: payment.sats)
                 XCTAssertEqual(status, .none)
                 try await send(coordinator, address: payment.address, sats: payment.sats)
 
@@ -1678,7 +1260,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertTrue(coordinator.hasPendingBroadcast)
 
         _ = try await coordinator.preparePreview(
-            manager: HwWalletManager(), address: "bc1qother", sats: 50000, satsPerVByte: 2, hasIncomingRequest: false
+            manager: HwWalletManager(), address: "bc1qother", sats: 50000, satsPerVByte: 2
         )
 
         XCTAssertFalse(coordinator.hasPendingBroadcast)
@@ -1704,7 +1286,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(record, original)
 
         let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: connecting, retainedSends: service)
-        let status = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .blocking)
         try await send(reopened)
         XCTAssertEqual(funding.signCalls, 1, "Repeating the original rebroadcasts it and never signs again")
@@ -1747,10 +1329,10 @@ final class HwFundingSignerTests: XCTestCase {
             if consents {
                 reopened.consentToNewSignature(address: "bc1qother", sats: 42000)
             }
+            funding.beforeDispatchErrors = [MockHwFunding.TestError()]
             await assertThrowsAsync {
                 _ = try await reopened.signAndBroadcast(
-                    manager: HwWalletManager(), address: "bc1qother", sats: 42000, satsPerVByte: 2,
-                    markSignedPaymentRefused: { _, _ in throw MockHwFunding.TestError() }
+                    manager: HwWalletManager(), address: "bc1qother", sats: 42000, satsPerVByte: 2
                 )
             }
 
@@ -1770,10 +1352,10 @@ final class HwFundingSignerTests: XCTestCase {
 
         let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
         reopened.consentToNewSignature(address: "bc1qtest", sats: 42000)
+        funding.beforeDispatchErrors = [MockHwFunding.TestError()]
         await assertThrowsAsync {
             _ = try await reopened.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                markSignedPaymentRefused: { _, _ in throw MockHwFunding.TestError() }
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2
             )
         }
 
@@ -1823,7 +1405,7 @@ final class HwFundingSignerTests: XCTestCase {
             XCTAssertEqual(record?.serializedTx, funding.signedTx.serializedTx)
             XCTAssertEqual(record?.retryWasRefused, true)
             XCTAssertTrue(coordinator.hasPendingBroadcast)
-            let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+            let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
             XCTAssertEqual(status, .blocking)
         }
     }
@@ -1876,11 +1458,11 @@ final class HwFundingSignerTests: XCTestCase {
 
                     if leavesTheSignScreen {
                         original.cancel()
-                        let status = await original.retainedSendStatus(address: payment.address, sats: payment.sats, hasIncomingRequest: false)
+                        let status = await original.retainedSendStatus(address: payment.address, sats: payment.sats)
                         XCTAssertEqual(status, isObserved && payment.address == "bc1qother" ? .none : .blocking)
                     } else {
                         let rebroadcastTx = await original.retainedRebroadcastTx(
-                            address: payment.address, sats: payment.sats, hasIncomingRequest: false
+                            address: payment.address, sats: payment.sats
                         )
                         XCTAssertNil(rebroadcastTx, "The sign screen keeps its sign label, not Retry")
                         funding.signedTx = newSignedTx
@@ -1907,7 +1489,7 @@ final class HwFundingSignerTests: XCTestCase {
         coordinator.consentToNewSignature(address: "bc1qother", sats: 42000)
         coordinator.cancel()
 
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status, .blocking)
         await assertThrowsAsync {
             try await self.send(coordinator, address: "bc1qother")
@@ -1952,7 +1534,7 @@ final class HwFundingSignerTests: XCTestCase {
         coordinator.consentToNewSignature(address: "bc1qtest", sats: 42000)
 
         let restarted = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
-        let status = await restarted.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await restarted.retainedSendStatus(address: "bc1qtest", sats: 42000)
 
         XCTAssertEqual(status, .blocking)
     }
@@ -2017,10 +1599,10 @@ final class HwFundingSignerTests: XCTestCase {
 
                 let held = try await service.record(walletId: "jade:wallet")
                 XCTAssertEqual(held, original)
-                let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: payment.address, sats: payment.sats, hasIncomingRequest: false)
+                let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: payment.address, sats: payment.sats)
                 XCTAssertNil(rebroadcastTx, "\(failure): the button must not offer the old bytes as a Retry")
                 XCTAssertFalse(coordinator.hasPendingBroadcast)
-                let status = await coordinator.retainedSendStatus(address: payment.address, sats: payment.sats, hasIncomingRequest: false)
+                let status = await coordinator.retainedSendStatus(address: payment.address, sats: payment.sats)
                 XCTAssertEqual(status, .none)
 
                 funding.signedTx = newSignedTx
@@ -2047,9 +1629,9 @@ final class HwFundingSignerTests: XCTestCase {
         funding.broadcastError = nil
         XCTAssertEqual(funding.signCalls, 2)
 
-        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000)
         XCTAssertEqual(rebroadcastTx, newSignedTx, "Retry refers to the new bytes")
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status.retrySignedTx, newSignedTx)
 
         try await send(coordinator, address: "bc1qother")
@@ -2068,8 +1650,8 @@ final class HwFundingSignerTests: XCTestCase {
             funding.broadcastError = nil
 
             coordinator.consentToNewSignature(address: "bc1qother", sats: 42000)
-            let different = await coordinator.retainedSendStatus(address: other.address, sats: other.sats, hasIncomingRequest: false)
-            let back = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+            let different = await coordinator.retainedSendStatus(address: other.address, sats: other.sats)
+            let back = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
 
             XCTAssertNotEqual(different, .none)
             XCTAssertEqual(back, .blocking)
@@ -2085,7 +1667,7 @@ final class HwFundingSignerTests: XCTestCase {
         coordinator.selectWallet("trezor:wallet")
         coordinator.selectWallet("jade:wallet")
 
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .blocking)
     }
 
@@ -2118,7 +1700,7 @@ final class HwFundingSignerTests: XCTestCase {
             coordinator.selectWallet("jade:wallet", initialAvailableSats: 0, showsLoading: true)
             coordinator.endRetainedSendConsent()
 
-            let status = await coordinator.retainedSendStatus(address: address, sats: 42000, hasIncomingRequest: false)
+            let status = await coordinator.retainedSendStatus(address: address, sats: 42000)
             XCTAssertEqual(status, .blocking)
             if !isObservedRepeat {
                 await assertThrowsAsync {
@@ -2175,9 +1757,9 @@ final class HwFundingSignerTests: XCTestCase {
         coordinator.dismissPassphrase()
 
         XCTAssertFalse(coordinator.isPassphraseRequired)
-        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000)
         XCTAssertNil(rebroadcastTx, "The button keeps its sign label, not Retry")
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .none)
 
         await assertPassphrasePromptedByConsentedSend(coordinator)
@@ -2222,7 +1804,7 @@ final class HwFundingSignerTests: XCTestCase {
 
         coordinator.cancel()
 
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .blocking)
     }
 
@@ -2303,7 +1885,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertTrue(store.deletedWalletIds.isEmpty)
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record, original)
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status, .none, "Nothing replaced the record, so the consent still stands")
         XCTAssertFalse(coordinator.hasPendingBroadcast)
 
@@ -2320,9 +1902,9 @@ final class HwFundingSignerTests: XCTestCase {
         address: String,
         line: UInt = #line
     ) async throws {
-        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: address, sats: 42000, hasIncomingRequest: false)
+        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: address, sats: 42000)
         XCTAssertNil(rebroadcastTx, "The button keeps its sign label, not Retry", line: line)
-        let status = await coordinator.retainedSendStatus(address: address, sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: address, sats: 42000)
         XCTAssertEqual(status, .none, line: line)
         XCTAssertFalse(coordinator.hasPendingBroadcast, line: line)
 
@@ -2390,7 +1972,7 @@ final class HwFundingSignerTests: XCTestCase {
 
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record, original)
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .blocking)
     }
 
@@ -2415,7 +1997,7 @@ final class HwFundingSignerTests: XCTestCase {
 
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record, original)
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status, .blocking)
         await assertThrowsAsync {
             try await self.send(coordinator, address: "bc1qother")
@@ -2437,7 +2019,7 @@ final class HwFundingSignerTests: XCTestCase {
 
         coordinator.consentToNewSignature(address: "bc1qother", sats: 42000)
         await failSend(coordinator, address: "bc1qother")
-        let heldTx = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let heldTx = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000)
         XCTAssertEqual(heldTx, newSignedTx, "A connect failure keeps its in-memory Retry and gets no consent")
         await failSend(coordinator, address: "bc1qother")
 
@@ -2463,7 +2045,7 @@ final class HwFundingSignerTests: XCTestCase {
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record?.serializedTx, newSignedTx.serializedTx)
         XCTAssertEqual(record?.retryWasRefused, true)
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status, .blocking)
         XCTAssertEqual(funding.signCalls, 2)
     }
@@ -2489,7 +2071,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(record, observed)
         // An observed record never warns for another payment, so only a record still in doubt shows whether consent is held.
         try store.save(unobserved)
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status, .blocking)
     }
 
@@ -2516,9 +2098,9 @@ final class HwFundingSignerTests: XCTestCase {
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record?.serializedTx, newSignedTx.serializedTx)
         XCTAssertEqual(record?.observed, true)
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .blocking)
-        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(rebroadcastTx, newSignedTx)
     }
 
@@ -2567,7 +2149,7 @@ final class HwFundingSignerTests: XCTestCase {
         broadcast.open()
         await assertThrowsAsync { try await payment.value }
 
-        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qtest", sats: 42000)
         XCTAssertNil(rebroadcastTx, "The old bytes are not offered as a Retry")
 
         // This tap's read is the one that fails, so it stops before any device contact and sends nothing.
@@ -2580,30 +2162,6 @@ final class HwFundingSignerTests: XCTestCase {
         try await assertSignsAnewWithConsent(coordinator, funding: funding, address: "bc1qtest")
         XCTAssertEqual(funding.signCalls, 3)
         XCTAssertEqual(funding.broadcastTransactions, [observableTx.serializedTx, newSignedTx.serializedTx, newSignedTx.serializedTx])
-    }
-
-    func testExpiryInTheBroadcastQueueKeepsConsentAndTheNextTapSignsAnew() async throws {
-        let funding = MockHwFunding()
-        let service = HwRetainedSendService.inMemory()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
-        funding.broadcastError = Failure.unknown
-        await failSend(coordinator)
-        funding.broadcastError = nil
-        let original = try await service.record(walletId: "jade:wallet")
-        funding.signedTx = newSignedTx
-
-        coordinator.consentToNewSignature(address: "bc1qother", sats: 42000)
-        await assertThrowsAsync {
-            _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qother", sats: 42000, satsPerVByte: 2,
-                markSignedPaymentRefused: { _, _ in throw PaykitPaymentRequestError.requestExpired }
-            )
-        }
-
-        XCTAssertEqual(funding.broadcastCalls, 1, "The new bytes never reached the native call")
-        let record = try await service.record(walletId: "jade:wallet")
-        XCTAssertEqual(record, original)
-        try await assertSignsAnewWithConsent(coordinator, funding: funding, address: "bc1qother")
     }
 
     func testFirstAttemptRefusalOfTheNewBytesRestoresTheOldRecord() async throws {
@@ -2623,11 +2181,11 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(record, original)
         XCTAssertEqual(record?.serializedTx, "rawtx")
         XCTAssertFalse(coordinator.hasPendingBroadcast)
-        var status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        var status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status, .none, "The new bytes did not go out, so the consent still stands")
-        status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status.retrySignedTx?.serializedTx, "rawtx")
-        status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status, .blocking, "Changing to another payment ended the consent, so changing back warns again")
 
         funding.broadcastError = nil
@@ -2655,11 +2213,11 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(funding.signCalls, 2)
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record, original)
-        var status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        var status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .none, "The new bytes did not go out, so the consent still stands")
 
         coordinator.cancel()
-        status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .blocking)
     }
 
@@ -2679,9 +2237,9 @@ final class HwFundingSignerTests: XCTestCase {
         var record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record, original)
         XCTAssertTrue(coordinator.hasPendingBroadcast)
-        let oldStatus = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let oldStatus = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(oldStatus.retrySignedTx?.serializedTx, "rawtx")
-        let rebroadcast = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let rebroadcast = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000)
         XCTAssertEqual(rebroadcast, newSignedTx)
 
         // A second connect failure still restores, and the Retry never signs.
@@ -2736,7 +2294,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertFalse(coordinator.hasPendingBroadcast)
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record, original)
-        let rebroadcast = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let rebroadcast = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000)
         XCTAssertNil(rebroadcast)
         funding.broadcastError = nil
         await assertThrowsAsync {
@@ -2763,7 +2321,7 @@ final class HwFundingSignerTests: XCTestCase {
             let record = try await service.record(walletId: "jade:wallet")
             XCTAssertEqual(record, original)
             XCTAssertEqual(record?.serializedTx, observableTx.serializedTx)
-            let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+            let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
             XCTAssertEqual(status, .blocking)
         }
     }
@@ -2809,9 +2367,9 @@ final class HwFundingSignerTests: XCTestCase {
                 let record = try await service.record(walletId: "jade:wallet")
                 XCTAssertEqual(record?.serializedTx, newSignedTx.serializedTx)
                 XCTAssertEqual(record?.address, "bc1qother")
-                let oldStatus = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+                let oldStatus = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
                 XCTAssertEqual(oldStatus, .blocking)
-                let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+                let rebroadcastTx = await coordinator.retainedRebroadcastTx(address: "bc1qother", sats: 42000)
                 XCTAssertEqual(rebroadcastTx, newSignedTx, "No consent comes back, so a Retry refers to the new bytes")
             }
         }
@@ -2852,7 +2410,7 @@ final class HwFundingSignerTests: XCTestCase {
 
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record?.serializedTx, newSignedTx.serializedTx)
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status.retrySignedTx, newSignedTx)
     }
 
@@ -2864,7 +2422,7 @@ final class HwFundingSignerTests: XCTestCase {
         funding.broadcastError = Failure.unknown
         await failSend(coordinator)
 
-        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(status, .blocking)
         await assertThrowsAsync {
             try await self.send(coordinator, address: "bc1qother")
@@ -2880,7 +2438,7 @@ final class HwFundingSignerTests: XCTestCase {
         _ = try await failThenObserve(funding: funding, service: service)
 
         let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
-        _ = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        _ = await reopened.retainedSendStatus(address: "bc1qtest", sats: 42000)
 
         let record = try await service.record(walletId: "jade:wallet")
         XCTAssertEqual(record?.observed, true)
@@ -2892,11 +2450,11 @@ final class HwFundingSignerTests: XCTestCase {
         let service = HwRetainedSendService.inMemory()
         let coordinator = try await failThenObserve(funding: funding, service: service)
 
-        let retrySats = await coordinator.retainedRetrySats(address: "bc1qtest", hasIncomingRequest: false)
+        let retrySats = await coordinator.retainedRetrySats(address: "bc1qtest")
         XCTAssertNil(retrySats)
 
         let fee = try await coordinator.preparePreview(
-            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 9, hasIncomingRequest: false
+            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 9
         )
         XCTAssertEqual(funding.estimateCalls.count, 1, "A genuine repeat composes at today's fee")
         XCTAssertEqual(fee, funding.funding.miningFeeSats)
@@ -2908,13 +2466,11 @@ final class HwFundingSignerTests: XCTestCase {
         _ = try await failThenObserve(funding: funding, service: service)
 
         let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
-        let same = await reopened.retainedRebroadcastTx(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
-        let other = await reopened.retainedRebroadcastTx(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
-        let incoming = await reopened.retainedRebroadcastTx(address: "bc1qtest", sats: 42000, hasIncomingRequest: true)
+        let same = await reopened.retainedRebroadcastTx(address: "bc1qtest", sats: 42000)
+        let other = await reopened.retainedRebroadcastTx(address: "bc1qother", sats: 42000)
 
         XCTAssertEqual(same, observableTx)
         XCTAssertNil(other)
-        XCTAssertNil(incoming)
     }
 
     func testWalletRemovalReleasesAndTheNextAttemptSignsAnew() async throws {
@@ -2939,7 +2495,7 @@ final class HwFundingSignerTests: XCTestCase {
         funding.broadcastError = nil
 
         let other = makeCoordinator(walletId: "trezor:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
-        let status = await other.retainedSendStatus(address: "bc1qother", sats: 50000, hasIncomingRequest: false)
+        let status = await other.retainedSendStatus(address: "bc1qother", sats: 50000)
         XCTAssertEqual(status, .none)
         try await send(other, address: "bc1qother", sats: 50000)
 
@@ -2973,19 +2529,16 @@ final class HwFundingSignerTests: XCTestCase {
         let coordinator = makeCoordinator(
             walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: HwRetainedSendService(store: store)
         )
-        var outcomes: [PrivatePaymentListSendOutcome] = []
 
         await assertThrowsAsync {
             _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                afterFailure: { outcomes.append($0) }
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2
             )
         } _: { error in
             XCTAssertTrue(error is MockHwRetainedSendStore.StoreError, "\(error)")
         }
 
         XCTAssertEqual(funding.broadcastCalls, 0)
-        XCTAssertEqual(outcomes, [.definitePreBroadcastFailure])
         XCTAssertFalse(coordinator.hasPendingBroadcast)
         XCTAssertTrue(coordinator.canLeave)
     }
@@ -2999,7 +2552,7 @@ final class HwFundingSignerTests: XCTestCase {
             walletId: "jade:wallet", funding: funding, connecting: connecting, retainedSends: HwRetainedSendService(store: store)
         )
 
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         await failSend(coordinator)
 
         XCTAssertEqual(status, .blocking)
@@ -3013,11 +2566,11 @@ final class HwFundingSignerTests: XCTestCase {
         let connecting = MockHwConnecting()
 
         let blocked = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: connecting, retainedSends: HwRetainedSendService())
-        let blockedStatus = await blocked.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let blockedStatus = await blocked.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(blockedStatus, .blocking)
 
         let other = makeCoordinator(walletId: "trezor:wallet", funding: funding, connecting: connecting, retainedSends: HwRetainedSendService())
-        let otherStatus = await other.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let otherStatus = await other.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(otherStatus, .none)
 
         XCTAssertEqual(connecting.ensureCalls, 0)
@@ -3051,7 +2604,7 @@ final class HwFundingSignerTests: XCTestCase {
         )
 
         coordinator.consentToNewSignature(address: "bc1qtest", sats: 42000)
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(status, .none)
 
         funding.signError = MockHwFunding.TestError()
@@ -3060,7 +2613,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(funding.signCalls, 1)
         XCTAssertEqual(try Keychain.load(key: .hwRetainedSend(walletId: "jade:wallet")), corrupt, "Rejected on the device: nothing changes")
         coordinator.cancel()
-        let warned = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let warned = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(warned, .blocking)
 
         coordinator.consentToNewSignature(address: "bc1qtest", sats: 42000)
@@ -3080,10 +2633,10 @@ final class HwFundingSignerTests: XCTestCase {
         let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
 
         coordinator.consentToNewSignature(address: "bc1qtest", sats: 42000)
+        funding.beforeDispatchErrors = [MockHwFunding.TestError()]
         await assertThrowsAsync {
             _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                markSignedPaymentRefused: { _, _ in throw MockHwFunding.TestError() }
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2
             )
         }
 
@@ -3106,7 +2659,7 @@ final class HwFundingSignerTests: XCTestCase {
 
         store.setFailures(load: true)
         coordinator.consentToNewSignature(address: "bc1qtest", sats: 42000)
-        let unreadable = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let unreadable = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(unreadable, .blocking)
         await failSend(coordinator)
         XCTAssertEqual(connecting.ensureCalls, connects)
@@ -3115,10 +2668,10 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertTrue(store.deletedWalletIds.isEmpty)
 
         store.setFailures()
-        let consented = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let consented = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         XCTAssertEqual(consented, .none)
         coordinator.cancel()
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
         guard case .retry = status else { return XCTFail("\(status)") }
     }
 
@@ -3127,10 +2680,10 @@ final class HwFundingSignerTests: XCTestCase {
         let service = HwRetainedSendService.inMemory()
         let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
 
+        funding.beforeDispatchErrors = [MockHwFunding.TestError()]
         await assertThrowsAsync {
             _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                markSignedPaymentRefused: { _, _ in throw MockHwFunding.TestError() }
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2
             )
         }
 
@@ -3147,10 +2700,10 @@ final class HwFundingSignerTests: XCTestCase {
         funding.broadcastError = Failure.unknown
         await failSend(coordinator)
 
+        funding.beforeDispatchErrors = [MockHwFunding.TestError()]
         await assertThrowsAsync {
             _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                markSignedPaymentRefused: { _, _ in throw MockHwFunding.TestError() }
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2
             )
         }
 
@@ -3167,13 +2720,11 @@ final class HwFundingSignerTests: XCTestCase {
         let service = HwRetainedSendService(store: store)
         let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
 
+        funding.beforeDispatchErrors = [MockHwFunding.TestError()]
+        store.setFailures(delete: true)
         await assertThrowsAsync {
             _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                markSignedPaymentRefused: { _, _ in
-                    store.setFailures(delete: true)
-                    throw MockHwFunding.TestError()
-                }
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2
             )
         }
 
@@ -3185,46 +2736,23 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertTrue(coordinator.canLeave)
     }
 
-    func testIncomingRequestReportsNoRetainedSendWithoutReadingTheStore() async {
-        let funding = MockHwFunding()
-        let store = MockHwRetainedSendStore()
-        let coordinator = makeCoordinator(
-            walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: HwRetainedSendService(store: store)
-        )
-        funding.broadcastError = Failure.unknown
-        await failSend(coordinator)
-
-        let sameIncoming = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: true)
-        let differentIncoming = await coordinator.retainedSendStatus(address: "bc1qother", sats: 50000, hasIncomingRequest: true)
-        XCTAssertEqual(sameIncoming, .none)
-        XCTAssertEqual(differentIncoming, .none)
-
-        store.setFailures(load: true)
-        let unreadableIncoming = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: true)
-        let unreadableOrdinary = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
-        XCTAssertEqual(unreadableIncoming, .none)
-        XCTAssertEqual(unreadableOrdinary, .blocking)
-    }
-
     func testOnlyAnOrdinaryRetryStatusCarriesTheRetainedBytes() async {
         let funding = MockHwFunding()
         let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
         funding.broadcastError = Failure.unknown
         await failSend(coordinator)
 
-        let retry = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
-        let blocking = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000, hasIncomingRequest: false)
-        let incoming = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: true)
+        let retry = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
+        let blocking = await coordinator.retainedSendStatus(address: "bc1qother", sats: 42000)
         XCTAssertEqual(retry.retrySignedTx, funding.signedTx)
         XCTAssertEqual(blocking, .blocking)
         XCTAssertNil(blocking.retrySignedTx)
-        XCTAssertNil(incoming.retrySignedTx)
     }
 
     func testNoWalletReportsNoRetainedSend() async {
         let coordinator = HwSendCoordinator(retainedSends: .inMemory())
 
-        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000, hasIncomingRequest: false)
+        let status = await coordinator.retainedSendStatus(address: "bc1qtest", sats: 42000)
 
         XCTAssertEqual(status, .none)
     }
@@ -3234,21 +2762,18 @@ final class HwFundingSignerTests: XCTestCase {
             let funding = MockHwFunding()
             let service = HwRetainedSendService.inMemory()
             let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
-            var outcomes: [PrivatePaymentListSendOutcome] = []
             funding.broadcastErrors = [firstError, firstError]
 
             for _ in 0 ..< 2 {
                 await assertThrowsAsync {
                     _ = try await coordinator.signAndBroadcast(
-                        manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                        afterFailure: { outcomes.append($0) }
+                        manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2
                     )
                 } _: { error in
                     XCTAssertEqual(error as? HwTransferError, .broadcastUncertain)
                 }
             }
 
-            XCTAssertEqual(outcomes, [.uncertain, .uncertain])
             let record = try await service.record(walletId: "jade:wallet")
             XCTAssertNotNil(record)
         }
@@ -3281,6 +2806,48 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
+    func testRecreatedCoordinatorCannotSignUntilCancelledOwnerFinishes() async throws {
+        let funding = MockHwFunding()
+        let manager = HwWalletManager()
+        let ownership = HardwarePaymentOwnership()
+        let firstCoordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
+        let reopenedCoordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
+        let authorization = AsyncGate()
+        var authorizationStarted = false
+        let first = Task {
+            try await ownership.withHardwarePaymentOwnership(walletId: "jade:wallet") {
+                try await firstCoordinator.signAndBroadcast(
+                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                    beforeBroadcastAttempt: {
+                        authorizationStarted = true
+                        await authorization.wait()
+                    }
+                )
+            }
+        }
+        await waitUntil { authorizationStarted }
+        XCTAssertTrue(authorizationStarted)
+        firstCoordinator.cancel()
+        let sendFromReopenedSheet = {
+            try await ownership.withHardwarePaymentOwnership(walletId: "jade:wallet") {
+                try await reopenedCoordinator.signAndBroadcast(manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2)
+            }
+        }
+        await assertThrowsAsync { _ = try await sendFromReopenedSheet() } _: { error in
+            XCTAssertEqual(error as? HardwarePaymentInProgressError, HardwarePaymentInProgressError())
+        }
+        XCTAssertEqual(funding.signCalls, 1, "the recreated sheet must not sign while the old owner runs")
+        XCTAssertEqual(funding.broadcastCalls, 0)
+        let otherWallet = try await ownership.withHardwarePaymentOwnership(walletId: "jade:other-wallet") { true }
+        XCTAssertTrue(otherWallet, "ownership is scoped to the original hardware wallet")
+        authorization.open()
+        await assertThrowsAsync { _ = try await first.value } _: { error in
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        _ = try await sendFromReopenedSheet()
+        XCTAssertEqual(funding.broadcastCalls, 1)
+    }
+
     func testCancelledOrdinaryBroadcastStaysACancellation() async {
         let funding = MockHwFunding()
         let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
@@ -3293,21 +2860,6 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
-    func testShopBroadcastFailureKeepsItsRawError() async {
-        let funding = MockHwFunding()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        funding.broadcastError = Failure.unknown
-
-        await assertThrowsAsync {
-            _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                paymentRequestId: .init(paymentRequestId: "original", counterparty: "merchant")
-            )
-        } _: { error in
-            XCTAssertEqual("\(error)", "\(Failure.unknown)")
-        }
-    }
-
     func testPreviewOfADifferentPaymentKeepsAttemptedBytes() async throws {
         let funding = MockHwFunding()
         let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
@@ -3316,7 +2868,7 @@ final class HwFundingSignerTests: XCTestCase {
         funding.broadcastError = nil
 
         _ = try await coordinator.preparePreview(
-            manager: HwWalletManager(), address: "bc1qother", sats: 50000, satsPerVByte: 9, hasIncomingRequest: false
+            manager: HwWalletManager(), address: "bc1qother", sats: 50000, satsPerVByte: 9
         )
 
         XCTAssertTrue(coordinator.hasPendingBroadcast)
@@ -3344,50 +2896,6 @@ final class HwFundingSignerTests: XCTestCase {
 
         XCTAssertEqual(funding.signCalls, 2, "The original wallet's durable record must survive the switch")
         XCTAssertEqual(funding.broadcastTransactions.count, 3)
-    }
-
-    func testShopSendKeepsItsClosuresAndNeverUsesTheRetainedSendRecord() async throws {
-        let funding = MockHwFunding()
-        let service = HwRetainedSendService.inMemory()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original", counterparty: "merchant")
-        var retained: [HwFundingSignedTx] = []
-        funding.broadcastError = Failure.unknown
-
-        await assertThrowsAsync {
-            _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId,
-                retainSignedPayment: { retained.append($0) }
-            )
-        }
-
-        XCTAssertEqual(retained, [funding.signedTx])
-        let record = try await service.record(walletId: "jade:wallet")
-        XCTAssertNil(record)
-        XCTAssertTrue(coordinator.isBroadcastUnresolved)
-        await assertThrowsAsync {
-            try await self.send(coordinator, address: "bc1qother")
-        } _: { error in
-            XCTAssertEqual(error as? PaykitPaymentRequestError, .operationInProgress)
-        }
-    }
-
-    func testShopSendIgnoresARetainedOrdinarySend() async throws {
-        let funding = MockHwFunding()
-        let service = HwRetainedSendService.inMemory()
-        funding.broadcastError = Failure.unknown
-        await failSend(makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service))
-        funding.broadcastError = nil
-
-        let shop = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
-        _ = try await shop.signAndBroadcast(
-            manager: HwWalletManager(), address: "bc1qshop", sats: 50000, satsPerVByte: 2,
-            paymentRequestId: .init(paymentRequestId: "original", counterparty: "merchant")
-        )
-
-        XCTAssertEqual(funding.signCalls, 2)
-        let record = try await service.record(walletId: "jade:wallet")
-        XCTAssertEqual(record?.address, "bc1qtest")
     }
 
     // MARK: - Leaving the sign screen
@@ -3433,409 +2941,6 @@ final class HwFundingSignerTests: XCTestCase {
 
         sign.open()
         _ = try await payment.value
-    }
-
-    func testShopBroadcastFailurePreservesSignedPaymentAcrossCancel() async throws {
-        for details in [
-            "offline", "unrecognized backend error",
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -25: disconnected\"",
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -26: unknown refusal\"",
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -25x: bad-txns-inputs-missingorspent\"",
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent-ish\"",
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -26: insufficient fee, rejecting replacement-ish\"",
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -26: insufficient fee, rejecting replacement disconnected\"",
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent",
-            "Broadcast failed: Electrum server error: [\"sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent\"]",
-            "broadcast failed: disconnected", "broadcast failed: unknown refusal",
-            "Broadcast failed: Electrum server error: {\"code\":-26,\"message\":\"unknown refusal\"}",
-            "Broadcast failed: Electrum server error: {\"code\":-26,\"message\":\"disconnected\",\"data\":\"non-final\"}",
-            "Broadcast failed: Electrum server error: {\"code\":1,\"message\":\"the transaction was rejected by network rules.\\n\\ndisconnected\\n[non-final]\"}",
-            "Broadcast failed: Electrum server error: {\"code\":2,\"message\":\"sendrawtransaction RPC error: {\\\"message\\\":\\\"unknown refusal\\\",\\\"data\\\":\\\"non-final\\\"}\"}",
-        ] {
-            let funding = MockHwFunding()
-            let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-            let manager = HwWalletManager()
-            let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-            funding.broadcastError = BroadcastError.ElectrumError(errorDetails: details)
-            await assertThrowsAsync {
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId
-                )
-            }
-            XCTAssertTrue(coordinator.isBroadcastUnresolved)
-            XCTAssertFalse(coordinator.canLeave)
-            coordinator.cancel()
-            XCTAssertTrue(coordinator.hasPendingBroadcast)
-            await assertThrowsAsync {
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                    paymentRequestId: .init(paymentRequestId: "other-request", counterparty: "original-merchant")
-                )
-            }
-            XCTAssertEqual(funding.broadcastCalls, 1)
-            funding.broadcastError = nil
-            _ = try await coordinator.signAndBroadcast(
-                manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId
-            )
-            XCTAssertEqual(funding.signCalls, 1)
-            XCTAssertEqual(funding.broadcastCalls, 2)
-        }
-    }
-
-    func testRetainedConfirmationRepeatSwipeIgnoresPresetAndKeepsOriginalBytes() async throws {
-        let funding = MockHwFunding()
-        let manager = HwWalletManager()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-        let signed = funding.signedTx
-        funding.broadcastError = BroadcastError.ElectrumError(errorDetails: "broadcast failed: min relay fee not met")
-        var authorized = 0
-        for preset: UInt32 in [17, 99] {
-            let rate = try XCTUnwrap(SendConfirmationView.confirmationFeeRate(retained: signed, selected: preset))
-            await assertThrowsAsync {
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: UInt64(rate), paymentRequestId: requestId,
-                    loadSignedPayment: { RetainedHardwareOnchainPayment(signedTx: signed, hasAttemptedBroadcast: true, isRefusedForNavigation: true)
-                    },
-                    beforeFirstBroadcast: { _ in XCTFail("Must not prepare a new payment") },
-                    beforeBroadcastAttempt: { authorized += 1 }
-                )
-            } _: { error in
-                XCTAssertTrue(error is BroadcastError, "Expected the original native refusal, not another request: \(error)")
-            }
-            XCTAssertTrue(coordinator.canLeave)
-        }
-        XCTAssertEqual(authorized, 2)
-        XCTAssertEqual(funding.broadcastCalls, 2)
-        XCTAssertEqual(funding.broadcastTransactions, [signed.serializedTx, signed.serializedTx])
-        XCTAssertTrue(funding.composeCalls.isEmpty)
-        XCTAssertEqual(funding.signCalls, 0)
-    }
-
-    func testShopDefiniteRefusalAllowsLeavingAndRetainsOriginalSignedPayment() async throws {
-        let messages = [
-            "min relay fee not met, 110 < 123",
-            "mempool min fee not met, 110 < 1000",
-            "bad-txns-inputs-missingorspent", "txn-mempool-conflict", "non-final",
-            "the transaction was rejected by network rules.\n\nmin relay fee not met, 100 < 110\n[0200000001...]",
-            "sendrawtransaction RPC error: {\"code\":-26,\"message\":\"bad-txns-inputs-missingorspent\"}",
-        ]
-        let serverErrors = try messages.map { message in
-            let json = try JSONSerialization.data(withJSONObject: ["code": 1, "message": message])
-            return BroadcastError.ElectrumError(errorDetails: "Broadcast failed: Electrum server error: " + String(decoding: json, as: UTF8.self))
-        }
-        let stringErrors = [
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent\"",
-            "Broadcast failed: Electrum server error: \"sendrawtransaction RPC error -26: insufficient fee, rejecting replacement b3f63e62aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; new feerate 0.00001000 BTC/kvB <= old feerate 0.00001018 BTC/kvB\"",
-        ].map { BroadcastError.ElectrumError(errorDetails: $0) }
-        for error in [
-            BroadcastError.InvalidHex(errorDetails: "invalid hex"),
-            BroadcastError.InvalidTransaction(errorDetails: "invalid transaction"),
-            BroadcastError.ElectrumError(errorDetails: "broadcast failed: min relay fee not met"),
-        ] + serverErrors + stringErrors {
-            let funding = MockHwFunding()
-            let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-            let manager = HwWalletManager()
-            let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-            funding.broadcastError = error
-            await assertThrowsAsync {
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId
-                )
-            }
-            XCTAssertFalse(coordinator.isBroadcastUnresolved)
-            XCTAssertTrue(coordinator.canLeave)
-            coordinator.cancel()
-            XCTAssertTrue(coordinator.hasPendingBroadcast)
-            await assertThrowsAsync {
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                    paymentRequestId: .init(paymentRequestId: "other-request", counterparty: "original-merchant")
-                )
-            }
-            XCTAssertEqual(funding.broadcastCalls, 1)
-            funding.broadcastError = nil
-            _ = try await coordinator.signAndBroadcast(
-                manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId
-            )
-            XCTAssertEqual(funding.signCalls, 1)
-            XCTAssertEqual(funding.broadcastCalls, 2)
-        }
-    }
-
-    func testRefusedShopRestoreAndFeeRefreshRemainDismissibleBeforeRetryDispatch() async throws {
-        for relaunch in [false, true] {
-            for (denial, expiresInQueue) in [
-                (PaykitPaymentRequestError.requestExpired, false),
-                (.requestUnavailable, false),
-                (.operationInProgress, false),
-                (.requestExpired, true),
-            ] {
-                let funding = MockHwFunding()
-                let manager = HwWalletManager()
-                let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-                var stored: RetainedHardwareOnchainPayment?
-                let retain: (HwFundingSignedTx) async throws -> Void = {
-                    stored = RetainedHardwareOnchainPayment(
-                        signedTx: $0, hasAttemptedBroadcast: true, isRefusedForNavigation: stored?.isRefusedForNavigation == true
-                    )
-                }
-                let markRefused: (HwFundingSignedTx, Bool) async throws -> Void = { signed, refused in
-                    XCTAssertEqual(stored?.signedTx, signed)
-                    stored?.isRefusedForNavigation = refused
-                }
-                let original = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-                funding.broadcastError = BroadcastError.ElectrumError(errorDetails: "broadcast failed: min relay fee not met")
-                await assertThrowsAsync {
-                    _ = try await original.signAndBroadcast(
-                        manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                        paymentRequestId: requestId, retainSignedPayment: retain, markSignedPaymentRefused: markRefused
-                    )
-                }
-                XCTAssertTrue(original.canLeave)
-                let retry = relaunch ? makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting()) : original
-                if !relaunch {
-                    _ = try await retry.preparePreview(
-                        manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 3, hasIncomingRequest: true
-                    )
-                }
-                funding.broadcastError = nil
-                let deadline = PaykitPreciseInstant(date: Date().addingTimeInterval(60))
-                if expiresInQueue {
-                    funding.broadcastNow = { deadline.date.addingTimeInterval(1) }
-                }
-                await assertThrowsAsync {
-                    _ = try await retry.signAndBroadcast(
-                        manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: relaunch ? 2 : 3,
-                        paymentDeadline: expiresInQueue ? deadline : nil, paymentRequestId: requestId, loadSignedPayment: { stored },
-                        beforeBroadcastAttempt: {
-                            if !expiresInQueue, denial != .operationInProgress {
-                                throw denial
-                            }
-                        },
-                        retainSignedPayment: {
-                            signed in if expiresInQueue {
-                                try await retain(signed)
-                            } else {
-                                throw denial
-                            }
-                        },
-                        markSignedPaymentRefused: markRefused
-                    )
-                }
-                XCTAssertEqual(funding.signCalls, 1)
-                XCTAssertEqual(funding.broadcastCalls, 1)
-                XCTAssertTrue(retry.hasPendingBroadcast)
-                XCTAssertTrue(retry.canLeave, "Restore must preserve refusal navigation before another dispatch")
-                retry.cancel()
-                XCTAssertTrue(retry.hasPendingBroadcast)
-                XCTAssertEqual(stored?.isRefusedForNavigation, true)
-                funding.broadcastNow = Date.init
-                funding.broadcastError = HwTransferError.broadcastUncertain
-                await assertThrowsAsync {
-                    _ = try await retry.signAndBroadcast(
-                        manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: relaunch ? 2 : 3,
-                        paymentRequestId: requestId, loadSignedPayment: { stored },
-                        retainSignedPayment: retain, markSignedPaymentRefused: markRefused
-                    )
-                }
-                XCTAssertEqual(stored?.isRefusedForNavigation, false, "A real new dispatch consumes the navigation hint")
-                XCTAssertFalse(retry.canLeave)
-                XCTAssertEqual(funding.signCalls, 1)
-                XCTAssertEqual(funding.broadcastTransactions, [funding.signedTx.serializedTx, funding.signedTx.serializedTx])
-            }
-        }
-    }
-
-    func testExpiredShopRetryPreservesPriorNavigationStateAndSignedPayment() async throws {
-        for details in ["broadcast failed: min relay fee not met", "offline"] {
-            for expiresInQueue in [false, true] {
-                let funding = MockHwFunding()
-                let manager = HwWalletManager()
-                let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-                let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-                funding.broadcastError = BroadcastError.ElectrumError(errorDetails: details)
-                await assertThrowsAsync {
-                    _ = try await coordinator.signAndBroadcast(
-                        manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId
-                    )
-                }
-                let couldLeave = coordinator.canLeave
-                funding.broadcastError = nil
-                let deadline = PaykitPreciseInstant(date: Date().addingTimeInterval(60))
-                funding.broadcastNow = { deadline.date.addingTimeInterval(1) }
-                var outcomes: [PrivatePaymentListSendOutcome] = []
-                await assertThrowsAsync {
-                    _ = try await coordinator.signAndBroadcast(
-                        manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                        paymentDeadline: deadline, paymentRequestId: requestId,
-                        beforeBroadcastAttempt: {
-                            if !expiresInQueue {
-                                throw PaykitPaymentRequestError.requestExpired
-                            }
-                        },
-                        afterFailure: { outcomes.append($0) }
-                    )
-                }
-                XCTAssertEqual(coordinator.canLeave, couldLeave, "A never-submitted retry must not change prior navigation uncertainty")
-                XCTAssertTrue(coordinator.hasPendingBroadcast)
-                XCTAssertEqual(funding.broadcastCalls, 1)
-                XCTAssertEqual(outcomes, [.uncertain], "The earlier submitted bytes remain guarded")
-                coordinator.cancel()
-                funding.broadcastNow = Date.init
-                _ = try await coordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId
-                )
-                XCTAssertEqual(funding.signCalls, 1)
-                XCTAssertEqual(funding.broadcastTransactions, [funding.signedTx.serializedTx, funding.signedTx.serializedTx])
-            }
-        }
-    }
-
-    func testRestoredShopReceiptRequiresAuthorizationAndNeverSignsAgain() async throws {
-        let funding = MockHwFunding()
-        let manager = HwWalletManager()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-        let receipt = funding.signedTx
-        await assertThrowsAsync {
-            _ = try await coordinator.signAndBroadcast(
-                manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId,
-                loadSignedPayment: { RetainedHardwareOnchainPayment(signedTx: receipt, hasAttemptedBroadcast: true) },
-                beforeFirstBroadcast: { _ in XCTFail("Restored proof must not prepare another payment") },
-                beforeBroadcastAttempt: { throw MockHwFunding.TestError() }
-            )
-        }
-        XCTAssertEqual(funding.signCalls, 0)
-        XCTAssertEqual(funding.broadcastCalls, 0)
-        XCTAssertTrue(coordinator.isBroadcastUnresolved)
-        _ = try await coordinator.signAndBroadcast(
-            manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId,
-            beforeFirstBroadcast: { _ in XCTFail("Original preparation retained") }
-        )
-        XCTAssertEqual(funding.signCalls, 0)
-        XCTAssertEqual(funding.broadcastCalls, 1)
-        XCTAssertEqual(funding.broadcastTransactions, [receipt.serializedTx])
-    }
-
-    func testRestoredUnattemptedShopReceiptDenialIsDefinitelyBeforeDispatch() async {
-        let funding = MockHwFunding()
-        let manager = HwWalletManager()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-        var outcomes: [PrivatePaymentListSendOutcome] = []
-        await assertThrowsAsync {
-            _ = try await coordinator.signAndBroadcast(
-                manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId,
-                loadSignedPayment: { RetainedHardwareOnchainPayment(signedTx: funding.signedTx, hasAttemptedBroadcast: false) },
-                beforeFirstBroadcast: { _ in XCTFail("Restored proof must not prepare another payment") },
-                beforeBroadcastAttempt: { throw MockHwFunding.TestError() },
-                afterFailure: { outcomes.append($0) }
-            )
-        }
-        XCTAssertEqual(outcomes, [.definitePreBroadcastFailure])
-        XCTAssertFalse(coordinator.isBroadcastUnresolved)
-        XCTAssertEqual(funding.signCalls, 0)
-        XCTAssertEqual(funding.broadcastCalls, 0)
-    }
-
-    func testObservedShopPaymentUnlocksOnlyOriginalSignedCandidate() async throws {
-        let funding = MockHwFunding()
-        funding.signedTx = HwFundingSignedTx(
-            serializedTx: "02000000000101f7c5a048189164c6b05b07516b5dbb9c826c601d12dc4ed97f0069618b8b7c160100000000fdffffff024179010000000000160014f066a63663b0d464b31a7a88619beae011c3fb7be80300000000000016001483ea855bb508cb08ed9e8cf9152d8927871c19aa02473044022052c5a15ade616af16f314bcc2ae15bf4ef4996e0f2315794e647ba6c955745b602200f3095f4a7deb39a94716c0fd2001a2fbff1861a8ff0c2015739a40a62891c22012102cb13c86b55418d0e3bccf29115394e1fb6a9f209d3f59dc9bbb0805b253464cb724c0300",
-            miningFeeSats: 141,
-            feeRate: 2,
-            totalSpent: 42141
-        )
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original-request", counterparty: "original-merchant")
-        let identity = "pubky" + String(repeating: "z", count: 52)
-        let txid = try SignedTransactionId.fromHex(funding.signedTx.serializedTx)
-        funding.broadcastError = BroadcastError.ElectrumError(errorDetails: "response lost")
-        let broadcast = AsyncGate()
-        funding.broadcastGate = broadcast
-        let original = PaykitOnchainPaymentResolution(identity: identity, requestId: requestId, transactionId: txid, walletId: "jade:wallet")
-        let payment = Task { try await coordinator.signAndBroadcast(
-            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2, paymentRequestId: requestId
-        ) }
-        await waitUntil { funding.broadcastCalls == 1 }
-        XCTAssertNil(coordinator.resolveObservedShopPayment(original, paymentIdentity: identity, currentIdentity: identity))
-        XCTAssertFalse(coordinator.canLeave)
-        broadcast.open()
-        await assertThrowsAsync { _ = try await payment.value }
-        for unrelated in [
-            PaykitOnchainPaymentResolution(identity: identity, requestId: requestId, transactionId: "other", walletId: "jade:wallet"),
-            PaykitOnchainPaymentResolution(identity: identity, requestId: requestId, transactionId: txid, walletId: "other"),
-            PaykitOnchainPaymentResolution(
-                identity: identity,
-                requestId: .init(paymentRequestId: "other", counterparty: "original-merchant"),
-                transactionId: txid,
-                walletId: "jade:wallet"
-            ),
-            PaykitOnchainPaymentResolution(
-                identity: "pubky" + String(repeating: "x", count: 52),
-                requestId: requestId,
-                transactionId: txid,
-                walletId: "jade:wallet"
-            ),
-        ] {
-            XCTAssertNil(coordinator.resolveObservedShopPayment(unrelated, paymentIdentity: identity, currentIdentity: identity))
-            XCTAssertFalse(coordinator.canLeave)
-        }
-        XCTAssertNil(coordinator.resolveObservedShopPayment(
-            original,
-            paymentIdentity: identity,
-            currentIdentity: "pubky" + String(repeating: "x", count: 52)
-        ))
-        XCTAssertEqual(
-            coordinator.resolveObservedShopPayment(original, paymentIdentity: identity, currentIdentity: identity),
-            .success(paymentId: txid, walletId: "jade:wallet")
-        )
-        XCTAssertTrue(coordinator.canLeave)
-        XCTAssertFalse(coordinator.hasPendingBroadcast)
-        XCTAssertNil(coordinator.resolveObservedShopPayment(original, paymentIdentity: identity, currentIdentity: identity))
-        XCTAssertEqual(funding.signCalls, 1)
-        XCTAssertEqual(funding.broadcastCalls, 1)
-    }
-
-    func testHardwareCandidateSaveFailurePreventsNativeDispatch() async {
-        let funding = MockHwFunding()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        await assertThrowsAsync {
-            _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                paymentRequestId: .init(paymentRequestId: "original", counterparty: "merchant"),
-                retainSignedPayment: { signed in
-                    XCTAssertEqual(signed, funding.signedTx)
-                    XCTAssertEqual(funding.broadcastCalls, 0)
-                    throw MockHwFunding.TestError()
-                }
-            )
-        }
-        XCTAssertEqual(funding.signCalls, 1)
-        XCTAssertEqual(funding.broadcastCalls, 0)
-    }
-
-    func testHardwareCandidateSaveFailureRetriesFreshPreparation() async throws {
-        let funding = MockHwFunding()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original", counterparty: "merchant")
-        var preparations = 0
-        await assertThrowsAsync {
-            _ = try await coordinator.signAndBroadcast(
-                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                paymentRequestId: requestId,
-                beforeFirstBroadcast: { _ in preparations += 1 },
-                retainSignedPayment: { _ in throw MockHwFunding.TestError() }
-            )
-        }
-        _ = try await coordinator.signAndBroadcast(
-            manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-            paymentRequestId: requestId,
-            beforeFirstBroadcast: { _ in preparations += 1 }
-        )
-        XCTAssertEqual(preparations, 2)
-        XCTAssertEqual(funding.broadcastCalls, 1)
     }
 
     func testCoordinatorCannotBeLeftWhileABroadcastIsUnresolved() async throws {
@@ -3947,208 +3052,6 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(result.txId, funding.broadcastTxId)
         XCTAssertEqual(funding.broadcastCalls, 1)
         XCTAssertFalse(coordinator.isSigning)
-    }
-
-    func testCancelledAuthorizationKeepsOwnershipUntilProofCleanupFinishes() async throws {
-        let funding = MockHwFunding()
-        let manager = HwWalletManager()
-        let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let authorization = AsyncGate()
-        let cleanup = AsyncGate()
-        var authorizationStarted = false
-        var cleanupStarted = false
-        var proofStarted = false
-        var outcomes: [PrivatePaymentListSendOutcome] = []
-        let first = Task {
-            try await coordinator.signAndBroadcast(
-                manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                beforeFirstBroadcast: { _ in proofStarted = true },
-                beforeBroadcastAttempt: {
-                    authorizationStarted = true
-                    await authorization.wait()
-                },
-                afterFailure: { outcome in
-                    outcomes.append(outcome)
-                    cleanupStarted = true
-                    await cleanup.wait()
-                    proofStarted = false
-                }
-            )
-        }
-        await waitUntil { authorizationStarted }
-        XCTAssertTrue(proofStarted)
-        coordinator.cancel()
-        authorization.open()
-        await waitUntil { cleanupStarted || !coordinator.isSigning }
-        XCTAssertTrue(cleanupStarted, "Cancellation must release the definitely unsent original proof")
-        XCTAssertEqual(outcomes, [.definitePreBroadcastFailure])
-        XCTAssertEqual(funding.broadcastCalls, 0)
-        var secondPrepared = false
-        let second = Task {
-            try await coordinator.signAndBroadcast(
-                manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                beforeFirstBroadcast: { _ in secondPrepared = true }
-            )
-        }
-        await Task.yield()
-        XCTAssertFalse(secondPrepared, "New proof preparation must wait for the original cleanup")
-        cleanup.open()
-        await assertThrowsAsync { _ = try await first.value } _: { XCTAssertTrue($0 is CancellationError) }
-        await assertThrowsAsync { _ = try await second.value } _: { XCTAssertTrue($0 is CancellationError) }
-        XCTAssertFalse(proofStarted)
-        XCTAssertFalse(coordinator.hasPendingBroadcast)
-        _ = try await signAndBroadcast(coordinator, manager: manager)
-        XCTAssertEqual(funding.broadcastCalls, 1)
-    }
-
-    func testCancellationKeepsReceiptOwnershipUntilRetentionCleanupCompletes() async throws {
-        for cleanupSucceeds in [true, false] {
-            let funding = MockHwFunding()
-            let manager = HwWalletManager()
-            let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-            let retaining = AsyncGate()
-            let clearing = AsyncGate()
-            var receipt: HwFundingSignedTx?
-            var retainingStarted = false
-            var clearingStarted = false
-            var concurrentStarted = false
-            var loads = 0
-            var authCalls = 0
-            let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original", counterparty: "merchant")
-            let send = {
-                try await coordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                    paymentRequestId: requestId,
-                    loadSignedPayment: {
-                        loads += 1
-                        return receipt.map { RetainedHardwareOnchainPayment(signedTx: $0, hasAttemptedBroadcast: false) }
-                    },
-                    beforeBroadcastAttempt: { authCalls += 1 },
-                    retainSignedPayment: { signed in
-                        receipt = signed
-                        retainingStarted = true
-                        await retaining.wait()
-                    },
-                    clearSignedPaymentBeforeDispatch: { _ in
-                        clearingStarted = true
-                        await clearing.wait()
-                        if cleanupSucceeds {
-                            receipt = nil
-                        }
-                        return cleanupSucceeds
-                    }
-                )
-            }
-            let first = Task { try await send() }
-            await waitUntil { retainingStarted }
-            XCTAssertTrue(retainingStarted)
-            coordinator.cancel()
-            let concurrent = Task {
-                concurrentStarted = true
-                return try await send()
-            }
-            await waitUntil { concurrentStarted }
-            retaining.open()
-            await waitUntil { clearingStarted }
-            XCTAssertTrue(clearingStarted)
-            XCTAssertEqual(loads, 1, "no newer attempt may reuse the receipt being cleared")
-            XCTAssertEqual(authCalls, 1)
-            XCTAssertEqual(funding.broadcastCalls, 0)
-            clearing.open()
-            for payment in [first, concurrent] {
-                await assertThrowsAsync {
-                    _ = try await payment.value
-                } _: { error in
-                    XCTAssertTrue(error is CancellationError, "\(error)")
-                }
-            }
-            XCTAssertEqual(coordinator.isBroadcastUnresolved, !cleanupSucceeds)
-            XCTAssertEqual(coordinator.hasPendingBroadcast, !cleanupSucceeds)
-            XCTAssertEqual(receipt == nil, cleanupSucceeds)
-            XCTAssertEqual(funding.broadcastCalls, 0)
-            if cleanupSucceeds {
-                _ = try await send()
-                XCTAssertEqual(funding.broadcastCalls, 1)
-                XCTAssertEqual(loads, 2)
-                XCTAssertNotNil(receipt, "the new submitted attempt retains its own receipt")
-            }
-        }
-    }
-
-    func testRecreatedCoordinatorCannotAdoptReceiptUntilCancelledOwnerFinishesCleanup() async throws {
-        let funding = MockHwFunding()
-        let manager = HwWalletManager()
-        let firstCoordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let reopenedCoordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
-        let proofService = PaykitPaymentProofService(
-            sdk: PaymentProofSdkMock(identity: "pubky" + String(repeating: "z", count: 52), records: []),
-            store: PaymentProofMemoryStore(), logInfo: { _ in }, logWarning: { _ in }
-        )
-        let retaining = AsyncGate()
-        let clearing = AsyncGate()
-        var receipt: HwFundingSignedTx?
-        var retainingStarted = false
-        var clearingStarted = false
-        var loads = 0
-        let requestId = PaykitPaymentRequest.ID(paymentRequestId: "original", counterparty: "merchant")
-        let first = Task {
-            try await proofService.withHardwarePaymentOwnership(walletId: "jade:wallet") {
-                try await firstCoordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                    paymentRequestId: requestId,
-                    loadSignedPayment: { loads += 1; return nil },
-                    retainSignedPayment: { signed in
-                        receipt = signed
-                        retainingStarted = true
-                        await retaining.wait()
-                    },
-                    clearSignedPaymentBeforeDispatch: { _ in
-                        clearingStarted = true
-                        await clearing.wait()
-                        receipt = nil
-                        return true
-                    }
-                )
-            }
-        }
-        await waitUntil { retainingStarted }
-        XCTAssertTrue(retainingStarted)
-        firstCoordinator.cancel()
-        let sendFromReopenedSheet = {
-            try await proofService.withHardwarePaymentOwnership(walletId: "jade:wallet") {
-                try await reopenedCoordinator.signAndBroadcast(
-                    manager: manager, address: "bc1qtest", sats: 42000, satsPerVByte: 2,
-                    paymentRequestId: requestId,
-                    loadSignedPayment: {
-                        loads += 1
-                        return receipt.map { RetainedHardwareOnchainPayment(signedTx: $0, hasAttemptedBroadcast: false) }
-                    },
-                    retainSignedPayment: { receipt = $0 }
-                )
-            }
-        }
-        await assertThrowsAsync { _ = try await sendFromReopenedSheet() } _: { error in
-            XCTAssertEqual(error as? PaykitPaymentRequestError, .operationInProgress)
-        }
-        retaining.open()
-        await waitUntil { clearingStarted }
-        XCTAssertTrue(clearingStarted)
-        await assertThrowsAsync { _ = try await sendFromReopenedSheet() } _: { error in
-            XCTAssertEqual(error as? PaykitPaymentRequestError, .operationInProgress)
-        }
-        XCTAssertEqual(loads, 1, "the recreated sheet must not even load the old owner's receipt")
-        XCTAssertEqual(funding.broadcastCalls, 0)
-        let otherWallet = try await proofService.withHardwarePaymentOwnership(walletId: "jade:other-wallet") { true }
-        XCTAssertTrue(otherWallet, "ownership is scoped to the original hardware wallet")
-        clearing.open()
-        await assertThrowsAsync { _ = try await first.value } _: { error in
-            XCTAssertTrue(error is CancellationError)
-        }
-        XCTAssertNil(receipt)
-        _ = try await sendFromReopenedSheet()
-        XCTAssertEqual(funding.broadcastCalls, 1)
-        XCTAssertEqual(loads, 2)
-        XCTAssertNotNil(receipt, "cleanup from the old owner cannot remove the new payment")
     }
 
     func testCancelWithNothingInFlightKeepsTheSession() async throws {

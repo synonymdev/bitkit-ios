@@ -96,18 +96,6 @@ struct JadeKnownDeviceStore: JadeKnownDeviceStoring {
         }
     }
 
-    func paymentWalletIds() async -> Set<String> {
-        await PaykitPaymentProofService.shared.hardwareWalletIds()
-    }
-
-    func movePayments(fromWalletId: String, toWalletId: String) async {
-        do {
-            try await PaykitPaymentProofService.shared.moveHardwareProofs(fromWalletId: fromWalletId, toWalletId: toWalletId)
-        } catch {
-            Logger.error("Failed to move pending payments to the Jade's wallet id: \(error)", context: "JadeKnownDeviceStore")
-        }
-    }
-
     func droppedWalletIds() -> Set<String> {
         HwKnownDeviceStorage.droppedJadeWalletIds()
     }

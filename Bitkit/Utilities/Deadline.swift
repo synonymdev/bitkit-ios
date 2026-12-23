@@ -6,6 +6,11 @@ func withDeadline<T>(_ timeout: Duration, _ operation: @escaping () async -> T) 
     await withDeadline(until: { try await Task.sleep(for: timeout) }, operation)
 }
 
+/// Returns nil at `deadline`, like `withDeadline(_:_:)`, for steps that share one.
+func withDeadline<T>(_ deadline: ContinuousClock.Instant, _ operation: @escaping () async -> T) async -> T? {
+    await withDeadline(until: { try await Task.sleep(until: deadline, clock: .continuous) }, operation)
+}
+
 /// Returns nil once `deadline` returns, like `withDeadline(_:_:)` with a deadline other than a clock's.
 func withDeadline<T>(until deadline: @escaping () async throws -> Void, _ operation: @escaping () async -> T) async -> T? {
     let (results, continuation) = AsyncStream<T?>.makeStream(bufferingPolicy: .bufferingOldest(1))

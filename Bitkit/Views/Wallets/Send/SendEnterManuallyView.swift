@@ -5,9 +5,7 @@ struct SendEnterManuallyView: View {
     @EnvironmentObject var wallet: WalletViewModel
     @EnvironmentObject var currency: CurrencyViewModel
     @EnvironmentObject var settings: SettingsViewModel
-    @EnvironmentObject var contactsManager: ContactsManager
     @EnvironmentObject var navigation: NavigationViewModel
-    @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var sheets: SheetViewModel
     @EnvironmentObject var scanner: ScannerManager
     @Environment(HwWalletManager.self) private var hwWalletManager
@@ -146,16 +144,6 @@ struct SendEnterManuallyView: View {
         guard !uri.isEmpty, app.isManualEntryInputValid else { return }
         let presentationID = sheets.activeSheetConfiguration?.presentationID
 
-        if let route = resolvePubkyRoute(
-            input: uri,
-            ownPublicKey: pubkyProfile.publicKey,
-            contacts: contactsManager.contacts
-        ) {
-            sheets.hideSheetIfActive(.send, reason: "Manual pubky entry routed to contacts")
-            navigation.navigate(route)
-            return
-        }
-
         if uri.lowercased().hasPrefix("ethereum:") || uri.lowercased().hasPrefix("0x") {
             await scanner.handleSendScan(uri, scope: hwSend.isActive ? .onchainPayments : .unrestricted) { route in
                 if let route {
@@ -238,7 +226,6 @@ struct SendEnterManuallyView: View {
         .environmentObject(WalletViewModel())
         .environmentObject(CurrencyViewModel())
         .environmentObject(SettingsViewModel.shared)
-        .environmentObject(ContactsManager())
         .environmentObject(NavigationViewModel())
         .environmentObject(PubkyProfileManager())
         .environmentObject(SheetViewModel())

@@ -13,8 +13,6 @@ enum SheetID: String, CaseIterable {
     case lnurlWithdraw
     case pubkyAuthApproval
     case notifications
-    case paymentRequests
-    case subscription
     case quickpay
     case nfcIntro
     case usdtIntro
@@ -397,30 +395,6 @@ class SheetViewModel: ObservableObject {
         }
     }
 
-    var paymentRequestsSheetItem: PaymentRequestsSheetItem? {
-        get {
-            guard let config = activeSheetConfiguration, config.id == .paymentRequests else { return nil }
-            return PaymentRequestsSheetItem()
-        }
-        set {
-            if newValue == nil {
-                activeSheetConfiguration = nil
-            }
-        }
-    }
-
-    var subscriptionSheetItem: SubscriptionSheetItem? {
-        get {
-            guard let config = activeSheetConfiguration, config.id == .subscription else { return nil }
-            return config.data as? SubscriptionSheetItem
-        }
-        set {
-            if newValue == nil {
-                activeSheetConfiguration = nil
-            }
-        }
-    }
-
     var usdtIntroSheetItem: UsdtIntroSheetItem? {
         get {
             guard activeSheetConfiguration?.id == .usdtIntro else { return nil }
@@ -571,8 +545,7 @@ class SheetViewModel: ObservableObject {
                 presentationID: config.presentationID,
                 state: config.sendState,
                 initialRoute: initialRoute,
-                hardwareWalletId: sendConfig?.hardwareWalletId,
-                preparation: sendConfig?.preparation
+                hardwareWalletId: sendConfig?.hardwareWalletId
             )
         }
         set {

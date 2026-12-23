@@ -526,7 +526,16 @@ final class WakeUnregistrarTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty)
     }
 
-    private func unregister(failure: Error? = nil) async throws -> Bool {
+    func testAnAnswerAfterAWipeWritesNothingBack() async throws {
+        record = WakeRegistrationRecord(lastTimestamp: 1_790_000_000, sentToGatewayUrl: Self.gatewayUrl)
+
+        let removed = try await unregister { self.record = WakeRegistrationRecord() }
+
+        XCTAssertTrue(removed)
+        XCTAssertEqual(record, WakeRegistrationRecord(), "The next wallet doesn't get the wiped one's record")
+    }
+
+    private func unregister(failure: Error? = nil, whileWaiting: @escaping () -> Void = {}) async throws -> Bool {
         var unregistrar = WakeUnregistrar()
         unregistrar.loadRegistration = { self.record }
         unregistrar.saveRegistration = { self.record = $0 }
@@ -538,6 +547,7 @@ final class WakeUnregistrarTests: XCTestCase {
         }
         unregistrar.unregister = { gatewayUrl, _ in
             self.calls.append(gatewayUrl)
+            whileWaiting()
             if let failure {
                 throw failure
             }

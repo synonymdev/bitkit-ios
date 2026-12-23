@@ -7,16 +7,21 @@
     Precondition: two clean simulator wallets and the integration fixture described in this suite's
     README. Publish fixture Fulcrum at tcp://127.0.0.1:60001 and build both wallets with the local
     E2E regtest settings before first launch. After creating both wallets, use the header profile
-    button and Create path to create a Pubky identity in each wallet, or use a Ring identity whose
-    root secret is available through shared Keychain. Start with the seller wallet
-    open and the fixture's fresh setup auth URL available.
+    button and Create path to create a Pubky identity in each wallet; a pubky linked from Pubky Ring
+    cannot use contacts on Paykit v0.2. Start with the seller wallet open and the fixture's fresh
+    setup auth URL available. On Paykit v0.2 Bitkit refuses the fixture's setup claim (it accepts only
+    watch-only-account-v1 with capabilities exactly /pub/paykit/:rw) and does not receive Payment
+    Requests from its Paykit v0.1 server (see README), so a run stops at the first step until the
+    fixture moves to v0.2.
+    Payment Requests are not on this branch; the request steps below describe Paykit v0.1 and return
+    on paykit-v02/requests-local.
   </description>
   <actions>
     <action>Open the fixture setup auth URL in the seller wallet</action>
+    <action>If the toast "Invalid auth request" (id "PubkyAuthInvalidRequestToast") appears instead of the consent screen, record it and stop the run</action>
     <action>Verify the watch-only consent screen (id "PubkyAuthWatchOnlyConsent") is visible</action>
     <action>Capture the watch-only consent evidence, then tap Approve (id "PubkyAuthWatchOnlyApprove")</action>
     <action>Verify the authorization screen shows exactly /pub/paykit with READ, WRITE access</action>
-    <action>Verify Paykit access (id "PubkyAuthPaykitAccess") describes private Paykit data and messages without sharing identity or spending keys</action>
     <action>Tap Authorize (id "PubkyAuthAuthorize")</action>
     <action>Verify authorization succeeds (id "PubkyAuthOK")</action>
     <action>Tap OK (id "PubkyAuthOK")</action>

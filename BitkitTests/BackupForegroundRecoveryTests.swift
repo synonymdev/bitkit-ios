@@ -1,6 +1,6 @@
 @testable import Bitkit
+import BitkitCore
 import Combine
-import Paykit
 import XCTest
 
 @MainActor
@@ -466,7 +466,7 @@ final class BackupForegroundRecoveryTests: XCTestCase {
             await uploads.record(key)
             let counts = await uploads.counts
             if counts[key] == 1 {
-                throw PaykitError.ConcurrentUpdate(code: "concurrent_update", context: "held lease")
+                throw PubkyError.ConcurrentUpdate(reason: "held lease")
             }
         }, waitForBackupDelay: {
             throw CancellationError()

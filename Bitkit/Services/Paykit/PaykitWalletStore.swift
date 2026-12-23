@@ -1,0 +1,206 @@
+import Foundation
+import Paykit
+import SQLite3
+
+/// Paykit v0.2's protected store: one SQLite file in Application Support, excluded from backup,
+/// with data protection until first unlock so background wakes can open it.
+///
+/// Contract (bindings `WalletStore`): every write needs its live owner, a batch commits atomically
+/// and durably, scans return keys in ascending byte order, and acquisition excludes other
+/// processes until release or process death. Process exclusion is an `flock` per namespace, which
+/// the kernel releases when the process ends.
+final class PaykitWalletStore: WalletStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var db: OpaquePointer?
+    private let lockDirectory: URL
+    private var owners: [String: (owner: Data, fd: Int32)] = [:]
+
+    init(directory: URL) throws {
+        let fm = FileManager.default
+        // Files made in these folders, the WAL and SHM sidecars and each namespace's lock, take their protection class.
+        let protection: [FileAttributeKey: Any] = [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        try fm.setAttributes(protection, ofItemAtPath: directory.path)
+        var dir = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        lockDirectory = directory.appendingPathComponent("locks", isDirectory: true)
+        try fm.createDirectory(at: lockDirectory, withIntermediateDirectories: true)
+        try fm.setAttributes(protection, ofItemAtPath: lockDirectory.path)
+
+        let path = Self.databaseUrl(in: directory).path
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+            | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
+        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
+            throw StorageError.Unavailable
+        }
+        // Every namespace and process shares this file, so a writer waits for another's commit or checkpoint
+        // instead of failing at once with SQLITE_BUSY.
+        sqlite3_busy_timeout(db, Self.busyTimeoutMs)
+        try fm.setAttributes(protection, ofItemAtPath: path)
+        try exec("PRAGMA journal_mode=WAL")
+        try exec("PRAGMA synchronous=FULL")
+        try exec("CREATE TABLE IF NOT EXISTS entries (ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, PRIMARY KEY (ns, k)) WITHOUT ROWID")
+    }
+
+    private static let busyTimeoutMs: Int32 = 5000
+
+    static func databaseUrl(in directory: URL) -> URL {
+        directory.appendingPathComponent("paykit.sqlite")
+    }
+
+    deinit {
+        for (_, held) in owners {
+            flock(held.fd, LOCK_UN)
+            close(held.fd)
+        }
+        sqlite3_close_v2(db)
+    }
+
+    func get(namespace: String, key: Data) throws -> Data? {
+        try lock.withLock {
+            let stmt = try prepare("SELECT v FROM entries WHERE ns = ?1 AND k = ?2")
+            defer { sqlite3_finalize(stmt) }
+            bind(stmt, 1, namespace)
+            bind(stmt, 2, key)
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW: return column(stmt, 0)
+            case SQLITE_DONE: return nil
+            default: throw StorageError.Unavailable
+            }
+        }
+    }
+
+    func scan(namespace: String, prefix: Data, after: Data?, limit: UInt32) throws -> [StoreEntry] {
+        try lock.withLock {
+            // BLOB comparison in SQLite is memcmp, so `ORDER BY k` is ascending byte order.
+            let stmt = try prepare(
+                "SELECT k, v FROM entries WHERE ns = ?1 AND substr(k, 1, ?2) = ?3 AND (?4 IS NULL OR k > ?4) ORDER BY k LIMIT ?5"
+            )
+            defer { sqlite3_finalize(stmt) }
+            bind(stmt, 1, namespace)
+            sqlite3_bind_int64(stmt, 2, Int64(prefix.count))
+            bind(stmt, 3, prefix)
+            if let after {
+                bind(stmt, 4, after)
+            } else {
+                sqlite3_bind_null(stmt, 4)
+            }
+            sqlite3_bind_int64(stmt, 5, Int64(limit))
+            var entries: [StoreEntry] = []
+            while true {
+                switch sqlite3_step(stmt) {
+                case SQLITE_ROW: entries.append(StoreEntry(key: column(stmt, 0), value: column(stmt, 1)))
+                case SQLITE_DONE: return entries
+                default: throw StorageError.Unavailable
+                }
+            }
+        }
+    }
+
+    func acquire(namespace: String, owner: Data) throws -> Bool {
+        try lock.withLock {
+            if let held = owners[namespace] {
+                return held.owner == owner
+            }
+            let path = lockDirectory.appendingPathComponent(Self.fileName(namespace)).path
+            let fd = open(path, O_RDWR | O_CREAT, 0o600)
+            guard fd >= 0 else { throw StorageError.Unavailable }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+                close(fd)
+                return false
+            }
+            owners[namespace] = (owner, fd)
+            return true
+        }
+    }
+
+    func release(namespace: String, owner: Data) throws {
+        lock.withLock {
+            guard let held = owners[namespace], held.owner == owner else { return }
+            flock(held.fd, LOCK_UN)
+            close(held.fd)
+            owners[namespace] = nil
+        }
+    }
+
+    func commitIf(namespace: String, owner: Data, writes: [StoreWrite]) throws -> Bool {
+        try lock.withLock {
+            guard owners[namespace]?.owner == owner else { return false }
+            try exec("BEGIN IMMEDIATE")
+            do {
+                for write in writes {
+                    try apply(write, namespace: namespace)
+                }
+                try exec("COMMIT")
+                return true
+            } catch {
+                // A failed COMMIT may still have applied; only a rollback that succeeds proves nothing did.
+                if sqlite3_exec(db, "ROLLBACK", nil, nil, nil) == SQLITE_OK {
+                    throw StorageError.Unavailable
+                }
+                throw StorageError.Unknown
+            }
+        }
+    }
+
+    // MARK: - SQLite
+
+    private func apply(_ write: StoreWrite, namespace: String) throws {
+        let stmt: OpaquePointer?
+        switch write {
+        case let .put(key, value):
+            stmt = try prepare("INSERT OR REPLACE INTO entries (ns, k, v) VALUES (?1, ?2, ?3)")
+            bind(stmt, 1, namespace)
+            bind(stmt, 2, key)
+            bind(stmt, 3, value)
+        case let .delete(key):
+            stmt = try prepare("DELETE FROM entries WHERE ns = ?1 AND k = ?2")
+            bind(stmt, 1, namespace)
+            bind(stmt, 2, key)
+        case let .deletePrefix(prefix):
+            stmt = try prepare("DELETE FROM entries WHERE ns = ?1 AND substr(k, 1, ?2) = ?3")
+            bind(stmt, 1, namespace)
+            sqlite3_bind_int64(stmt, 2, Int64(prefix.count))
+            bind(stmt, 3, prefix)
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw StorageError.Unavailable }
+    }
+
+    private func exec(_ sql: String) throws {
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw StorageError.Unavailable }
+    }
+
+    private func prepare(_ sql: String) throws -> OpaquePointer? {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw StorageError.Unavailable }
+        return stmt
+    }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private func bind(_ stmt: OpaquePointer?, _ index: Int32, _ text: String) {
+        sqlite3_bind_text(stmt, index, text, -1, Self.transient)
+    }
+
+    private func bind(_ stmt: OpaquePointer?, _ index: Int32, _ data: Data) {
+        data.withUnsafeBytes { raw in
+            // A zero-length blob still binds as a blob, never NULL.
+            _ = sqlite3_bind_blob(stmt, index, raw.baseAddress ?? UnsafeRawPointer(bitPattern: 1), Int32(data.count), Self.transient)
+        }
+    }
+
+    private func column(_ stmt: OpaquePointer?, _ index: Int32) -> Data {
+        let count = Int(sqlite3_column_bytes(stmt, index))
+        guard count > 0, let bytes = sqlite3_column_blob(stmt, index) else { return Data() }
+        return Data(bytes: bytes, count: count)
+    }
+
+    private static func fileName(_ namespace: String) -> String {
+        Data(namespace.utf8).base64EncodedString()
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "+", with: "-") + ".lock"
+    }
+}

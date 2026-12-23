@@ -2,7 +2,6 @@
 import BitkitCore
 import Combine
 import LDKNode
-import Paykit
 import SwiftUI
 import XCTest
 
@@ -38,55 +37,6 @@ final class TransferServiceActivityTests: XCTestCase {
         try await super.tearDown()
         await repointCoreToAppStorage()
         try? FileManager.default.removeItem(atPath: testDbPath)
-    }
-
-    private func paymentRequestRecord(
-        endpoints: [String] = [PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue],
-        paymentProofs: [PaymentProofRecord] = [],
-        paymentRequestId: String = "550e8400-e29b-41d4-a716-446655440000",
-        state: PaymentRequestLifecycleState = .proposed,
-        recurrence: PaymentRequestRecurrence? = nil
-    ) throws -> PaymentRequestRecord {
-        try PaymentRequestRecord(
-            counterparty: "pubky" + String(repeating: "y", count: 52),
-            paymentRequestId: paymentRequestId,
-            localRole: .payer,
-            state: state,
-            proposalStreamItemId: 1,
-            proposalOutboundMessageId: nil,
-            proposalOutboundStatus: nil,
-            proposalEventId: "650e8400-e29b-41d4-a716-446655440000",
-            proposalAppId: "bitkit",
-            proposalRecordedAt: nil,
-            payerAppId: nil,
-            executionClaimAppId: nil,
-            terms: PaymentRequestTerms(
-                amount: PaymentRequestAmount(value: "0.00001", asset: "btc"),
-                paymentReference: PaymentReference(text: "invoice-123"),
-                proposalExpiresAt: nil,
-                recurrence: recurrence,
-                acceptedPaymentEndpointIdentifiers: endpoints,
-                paymentEndpoints: nil,
-                requiredAppId: "bitkit",
-                conversion: nil,
-                paymentDeadline: nil,
-                metadata: PrivateJsonObject(text: "{}")
-            ),
-            acceptedEventId: nil,
-            acceptedOutboundStatus: nil,
-            acceptanceRecordedAt: nil,
-            rejectedEventId: nil,
-            rejectedOutboundStatus: nil,
-            canceledEventId: nil,
-            canceledOutboundStatus: nil,
-            conversionQuotes: [],
-            paymentProofs: paymentProofs,
-            lastStreamItemId: 1,
-            lastOutboundMessageId: nil,
-            lastOutboundStatus: nil,
-            lastEventAt: "2027-01-15T08:00:00Z",
-            invalidReason: nil
-        )
     }
 
     private func makeService() -> Bitkit.TransferService {
@@ -134,7 +84,7 @@ final class TransferServiceActivityTests: XCTestCase {
                                        satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
                                        followupContext: OnchainSendFollowupContext(feeSats: 123, feeRate: 2, tags: [], contact: nil, createdAt: 100))
             let original = try XCTUnwrap(store.snapshot().first)
-            let route = await SendConfirmationView.onchainPendingRoute(txid: txid, requestId: nil, using: service)
+            let route = await SendConfirmationView.onchainPendingRoute(txid: txid, using: service)
             guard case let .onchainPending(context) = route else { return XCTFail("Original send did not retain its Pending identity") }
             XCTAssertEqual(context.attemptId, original.id)
             // Exact native observation and its Passthrough publication precede Pending initialization.
@@ -197,7 +147,7 @@ final class TransferServiceActivityTests: XCTestCase {
         _ = try await service.resumeAcceptedOrdinarySend(walletId: original.walletId)
         let noContext = try await SendPendingScreen.loadOrdinaryPending(using: service, context: nil, walletId: original.walletId)
         XCTAssertNil(noContext.resolution, "Old completed result satisfied a new unsent Pending")
-        let unsentRoute = await SendConfirmationView.onchainPendingRoute(requestId: nil, using: service)
+        let unsentRoute = await SendConfirmationView.onchainPendingRoute(using: service)
         guard case .pending = unsentRoute else { return XCTFail("New unsent route acquired an earlier completed attempt") }
         let contexts = [
             OnchainSendPendingContext(attemptId: UUID(), walletId: original.walletId, txid: txid),
@@ -253,11 +203,10 @@ final class TransferServiceActivityTests: XCTestCase {
         }
         defer { subscription.cancel() }
         let view = SendPendingScreen(
-            paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
+            paymentHash: nil, retryRoute: .confirm, paymentRequest: nil,
             routingCacheResetAttempted: false, attemptService: restarted,
             navigationPath: Binding(get: { path }, set: { path = $0 })
         )
-        .environment(PaykitPaymentRequestManager())
         .environmentObject(CurrencyViewModel())
         .environmentObject(SettingsViewModel.shared)
         .environmentObject(ActivityListViewModel())
@@ -308,11 +257,10 @@ final class TransferServiceActivityTests: XCTestCase {
         var path: [SendRoute] = []
         let context = OnchainSendPendingContext(attemptId: id, walletId: walletId, txid: txid)
         let view = SendPendingScreen(
-            paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: nil,
+            paymentHash: nil, retryRoute: .confirm, paymentRequest: nil,
             routingCacheResetAttempted: false, attemptService: attempts, ordinaryPendingContext: context,
             navigationPath: Binding(get: { path }, set: { path = $0 })
         )
-        .environment(PaykitPaymentRequestManager())
         .environmentObject(CurrencyViewModel())
         .environmentObject(SettingsViewModel.shared)
         .environmentObject(ActivityListViewModel())
@@ -329,7 +277,6 @@ final class TransferServiceActivityTests: XCTestCase {
             window.rootViewController = nil
         }
         try await Task.sleep(for: .milliseconds(500))
-        XCTAssertFalse(PaykitPaymentActivity.shared.shouldDeferRefresh, "Idle Pending must leave discovery and recovery available")
         // Store the positive original result after initialization, without delivering a
         // native callback or a completion event to the already-visible Pending screen.
         _ = try await attempts.observeConfirmedTransaction(txid: txid)
@@ -348,122 +295,21 @@ final class TransferServiceActivityTests: XCTestCase {
         let blocking = try await attempts.blockingAttempt()
         XCTAssertNil(blocking, "An accepted funding must not block later sends")
         XCTAssertTrue(path.isEmpty, "Funding recovery must not mark a new unsent payment successful")
-        XCTAssertFalse(PaykitPaymentActivity.shared.shouldDeferRefresh)
     }
 
     @MainActor
-    func testHardwareShopCandidateDoesNotCreateSentActivityUntilVerified() async throws {
-        let requestId = PaykitPaymentRequest.ID(
-            paymentRequestId: UUID().uuidString, counterparty: "pubky" + String(repeating: "y", count: 52),
-            billingPeriodStartsAt: nil
-        )
+    func testHardwareSendRecordsSentActivityInItsWallet() async throws {
         let walletId = "trezor:original-ios-wallet"
-        for (index, request, verified) in [(0, Optional(requestId), false), (1, Optional(requestId), true), (2, nil, false)] {
-            let txid = String(repeating: ["ab", "cd", "ef"][index], count: 32)
-            let result = HwFundingBroadcastResult(txId: txid, miningFeeSats: 100, feeRate: 2, totalSpent: 1334)
-            await HwSendSignView.recordPaymentResult(
-                result, walletId: walletId, address: "bcrt1qoriginal", amount: 1234,
-                contactPublicKey: requestId.counterparty, tags: ["original tag"], requestId: request, proofVerified: verified
-            )
-            let sent = try await activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)
-            if request != nil, !verified {
-                XCTAssertNil(sent, "The local hardware txid must not become Sent activity without positive observation")
-                let metadata = try await ServiceQueue.background(.core) {
-                    try BitkitCore.getPreActivityMetadata(walletId: walletId, searchKey: txid, searchByAddress: false)
-                }
-                XCTAssertEqual(metadata?.walletId, walletId)
-                XCTAssertEqual(metadata?.txId, txid)
-                XCTAssertEqual(metadata?.address, "bcrt1qoriginal")
-                XCTAssertEqual(metadata?.tags, ["original tag"])
-                // A later positive observation resumes this exact result and existing metadata.
-                await HwSendSignView.recordPaymentResult(
-                    result, walletId: walletId, address: "bcrt1qoriginal", amount: 1234,
-                    contactPublicKey: requestId.counterparty, tags: ["original tag"], requestId: request, proofVerified: true
-                )
-            }
-            let completed = try await activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)
-            XCTAssertEqual(completed?.walletId, walletId)
-            XCTAssertEqual(completed?.txId, txid)
-            XCTAssertEqual(completed?.value, 1234)
-            XCTAssertEqual(completed?.fee, 100)
-        }
-    }
-
-    @MainActor
-    func testDelayedHardwareProofRestoresOriginalSentActivityTagsAndReopenedPending() async throws {
-        let identity = "pubky" + String(repeating: "z", count: 52)
-        let requestId = PaykitPaymentRequest.ID(
-            paymentRequestId: UUID().uuidString, counterparty: "pubky" + String(repeating: "y", count: 52),
-            billingPeriodStartsAt: nil
-        )
-        let walletId = "trezor:original-ios-wallet"
-        let txid = String(repeating: "ab", count: 32)
+        let txid = String(repeating: "ef", count: 32)
         let result = HwFundingBroadcastResult(txId: txid, miningFeeSats: 100, feeRate: 2, totalSpent: 1334)
         await HwSendSignView.recordPaymentResult(
-            result, walletId: walletId, address: "bcrt1qoriginal", amount: 1234,
-            contactPublicKey: requestId.counterparty, tags: ["original tag"], requestId: requestId, proofVerified: false
+            result, walletId: walletId, address: "bcrt1qoriginal", amount: 1234, tags: ["original tag"]
         )
-        let proof = PendingPaykitPaymentProof(
-            identity: identity, requestId: requestId, paymentAppId: "bitkit",
-            paymentEndpointIdentifier: PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue,
-            kind: .onchain, paymentStarted: true, paymentIdentifier: txid, proofData: nil,
-            onchainAddress: "bcrt1qoriginal", onchainAmountSats: 1234, onchainWalletId: walletId
-        )
-        let store = PaymentProofMemoryStore()
-        await store.seed([proof])
-        let sdk = PaymentProofSdkMock(identity: identity, records: [])
-        let lookup = PaymentProofHardwareLookup(result: .success(TransactionDetail(
-            txid: txid, received: 0, sent: 1334, net: -1334, amount: 1234, fee: 100, direction: .sent,
-            blockHeight: nil, timestamp: nil, confirmations: 0, inputs: [], outputs: [], size: 112, vsize: 112, weight: 448, feeRate: 2
-        )))
-        let service = PaykitPaymentProofService(
-            sdk: sdk, store: store, hardwareTransactionLookup: lookup,
-            attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
-        )
-        await service.reconcile()
-        let sent = try await activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)
-        XCTAssertEqual(sent?.txId, txid)
-        XCTAssertEqual(sent?.walletId, walletId)
-        XCTAssertEqual(sent?.value, 1234)
-        XCTAssertEqual(sent?.fee, 100)
-        XCTAssertEqual(sent?.contact, PubkyPublicKeyFormat.normalized(requestId.counterparty))
-        let tags = try await activity.tags(forActivity: txid, walletId: walletId)
-        XCTAssertEqual(tags, ["original tag"])
-        await service.consumeOnchainPaymentResolution(
-            .init(identity: identity, requestId: requestId, transactionId: txid, walletId: walletId),
-            activeIdentity: identity
-        )
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
-        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()))
-        wallet.sendAmountSats = 9999
-        let profile = PubkyProfileManager()
-        profile.publicKey = identity
-        var path: [SendRoute] = []
-        let view = SendPendingScreen(
-            paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
-            routingCacheResetAttempted: false, hardwareWalletId: walletId, hardwareTransactionId: txid,
-            hardwarePaymentIdentity: identity, proofService: service,
-            navigationPath: Binding(get: { path }, set: { path = $0 })
-        )
-        .environment(PaykitPaymentRequestManager())
-        .environmentObject(CurrencyViewModel()).environmentObject(SettingsViewModel.shared)
-        .environmentObject(ActivityListViewModel()).environmentObject(AppViewModel())
-        .environmentObject(NavigationViewModel()).environmentObject(profile)
-        .environmentObject(SheetViewModel()).environmentObject(wallet)
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = UIHostingController(rootView: view)
-        window.isHidden = false
-        defer { window.isHidden = true; window.rootViewController = nil }
-        for _ in 0 ..< 30 where path.isEmpty {
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
-        XCTAssertEqual(path, [.recoveredSuccess(paymentId: txid, walletId: walletId)], "Consumed publisher must not strand durable verified Pending")
-        XCTAssertEqual(wallet.sendAmountSats, 9999)
+        let completed = try await activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)
+        XCTAssertEqual(completed?.walletId, walletId)
+        XCTAssertEqual(completed?.txId, txid)
+        XCTAssertEqual(completed?.value, 1234)
+        XCTAssertEqual(completed?.fee, 100)
     }
 
     @MainActor
@@ -526,160 +372,6 @@ final class TransferServiceActivityTests: XCTestCase {
     }
 
     @MainActor
-    func testHardwarePendingNavigatesBeforeAcknowledgementAndRejectsOtherContexts() async throws {
-        let identity = "pubky" + String(repeating: "z", count: 52)
-        let requestId = PaykitPaymentRequest.ID(
-            paymentRequestId: UUID().uuidString, counterparty: "pubky" + String(repeating: "y", count: 52), billingPeriodStartsAt: nil
-        )
-        let walletId = "trezor:original-ios-wallet"
-        let txid = String(repeating: "ab", count: 32)
-        let request = try XCTUnwrap(PaykitPaymentRequest(record: paymentRequestRecord(
-            endpoints: [PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue], paymentRequestId: requestId.paymentRequestId
-        ), now: Date()))
-        var proof = PendingPaykitPaymentProof(
-            identity: identity, requestId: requestId, paymentAppId: "bitkit",
-            paymentEndpointIdentifier: PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue,
-            kind: .onchain, paymentStarted: true, paymentIdentifier: txid, proofData: txid,
-            onchainAddress: "bcrt1qoriginal", onchainAmountSats: 1234, onchainWalletId: walletId,
-            onchainAcceptanceVerified: true, onchainLocalFollowupComplete: true
-        )
-        proof.onchainResolutionAwaitingConsumption = true
-        let store = PaymentProofMemoryStore()
-        await store.seed([proof])
-        let sdk = PaymentProofSdkMock(identity: identity, records: [])
-        let service = PaykitPaymentProofService(
-            sdk: sdk, store: store, hardwareTransactionLookup: PaymentProofHardwareLookup(result: .failure(CancellationError())),
-            attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
-        )
-        await service.reconcile()
-        await sdk.suspendIdentityStatus()
-        await sdk.setIdentityAvailable(false)
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
-        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()))
-        let otherIdentity = "pubky" + String(repeating: "x", count: 52)
-        let contexts = [(otherIdentity, walletId, txid), (identity, "trezor:other", txid),
-                        (identity, walletId, String(repeating: "cd", count: 32)), (identity, walletId, txid)]
-        for (index, context) in contexts.enumerated() {
-            let isOriginalContext = index == contexts.count - 1
-            if isOriginalContext {
-                await service.consumeOnchainPaymentResolution(
-                    .init(identity: identity, requestId: requestId, transactionId: txid, walletId: walletId), activeIdentity: nil
-                )
-            }
-            let profile = PubkyProfileManager()
-            profile.publicKey = context.0
-            var path: [SendRoute] = []
-            var navigatedOnMainThread = true
-            let navigation = expectation(description: "Hardware resolution navigates only its original context")
-            navigation.isInverted = !isOriginalContext
-            let view = SendPendingScreen(
-                paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
-                routingCacheResetAttempted: false, hardwareWalletId: context.1, hardwareTransactionId: context.2,
-                hardwarePaymentIdentity: identity, proofService: service, navigationPath: Binding(get: { path }, set: {
-                    navigatedOnMainThread = Thread.isMainThread
-                    path = $0
-                    navigation.fulfill()
-                })
-            )
-            .environment(PaykitPaymentRequestManager())
-            .environmentObject(CurrencyViewModel()).environmentObject(SettingsViewModel.shared)
-            .environmentObject(ActivityListViewModel()).environmentObject(AppViewModel())
-            .environmentObject(NavigationViewModel()).environmentObject(profile)
-            .environmentObject(SheetViewModel()).environmentObject(wallet)
-            let window = UIWindow(frame: UIScreen.main.bounds)
-            window.rootViewController = UIHostingController(rootView: view)
-            window.isHidden = false
-            if isOriginalContext {
-                let completed = await service.completeHardwareOnchainPayment(request, paymentIdentity: identity, walletId: walletId, txid: txid)
-                XCTAssertTrue(completed)
-            }
-            await fulfillment(of: [navigation], timeout: 2)
-            XCTAssertEqual(path, isOriginalContext ? [.recoveredSuccess(paymentId: txid, walletId: walletId)] : [])
-            XCTAssertTrue(navigatedOnMainThread)
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-        let beforeAcknowledgement = await store.snapshot()
-        XCTAssertEqual(beforeAcknowledgement, [proof])
-        func hasPendingAcknowledgement() -> Bool {
-            var pending = false
-            let observation = PaykitPaymentProofService.onchainPaymentResolutionPublisher.sink {
-                if $0.requestId == requestId, $0.identity == identity, $0.walletId == walletId, $0.transactionId == txid {
-                    pending = true
-                }
-            }
-            observation.cancel()
-            return pending
-        }
-        XCTAssertTrue(hasPendingAcknowledgement())
-        await sdk.resumeIdentityStatus()
-        let acknowledgementFinished = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !hasPendingAcknowledgement()
-        }, object: nil)
-        await fulfillment(of: [acknowledgementFinished], timeout: 2)
-        let afterFailedAcknowledgement = await store.snapshot()
-        XCTAssertEqual(afterFailedAcknowledgement, [proof], "Unavailable SDK identity must retain the durable proof and acknowledgement")
-    }
-
-    @MainActor
-    func testHardwareProofSubmissionRetryPreservesContactEdits() async throws {
-        let identity = "pubky" + String(repeating: "z", count: 52)
-        let original = "pubky" + String(repeating: "y", count: 52)
-        let reassigned = "pubky" + String(repeating: "x", count: 52)
-        for (index, editedContact) in [String?.none, Optional(reassigned)].enumerated() {
-            let requestId = PaykitPaymentRequest.ID(paymentRequestId: UUID().uuidString, counterparty: original,
-                                                    billingPeriodStartsAt: nil)
-            let walletId = "trezor:original-ios-wallet"
-            let txid = String(repeating: index == 0 ? "ab" : "cd", count: 32)
-            let store = PaymentProofMemoryStore()
-            await store.seed([PendingPaykitPaymentProof(identity: identity, requestId: requestId,
-                                                        paymentAppId: "bitkit",
-                                                        paymentEndpointIdentifier: PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue,
-                                                        kind: .onchain,
-                                                        paymentStarted: true, paymentIdentifier: txid, proofData: nil,
-                                                        onchainAddress: "bcrt1qoriginal",
-                                                        onchainAmountSats: 1234, onchainWalletId: walletId)])
-            let sdk = try PaymentProofSdkMock(identity: identity, records: [paymentRequestRecord(
-                endpoints: [PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue], paymentRequestId: requestId.paymentRequestId
-            )])
-            await sdk.setSubmissionFailure(true)
-            let lookup = PaymentProofHardwareLookup(result: .success(TransactionDetail(
-                txid: txid, received: 0, sent: 1334, net: -1334, amount: 1234, fee: 100, direction: .sent,
-                blockHeight: nil, timestamp: nil, confirmations: 0, inputs: [], outputs: [], size: 112, vsize: 112, weight: 448, feeRate: 2
-            )))
-            func service() -> PaykitPaymentProofService {
-                PaykitPaymentProofService(sdk: sdk, store: store, hardwareTransactionLookup: lookup,
-                                          attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in },
-                                          logWarning: { _ in })
-            }
-            await service().reconcile()
-            let sent = try await activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)
-            XCTAssertEqual(sent?.contact, PubkyPublicKeyFormat.normalized(original))
-            let completedProofs = await store.snapshot()
-            XCTAssertEqual(completedProofs.first?.onchainLocalFollowupComplete, true)
-            let failedSubmissions = await sdk.submissionCount()
-            XCTAssertEqual(failedSubmissions, 1, "Fixture must exercise actual failed SDK submission after local follow-up")
-            try await activity.setContact(editedContact, forActivity: txid, walletId: walletId)
-            await service().reconcile() // restart after SDK failure; original durable proof retained
-            let saved = try await activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)
-            XCTAssertEqual(
-                saved?.contact,
-                editedContact.flatMap(PubkyPublicKeyFormat.normalized),
-                "Proof delivery retry overwrote a later Details contact edit"
-            )
-            let retrySubmissions = await sdk.submissionCount()
-            XCTAssertEqual(retrySubmissions, 2)
-            let lookups = await lookup.calls()
-            XCTAssertEqual(lookups.count, 1, "Verified proof delivery retry must not repeat transaction observation or payment")
-        }
-    }
-
-    @MainActor
     func testReceivedEventPreservesCompletedOrdinaryContactEdits() async throws {
         let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
         let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
@@ -720,116 +412,6 @@ final class TransferServiceActivityTests: XCTestCase {
     }
 
     @MainActor
-    func testHardwarePendingSkipsSavingsGuardAndResolvesOnlyOriginalWalletAndTxid() async throws {
-        let identity = "pubky" + String(repeating: "z", count: 52)
-        let requestId = PaykitPaymentRequest.ID(
-            paymentRequestId: UUID().uuidString, counterparty: "pubky" + String(repeating: "y", count: 52),
-            billingPeriodStartsAt: nil
-        )
-        let walletId = "trezor:original-ios-wallet"
-        let txid = String(repeating: "ab", count: 32)
-        let proof = PendingPaykitPaymentProof(
-            identity: identity, requestId: requestId, paymentAppId: "bitkit",
-            paymentEndpointIdentifier: PublicPaykitService.MethodId.regtestOnchainP2wpkh.rawValue,
-            kind: .onchain, paymentStarted: true, paymentIdentifier: txid, proofData: nil,
-            onchainAddress: "bcrt1qoriginal", onchainAmountSats: 1234, onchainWalletId: walletId
-        )
-        let store = PaymentProofMemoryStore()
-        await store.seed([proof])
-        let sdk = PaymentProofSdkMock(identity: identity, records: [])
-        func lookup(_ txid: String) -> PaymentProofHardwareLookup {
-            PaymentProofHardwareLookup(result: .success(TransactionDetail(
-                txid: txid, received: 0, sent: 1334, net: -1334, amount: 1234, fee: 100, direction: .sent,
-                blockHeight: nil, timestamp: nil, confirmations: 0, inputs: [], outputs: [], size: 112, vsize: 112, weight: 448, feeRate: 1
-            )))
-        }
-        let service = PaykitPaymentProofService(
-            sdk: sdk, store: store, hardwareTransactionLookup: lookup(txid),
-            attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
-        )
-        let savingsStore = HardwarePendingSavingsSpy()
-        let attempts = OnchainSendAttemptService(store: savingsStore)
-        let confirmedCallback = Bitkit.LightningService.shared.onchainTransactionConfirmed
-        let receivedCallback = Bitkit.LightningService.shared.onchainTransactionReceived
-        defer {
-            Bitkit.LightningService.shared.onchainTransactionConfirmed = confirmedCallback
-            Bitkit.LightningService.shared.onchainTransactionReceived = receivedCallback
-        }
-        // The spy belongs to Pending, so wallet startup's independent transfer recovery
-        // cannot be mistaken for a lookup made by the screen.
-        let wallet = makeWallet(attempts: OnchainSendAttemptService(store: MemoryAttemptStore()))
-        wallet.sendAmountSats = 9999
-        let profile = PubkyProfileManager()
-        profile.publicKey = identity
-        var path: [SendRoute] = []
-        let view = SendPendingScreen(
-            paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, paykitPaymentRequestId: requestId,
-            routingCacheResetAttempted: false, attemptService: attempts,
-            hardwareWalletId: walletId, hardwareTransactionId: txid, hardwarePaymentIdentity: identity, proofService: service,
-            navigationPath: Binding(get: { path }, set: { path = $0 })
-        )
-        .environment(PaykitPaymentRequestManager())
-        .environmentObject(CurrencyViewModel())
-        .environmentObject(SettingsViewModel.shared)
-        .environmentObject(ActivityListViewModel())
-        .environmentObject(AppViewModel())
-        .environmentObject(NavigationViewModel())
-        .environmentObject(profile)
-        .environmentObject(SheetViewModel())
-        .environmentObject(wallet)
-        let controller = UIHostingController(rootView: view)
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = controller
-        window.isHidden = false
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-        try await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertEqual(savingsStore.loadCount, 0, "Hardware Pending must not inspect an unrelated selected node guard")
-        XCTAssertTrue(path.isEmpty, "The candidate txid alone must not open Bitcoin Sent")
-        let original = try await service.pendingOnchainPayment(requestId: requestId, identity: identity)
-        XCTAssertEqual(original?.onchainAmountSats, 1234)
-        XCTAssertEqual(original?.onchainWalletId, walletId)
-
-        let wrongTxid = String(repeating: "cd", count: 32)
-        var wrongProof = proof
-        wrongProof.paymentIdentifier = wrongTxid
-        await store.seed([wrongProof])
-        let wrongService = PaykitPaymentProofService(
-            sdk: sdk, store: store, hardwareTransactionLookup: lookup(wrongTxid),
-            attemptService: OnchainSendAttemptService(store: MemoryAttemptStore()), logInfo: { _ in }, logWarning: { _ in }
-        )
-        await wrongService.reconcile()
-        try await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertTrue(path.isEmpty, "Another txid for the same request must not resolve the original hardware wait")
-
-        let otherIdentity = "pubky" + String(repeating: "x", count: 52)
-        let otherProof = PendingPaykitPaymentProof(
-            identity: otherIdentity, requestId: requestId, paymentAppId: "bitkit", paymentEndpointIdentifier: proof.paymentEndpointIdentifier,
-            kind: .onchain, paymentStarted: true, paymentIdentifier: txid, proofData: nil,
-            onchainAddress: proof.onchainAddress, onchainAmountSats: 7777, onchainWalletId: walletId
-        )
-        profile.publicKey = otherIdentity
-        await sdk.setIdentity(otherIdentity)
-        await store.seed([otherProof])
-        await service.reconcile()
-        try await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertTrue(path.isEmpty, "A profile switch must not resolve another identity's same request/wallet/txid")
-
-        profile.publicKey = identity
-        await sdk.setIdentity(identity)
-        await store.seed([proof])
-        await service.reconcile()
-        for _ in 0 ..< 20 where path.isEmpty {
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
-        XCTAssertEqual(path, [.recoveredSuccess(paymentId: txid, walletId: walletId)])
-        XCTAssertEqual(wallet.sendAmountSats, 9999)
-        XCTAssertEqual(savingsStore.loadCount, 0)
-    }
-
-    @MainActor
     func testReceivedExactRequestAndOrderObservationPromotesBeforeConfirmation() async throws {
         let confirmed = Bitkit.LightningService.shared.onchainTransactionConfirmed
         let received = Bitkit.LightningService.shared.onchainTransactionReceived
@@ -843,9 +425,9 @@ final class TransferServiceActivityTests: XCTestCase {
                 let store = MemoryAttemptStore()
                 let txid = String(repeating: isOrder ? "cd" : "ab", count: 32)
                 let sender = AttemptNodeMock(result: refused ? .rejected(txid: txid, reason: "fixture refusal") : .unknown(txid: txid))
-                let request = PaykitPaymentRequest.ID(paymentRequestId: UUID().uuidString,
-                                                      counterparty: "pubky" + String(repeating: "y", count: 52),
-                                                      billingPeriodStartsAt: nil)
+                let request = OnchainSendRequestID(paymentRequestId: UUID().uuidString,
+                                                   counterparty: "pubky" + String(repeating: "y", count: 52),
+                                                   billingPeriodStartsAt: nil)
                 let service = OnchainSendAttemptService(store: store)
                 _ = try await service.send(using: sender, address: "original", amountSats: 4321,
                                            satsPerVbyte: 2, utxosToSpend: nil, isMaxAmount: false,
@@ -944,46 +526,6 @@ final class TransferServiceActivityTests: XCTestCase {
             XCTAssertEqual(node.calls, 2, "Exact durable follow-up did not release the guard")
             withExtendedLifetime(wallet) {}
         }
-    }
-
-    @MainActor
-    func testRestoredGoldenShopAttemptCompletesObservedOriginalCandidateWithoutNewPayment() async throws {
-        let envelope = try JSONDecoder().decode(WalletBackupV1.self, from: PaykitPaymentStateBackupTests.completeAttemptGolden())
-        let state = try XCTUnwrap(envelope.paykitPaymentState)
-        let store = MemoryAttemptStore()
-        let attempts = OnchainSendAttemptService(store: store)
-        let proofs = PaymentProofMemoryStore()
-        let payer = "pubky" + String(repeating: "z", count: 52)
-        let sdk = PaymentProofSdkMock(identity: payer, records: [])
-        await sdk.setSubmissionFailure(true)
-        let service = PaykitPaymentProofService(sdk: sdk, store: proofs, attemptService: attempts, logInfo: { _ in }, logWarning: { _ in })
-        try await service.restoreBackup(state, wallet: PaykitPaymentStateBackupTests.goldenWallet(index: 0))
-        let restored = try XCTUnwrap(store.snapshot().first)
-        let requestId = try XCTUnwrap(restored.requestId)
-        let winner = String(repeating: "ab", count: 32)
-        XCTAssertEqual(restored.txid, String(repeating: "cd", count: 32))
-        XCTAssertEqual(restored.status, .unknown)
-        XCTAssertFalse(restored.localFollowupComplete)
-        // Multiple restored candidates require exact original-wallet confirmation, not a queued received event.
-        let observed = try await attempts.observeTransaction(txid: winner, walletId: restored.walletId, isConfirmed: true)
-        XCTAssertTrue(observed)
-        let context = OnchainSendPendingContext(attemptId: restored.id, walletId: restored.walletId, txid: restored.txid)
-        await sdk.setIdentity("pubky" + String(repeating: "y", count: 52))
-        let foreignResolution = await service.resolvedOnchainPayment(requestId: requestId, identity: payer, context: context)
-        XCTAssertNil(foreignResolution, "Selected profile must not complete another original payer's proof")
-        await sdk.setIdentity(payer)
-        let resolution = await service.resolvedOnchainPayment(requestId: requestId, identity: payer, context: context)
-        XCTAssertEqual(resolution?.transactionId, winner)
-        let completed = try await proofs.load().first
-        XCTAssertEqual(completed?.paymentIdentifier, winner)
-        XCTAssertEqual(completed?.proofData, winner)
-        XCTAssertEqual(completed?.onchainAcceptanceVerified, true)
-        XCTAssertEqual(store.snapshot().first?.localFollowupComplete, true)
-        let saved = try await activity.getOnchainActivityByTxId(txid: winner)
-        XCTAssertEqual(saved?.value, 1234)
-        XCTAssertEqual(saved?.contact, requestId.counterparty)
-        XCTAssertEqual(store.snapshot().first?.recoveryContext?.candidateTxids.count, 2)
-        // There is no OnchainSending/native broadcast dependency in restore or local completion.
     }
 
     func testAcceptedOrdinaryRecoveryAssociatesSyncCreatedSentRowWithoutDetachedContact() async throws {
@@ -1157,37 +699,6 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertNil(loaded.resolution)
     }
 
-    @MainActor
-    func testHardwareResolutionDoesNotReplayContactIntoSavingsOrOverwriteHardwareEdit() async throws {
-        let identity = "pubky" + String(repeating: "z", count: 52)
-        let contact = "pubky" + String(repeating: "y", count: 52)
-        let edited = "pubky" + String(repeating: "x", count: 52)
-        let request = try XCTUnwrap(PaykitPaymentRequest(record: paymentRequestRecord(), now: Date()))
-        for (index, hardwareEdit) in [nil, edited].enumerated() {
-            let txid = String(repeating: index == 0 ? "ab" : "cd", count: 32)
-            let walletId = "trezor:original-resolution-wallet"
-            let created = await activity.createSentOnchainActivityFromSendResult(
-                txid: txid, address: "bcrt1qoriginal", amount: 1000, fee: 100, feeRate: 1,
-                contact: hardwareEdit, walletId: walletId
-            )
-            XCTAssertTrue(created)
-            let createdSavings = await activity.createSentOnchainActivityFromSendResult(
-                txid: txid, address: "bcrt1qsavings", amount: 1000, fee: 100, feeRate: 1,
-                contact: edited, walletId: WalletScope.default
-            )
-            XCTAssertTrue(createdSavings)
-            await AppScene.associateResolvedPaykitOnchainPayment(
-                PaykitOnchainPaymentResolution(identity: identity, requestId: request.id, transactionId: txid, walletId: walletId),
-                activeIdentity: identity, activity: Bitkit.ActivityListViewModel(transferService: makeService())
-            )
-            let hardware = try await activity.getOnchainActivityByTxId(txid: txid, walletId: walletId)
-            let savings = try await activity.getOnchainActivityByTxId(txid: txid)
-            XCTAssertEqual(hardware?.contact, hardwareEdit.flatMap(PubkyPublicKeyFormat.normalized))
-            XCTAssertEqual(savings?.contact, PubkyPublicKeyFormat.normalized(edited), "Hardware resolution rewrote unrelated Savings contact")
-            XCTAssertNotEqual(savings?.contact, PubkyPublicKeyFormat.normalized(contact))
-        }
-    }
-
     /// The atomic mark-as-transfer must only touch `isTransfer`/`channelId`, preserving confirmation
     /// and fee that a concurrent watcher sync may have written.
     func testMarkOnchainActivityAsTransferPreservesConfirmationAndFee() async throws {
@@ -1224,6 +735,36 @@ final class TransferServiceActivityTests: XCTestCase {
         XCTAssertEqual(onchain.channelId, "boltchan")
         XCTAssertTrue(onchain.confirmed, "confirmation must be preserved")
         XCTAssertEqual(onchain.fee, 500, "fee must be preserved")
+    }
+
+    func testASendPendingOpenedAfterARequestSendSettledReadsItsSavedActivity() async throws {
+        let txid = String(repeating: "ab", count: 32)
+        var settled = OnchainSendAttempt(
+            id: UUID(), walletId: "node-0",
+            requestId: OnchainSendRequestID(paymentRequestId: "request", counterparty: "payee", billingPeriodStartsAt: nil),
+            orderId: nil, address: "bcrt1qrequest", amountSats: 1000, isMaxAmount: false, status: .accepted, txid: txid
+        )
+        settled.localFollowupComplete = true
+        let store = MemoryAttemptStore()
+        try store.save([settled])
+        let service = OnchainSendAttemptService(store: store)
+        let context = OnchainSendPendingContext(attemptId: settled.id, walletId: "node-0", txid: txid)
+
+        // Its activity not saved yet, the screen keeps waiting rather than showing a payment it can't read.
+        await assertThrowsAsync { _ = try await service.resolveAcceptedRequestSend(context: context) } _: { error in
+            guard case .localFollowupNotSaved = error as? OnchainSendAttemptError else { return XCTFail("\(error)") }
+        }
+
+        try await activity.insert(.onchain(OnchainActivity(
+            walletId: WalletScope.default, id: txid, txType: .sent, txId: txid, value: 1000, fee: 100, feeRate: 1,
+            address: "bcrt1qrequest", confirmed: false, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: 1, updatedAt: 1, seenAt: 1
+        )))
+        let resolution = try await service.resolveAcceptedRequestSend(context: context)
+
+        XCTAssertEqual(resolution?.attemptId, settled.id)
+        XCTAssertEqual(resolution?.amountSats, 1000)
+        XCTAssertEqual(resolution?.activity.txId, txid)
     }
 
     func testOnlyAReceivedActivityCountsAsAChannelsOnchainActivity() async throws {
@@ -1292,18 +833,4 @@ final class TransferServiceActivityTests: XCTestCase {
 
         XCTAssertFalse(hasActivity)
     }
-}
-
-private final class HardwarePendingSavingsSpy: OnchainSendAttemptStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    var loadCount: Int {
-        lock.withLock { count }
-    }
-
-    func load() -> [OnchainSendAttempt] {
-        lock.withLock { count += 1 }; return []
-    }
-
-    func save(_: [OnchainSendAttempt]) {}
 }

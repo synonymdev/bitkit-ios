@@ -1,6 +1,5 @@
 @testable import Bitkit
 import BitkitCore
-import Paykit
 import SwiftUI
 import XCTest
 
@@ -90,24 +89,6 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(app.lnurlPayData, "The replacement must still clean up its own state")
     }
 
-    func testImmediateOwnedResetDismissalReleasesContactContext() async throws {
-        let (app, sheets, _, window, _) = makeHost()
-        defer { sheets.hideSheet(reason: "Test cleanup"); app.resetSendState(); window.isHidden = true; window.rootViewController = nil }
-        sheets.showSheet(.send, data: SendConfig(view: .options))
-        try await Task.sleep(for: .seconds(1))
-        let presentationID = try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
-        XCTAssertTrue(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "first-contact")))
-        app.resetSendState(preservingContactPaymentContext: true, ownerID: presentationID)
-        app.lnurlPayData = makeLnurlData()
-        app.selectedWalletToPayFrom = .lightning
-        // Real dismissal can happen before SwiftUI delivers the generation onChange.
-        sheets.hideSheet(reason: "Close immediately after own scan reset")
-        XCTAssertNil(app.lnurlPayData)
-        XCTAssertNil(app.contactPaymentContext, "Closing must release this Send's contact operation")
-        XCTAssertTrue(app.claimContactPaymentContext(ContactPaymentContext(publicKey: "next-contact")),
-                      "A later contact payment must not be blocked by the dismissed Send")
-    }
-
     func testTransientSendUnmountKeepsCurrentLnurlState() async throws {
         let (app, sheets, prompt, window, _) = makeHost()
         defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }
@@ -128,60 +109,6 @@ final class SendSheetLifecycleTests: XCTestCase {
         sheets.hideSheet(reason: "Close current presentation")
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertNil(app.lnurlPayData, "Ending the presentation must still clean up")
-    }
-
-    func testRemountRetainsOnlyItsPaymentReviewUntilDismissal() async throws {
-        let request = try XCTUnwrap(PaykitPaymentRequest(record: PaymentRequestRecord(
-            counterparty: "pubkypayee", paymentRequestId: UUID().uuidString,
-            localRole: .payer, state: .proposed, proposalStreamItemId: 1,
-            proposalOutboundMessageId: nil, proposalOutboundStatus: nil,
-            proposalEventId: UUID().uuidString, proposalAppId: "bitkit", proposalRecordedAt: nil,
-            payerAppId: nil, executionClaimAppId: nil,
-            terms: PaymentRequestTerms(
-                amount: PaymentRequestAmount(value: "0.00001", asset: "btc"),
-                paymentReference: PaymentReference(text: "pending-review"),
-                proposalExpiresAt: nil, recurrence: nil,
-                acceptedPaymentEndpointIdentifiers: [PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue],
-                paymentEndpoints: nil, requiredAppId: "bitkit", conversion: nil, paymentDeadline: nil,
-                metadata: PrivateJsonObject(text: "{}")
-            ),
-            acceptedEventId: nil, acceptedOutboundStatus: nil, acceptanceRecordedAt: nil, rejectedEventId: nil, rejectedOutboundStatus: nil,
-            canceledEventId: nil, canceledOutboundStatus: nil, conversionQuotes: [], paymentProofs: [],
-            lastStreamItemId: 1, lastOutboundMessageId: nil, lastOutboundStatus: nil,
-            lastEventAt: nil, invalidReason: nil
-        ), now: Date()))
-        for preparation: IncomingPaykitPaymentRequestPreparation? in [
-            nil, IncomingPaykitPaymentRequestPreparation(request: request, session: nil),
-        ] {
-            let (_, sheets, prompt, window, _) = makeHost(scenePhase: .active)
-            let activity = PaykitPaymentActivity.shared
-            XCTAssertFalse(activity.shouldDeferRefresh)
-            let otherReview = activity.beginReview()
-            defer {
-                sheets.hideSheet(reason: "Test cleanup")
-                activity.endReview(otherReview)
-                window.isHidden = true
-                window.rootViewController = nil
-            }
-            sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: preparation))
-            try await Task.sleep(for: .seconds(1))
-            let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
-            let review = try XCTUnwrap(flow.paymentReview)
-            XCTAssertEqual(flow.didStartSetup, preparation == nil)
-            prompt.isSendMounted = false
-            try await Task.sleep(for: .milliseconds(500))
-            XCTAssertEqual(flow.paymentReview, review)
-            prompt.isSendMounted = true
-            try await Task.sleep(for: .milliseconds(500))
-            XCTAssertEqual(flow.paymentReview, review, "Recreated content must not acquire a second review token")
-            prompt.isSendMounted = false
-            try await Task.sleep(for: .milliseconds(500))
-            sheets.hideSheet(reason: "Close unmounted review")
-            XCTAssertNil(flow.paymentReview)
-            XCTAssertTrue(activity.shouldDeferRefresh, "Closing Send must retain another review's admission")
-            activity.endReview(otherReview)
-            XCTAssertFalse(activity.shouldDeferRefresh, "Closing the presentation must release its review token")
-        }
     }
 
     func testRemountDoesNotRepeatOptionsSetupAfterLnurlScan() async throws {
@@ -362,7 +289,6 @@ final class SendSheetLifecycleTests: XCTestCase {
         for screen in screens {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
             window.rootViewController = UIHostingController(rootView: NavigationStack { screen }
-                .environment(PaykitPaymentRequestManager())
                 .environment(HwWalletManager())
                 .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
                 .environmentObject(app)
@@ -373,7 +299,6 @@ final class SendSheetLifecycleTests: XCTestCase {
                 .environmentObject(NetworkMonitor())
                 .environmentObject(TagManager())
                 .environmentObject(ActivityListViewModel())
-                .environmentObject(ContactsManager())
                 .environmentObject(FeeEstimatesManager())
                 .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService())))
             window.makeKeyAndVisible()
@@ -500,29 +425,13 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(sheets.activeSheetConfiguration, "Recheck unavailable data after the active submission ends")
     }
 
-    func testEmbeddedSendExitCleansStateWhileSubscriptionRemainsActive() async throws {
-        let (app, sheets, prompt, window, _) = makeHost(isEmbedded: true, lnurlPayData: makeLnurlData())
-        defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }
-        try await Task.sleep(for: .seconds(1))
-        let presentationID = try XCTUnwrap(sheets.activeSheetConfiguration?.presentationID)
-        XCTAssertEqual(app.lnurlPayData?.minSendable, 222_222)
-        prompt.isSendMounted = false
-        try await Task.sleep(for: .milliseconds(500))
-        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .subscription)
-        XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, presentationID)
-        XCTAssertNil(app.lnurlPayData, "Leaving embedded Send must clean up even while its parent stays open")
-    }
-
     private func makeLnurlData() -> LnurlPayData {
         LnurlPayData(uri: "https://example.com/current", callback: "https://example.com/callback",
                      minSendable: 222_222, maxSendable: 222_222, metadataStr: "[]",
                      commentAllowed: nil, allowsNostr: false, nostrPubkey: nil)
     }
 
-    private func makeHost(isEmbedded: Bool = false,
-                          lnurlPayData: LnurlPayData? = nil,
-                          scenePhase: ScenePhase? = nil) -> (AppViewModel, SheetViewModel, ScanPromptState, UIWindow, WalletViewModel)
-    {
+    private func makeHost() -> (AppViewModel, SheetViewModel, ScanPromptState, UIWindow, WalletViewModel) {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let camera = CameraManager.shared
@@ -531,26 +440,13 @@ final class SendSheetLifecycleTests: XCTestCase {
         // Keep hosted navigation tests from requesting system camera permission.
         camera.hasPermission = true
         let app = AppViewModel()
-        if let lnurlPayData {
-            app.lnurlPayData = lnurlPayData
-            app.selectedWalletToPayFrom = .lightning
-        }
         let wallet = WalletViewModel()
         wallet.channelCount = 0
         wallet.channels = []
         wallet.nodeLifecycleState = .running
         let sheets = SheetViewModel()
-        if isEmbedded {
-            sheets.showSheet(.subscription)
-        }
         let prompt = ScanPromptState()
-        let root = SendPresentationHarness(sheets: sheets, prompt: prompt, isEmbedded: isEmbedded)
-            .transformEnvironment(\.scenePhase) { value in
-                if let scenePhase {
-                    value = scenePhase
-                }
-            }
-            .environment(PaykitPaymentRequestManager())
+        let root = SendPresentationHarness(sheets: sheets, prompt: prompt)
             .environment(HwWalletManager())
             .environment(TrezorManager())
             .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
@@ -562,7 +458,6 @@ final class SendSheetLifecycleTests: XCTestCase {
             .environmentObject(TagManager())
             .environmentObject(PubkyProfileManager())
             .environmentObject(ActivityListViewModel())
-            .environmentObject(ContactsManager())
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
             .environmentObject(FeeEstimatesManager())
             .environmentObject(ScannerManager())
@@ -578,31 +473,22 @@ final class SendSheetLifecycleTests: XCTestCase {
 private struct SendPresentationHarness: View {
     @ObservedObject var sheets: SheetViewModel
     @ObservedObject var prompt: ScanPromptState
-    var isEmbedded = false
     var body: some View {
-        if isEmbedded {
-            if prompt.isSendMounted {
-                SendSheet(config: SendSheetItem(presentationID: sheets.activeSheetConfiguration?.presentationID,
-                                                initialRoute: .lnurlPayConfirm), isEmbedded: true)
-                    .environmentObject(sheets)
+        Color.black
+            .sheet(item: $sheets.scannerSheetItem, onDismiss: {
+                sheets.hideSheetIfActive(.scanner, reason: "Scanner sheet dismissed")
+            }) { _ in
+                Text("Scanner fixture")
+                    .sheet(isPresented: $prompt.isPresented) { Text("Manual entry fixture") }
             }
-        } else {
-            Color.black
-                .sheet(item: $sheets.scannerSheetItem, onDismiss: {
-                    sheets.hideSheetIfActive(.scanner, reason: "Scanner sheet dismissed")
-                }) { _ in
-                    Text("Scanner fixture")
-                        .sheet(isPresented: $prompt.isPresented) { Text("Manual entry fixture") }
+            .sheet(item: $sheets.sendSheetItem, onDismiss: {
+                sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
+            }) { config in
+                if prompt.isSendMounted {
+                    SendSheet(config: config)
+                        .environmentObject(sheets)
                 }
-                .sheet(item: $sheets.sendSheetItem, onDismiss: {
-                    sheets.hideSheetIfActive(.send, reason: "Send sheet dismissed")
-                }) { config in
-                    if prompt.isSendMounted {
-                        SendSheet(config: config)
-                            .environmentObject(sheets)
-                    }
-                }
-        }
+            }
     }
 }
 

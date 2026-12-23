@@ -10,5 +10,6 @@
     <action>Run `xcrun simctl openurl &lt;UDID&gt; "bitkit://pubky-auth/setup?caps=/pub/paykit/:rw&amp;relay=https%3A%2F%2Fhttprelay.pubky.app%2Finbox%2F&amp;secret=e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3t7e3s&amp;cid=paykit.test&amp;cpk=5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo&amp;x-bitkit-claim=unsupported-v1"`</action>
     <action>Verify the invalid request toast (id "PubkyAuthInvalidRequestToast") is visible</action>
     <action>Verify the watch-only consent screen (id "PubkyAuthWatchOnlyConsent") is not visible</action>
+    <action>Repeat the last link with x-bitkit-claim=paykit-access-v1, then with x-bitkit-claim=paykit-access-v1.watch-only-account-v1; verify each shows the invalid request toast (id "PubkyAuthInvalidRequestToast") and no watch-only consent screen</action>
   </actions>
 </journey>

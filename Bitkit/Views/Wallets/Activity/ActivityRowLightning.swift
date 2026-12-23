@@ -3,14 +3,6 @@ import SwiftUI
 
 struct ActivityRowLightning: View {
     let item: LightningActivity
-    let contact: PubkyContact?
-    let titleOverride: String?
-
-    init(item: LightningActivity, contact: PubkyContact? = nil, titleOverride: String? = nil) {
-        self.item = item
-        self.contact = contact
-        self.titleOverride = titleOverride
-    }
 
     private var amountPrefix: String {
         return item.txType == .sent ? "-" : "+"
@@ -29,10 +21,6 @@ struct ActivityRowLightning: View {
     }
 
     private var status: String {
-        if let titleOverride {
-            return titleOverride
-        }
-
         switch item.status {
         case .failed:
             return t("wallet__activity_failed")
@@ -48,12 +36,8 @@ struct ActivityRowLightning: View {
     }
 
     var body: some View {
-        ActivityRowContent(title: status, subtitle: description, receiptPaymentId: item.txType == .received ? item.id : nil) {
-            if let contact {
-                PubkyContactAvatar(contact: contact, size: 40)
-            } else {
-                ActivityIcon(activity: .lightning(item), size: 40, context: .row)
-            }
+        ActivityRowContent(title: status, subtitle: description) {
+            ActivityIcon(activity: .lightning(item), size: 40, context: .row)
         } amount: {
             MoneyCell(sats: amount, prefix: amountPrefix, enableHide: true)
         }

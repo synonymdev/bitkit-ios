@@ -1,9 +1,19 @@
 # Pubky marketplace wallet leg
 
 This suite covers the two-wallet Bitkit leg of a Pubky marketplace purchase: a seller grants
-Paykit access, a watch-only account and a marketplace write grant, a linked buyer receives the
+a watch-only account and a marketplace write grant, a linked buyer receives the
 Payment Request, and the buyer pays the request on regtest through confirmation. It does not cover
 marketplace browsing, Locks content delivery, fiat payment, or Hypercolor.
+
+On Paykit v0.2 this suite cannot run against the fixture below. Bitkit accepts a setup claim only as
+`x-bitkit-claim=watch-only-account-v1` with capabilities exactly `/pub/paykit/:rw`. It refuses a
+watch-only claim asking for other capabilities, as the bitkit-docker fixture's Paykit Server does
+(its Paykit v0 server paths), and the `paykit-access-v1` claim, alone or combined, with the "Invalid
+auth request" toast (`PubkyAuthInvalidRequestToast`) and no approval screen. The fixture's Paykit
+Server also runs Paykit v0.1, and a v0.2 wallet does not receive its Payment Requests. The journeys
+are kept for when the fixture moves to Paykit v0.2; until then a run records the refusal at the
+first setup step and stops there. Payment Requests are not on this branch either; they return on
+`paykit-v02/requests-local`, and the request steps and evidence below describe Paykit v0.1.
 
 ## Local-only fallback
 
@@ -20,13 +30,14 @@ the fixture state and must provide:
 - A fresh Pubky testnet or isolated staging namespace reachable by both simulator wallets.
 - A Paykit Server using the same shared-runtime SDK and the
   [companion-claim contract](../../Docs/pubky-auth-companion-claims.md), including a `/setup` auth
-  URL whose payload requests `x-bitkit-claim=paykit-access-v1.watch-only-account-v1`.
+  URL whose payload requests `x-bitkit-claim=watch-only-account-v1` with capabilities exactly
+  `/pub/paykit/:rw`. Bitkit refuses other capabilities and the earlier fixture's `paykit-access-v1` claim,
+  alone or combined; see above.
 - A regtest bitcoind and Electrum/Fulcrum endpoint on the same chain. Before launching either
   wallet, publish the fixture's Fulcrum endpoint to the simulator host at
   `tcp://127.0.0.1:60001`; this is Bitkit's local-E2E default and prevents either wallet from
   retaining a taller foreign regtest tip.
-- A clean seller wallet, a separate clean funded buyer wallet, and an identity-wide Paykit link
-  between them. The seller's Bitkit and Paykit Server share that identity's state.
+- A clean seller wallet and a separate clean funded buyer wallet, saved as each other's contacts.
 - A marketplace grant request for the seller wallet: a Pubky grant auth URL from requester `locks.app` for
   `/pub/app.locks/` with READ, WRITE access, and a report of the approved grant and the setup completion time
   for the identity that approved both requests.
@@ -51,7 +62,7 @@ The [bitkit-docker](https://github.com/synonymdev/bitkit-docker) `marketplace` p
   (`http://127.0.0.1:23101`, or the `MARKETPLACE_PAYKIT_PORT` override; URL quoted) and take the auth URL from its "Continue with Bitkit" link's `data-ios-href`
   (the `bitkit://pubky-auth/setup` form, opened like `ios_url`) HTML-decoded (`&amp;` becomes `&`, or Bitkit rejects the request), and the flow id from its `flowId`; `setup-wait <flow>`
   then waits for that flow too. Without an `asset` parameter it requests the same claims as `/setup`, the watch-only
-  account included (`reapprove-server-account.xml`), not the Paykit-only claim.
+  account included (`reapprove-server-account.xml`).
 - `./pubky-marketplace seller-auth` prints the marketplace grant request as its first JSON line and waits for the
   approval. iOS has no deep link for this request: put its `auth_url` on the simulator clipboard with
   `printf %s '<auth_url>' | xcrun simctl pbcopy <simulator-id>`, then in the seller wallet use Scan QR Code
@@ -75,15 +86,14 @@ No stored Electrum override is required: `E2E_BUILD` with the local backend reso
 ## Wallet setup
 
 Before opening the fixture setup auth URL, use the header profile button and Create path to give
-each wallet a Pubky identity. A Ring identity works when its root secret is available through
-shared Keychain. Contact payments must then be enabled in General Settings, and the buyer
-and seller must save each other before Bitkit's `receivePrivateMessagesFromLinkedPeers()` poll can
-receive the request.
+each wallet a Pubky identity. A pubky linked from Pubky Ring cannot use contacts on Paykit v0.2, so
+use identities created in Bitkit. The buyer and seller must save each other as contacts, with Paykit
+UI enabled, before the buyer can receive the request.
 
 ## Companion approval checks
 
-`paykit-only-approval.xml` and `paykit-reconnect.xml` cover consent and cancellation
-without delivering secrets. Open the fixture's `bitkit://pubky-auth/setup` URL with
+Paykit v0.2 has no Paykit-only claim: `paykit-access-v1` is refused as above, so there is no
+Paykit-only consent or reconnect to check. Open the fixture's `bitkit://pubky-auth/setup` URLs with
 `xcrun simctl openurl <simulator-id> "<url>"`.
 
 `reapprove-server-account.xml` checks that re-approving a server offers its existing account with "New account"
@@ -93,11 +103,9 @@ request has the same default account name, so no account is preselected.
 `approval-before-node-starts.xml` checks that a Bitcoin watch-only setup approved on a cold start, before the
 node has started, completes on the first Authorize and is tracked once the node starts.
 
-For successful delivery, use a controlled live relay. Verify a Paykit-only recipient
-receives the current Paykit key/generation but no account material, and that no account
-is allocated. For a Paykit-only reconnect (`paykit-reconnect.xml`), the server requests only Paykit access for the existing
-creator. Verify setup preserves its xpub, index, tracking, pending invoices, and address allocation. Do not
-record secret-bearing URLs or Paykit keys in evidence.
+For successful delivery, use a controlled live relay. For a reconnect of an existing creator, verify
+setup preserves its xpub, index, tracking, pending invoices, and address allocation. Do not record
+secret-bearing URLs or Paykit keys in evidence.
 
 ## Periodic payout detection
 
@@ -117,7 +125,7 @@ artifacts at each boundary:
 
 | Boundary | Bitkit evidence | Integration evidence |
 | --- | --- | --- |
-| Combined claim | `PubkyAuthWatchOnlyConsent`, `PubkyAuthWatchOnlyApprove`, `PubkyAuthPaykitAccess`, `PubkyAuthAuthorize`, and `PubkyAuthOK` snapshots | Setup completion for the seller identity, with no spending key |
+| Watch-only claim | `PubkyAuthWatchOnlyConsent`, `PubkyAuthWatchOnlyApprove`, `PubkyAuthAuthorize`, and `PubkyAuthOK` snapshots | Setup completion for the seller identity, with no spending key |
 | Marketplace grant | Authorization screen with the single `/pub/app.locks` row from `locks.app`, `PubkyAuthAuthorize`, and `PubkyAuthOK` snapshots | `bitkit_seller.marketplace_grant` and a non-null `bitkit_seller.setup_completed_at` |
 | Linked buyer | `Contact_<seller-public-key>` and `Contact_<buyer-public-key>` snapshots | Seller and buyer peer-link state |
 | Incoming request | `ReviewAmount`, `PaymentRequestsBell`, `PaymentRequestsSheet`, and `PaymentRequestRow-<payment-request-id>-one-time` snapshots showing the automatic review, seller, amount, and note when present | Delivery record and exact Payment Request id |

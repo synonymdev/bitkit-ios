@@ -751,7 +751,6 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
     }
 
     func testAppResetDrainPrecedesSdkWipeAndDuplicateCannotReopenSettings() async throws {
-        let lock = PaykitSdkOperationLock()
         let recoveryEntered = expectation(description: "Recovery owns SDK")
         let wipeEntered = expectation(description: "Wipe owns SDK after drain")
         var releaseRecovery: CheckedContinuation<Void, Never>?
@@ -760,20 +759,16 @@ final class ConnectionRecoveryServiceTests: XCTestCase {
         let recovery = Task {
             try await service.perform(cancelsWithCaller: false) {
                 defer { events.append("recovery drained") }
-                try await lock.withLock {
-                    events.append("recovery SDK")
-                    await withCheckedContinuation { releaseRecovery = $0; recoveryEntered.fulfill() }
-                }
+                events.append("recovery SDK")
+                await withCheckedContinuation { releaseRecovery = $0; recoveryEntered.fulfill() }
             }
         }
         await fulfillment(of: [recoveryEntered], timeout: 2)
         let originalGeneration = service.lifecycleID
         let wipe = Task {
             try await AppReset.withConnectionRecoveryPaused(recovery: service) {
-                try await lock.withWalletWipe {
-                    events.append("wipe SDK")
-                    await withCheckedContinuation { releaseWipe = $0; wipeEntered.fulfill() }
-                }
+                events.append("wipe SDK")
+                await withCheckedContinuation { releaseWipe = $0; wipeEntered.fulfill() }
             }
         }
         for _ in 0 ..< 100 where service.isCurrentLifecycle(originalGeneration) {

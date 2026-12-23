@@ -4,8 +4,6 @@ struct PubkyChoiceView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
-    @EnvironmentObject var contactsManager: ContactsManager
-    @EnvironmentObject var wallet: WalletViewModel
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var ringPubkys: [String] = []
@@ -62,23 +60,10 @@ struct PubkyChoiceView: View {
         }
     }
 
-    /// Contact discovery can outlast the refresh of a reused row profile. When that refresh finds the profile removed,
-    /// Create Profile opens while discovery runs, so this returns no route then and the discovered one does not replace it.
+    /// When the refresh of a reused row profile finds the profile removed, Create Profile is already open.
     @MainActor
-    static func destinationAfterAdoption(
-        of adopted: PubkyProfile,
-        pubkyProfile: PubkyProfileManager,
-        contactsManager: ContactsManager
-    ) async -> Route? {
-        let destination = await contactsManager.destinationAfterAuthentication(
-            profile: pubkyProfile.profile,
-            publicKey: adopted.publicKey
-        )
-        guard !pubkyProfile.isProfileSetupPending else {
-            contactsManager.clearPendingImport()
-            return nil
-        }
-        return destination
+    static func destinationAfterAdoption(pubkyProfile: PubkyProfileManager) -> Route? {
+        pubkyProfile.isProfileSetupPending ? nil : .profile
     }
 
     var body: some View {
@@ -196,23 +181,18 @@ struct PubkyChoiceView: View {
         defer { adoptingPubky = nil }
 
         do {
-            guard let adopted = try await Self.adoptRingIdentity(pubky, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities) else {
+            guard try await Self.adoptRingIdentity(pubky, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities) != nil else {
                 navigation.navigate(.createProfile)
                 return
             }
 
-            if let destination = await Self.destinationAfterAdoption(of: adopted, pubkyProfile: pubkyProfile, contactsManager: contactsManager) {
-                ContactPaymentsService.startEnablingForNewProfile(
-                    pubkyProfile: pubkyProfile,
-                    contactsManager: contactsManager,
-                    wallet: wallet
-                )
+            if let destination = Self.destinationAfterAdoption(pubkyProfile: pubkyProfile) {
                 navigation.path = [destination]
             }
         } catch is CancellationError {
             return
         } catch {
-            app.toast(type: .error, title: t("profile__adopt_error_title"), description: error.profileErrorDescription)
+            app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
@@ -259,7 +239,6 @@ struct PubkyChoiceView: View {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(PubkyProfileManager())
-            .environmentObject(ContactsManager())
             .environmentObject(WalletViewModel())
     }
     .preferredColorScheme(.dark)

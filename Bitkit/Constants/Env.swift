@@ -256,19 +256,6 @@ enum Env {
         "tcp://\(host):60001"
     }
 
-    /// Whether a Paykit payment may route through a Pubky Swaps provider when no balance reaches the contact's
-    /// endpoints. Regtest debug builds with `PUBKY_SWAPS_ROUTES=true` only.
-    static var isPubkySwapsRouteEnabled: Bool {
-        isDebug && network == .regtest && boolConfigValue("PUBKY_SWAPS_ROUTES")
-    }
-
-    /// Swap providers to ask besides the user's contacts, from `PUBKY_SWAPS_PROVIDERS` (comma-separated pubkys).
-    static var pubkySwapsProviders: [String] {
-        (configValue("PUBKY_SWAPS_PROVIDERS") ?? "").split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
-
     static var trezorBridgeEnabled: Bool {
         (isDebug || isE2E) && boolConfigValue("TREZOR_BRIDGE")
     }
@@ -321,6 +308,18 @@ enum Env {
         appStorageUrl
             .appendingPathComponent(networkName)
             .appendingPathComponent("wallet\(walletIndex)/ldk")
+    }
+
+    /// Paykit v0.2's wallet store, in the app group so a background wake can open it.
+    static var paykitStorage: URL {
+        appStorageUrl
+            .appendingPathComponent(networkName)
+            .appendingPathComponent("paykit")
+    }
+
+    /// The Pubky Dispatch the wallet enrolls at: staging off mainnet, none on mainnet until production is deployed.
+    static var paykitDispatchOrigin: String? {
+        network == .bitcoin ? nil : "https://dispatch.staging.pubky.app"
     }
 
     static func sparkStorage(walletIndex: Int) -> URL {

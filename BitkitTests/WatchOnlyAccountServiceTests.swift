@@ -2,7 +2,6 @@
 import BitkitCore
 import CryptoKit
 import LDKNode
-import Paykit
 import XCTest
 
 private let testXpub =
@@ -26,43 +25,10 @@ private let offCurveKeyXpub =
     "521AAwdZafEz7mnzBBsz4wKY5e4cp9LB"
 
 final class WatchOnlyAccountServiceTests: XCTestCase {
-    func testCombinedCompanionClaimMatchesWireFixture() throws {
-        // Same wire vector as Paykit Server's bitkit-combined-claim-v1.json.
-        let account = Data([1, 1, 2, 3, 4, 0]) + Data(repeating: 9, count: 78)
-        let secret = Data(repeating: 11, count: 32)
-        let key = try PaykitIdentitySecretKey(bytes: secret, keyGeneration: 0x0102_0304_0506_0708)
-
-        let claim = try XCTUnwrap(PubkyAuthClaim(rawValue: "paykit-access-v1.watch-only-account-v1"))
-        let payload = try claim.encode(accountPayload: account, paykitKey: key)
-        let expected = (
-            "01010203040009090909090909090909090909090909090909090909090909090909090909090909" +
-                "09090909090909090909090909090909090909090909090909090909090909090909090909090909" +
-                "0909090901020304050607080b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b" +
-                "0b0b0b0b"
-        ).hexaData
-
-        XCTAssertEqual(payload, expected)
-        XCTAssertEqual(payload.count, 124)
-        XCTAssertEqual(payload.prefix(84), account)
-        XCTAssertEqual(payload.subdata(in: 84 ..< 92), Data([1, 2, 3, 4, 5, 6, 7, 8]))
-        XCTAssertEqual(payload.suffix(32), secret)
-        let reorderedClaim = try XCTUnwrap(PubkyAuthClaim(rawValue: "watch-only-account-v1.paykit-access-v1"))
-        XCTAssertEqual(try reorderedClaim.encode(accountPayload: account, paykitKey: key), payload)
-        XCTAssertThrowsError(try claim.encode(accountPayload: Data(), paykitKey: key))
-        XCTAssertThrowsError(try claim.encode(accountPayload: account, paykitKey: nil))
-        XCTAssertThrowsError(try claim.encode(accountPayload: nil, paykitKey: key))
-    }
-
-    func testIndependentClaimsExportOnlyRequestedMaterial() throws {
+    func testWatchOnlyClaimExportsOnlyTheAccount() throws {
         let account = try WatchOnlyAccountClaimCodec.encode(record: makeRecord(accountIndex: 42, xpub: testXpub))
-        let secret = Data(repeating: 7, count: 32)
-        let key = try PaykitIdentitySecretKey(bytes: secret, keyGeneration: 3)
-        let paykitPayload = try PubkyAuthClaim.paykitAccessV1.encode(accountPayload: nil, paykitKey: key)
-        XCTAssertEqual(paykitPayload, Data([1, 0, 0, 0, 0, 0, 0, 0, 3]) + secret)
-        XCTAssertEqual(try PubkyAuthClaim.watchOnlyAccountV1.encode(accountPayload: account, paykitKey: nil), account)
-        XCTAssertThrowsError(try PubkyAuthClaim.watchOnlyAccountV1.encode(accountPayload: account, paykitKey: key))
-        XCTAssertThrowsError(try PubkyAuthClaim.paykitAccessV1.encode(accountPayload: account, paykitKey: key))
-        XCTAssertThrowsError(try PubkyAuthClaim.paykitAccessV1.encode(accountPayload: nil, paykitKey: nil))
+        XCTAssertEqual(try PubkyAuthClaim.watchOnlyAccountV1.encode(accountPayload: account), account)
+        XCTAssertThrowsError(try PubkyAuthClaim.watchOnlyAccountV1.encode(accountPayload: nil))
     }
 
     func testUnsignedClaimContainsExactAccountMetadata() throws {
