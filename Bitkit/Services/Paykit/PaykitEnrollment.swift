@@ -23,7 +23,8 @@ protocol PaykitEnrollmentSteps {
     func load(appId: Data) async throws -> Wallet
     /// Installs the app a backup is of in the empty store.
     func restore(appId: Data, bytes: Data) async throws -> Wallet
-    /// Reads the feed: whether the identity no longer has the wallet's app, or nil while more waits to be read.
+    /// Reads the feed: whether the identity no longer has the wallet's app, or nil while more waits to be read. It counts
+    /// too when an earlier read brought it.
     func readsRemoval(_ wallet: Wallet) async throws -> Bool?
     func close(_ wallet: Wallet) async
 }
@@ -85,9 +86,17 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     }
 
     func readsRemoval(_ wallet: NativeWallet) async throws -> Bool? {
+        try await Self.readsRemoval(kept: wallet.unacknowledgedEvents, read: wallet.readFeed)
+    }
+
+    /// Paykit reports a removal only once, and keeps it in `kept` from then on.
+    static func readsRemoval(kept: () async throws -> [WalletEvent], read: () async throws -> WalletReceiveReport) async throws -> Bool? {
         do {
+            if try await kept().contains(where: { isRemoval($0.data) }) {
+                return true
+            }
             for _ in 0 ..< PaykitWalletWake.maxReceives {
-                let report = try await wallet.readFeed()
+                let report = try await read()
                 if report.events.contains(where: { Self.isRemoval($0.data) }) {
                     return true
                 }
@@ -205,6 +214,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         state.appId = backup.appId.hexaData
         state.isRestoring = true
+        state.restoredSignerId = try signerIds.load()
         let wallet: Steps.Wallet
         do {
             wallet = try await steps.restore(appId: backup.appId.hexaData, bytes: backup.data)
@@ -214,7 +224,6 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         }
         try await save(state, opened: wallet)
         return wallet
-        state.restoredSignerId = try signerIds.load()
     }
 
     /// Paykit checks a backup before it writes any of it, so every refusal is of the backup itself. A store that failed isn't one.
@@ -235,7 +244,15 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     /// bring back, nor once another installation signs.
     func finishRestore(identitySecret: Data?, restoringSigner: (() async throws -> Data) async throws -> Data) async throws {
         guard var state = try savedState() else { return }
+        if let identitySecret, let signerId = state.restoredSignerId {
+            do {
+                try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
+            } catch WalletError.NotSigner {
+                Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
+            }
+        }
         state.isRestoring = nil
+        state.restoredSignerId = nil
         try stateStore.save(state)
     }
 }
@@ -244,15 +261,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
 struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
     struct Opened {
         let wallet: Steps.Wallet
-        if let identitySecret, let signerId = state.restoredSignerId {
-            do {
-                try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
-            } catch WalletError.NotSigner {
-                Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
-            }
-        }
         /// Set for a restored wallet that read its feed: what is left of the restore, see `PaykitEnrollmentFlow.finishRestore`.
-        state.restoredSignerId = nil
         let unfinished: PaykitEnrollmentFlow<Steps>?
     }
 

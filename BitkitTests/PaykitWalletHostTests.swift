@@ -599,6 +599,31 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
     }
 
+    /// Paykit reports a removal in the one read that brought it, such as a push wake's, and keeps it from then on.
+    func testARemovalAnEarlierReadBroughtStillCounts() async throws {
+        let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .accountBack))
+        let removed = WalletEvent(id: Data([2]), owners: [], data: .account(event: .removed))
+        for (kept, isRemoval) in [([handled, removed], true), ([handled], false)] {
+            var reads = 0
+            let answer = try await PaykitSdkEnrollmentSteps.readsRemoval(kept: { kept }, read: {
+                reads += 1
+                return Self.report(more: reads < 3)
+            })
+            XCTAssertEqual(answer, isRemoval)
+        }
+        let long = try await PaykitSdkEnrollmentSteps.readsRemoval(kept: { [] }, read: { Self.report(more: true) })
+        XCTAssertNil(long)
+    }
+
+    private static func report(more: Bool) -> WalletReceiveReport {
+        WalletReceiveReport(
+            generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, events: [], applied: [],
+            heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
+            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
+            divergent: [], appRecordOwed: nil
+        )
+    }
+
     func testOnlyAnAppThatLeftOrWasRemovedCountsAsRemoved() {
         XCTAssertTrue(PaykitSdkEnrollmentSteps.isRemoval(.account(event: .removed)))
         XCTAssertTrue(PaykitSdkEnrollmentSteps.isRemoval(.account(event: .left)))
