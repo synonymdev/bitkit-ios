@@ -63,7 +63,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var frequency: SubscriptionFrequency?
     /// A subscription's description and icon as its terms carry them, which Paykit doesn't give back.
     var metadataJson: Data?
-    /// The Billing Periods of a subscription its payer has paid.
+    /// The Billing Periods of a subscription whose payment this wallet confirmed.
     var paidPeriods: [PaidPeriod]?
 
     /// What it asks for, in the smallest unit of its asset.
