@@ -467,6 +467,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             let kept = await open(ring, failure: failure)
             XCTAssertEqual(kept, changed, "\(failure) doesn't say that another installation signs")
         }
+        let endedBefore = await open(ring, failure: WalletError.NotSigner, attempt: ended)
+        XCTAssertEqual(endedBefore, changed, "Signed in again since: the entry is the later sign-in's")
         let passedOn = await open(ring, failure: WalletError.NotSigner)
         XCTAssertNil(passedOn)
     }
