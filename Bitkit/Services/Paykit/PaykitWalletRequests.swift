@@ -985,6 +985,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock {
             paidRequests = []
             failedAttempts = []
+            verifiedPayments = [:]
+            usdtTransfers = [:]
         }
     }
 

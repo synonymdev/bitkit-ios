@@ -2430,7 +2430,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             rails: rails, usdt: usdt, journal: journal, now: { 1000 },
             onUsdtReceived: { attemptId, payer, payment in
                 XCTAssertEqual(payer, PaykitTestIdentity.payer)
-                received.withLock { $0.append("\(attemptId) \(payment.transfer) \(payment.units) \(payment.receivedAtMs)") }
+                received.withLock { $0.append("\(attemptId ?? "none") \(payment.transfer) \(payment.units) \(payment.receivedAtMs)") }
             }
         )
         let own = try await usdt.ownAddress()
@@ -2456,6 +2456,36 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         let full = try await answer(recipient: own, units: 1_000_000)
         XCTAssertEqual(full, 1_700_000)
         XCTAssertEqual(received.withLock { $0.last }, "a 0xab:17 1000000 1700000")
+    }
+
+    func testUsdtWithoutARequestTellsOnlyWhoPaid() async throws {
+        let usdt = FakeUsdt()
+        let told = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let subject = PaykitWalletPaymentMethod(
+            rails: rails, usdt: usdt, journal: journal, now: { 1000 },
+            onUsdtReceived: { attemptId, payer, payment in
+                XCTAssertEqual(payer, PaykitTestIdentity.payer)
+                told.withLock { $0.append("\(attemptId ?? "none") \(payment.transfer)") }
+            },
+            onVerified: { attemptId, payments in told.withLock { $0.append("verified \(attemptId) \(payments[0])") } }
+        )
+        usdt.verifiedPayment = try await UsdtVerifiedPayment(
+            paymentId: "payment", transferId: "0xAB:17", sender: "0xpayer", recipient: usdt.ownAddress(), amount: 1_000_000, timestamp: 1700
+        )
+        for (paidFor, expected) in [
+            (PaidFor.unrequested, ["none 0xab:17"]), (.request, ["a 0xab:17", "verified a 0xab:17"]),
+            (.billingPeriod, ["a 0xab:17", "verified a 0xab:17"]),
+        ] {
+            told.withLock { $0 = [] }
+            var proof = MethodProof(
+                endpoint: PaykitUsdt.identifier, payload: nil, amount: PaykitUsdt.amount(units: 1_000_000), attemptId: "a",
+                proofJson: PaykitUsdt.Proof.fake(hash: txid).json
+            )
+            proof.paidFor = paidFor
+            let paidAt = try await subject.verify(proof: proof)
+            XCTAssertEqual(paidAt, 1_700_000)
+            XCTAssertEqual(told.withLock { $0 }, expected, "\(paidFor)")
+        }
     }
 
     func testVerifyTellsWhatThePaymentItConfirmsIsKnownByAndNothingWhileItConfirmsNone() async throws {
