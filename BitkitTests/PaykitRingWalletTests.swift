@@ -130,4 +130,21 @@ final class PaykitRingWalletTests: XCTestCase {
         try fileManager.createDirectory(at: pending, withIntermediateDirectories: true)
         XCTAssertFalse(isInstalled(), "The marker is saved, but the store is still the old one")
     }
+
+    func testAWipeFailsWhileTheStoreOfASignInIsLeft() async throws {
+        let fileManager = FileManager.default
+        let pending = PaykitRingWallet.pendingStorage
+        try fileManager.createDirectory(at: pending, withIntermediateDirectories: true)
+        try Data().write(to: pending.appendingPathComponent("file"))
+        try fileManager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: pending.path)
+
+        do {
+            try await PaykitWalletService.shared.wipe()
+            XCTFail("A store that can't be deleted must fail the wipe")
+        } catch {}
+
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pending.path)
+        try await PaykitWalletService.shared.wipe()
+        XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
+    }
 }
