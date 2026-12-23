@@ -1335,7 +1335,8 @@ final class PaykitContactListsTests: XCTestCase {
         let lists = makeLists()
         await receive(lists, wallet)
         await wallet.failNextWithdrawals(refusals.map { WalletError.RetryLater(failure: PaykitFakeFailure(code: $0)) })
-        try await PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, lists: lists).removeContact(publicKey: alice.publicKey)
+        try await PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+            .removeContact(publicKey: alice.publicKey)
         var withdrawals = await wallet.withdrawn.count
         XCTAssertEqual(withdrawals, 1)
 
@@ -1369,7 +1370,7 @@ final class PaykitContactListsTests: XCTestCase {
         let alice = try key(1)
         let wallet = try makeWallet([alice])
         let lists = makeLists()
-        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, lists: lists)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
         await receive(lists, wallet)
         await wallet.failNextWithdrawals([Offline(), Offline()])
         try await contacts.removeContact(publicKey: alice.publicKey)
@@ -1392,7 +1393,9 @@ final class PaykitContactListsTests: XCTestCase {
         let (closed, next) = try (makeWallet([alice, bob]), makeWallet([alice, bob]))
         let open = OSAllocatedUnfairLock<FakeWallet>(uncheckedState: closed)
         let lists = makeLists()
-        let contacts = PaykitWalletContacts(wallet: { open.withLockUnchecked { $0 } }, denyListChanged: {}, lists: lists)
+        let contacts = PaykitWalletContacts(
+            wallet: { open.withLockUnchecked { $0 } }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists
+        )
         let sending = expectation(description: "Sending")
         await closed.holdNextPublish { sending.fulfill() }
         await lists.afterReceive(closed)
