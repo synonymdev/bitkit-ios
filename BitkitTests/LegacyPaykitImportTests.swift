@@ -239,6 +239,17 @@ final class LegacyPaykitImportTests: XCTestCase {
         )
     }
 
+    func testTheUserIsNeitherBlockedNorAContact() async throws {
+        state = .success(old([contact(Self.owner, "Me"), contact(Self.alex, "Alex")], blocked: [Self.owner, Self.blocked]))
+
+        try await run(start())
+
+        let writes = await wallet.writes
+        XCTAssertEqual(writes, [.block(Self.blocked), .keep(Self.alex)])
+        XCTAssertEqual(try names, [Self.alex: "Alex"])
+        XCTAssertTrue(try isDone)
+    }
+
     func testUsdtPaymentsGetTheirContactOnceAndOnlyThisIdentitys() async {
         PaykitUsdtContacts(defaults: defaults).set("pubky\(Self.seller)", forTransfer: "0xhere:1")
         func attempt(_ id: String, _ identity: String) -> JSONValue {

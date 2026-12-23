@@ -172,7 +172,7 @@ final class LegacyPaykitImport {
         // Blocks first, so no import saves someone the user deleted on 3.2.
         if !old.isOutdated {
             let blocked = try await host.savedAndBlocked().blocked
-            for person in try old.state.blockedPublicKeys.map(Self.contactKey) where !blocked.contains(person) {
+            for person in try old.state.blockedPublicKeys.map(Self.contactKey) where person != publicKey && !blocked.contains(person) {
                 try check()
                 let isTakenOver: @Sendable () throws -> Bool = { [saved] in
                     try saved.current().legacyContactNames(of: identity)[person] != nil
@@ -188,7 +188,7 @@ final class LegacyPaykitImport {
         try check()
         let taken = try saved.current().legacyContactNames(of: identity)
         let names = try Dictionary(old.state.contacts.map { try (Self.contactKey($0.publicKey), Self.name(of: $0)) }) { first, _ in first }
-            .filter { !addedHere[publicKey, default: []].contains($0.key) }
+            .filter { $0.key != publicKey && !addedHere[publicKey, default: []].contains($0.key) }
         let new = names.keys.filter { !here.saved.contains($0) && !here.blocked.contains($0) && !deleted.contains($0, of: publicKey) }.sorted()
         // Without those the user added here: a later run could take them for contacts of 3.2 and block them.
         try saved.update {
