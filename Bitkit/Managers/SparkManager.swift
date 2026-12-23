@@ -92,7 +92,7 @@ final class SparkManager: ChannelFreeLightningRail {
     @ObservationIgnored private var sendsRecordedWithoutFee: Set<String> = []
     /// Payments whose activity failed to save, written again at the next refresh.
     @ObservationIgnored private var unsavedPayments: Set<String> = []
-    @ObservationIgnored private var sdk: BreezSdk?
+    @ObservationIgnored var sdk: BreezSdk?
     /// The connected wallet's `SparkSendKey.secret`, derived once at connect.
     @ObservationIgnored private var sendKeySecret: Data?
     /// Whether a wallet sync ended since this run connected, so the SDK's sync error describes this run.
@@ -640,6 +640,7 @@ final class SparkManager: ChannelFreeLightningRail {
         SparkSendAttempts.clear()
         Self.pendingContactWithdrawal = nil
         Self.contactWithdrawalTxIds = []
+        Self.keptWithdrawals = [:]
         try Self.removeIfPresent(Self.pendingCrossChainSendUrl)
         crossChainSends = SparkCrossChainSendGuard()
         try Self.removeIfPresent(Self.settledUnseenHoldUrl)
@@ -936,8 +937,8 @@ final class SparkManager: ChannelFreeLightningRail {
     }
 
     nonisolated func lightningPayments() async throws -> [ChannelFreeRailPayment] {
-        let payments = try await requireSdk().listPayments(request: ListPaymentsRequest(sortAscending: false)).payments
-        return payments.compactMap(Self.railPayment)
+        // A restored wallet stops waiting for Spark's list once it read this one, so its withdrawals are kept by then.
+        try await listPaymentsKeepingWithdrawals().compactMap(Self.railPayment)
     }
 
     nonisolated static func railPayment(_ payment: Payment) -> ChannelFreeRailPayment? {
@@ -1095,9 +1096,14 @@ final class SparkManager: ChannelFreeLightningRail {
         try await Self.withdrawalFeeSats(prepareWithdrawAll(to: address))
     }
 
-    /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included.
+    /// The fee `withdraw(to:amountSats:contact:)` pays now for `amountSats`, broadcast fee included. Throws while Spark
+    /// only estimates it.
     func withdrawalFeeSats(to address: String, amountSats: UInt64) async throws -> UInt64 {
-        try await Self.withdrawalFeeSats(prepareSend(paymentRequest: address, amountSats: amountSats))
+        let prepared = try await prepareSend(paymentRequest: address, amountSats: amountSats)
+        guard try !Self.withdrawalFeeQuote(prepared.paymentMethod).isEstimate else {
+            throw AppError(message: "wallet__payment_failed_description", debugMessage: "Spark only estimates the withdrawal's fee")
+        }
+        return try Self.withdrawalFeeSats(prepared)
     }
 
     private static func withdrawalFeeSats(_ prepared: PrepareSendPaymentResponse) throws -> UInt64 {
@@ -1278,10 +1284,48 @@ final class SparkManager: ChannelFreeLightningRail {
         return try Self.sentWithdrawalId(response.payment)
     }
 
+    /// Whether a withdrawal paid `address` or still may; nil while Spark can't be asked and the app knows of none.
+    func hasWithdrawn(to address: String) async -> Bool? {
+        let isListed = isReady ? await (try? listPaymentsKeepingWithdrawals()) != nil : false
+        let known = [Self.pendingContactWithdrawal?.address].compactMap { $0 } + Self.keptWithdrawals.values
+        if known.contains(where: { $0.caseInsensitiveCompare(address) == .orderedSame }) {
+            return true
+        }
+        return isListed ? false : nil
+    }
+
+    /// Spark's payments, returned only once the withdrawals among them are kept.
+    private func listPaymentsKeepingWithdrawals() async throws -> [Payment] {
+        let sdk = try await requireSdk()
+        let payments = try await sdk.listPayments(request: ListPaymentsRequest(sortAscending: false)).payments
+        // A wipe while the list was read leaves the record it cleared, so this list counts as not read.
+        guard self.sdk === sdk else { throw ChannelFreeRailUnavailable() }
+        keepWithdrawals(payments)
+        return payments
+    }
+
+    /// Keeps the withdrawals Spark lists, except the failed ones, which paid nothing.
+    private func keepWithdrawals(_ payments: [Payment]) {
+        let earlier = Self.keptWithdrawals
+        var kept = earlier
+        for payment in payments {
+            guard case let .withdraw(txId, vout, address) = payment.details else { continue }
+            kept["\(txId):\(vout)"] = payment.status == .failed ? nil : address
+        }
+        if kept != earlier {
+            Self.keptWithdrawals = kept
+        }
+    }
+
+    /// Whether a withdrawal to a contact is being sent or may still settle.
+    var isContactWithdrawalSettling: Bool {
+        Self.pendingContactWithdrawal != nil || isWithdrawingToContact
+    }
+
     /// Claims the one contact withdrawal slot before anything awaits, so a second send started meanwhile is refused
     /// instead of overwriting the first one's journal.
     func claimContactWithdrawal() throws {
-        guard Self.pendingContactWithdrawal == nil, !isWithdrawingToContact else {
+        guard !isContactWithdrawalSettling else {
             throw AppError(message: "wallet__payment_failed_description", debugMessage: "A Spark withdrawal to a contact is still settling")
         }
         isWithdrawingToContact = true
@@ -1392,19 +1436,16 @@ final class SparkManager: ChannelFreeLightningRail {
         await settle(synced)
     }
 
-    /// Writes the attempt's journal before `beforeSend` starts the request's proof, so a kill between the two leaves a
-    /// journal that recovery closes as unsent once it expires, releasing the proof; a refusal in `beforeSend` closes it at
-    /// once, releasing what it started.
+    /// Writes the attempt's journal before `beforeSend`, so a kill after it leaves a journal that recovery closes as unsent
+    /// once it expires; a refusal in `beforeSend` closes it at once.
     static func startJournaledWithdrawal(
         writeJournal: () -> Void,
         beforeSend: () async throws -> Void,
-        closeUnsent: () async -> Void,
-        now: () -> Date = Date.init
+        closeUnsent: () async -> Void
     ) async throws {
         writeJournal()
         do {
             try await beforeSend()
-            // A quote can expire while the request and its allowance are checked, so it is checked last.
         } catch {
             await closeUnsent()
             throw SparkWithdrawalNotSent(underlying: error)
@@ -1533,6 +1574,7 @@ final class SparkManager: ChannelFreeLightningRail {
 
     private nonisolated static let pendingContactWithdrawalKey = "sparkPendingContactWithdrawal"
     private nonisolated static let contactWithdrawalTxIdsKey = "sparkContactWithdrawalTxIds"
+    private nonisolated static let keptWithdrawalsKey = "sparkKeptWithdrawals"
 
     nonisolated static var pendingContactWithdrawal: SparkContactWithdrawal? {
         get {
@@ -1552,6 +1594,13 @@ final class SparkManager: ChannelFreeLightningRail {
     nonisolated static var contactWithdrawalTxIds: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: contactWithdrawalTxIdsKey) ?? []) }
         set { UserDefaults.standard.set(Array(newValue), forKey: contactWithdrawalTxIdsKey) }
+    }
+
+    /// The address each withdrawal Spark listed paid or may still pay, by the output that pays it. While Spark can't be
+    /// asked, nothing else shows the ones made before a restore.
+    private static var keptWithdrawals: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: keptWithdrawalsKey) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: keptWithdrawalsKey) }
     }
 
     /// What a unilateral exit needs if the Spark operators stop cooperating; it can reach several MB.
@@ -2136,6 +2185,7 @@ final class SparkManager: ChannelFreeLightningRail {
         let replaced = await Self.replacedSentDeposits(SparkSentDeposits().load(), listed: Set(listedDeposits.map(\.txid)))
         // A wipe while this read was in flight leaves the state it cleared.
         guard self.sdk === sdk else { return }
+        keepWithdrawals(payments)
         let pending = unclaimed.reduce(0) { $0 + $1.amountSats }
         withdrawalFailedAt = Self.withdrawalFailedAt(
             withdrawalFailedAt, read: info.balanceSats, lastSyncedAt: info.lastSyncedAt, syncFailed: info.lastSyncError != nil

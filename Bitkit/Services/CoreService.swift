@@ -596,6 +596,23 @@ class ActivityService {
         }
     }
 
+    /// Whether the activity, a hardware wallet's too, shows a sent transaction that pays `address`.
+    func hasSentOnchain(to address: String) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            try getActivities(
+                walletId: nil, filter: .onchain, txType: .sent, tags: nil, search: nil, minDate: nil, maxDate: nil, limit: nil, sortDirection: nil
+            ).contains { activity in
+                guard case let .onchain(sent) = activity, sent.doesExist else { return false }
+                if sent.address == address {
+                    return true
+                }
+                // A restored or watched payment's row can lack the address, which its stored transaction holds.
+                let details = try BitkitCore.getTransactionDetails(walletId: sent.walletId, txId: sent.txId)
+                return details?.outputs.contains { $0.scriptpubkeyAddress == address } == true
+            }
+        }
+    }
+
     /// Delete every activity scoped to a watch-only hardware wallet, e.g. when the device is
     /// unpaired. Returns the number of rows removed.
     @discardableResult
@@ -2017,6 +2034,20 @@ class ActivityService {
             try BitkitCore.addPreActivityMetadata(preActivityMetadata: preActivityMetadata)
             self.metadataChangedSubject.send()
         }
+    }
+
+    /// Keeps `metadata` for its payment and answers what was kept before, without waiting for the queue, as a payment's last
+    /// step before it goes out can't.
+    func replacePreActivityMetadata(_ metadata: BitkitCore.PreActivityMetadata) throws -> BitkitCore.PreActivityMetadata? {
+        let earlier = try BackgroundTime.during("replacePreActivityMetadata") {
+            let earlier = try BitkitCore.getPreActivityMetadata(
+                walletId: metadata.walletId, searchKey: metadata.paymentId, searchByAddress: false
+            )
+            try BitkitCore.addPreActivityMetadata(preActivityMetadata: metadata)
+            return earlier
+        }
+        metadataChangedSubject.send()
+        return earlier
     }
 
     func mutateReceiveMetadataTags(

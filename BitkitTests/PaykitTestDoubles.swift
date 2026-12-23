@@ -1,5 +1,7 @@
 @testable import Bitkit
+import BitkitCore
 import Foundation
+import os
 import Paykit
 
 /// In-memory stores and pointer-free FFI fakes shared by the Paykit request and payment tests.
@@ -66,6 +68,20 @@ final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sen
             self.attempts = attempts
             writes.append(attempts)
         }
+    }
+}
+
+extension PaykitSignedTransaction {
+    /// A signed transaction with one input that pays each address its sats.
+    static func paying(_ outputs: [(address: String, sats: UInt64)]) -> PaykitSignedTransaction {
+        let paid = outputs.map { address, sats in
+            let script = PaykitBitcoin.script(ofAddress: address) ?? ""
+            let amount = (0 ..< 8).map { String(format: "%02x", UInt8(truncatingIfNeeded: sats >> (8 * UInt64($0)))) }.joined()
+            return amount + String(format: "%02x", script.count / 2) + script
+        }.joined()
+        let input = String(repeating: "11", count: 32) + "00000000" + "00" + "ffffffff"
+        let bytes = "02000000" + "01" + input + String(format: "%02x", outputs.count) + paid + "00000000"
+        return PaykitSignedTransaction(txid: (try? SignedTransactionId.fromHex(bytes)) ?? "", bytes: bytes, feeSats: 200, walletId: "trezor:1")
     }
 }
 
@@ -228,5 +244,41 @@ final class PaykitFakeDoubtfulAttempt: DoubtfulAttempt, @unchecked Sendable {
 enum PaykitTestHex {
     static func string(_ data: Data) -> String {
         data.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// The tags kept for Lightning payments, by payment hash.
+final class MemoryPaymentTags: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _saved: [String: BitkitCore.PreActivityMetadata] = [:]
+
+    var saved: [String: [String]] {
+        lock.withLock { _saved.mapValues(\.tags) }
+    }
+
+    var seam: PaykitPaymentTags {
+        PaykitPaymentTags(
+            save: { [self] tags, hash in
+                let metadata = BitkitCore.PreActivityMetadata(
+                    walletId: WalletScope.default, paymentId: hash, tags: tags, paymentHash: hash, txId: nil, address: nil, isReceive: false,
+                    feeRate: 0, isTransfer: false, channelId: nil, createdAt: 1
+                )
+                return lock.withLock { _saved.updateValue(metadata, forKey: hash) }
+            },
+            restore: { [self] earlier, hash in lock.withLock { _saved[hash] = earlier } }
+        )
+    }
+}
+
+extension PaykitReviewedRequest {
+    /// A request that expires right after a payment first checked it, as while its send waits in a queue.
+    static func expiringAfterOneCheck() -> PaykitReviewedRequest {
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        return PaykitReviewedRequest(expiresAtMs: 2000, now: {
+            checks.withLock {
+                $0 += 1
+                return $0 == 1 ? 2000 : 2001
+            }
+        })
     }
 }

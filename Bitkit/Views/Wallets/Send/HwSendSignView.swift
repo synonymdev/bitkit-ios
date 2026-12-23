@@ -203,6 +203,7 @@ struct HwSendSignView: View {
         walletId: String,
         address: String,
         amount: UInt64,
+        contactPublicKey: String? = nil,
         tags: [String]
     ) async {
         let metadata = PreActivityMetadata(
@@ -226,6 +227,7 @@ struct HwSendSignView: View {
             amount: amount,
             fee: result.miningFeeSats,
             feeRate: UInt32(clamping: result.feeRate),
+            contact: contactPublicKey,
             walletId: walletId
         )
         if !tags.isEmpty {

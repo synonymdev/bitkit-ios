@@ -34,6 +34,33 @@ final class OnchainActivitySyncTests: XCTestCase {
         XCTAssertEqual(address, "bcrt1qcachedunused")
     }
 
+    func testAPaidAddressIsFoundInEveryWalletsSentTransactions() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        func insert(_ index: Int, _ txType: PaymentType, walletId: String, address: String, doesExist: Bool = true) async throws {
+            let txid = String(repeating: String(index), count: 64)
+            try await activity.insert(.onchain(OnchainActivity(
+                walletId: walletId, id: txid, txType: txType, txId: txid, value: 5000,
+                fee: 0, feeRate: 1, address: address, confirmed: false, timestamp: 1000,
+                isBoosted: false, boostTxIds: [], isTransfer: false, doesExist: doesExist, confirmTimestamp: nil,
+                channelId: nil, transferTxId: nil, contact: nil, createdAt: 1000, updatedAt: 1000, seenAt: nil
+            )))
+        }
+        try await insert(1, .sent, walletId: WalletScope.default, address: "bcrt1qsaved")
+        try await insert(2, .received, walletId: WalletScope.default, address: "bcrt1qreceived")
+        try await insert(3, .sent, walletId: WalletScope.default, address: "bcrt1qdropped", doesExist: false)
+        try await insert(4, .sent, walletId: "trezor:wallet", address: "Loading...")
+        let details = BitkitCore.TransactionDetails(
+            walletId: "trezor:wallet", txId: String(repeating: "4", count: 64), amountSats: 5000, inputs: [],
+            outputs: [TxOutput(scriptpubkey: "", scriptpubkeyType: "v0_p2wpkh", scriptpubkeyAddress: "bcrt1qhardware", value: 5000, n: 0)]
+        )
+        try await Bitkit.ServiceQueue.background(.core) { try upsertTransactionDetails(detailsList: [details]) }
+
+        for (address, isPaid) in [("bcrt1qsaved", true), ("bcrt1qhardware", true), ("bcrt1qreceived", false), ("bcrt1qdropped", false)] {
+            let hasSent = try await activity.hasSentOnchain(to: address)
+            XCTAssertEqual(hasSent, isPaid, address)
+        }
+    }
+
     func testAddressUsageIncludesEveryStoredBatchOutputAcrossWallets() async throws {
         let utility = Bitkit.CoreService.shared.utility
         for (index, walletId) in [WalletScope.default, "trezor:wallet"].enumerated() {

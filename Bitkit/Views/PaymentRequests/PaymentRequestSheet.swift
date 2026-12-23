@@ -368,6 +368,11 @@ struct PaymentRequestSheet: View {
             guard isShown else { return }
             switch result {
             case let .outcome(outcome):
+                if let route = await SendConfirmationView.earlierSendRoute(after: outcome) {
+                    guard isShown else { return }
+                    sheets.showSheet(.send, data: SendConfig(view: route))
+                    return
+                }
                 // A paid or failed outcome is shown by the app's outcome effects; one still open is on its way.
                 if PaykitOutcomeRank(outcome) == .open {
                     app.toast(type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_on_its_way"))

@@ -55,10 +55,6 @@ final class PaymentRequestPresenterTests: XCTestCase {
             throw PaykitRequestsError.walletUnavailable
         }
 
-        func sendRequest(to _: String, usdtUnits _: UInt64, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
-            throw PaykitRequestsError.walletUnavailable
-        }
-
         func sentRequests() async throws -> [PaykitSentRequest] {
             []
         }

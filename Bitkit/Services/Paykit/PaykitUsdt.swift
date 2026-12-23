@@ -6,6 +6,8 @@ import Paykit
 /// an EIP-712 signature by the sending account over a binding both sides rebuild from what their method calls carry.
 enum PaykitUsdt {
     static let asset = "usdt"
+    /// The currency one USDT is worth about one of.
+    static let pegged = "usd"
     static let identifier = "usdt-arbitrum-address"
     static let fractionDigits: UInt32 = 6
     static let chainId = "42161"
@@ -26,8 +28,11 @@ enum PaykitUsdt {
 
     /// The exact atomic units of a USDT `amount`; nil for another asset, a fraction of a unit or a malformed value.
     static func units(_ amount: Amount) -> UInt64? {
-        guard amount.asset == asset else { return nil }
-        return PaykitBitcoin.units(amount.value, digits: Int(fractionDigits))
+        amount.asset == asset ? units(ofValue: amount.value) : nil
+    }
+
+    static func units(ofValue value: String) -> UInt64? {
+        PaykitBitcoin.units(value, digits: Int(fractionDigits))
     }
 
     // MARK: Endpoint

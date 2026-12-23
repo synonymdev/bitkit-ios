@@ -1408,6 +1408,36 @@ extension ChannelFreeRailTests {
         XCTAssertEqual(Bitkit.LightningService.shared.sparkRestoredAt, createdAt + 60)
     }
 
+    func testSparksHistoryIsUnreadFromARestoreUntilItsFirstSyncedList() async throws {
+        let service = Bitkit.LightningService.shared
+        let supported = service.channelFreeRailSupported
+        defer { service.channelFreeRailSupported = supported }
+        service.channelFreeRailSupported = { true }
+        var isUnread = await service.isSparkHistoryUnread()
+        XCTAssertFalse(isUnread, "A wallet that was never restored")
+        var mayLackPayments = await service.mayLackSparkPayments()
+        XCTAssertFalse(mayLackPayments)
+
+        try restore(secondsAfterTheInvoice: 60)
+        rail.syncedAfter = { _ in false }
+        await service.listRailSendsIfUnseeded()
+        isUnread = await service.isSparkHistoryUnread()
+        XCTAssertTrue(isUnread)
+        service.channelFreeRailSupported = { false }
+        isUnread = await service.isSparkHistoryUnread()
+        XCTAssertFalse(isUnread, "A wallet without Spark")
+        mayLackPayments = await service.mayLackSparkPayments()
+        XCTAssertFalse(mayLackPayments)
+
+        service.channelFreeRailSupported = { true }
+        rail.syncedAfter = { _ in true }
+        await service.listRailSendsIfUnseeded()
+        isUnread = await service.isSparkHistoryUnread()
+        XCTAssertFalse(isUnread)
+        mayLackPayments = await service.mayLackSparkPayments()
+        XCTAssertTrue(mayLackPayments, "Spark also reports a sync whose payment history failed")
+    }
+
     func testAPreRestoreInvoiceSparksSyncedListLacksIsRefusedOverTheNodeUntilItExpires() async throws {
         let invoice = try Bolt11Invoice.fromStr(invoiceStr: Self.invoice)
         let createdAt = TimeInterval(invoice.secondsSinceEpoch())
