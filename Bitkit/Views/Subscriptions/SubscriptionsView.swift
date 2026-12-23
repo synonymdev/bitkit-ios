@@ -743,12 +743,12 @@ struct SubscriptionSheet: View {
                     model: allowances,
                     contact: contact,
                     onBack: { route = .allowanceContact },
-                    onSaved: { sheets.hideSheetIfActive(.subscription, reason: "Allowance proposed") }
+                    onSaved: { close(reason: "Allowance proposed") }
                 )
             case let .allowanceReview(entry):
-                AllowanceReviewView(model: allowances, entry: entry)
+                AllowanceReviewView(model: allowances, entry: entry) { close(reason: "Allowance answered") }
             case let .allowanceDetail(entry):
-                AllowanceDetailView(model: allowances, entry: entry)
+                AllowanceDetailView(model: allowances, entry: entry) { close(reason: "Allowance ended") }
             }
         }
         .task(id: route) {
@@ -773,6 +773,11 @@ struct SubscriptionSheet: View {
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
+    }
+
+    /// Closes this sheet only, not one that replaced it meanwhile.
+    private func close(reason: String) {
+        sheets.hideSheetIfActive(presentationID: config.presentationID, reason: reason)
     }
 
     private func review(_ subscription: PaykitSubscription) -> some View {

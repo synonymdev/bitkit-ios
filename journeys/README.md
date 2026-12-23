@@ -245,27 +245,6 @@ contacts are required to run the suite.
 say why: `subscriptions/cancellation-during-confirmation.xml`, `fixed-onchain-destination.xml`,
 `foreground-due-no-banner.xml`, `request-payment-without-contacts.xml` and `allowances/restore-counts-stopped-payment.xml`.
 
-**Paykit journeys during the Paykit v0.2 move.** The Paykit v0.1 screens are removed and
-`PaykitFeatureFlags` keeps the v0.2 ones unreachable, so these journeys can't run until the v0.2 cutover
-PR turns Paykit on. Each suite's flows come back in this stack:
-
-- `contacts`, `pubky-marketplace` and `deeplinks/pubky-contact.xml`: the contacts PR
-  ([bitkit-ios#1680](https://github.com/synonymdev/bitkit-ios/pull/1680)).
-- `payment-requests`, `paykit-amount-layout.xml`, `paykit-quoted-usdt.xml`, `paykit-spark-route.xml` and the
-  contact sends in `send` (`contact-reselect-after-back.xml`, `lightning-fee-review.xml`,
-  `onchain-accepted-result.xml`, `onchain-single-activity.xml`): the requests PR
-  ([bitkit-ios#1683](https://github.com/synonymdev/bitkit-ios/pull/1683)).
-- `subscriptions`: the subscriptions PR, stacked on the public endpoints PR.
-- `allowances`: the Allowances PR, stacked on the subscriptions PR.
-- The Paykit steps of `backup-restore/restore-waits-for-extra-wallets.xml` and
-  `security/wallet-wipe-new-profile.xml`: the backup PR.
-
-The profile journeys that reach the removed contact import and contacts screens wait too:
-`pubky-profile/contact-import-after-leaving.xml`, `pubky-profile/contacts-list-loading.xml`,
-`pubky-profile/ring-choice-rows.xml`, `profile/create-profile.xml` (it waits for Pay Contacts) and the
-imported-contacts runs of `profile/delete-profile.xml`. They come back with the Ring contact import that the
-contacts PR restores. The rest of `pubky-auth`, `profile` and `pubky-profile` keeps running.
-
 **`pubky-marketplace/paykit-only-approval.xml` and `paykit-reconnect.xml`.** They cover consent and
 cancellation for the Paykit-only `paykit-access-v1` claim. On Paykit v0.2 iOS accepts only a shop's
 watch-only account claim, alone or with its USDT address, and refuses `paykit-access-v1`, alone or combined, with the "Invalid auth

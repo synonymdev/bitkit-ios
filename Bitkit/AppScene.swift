@@ -315,6 +315,7 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 updateHwQrOverlay()
                 if verified {
+                    app.noteAppUnlocked()
                     continueRingShopApproval(ringAnswerBehindLock)
                     ringAnswerBehindLock = nil
                     showPendingExpiryToast()
@@ -511,6 +512,8 @@ struct AppScene: View {
             .onAppear {
                 if !settings.pinEnabled {
                     isPinVerified = true
+                } else if !isPinVerified {
+                    app.noteAppLocked()
                 }
 
                 if let url = DeepLinkRouter.shared.consume() {
