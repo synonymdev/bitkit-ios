@@ -15,9 +15,10 @@ protocol LegacyPaykitImportHost: Sendable {
 }
 
 /// Takes over, once for each identity, what Bitkit 3.2 kept in Paykit v0.1: the people the user deleted there, which blocked
-/// them, the contacts with their names, the payments for the requests' history, and whom each USDT payment went to or came
-/// from. What the user did here since stands. It only reads the old data, and sends, accepts and pays nothing. What still can't
-/// be read `waitLimit` after the first try is left to the next start, and what is there counts, so nothing waits for it for ever.
+/// them, the contacts with their names, the payments for the requests' history, those whose receipt was sent, and whom each
+/// USDT payment went to or came from. What the user did here since stands. It only reads the old data, and sends, accepts and
+/// pays nothing. What still can't be read `waitLimit` after the first try is left to the next start, and what is there counts,
+/// so nothing waits for it for ever.
 /// What the homeserver held is kept until all is in, so the wallet backup's older copy never counts once that was read.
 @MainActor
 final class LegacyPaykitImport {
@@ -49,11 +50,23 @@ final class LegacyPaykitImport {
         var keyGeneration: (String) throws -> UInt64? = {
             try Keychain.load(key: .paykitKeyGeneration(publicKey: $0)).map { try JSONDecoder().decode(UInt64.self, from: $0) }
         }
+
+        /// The Bitcoin payments received here, by payment hash or transaction ID.
+        var receivedPayments: () async throws -> [String] = {
+            try await CoreService.shared.activity.get(txType: .received).map {
+                switch $0 {
+                case let .lightning(activity): activity.id
+                case let .onchain(activity): activity.txId
+                }
+            }
+        }
     }
 
     /// What 3.2 left, as far as it could be read.
     private struct Old {
         var state = LegacyPaykitImportState()
+        /// None with what the homeserver had when it was last read.
+        var receipts: [LegacyPaykitReceipt] = []
         /// Read on the homeserver just now.
         var isNew = false
         /// The wallet backup's copy while the homeserver doesn't answer. Whom the user added back on 3.2 after that copy was made
@@ -69,6 +82,7 @@ final class LegacyPaykitImport {
     private let readDeletions: () async throws -> Void
     private let saved: PaykitWalletBackupStore
     private let usdtContacts: PaykitUsdtContacts
+    private let sentReceipts: PaykitRestoredReceipts
     private let source: Source
     private let openIdentity: () -> String?
     private let currentDate: () -> Date
@@ -86,6 +100,7 @@ final class LegacyPaykitImport {
         readDeletions: @escaping () async throws -> Void = { try await BackupService.shared.mergeStoredDeletedContacts() },
         saved: PaykitWalletBackupStore = .keychain,
         usdtContacts: PaykitUsdtContacts = .live,
+        sentReceipts: PaykitRestoredReceipts = PaykitRestoredReceipts(),
         source: Source = Source(),
         openIdentity: @escaping () -> String? = { PaykitWalletService.openWalletIdentity },
         currentDate: @escaping () -> Date = { Date() }
@@ -95,6 +110,7 @@ final class LegacyPaykitImport {
         self.readDeletions = readDeletions
         self.saved = saved
         self.usdtContacts = usdtContacts
+        self.sentReceipts = sentReceipts
         self.source = source
         self.openIdentity = openIdentity
         self.currentDate = currentDate
@@ -207,7 +223,9 @@ final class LegacyPaykitImport {
         }
         let backup = await walletBackup()
         try check()
-        usdtContacts.restore([identity.hex: Self.usdtContacts(in: backup?.paykitPaymentState ?? [:], of: publicKey)])
+        let paymentState = backup?.paykitPaymentState ?? [:]
+        let usdtPayments = Self.usdtContacts(in: paymentState, of: publicKey)
+        usdtContacts.restore([identity.hex: usdtPayments])
         let since = try saved.current().legacyImportWaitingSince(of: identity)
         let isOver = since.map { currentDate().timeIntervalSince($0) >= Self.waitLimit } ?? false
         let old: Old
@@ -277,7 +295,15 @@ final class LegacyPaykitImport {
         }
         try check()
 
-        let paymentState = backup?.paykitPaymentState ?? [:]
+        let sent = Self.sentReceiptIds(in: paymentState, of: publicKey)
+        let receipts = old.receipts.filter { $0.preparedLocally && sent.contains($0.receiptId) }
+        if !receipts.isEmpty {
+            let received = try await Set(source.receivedPayments() + usdtPayments.keys)
+            let payments = await Task.detached { LegacyPaykitPayment.payments(in: received, with: receipts) }.value
+            try check()
+            sentReceipts.restore(payments)
+        }
+
         let hadPlans = Self.hadAllowance(in: paymentState, of: publicKey)
             || Self.hasAcceptedSubscription(in: paymentState, of: publicKey) || old.state.hadSubscription
         if try hadPlans && !saved.current().isLegacyNoticeShown(of: identity) {
@@ -353,20 +379,21 @@ final class LegacyPaykitImport {
                 return Old(state: lastRead)
             }
             if isOver {
-                return await Old(state: (try? copy(in: backup, of: publicKey)) ?? LegacyPaykitImportState())
+                return await (try? copy(in: backup, of: publicKey)) ?? Old()
             }
-            guard let copy = try await copy(in: backup, of: publicKey) else { throw error }
-            return Old(state: copy, isOutdated: !Self.isUnreadable(error))
+            guard var copy = try await copy(in: backup, of: publicKey) else { throw error }
+            copy.isOutdated = !Self.isUnreadable(error)
+            return copy
         }
         if let state {
-            return try Old(state: legacyState(in: state), isNew: true, isAll: backup != nil)
+            return try Old(state: legacyState(in: state), receipts: state.receipts, isNew: true, isAll: backup != nil)
         }
         if let lastRead {
             return Old(state: lastRead)
         }
         do {
             if let copy = try await copy(in: backup, of: publicKey) {
-                return Old(state: copy)
+                return copy
             }
         } catch {
             guard isOver, !Task.isCancelled else { throw error }
@@ -384,7 +411,7 @@ final class LegacyPaykitImport {
     }
 
     /// Nil when the wallet backup has no copy, or another identity's.
-    private func copy(in backup: LegacyPaykitWalletBackup?, of publicKey: String) async throws -> LegacyPaykitImportState? {
+    private func copy(in backup: LegacyPaykitWalletBackup?, of publicKey: String) async throws -> Old? {
         struct Fields: Decodable {
             let sdkState: String?
         }
@@ -392,7 +419,8 @@ final class LegacyPaykitImport {
               let state = try JSONDecoder().decode(Fields.self, from: Data(fields.utf8)).sdkState
         else { return nil }
         do {
-            return try await legacyState(in: source.readCopy(state, publicKey))
+            let copy = try await source.readCopy(state, publicKey)
+            return try Old(state: legacyState(in: copy), receipts: copy.receipts)
         } catch LegacyPaykitBackupError.IdentityMismatch {
             return nil
         }
@@ -416,6 +444,12 @@ final class LegacyPaykitImport {
     private static func name(of contact: LegacyPaykitContact) -> String {
         [contact.label, contact.displayName].compactMap(\.self)
             .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+    }
+
+    /// The receipts 3.2 saw sent for `publicKey`.
+    private static func sentReceiptIds(in state: [String: JSONValue], of publicKey: String) -> Set<String> {
+        let sent = (state["sentReceipts"]?.object ?? [:]).filter { PubkyPublicKeyFormat.matches(publicKey, $0.key) }
+        return Set(sent.values.flatMap { $0.array ?? [] }.compactMap(\.string))
     }
 
     /// The other side of each USDT payment 3.2 recorded for `publicKey`, by transfer ID.
