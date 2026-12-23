@@ -908,20 +908,6 @@ final class SparkManager: ChannelFreeLightningRail {
         return message.localizedCaseInsensitiveContains("Failed to select leaves after all retries")
     }
 
-    /// What a failure inside `sendPayment` means for the caller.
-    nonisolated static func sendPaymentFailure(_ error: Error) -> Error {
-        // The SDK checks the expiry again before sending, so an invoice that expired on the confirm screen left nothing.
-        if let refusal = expiredInvoiceRefusal(error) {
-            return refusal
-        }
-        // Spark selects the leaves to spend before anything goes to the operators, so a balance short of the payment
-        // left nothing, for instance when an earlier send spent it after the cached balance was read.
-        if case SdkError.InsufficientFunds = error {
-            return ChannelFreeRailSendRefused(reason: t("other__pay_insufficient_spending_description"), underlying: error)
-        }
-        return error
-    }
-
     /// The SDK refuses an expired Lightning invoice before anything leaves the wallet, with the scanner's expiry copy.
     nonisolated static func expiredInvoiceRefusal(_ error: Error) -> ChannelFreeRailSendRefused? {
         guard case let SdkError.InvalidInput(message) = error, message.localizedCaseInsensitiveContains("invoice has expired") else { return nil }
@@ -1232,6 +1218,13 @@ final class SparkManager: ChannelFreeLightningRail {
         amountSats.saturatingAdd(fee.userFeeSat).saturatingAdd(fee.l1BroadcastFeeSat)
     }
 
+    /// Refuses a withdrawal the balance can't cover with its fee before its journal is written, as a short balance inside
+    /// the send can follow a transfer it committed.
+    nonisolated static func checkWithdrawalFits(amountSats: UInt64, fee: SendOnchainSpeedFeeQuote, balanceSats: UInt64) throws {
+        guard withdrawalDebitSats(amountSats: amountSats, fee: fee) > balanceSats else { return }
+        throw shortBalanceRefusal(SdkError.InsufficientFunds(tokenIdentifier: nil))
+    }
+
     /// Withdraws exactly `amountSats` to a contact's on-chain `address` at medium speed and returns its txid. The
     /// withdrawal is written to a journal before it is sent, so one interrupted mid-send settles from Spark's payment
     /// list; a second one is refused while it is open. It is recorded as a sent on-chain activity for the contact.
@@ -1264,11 +1257,18 @@ final class SparkManager: ChannelFreeLightningRail {
         do {
             sdk = try await requireSdk()
             prepared = try await prepareSend(paymentRequest: address, amountSats: amountSats)
-            if let maxFeeSats, case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod {
-                // The fee Confirm showed caps the one sent, broadcast fee included.
-                try Self.checkWithdrawalFee(
-                    Self.withdrawalDebitSats(amountSats: amountSats, fee: feeQuote.speedMedium) - amountSats,
-                    shownFeeSats: maxFeeSats
+            if case let .bitcoinAddress(_, feeQuote) = prepared.paymentMethod {
+                if let maxFeeSats {
+                    // The fee Confirm showed caps the one sent, broadcast fee included.
+                    try Self.checkWithdrawalFee(
+                        Self.withdrawalDebitSats(amountSats: amountSats, fee: feeQuote.speedMedium) - amountSats,
+                        shownFeeSats: maxFeeSats
+                    )
+                }
+                try await Self.checkWithdrawalFits(
+                    amountSats: amountSats,
+                    fee: feeQuote.speedMedium,
+                    balanceSats: sdk.getInfo(request: GetInfoRequest(ensureSynced: false)).balanceSats
                 )
             }
             // Withdrawals Spark already lists for this address and amount belong to earlier attempts, so recovery never
@@ -1384,19 +1384,18 @@ final class SparkManager: ChannelFreeLightningRail {
         }
     }
 
-    /// What a failed `sendPayment` of a journaled withdrawal means. A refusal Spark makes before anything reaches the
-    /// operators, as on the Lightning rail, closes the journal at once; an outcome that may have sent it stays journaled
-    /// and settles from the sync after it.
+    /// What a failed `sendPayment` of a journaled withdrawal means. One refused before Spark sent anything closes the journal
+    /// at once; an outcome that may have sent it stays journaled and settles from the sync after it. A short balance is one
+    /// of those, as Spark selects leaves again after an operator error, so it can follow a transfer this send committed.
     static func withdrawalSendFailure(
         _ error: Error,
         closeUnsent: () async -> Void,
         settleLater: () -> Void
     ) async -> Error {
-        let failure = sendPaymentFailure(error)
-        if failure is ChannelFreeRailSendRefused || isWithdrawalFeeRise(error) {
+        if error is ChannelFreeRailSendRefused || isWithdrawalFeeRise(error) {
             Logger.warn("Spark refused a withdrawal to a contact before sending it: \(error)", context: "SparkManager")
             await closeUnsent()
-            return SparkWithdrawalNotSent(underlying: failure)
+            return SparkWithdrawalNotSent(underlying: error)
         }
         Logger.warn("Spark withdrawal to a contact failed or its outcome is unknown: \(error)", context: "SparkManager")
         settleLater()

@@ -265,6 +265,17 @@ final class PaykitRouteTests: XCTestCase {
         XCTAssertEqual(allowedClears, [false, true, false], "A synced event alone can't show the withdrawal was never sent")
     }
 
+    func testAWithdrawalTheBalanceCantCoverWithItsFeeIsRefused() throws {
+        let fee = SendOnchainSpeedFeeQuote(userFeeSat: 300, l1BroadcastFeeSat: 200)
+
+        XCTAssertNoThrow(try SparkManager.checkWithdrawalFits(amountSats: 20000, fee: fee, balanceSats: 20500))
+        XCTAssertThrowsError(try SparkManager.checkWithdrawalFits(amountSats: 20000, fee: fee, balanceSats: 20499)) { error in
+            let refusal = error as? Bitkit.ChannelFreeRailSendRefused
+            XCTAssertEqual(refusal?.reason, t("other__pay_insufficient_spending_description"))
+            XCTAssertTrue(refusal?.underlying.map(SparkManager.isShortBalance) == true, "\(error)")
+        }
+    }
+
     func testJournalStaysOpenUntilEveryLocalRecordIsSaved() async {
         let saved = await SparkManager.recordWithdrawalLocally(saveProof: { true }, saveActivity: { true }, saveTags: { true })
         XCTAssertTrue(saved)
@@ -505,15 +516,6 @@ final class PaykitRouteTests: XCTestCase {
     @MainActor
     func testADefiniteSparkRefusalClosesTheWithdrawalAtOnce() async {
         var steps: [String] = []
-        let refused = await SparkManager.withdrawalSendFailure(
-            SdkError.InsufficientFunds(tokenIdentifier: nil),
-            closeUnsent: { steps.append("closed") },
-            settleLater: { steps.append("settle later") }
-        )
-        XCTAssertTrue(refused is SparkWithdrawalNotSent, "Spark picks leaves before anything reaches the operators")
-        XCTAssertEqual(steps, ["closed"], "A refusal releases the journal at once instead of after the expiry")
-
-        steps = []
         let feeRose = await SparkManager.withdrawalSendFailure(
             SdkError.InvalidInput(
                 "The onchain fee rose to 900 sats at the slowest speed, above the 500 sats quoted for this payment. Please re-prepare the payment."
@@ -522,16 +524,22 @@ final class PaykitRouteTests: XCTestCase {
             settleLater: { steps.append("settle later") }
         )
         XCTAssertTrue(feeRose is SparkWithdrawalNotSent, "Spark checks a refreshed quote's fee before it withdraws")
-        XCTAssertEqual(steps, ["closed"])
+        XCTAssertEqual(steps, ["closed"], "A refusal releases the journal at once instead of after the expiry")
+    }
 
-        steps = []
-        let unknown = await SparkManager.withdrawalSendFailure(
-            SdkError.SparkError("operators"),
-            closeUnsent: { steps.append("closed") },
-            settleLater: { steps.append("settle later") }
-        )
-        XCTAssertFalse(unknown is SparkWithdrawalNotSent)
-        XCTAssertEqual(steps, ["settle later"], "An outcome that may have sent it settles from the sync after it")
+    @MainActor
+    func testAWithdrawalThatMayHaveGoneOutKeepsItsJournalOpen() async {
+        // Spark selects leaves again after an operator error, so the balance can be short as its transfer went out.
+        for error in [SdkError.InsufficientFunds(tokenIdentifier: nil), SdkError.SparkError("operators")] {
+            var steps: [String] = []
+            let unknown = await SparkManager.withdrawalSendFailure(
+                error,
+                closeUnsent: { steps.append("closed") },
+                settleLater: { steps.append("settle later") }
+            )
+            XCTAssertFalse(unknown is SparkWithdrawalNotSent, "\(error)")
+            XCTAssertEqual(steps, ["settle later"], "An outcome that may have sent it settles from the sync after it")
+        }
     }
 
     @MainActor
