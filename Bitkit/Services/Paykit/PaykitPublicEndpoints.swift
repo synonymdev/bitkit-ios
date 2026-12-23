@@ -11,9 +11,6 @@ protocol PaykitPublicEndpointsWallet: Sendable {
     func removePublicEndpoint(identifier: String) async throws -> PublicationState
     func notices() async throws -> [WalletNotice]
     func acknowledgeNotice(id: String) async throws
-    /// Reads the feed once, so a `record_read_owed` edit can go again.
-    @discardableResult
-    func catchUp() async throws -> PaykitFeedReadEnd
 }
 
 extension NativeWallet: PaykitPublicEndpointsWallet {}
@@ -232,7 +229,7 @@ actor PaykitPublicEndpoints {
     }
 
     /// Publishes the endpoints the wallet should show, or withdraws them all with the Paykit UI off. A failure leaves
-    /// the sync stale for the next `receive`, which also clears a `record_read_owed` refusal. Syncs run one at a time.
+    /// the sync stale for the next `receive`, also an edit refused with `record_read_owed`. Syncs run one at a time.
     func sync(_ wallet: PaykitPublicEndpointsWallet, in attempt: PaykitOpenAttempt? = nil) async {
         guard !isStopped, attempt?.isCurrent ?? true else { return }
         let generation = generation
@@ -352,15 +349,9 @@ actor PaykitPublicEndpoints {
     private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
         while (try? Self.check(generation)) != nil {
             do {
-                let state = try await PaykitRecordReadOwed.retrying(receive: {
-                    try Self.check(generation)
-                    try await wallet.catchUp()
-                }) {
-                    try Self.check(generation)
-                    // The empty set also when the own copy is empty already: that one only says that a withdrawal was
-                    // signed, and the edit may first read a newer record that offers endpoints again.
-                    return try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
-                }
+                // The empty set also when the own copy is empty already: that one only says that a withdrawal was
+                // signed, and the edit may first read a newer record that offers endpoints again.
+                let state = try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
                 Logger.info("Asked to withdraw the public Paykit endpoints: \(state)", context: Self.context)
                 if state == .published {
                     // Not for a withdrawal that a later one overtook.
@@ -372,6 +363,10 @@ actor PaykitPublicEndpoints {
                 Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
                 // Its signer took the app off the identity, and with it what it published.
                 guard !PaykitWalletService.isRemoved(error) else { return }
+                // Paykit read the feed for it and isn't at its end yet, so the feed of a wallet opened later makes the edit.
+                if case let WalletError.RetryLater(failure) = error, failure.code() == "record_read_owed" {
+                    return
+                }
             }
             try? await Task.sleep(for: Self.withdrawalPause)
         }
@@ -530,33 +525,6 @@ actor PaykitPublicEndpoints {
         } catch {
             guard (try? Self.check(generation)) != nil else { return }
             Logger.warn("Unpublished public endpoint change not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
-        }
-    }
-}
-
-/// Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (Paykit host guide, wallet errors).
-enum PaykitRecordReadOwed {
-    static let attempts = 3
-
-    static func retrying<T>(receive: () async throws -> Void, _ call: () async throws -> T) async throws -> T {
-        var attempt = 1
-        while true {
-            do {
-                return try await call()
-            } catch {
-                guard attempt < attempts, isRecordReadOwed(error) else { throw error }
-                attempt += 1
-                try await receive()
-            }
-        }
-    }
-
-    static func isRecordReadOwed(_ error: Error) -> Bool {
-        switch error as? WalletError {
-        case let .RetryLater(failure), let .NeedsUser(failure), let .NotSent(failure):
-            failure.code() == "record_read_owed"
-        default:
-            false
         }
     }
 }
