@@ -1964,6 +1964,7 @@ class PubkyProfileManager: ObservableObject {
         UserDefaults.standard.removeObject(forKey: cachedNameKey)
         UserDefaults.standard.removeObject(forKey: cachedImageUriKey)
         UserDefaults.standard.removeObject(forKey: cachedProfileOwnerKey)
+        UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
     }
 
     private func reloadCachedProfileMetadata() {
@@ -2002,6 +2003,7 @@ class PubkyProfileManager: ObservableObject {
         }
         if clearCachedProfile {
             clearCachedProfileMetadata()
+            UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
             restorationNeedsUpdate = false
             sessionRestorationNeedsUpdate = false
         }

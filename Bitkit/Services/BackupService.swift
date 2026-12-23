@@ -2214,7 +2214,9 @@ class BackupService {
             let marked = HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [], notify: false)
             let deleted = DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
             let edited = ContactEdits().merge(Self.contactEdits(of: payload), deleted: DeletedContacts().all)
-            let ring = RingContacts().merge(payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all)
+            let ring = RingContacts().merge(
+                payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all, deletedThere: payload.pubkyDeletedContacts ?? [:]
+            )
             let assigned = try await CoreService.shared.activity.keepHardwareContacts(payload.cache.hwActivityContacts, notify: false)
             let cached = try await mergeCacheAndWalletNames(stored: data)
             return merged.changed || marked || deleted || edited || ring || assigned || cached

@@ -194,6 +194,9 @@ class ContactsManager: ObservableObject {
     private let contactsHost: any PaykitContactsHost
     private let deletedContacts: DeletedContacts
     private let contactEdits = ContactEdits()
+    private let rememberedContacts = RememberedContacts()
+    /// Whose contacts the list holds, nil until the wallet told who is on it.
+    private var listOwner: String?
     private let fetchFollows: @Sendable (String) async throws -> [String]
     private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
     private let hasDispatchApp: @Sendable (String) async throws -> Bool
@@ -237,6 +240,10 @@ class ContactsManager: ObservableObject {
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
     @Published var contacts: [PubkyContact] = [] {
         didSet {
+            // A sign-out forgets them before the list is emptied.
+            if let listOwner, currentSignIn() != nil {
+                rememberedContacts.save(contacts, of: listOwner)
+            }
             guard !isApplyingProfileRefresh else { return }
             contactsRevision += 1
             forgetPaymentRequestReach(of: Set(oldValue.map(\.publicKey)).subtracting(contacts.map(\.publicKey)))
@@ -276,7 +283,17 @@ class ContactsManager: ObservableObject {
     /// The contacts' first load is still to come: one is running, or the Paykit wallet they are read from is opening or
     /// has just opened. The one place screens read this from.
     var isAwaitingFirstLoad: Bool {
-        contacts.isEmpty && (isLoading || ((walletStarts.isOpening || walletReloads > 0) && !hasLoaded))
+        contacts.isEmpty && isAwaitingLoad
+    }
+
+    private var isAwaitingLoad: Bool {
+        isLoading || ((walletStarts.isOpening || walletReloads > 0) && !hasLoaded)
+    }
+
+    /// The error Contacts shows in place of its list, with the button that opens a closed wallet again. The contacts
+    /// remembered from an earlier start don't hide it.
+    var listLoadError: String? {
+        (contacts.isEmpty || !hasLoaded) && !isAwaitingLoad ? loadErrorMessage : nil
     }
 
     /// Starts the reload an opened wallet asks for `session`'s contacts, while `isCurrent` holds and no reset came
@@ -480,6 +497,11 @@ class ContactsManager: ObservableObject {
         let publicKey = request.publicKey
         useResolvedProfiles(of: publicKey)
         loadErrorMessage = nil
+        let remembered = Array(rememberedContacts.names(of: publicKey).keys)
+        if !hasLoaded, contacts.isEmpty, !remembered.isEmpty {
+            // The wallet answers only once it has opened; until then the contacts last listed show.
+            list(remembered, of: publicKey)
+        }
         Logger.info("Loading contacts for \(PubkyPublicKeyFormat.redacted(publicKey))", context: "ContactsManager")
 
         let contactsHost = contactsHost
@@ -492,18 +514,14 @@ class ContactsManager: ObservableObject {
 
                 var seen = Set<String>()
                 let keys = entries.compactMap { PubkyPublicKeyFormat.normalized($0.publicKey) }.filter { seen.insert($0).inserted }
-                contactEdits.claim(keys, for: publicKey)
-                let edits = contactEdits.edits(of: publicKey)
+                contactEdits.claim(seen, for: publicKey)
+                listOwner = publicKey
                 legacyNames = legacyPaykitImport.contactNames(of: publicKey)
-                contacts = keys.map { savedContact(publicKey: $0, edits: edits) }.sorted(by: Self.isOrderedByName)
+                list(keys, of: publicKey)
                 // A contact removed here and saved again, as from another device, is listed again and takes edits; an edit
                 // started before its removal is still refused by its removal count.
                 removedContactKeys.subtract(keys)
                 hasLoaded = true
-                let now = currentDate()
-                refreshContactProfiles(
-                    for: keys.filter { edits[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true }
-                )
 
                 if isPaykitUIEnabled() {
                     refreshPaymentRequestReach()
@@ -516,7 +534,7 @@ class ContactsManager: ObservableObject {
                 guard contactsRevision == revision else { continue }
 
                 Logger.error("Failed to load contacts: \(error)", context: "ContactsManager")
-                if contacts.isEmpty {
+                if contacts.isEmpty || !hasLoaded {
                     loadErrorMessage = AppViewModel.toastDescription(for: error)
                 }
                 return .failed(error)
@@ -607,11 +625,21 @@ class ContactsManager: ObservableObject {
         }
     }
 
-    private func savedContact(publicKey: String, edits: [String: PubkyContactEdit]) -> PubkyContact {
+    /// Lists `publicKeys`, the contacts of `owner`, and looks up the profiles not read lately.
+    private func list(_ publicKeys: [String], of owner: String) {
+        let edits = contactEdits.edits(of: owner)
+        let names = rememberedContacts.names(of: owner)
+        contacts = publicKeys.map { savedContact(publicKey: $0, edits: edits, name: names[$0] ?? nil) }.sorted(by: Self.isOrderedByName)
+        let now = currentDate()
+        refreshContactProfiles(for: publicKeys.filter { edits[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true })
+    }
+
+    /// `name` is the last one seen, shown until the contact's profile is read in this session.
+    private func savedContact(publicKey: String, edits: [String: PubkyContactEdit], name: String?) -> PubkyContact {
         if let edit = edits[publicKey] {
             return PubkyContact(publicKey: publicKey, profile: edit.profile.toProfile(publicKey: publicKey))
         }
-        let name = legacyNames[publicKey]
+        let name = name ?? legacyNames[publicKey]
         return PubkyContact(
             publicKey: publicKey,
             profile: resolvedProfiles[publicKey]?.profile.withNameFallback(name) ?? .forDisplay(publicKey: publicKey, name: name, imageUrl: nil)
@@ -802,6 +830,7 @@ class ContactsManager: ObservableObject {
         resolvedProfiles = [:]
         legacyNames = [:]
         resolvedProfilesOwner = owner
+        listOwner = nil
     }
 
     /// A placeholder is not remembered, so a contact whose lookup found nothing is still looked up on the next load.
@@ -1094,8 +1123,9 @@ class ContactsManager: ObservableObject {
 
     /// Saves a tag change made on a contact's screen over the contact's latest profile once the changes queued before it
     /// for that contact are done, so each one applies over the tags the last one saved. It first waits for the lookup of a
-    /// profile the row is still waiting for, so the save keeps the bio, links and avatar that lookup finds. `shownProfile`
-    /// stands in when the contact is no longer listed.
+    /// profile the row is still waiting for, so the save keeps the bio, links and avatar that lookup finds. An edit another
+    /// device made counts from its merge, before the row shows it. `shownProfile` stands in when the contact is no longer
+    /// listed.
     ///
     /// A change belongs to the session it was queued in. Once `isSessionCurrent` is false, or a reset or another owner's
     /// load has run, it stops quietly: it writes no edit and reports no error. `expectedIdentity` is the pubky
@@ -1118,7 +1148,8 @@ class ContactsManager: ObservableObject {
             guard isCurrent(), isListed(), !Task.isCancelled else { return }
             await resolvePendingContactProfile(publicKey: publicKey)
             guard isCurrent(), isListed(), !Task.isCancelled else { return }
-            let latest = contacts.first(where: { $0.publicKey == key })?.profile ?? shownProfile
+            let latest = contactEdits.edits(of: expectedIdentity)[key]?.profile.toProfile(publicKey: key)
+                ?? contacts.first(where: { $0.publicKey == key })?.profile ?? shownProfile
             await updateContact(
                 publicKey: publicKey,
                 name: latest.name,
@@ -1259,8 +1290,10 @@ class ContactsManager: ObservableObject {
             throw failure
         }
 
-        // Every saved contact is gone, so clear any local-only state too.
+        // Every saved contact is gone, so clear any local-only state too. An edit merged from another device for a contact
+        // not saved here would come back with the next merge otherwise.
         if let owner {
+            contactEdits.edits(of: owner).keys.forEach { deletedContacts.add($0, of: owner) }
             contactEdits.removeAll(of: owner)
         }
         contacts.removeAll()
