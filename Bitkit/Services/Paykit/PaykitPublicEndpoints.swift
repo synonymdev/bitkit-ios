@@ -371,8 +371,10 @@ actor PaykitPublicEndpoints {
                 Logger.info("Asked to withdraw the public Paykit endpoints: \(state)", context: Self.context)
                 if state == .published {
                     let record = try? await (identity: sources.publicKey(wallet.identity()), appId: wallet.appId())
-                    // Not for a withdrawal that a later one overtook.
-                    takenDown = generation.isCurrent ? record : nil
+                    // A withdrawal that a later one overtook says nothing about it.
+                    if generation.isCurrent {
+                        takenDown = record
+                    }
                     return
                 }
             } catch {

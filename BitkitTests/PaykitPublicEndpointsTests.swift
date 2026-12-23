@@ -862,6 +862,23 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertFalse(isTakenDown, "The next feed publishes again")
     }
 
+    func testAnOlderWithdrawalThatEndsLateLeavesTheNewerOnesMark() async {
+        let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+        let (older, newer) = (FakePublicWallet(), FakePublicWallet())
+        await older.holdNextEdit()
+        let late = Task { await endpoints.withdraw(older) }
+        await older.waitUntilEditIsHeld()
+        // The older one's time is up, so the newer one doesn't wait for it.
+        late.cancel()
+
+        await endpoints.withdraw(newer)
+        await older.releaseEdit()
+        await late.value
+
+        let isTakenDown = await endpoints.isTakenDown(identity: FakeSources.identity, appId: FakePublicWallet.appId)
+        XCTAssertTrue(isTakenDown)
+    }
+
     func testAnAddressThatCantBeCheckedStaysAndHoldsBackNeitherAPaidInvoiceNorUsdtTurnedOff() async {
         let source = FakeSources(address: address)
         source.usdt.withLock { $0 = true }
@@ -1147,6 +1164,8 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     private var hangsOnce = false
     private var holdsNextOwnRead = false
     private var heldOwnRead: CheckedContinuation<Void, Never>?
+    private var holdsNextEdit = false
+    private var heldEdit: CheckedContinuation<Void, Never>?
     private(set) var ownReads = 0
 
     func holdNextOwnRead() {
@@ -1156,6 +1175,21 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     func releaseOwnRead() {
         heldOwnRead?.resume()
         heldOwnRead = nil
+    }
+
+    func holdNextEdit() {
+        holdsNextEdit = true
+    }
+
+    func waitUntilEditIsHeld() async {
+        while heldEdit == nil {
+            await Task.yield()
+        }
+    }
+
+    func releaseEdit() {
+        heldEdit?.resume()
+        heldEdit = nil
     }
 
     func hangOnce() {
@@ -1227,6 +1261,11 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
 
     func setPublicEndpoints(endpoints: [PublicEndpoint], expiresAtMs: UInt64?) async throws -> PublicationState {
         try beginEdit()
+        if holdsNextEdit {
+            holdsNextEdit = false
+            // Like a Paykit call, this edit ignores cancellation.
+            await withCheckedContinuation { heldEdit = $0 }
+        }
         sets.append(endpoints)
         own = endpoints
         return publish()
