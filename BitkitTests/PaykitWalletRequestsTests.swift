@@ -4029,6 +4029,29 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testARequestInAReadThatLeftMoreIsListedToPayByHandThoughNoPassRan() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        var request = try oneTime(payee: key(5).bytes)
+        request.manualOnly = false
+        var allowance = allowance(from: request.id.payee)
+        allowance.acceptanceCreatedAtMs = request.createdAtMs - 1
+        await wallet.set(allowances: [allowance])
+        await wallet.set(requests: [request])
+        for end in [PaykitFeedReadEnd.more, .stopped] {
+            let host = host(automaticPayments: automaticPayments())
+            host.noteRead(wallet, end: end)
+            await host.afterReceive(wallet)
+
+            let listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.payable], "\(end)")
+            XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [true], "\(end): an Allowance may still pay it")
+            let paid = try await host.pay(request.id, plan: lightningPlan).result
+            XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")), "\(end)")
+        }
+        let automatic = await wallet.allowancePayCalls.count
+        XCTAssertEqual(automatic, 0)
+    }
+
     func testARequestShowsAfterAMinuteWhileTheFeedStaysStoppedAndIsPaidOnceItIsReadOn() async throws {
         let wallet = try XCTUnwrap(wallet)
         let now = OSAllocatedUnfairLock(initialState: Date())

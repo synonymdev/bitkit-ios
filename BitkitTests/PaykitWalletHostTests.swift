@@ -1370,9 +1370,11 @@ final class PaykitWalletServiceTests: XCTestCase {
         for (isStopped, passes) in [(false, 1), (true, 0)] {
             let wallet = FeedWallet(isStopped: isStopped, hasMore: isStopped)
             let attempt = PaykitOpenAttempt()
+            // Also when it stopped, so what it brought is listed.
+            let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
 
             let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
-            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+            await fulfillment(of: [told, wallet.noticesRead], timeout: 5)
             // A pass runs beside the feed, so give one the time to start.
             try await Task.sleep(for: .milliseconds(300))
 
