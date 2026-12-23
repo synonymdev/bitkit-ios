@@ -66,14 +66,19 @@ final class PaymentRequestsModel {
         entries.first { $0.id == id }
     }
 
+    /// A payment of one Billing Period; `isPending` while the payer's proof of it isn't confirmed.
+    typealias PeriodPayment = (period: BillingPeriod, entry: PaymentRequestEntry, isPending: Bool)
+
     /// The payments of a subscription's Billing Periods, newest first: those the user made, or received for one they created.
-    func payments(of subscription: PaykitSubscription) -> [(period: BillingPeriod, entry: PaymentRequestEntry)] {
-        let payments: [(period: BillingPeriod, entry: PaymentRequestEntry)] = switch subscription.id {
+    func payments(of subscription: PaykitSubscription) -> [PeriodPayment] {
+        let payments: [PeriodPayment] = switch subscription.id {
         case let .incoming(id):
             incoming.filter { $0.requestId == id && $0.status == .paid && !needsCheck($0) }
-                .compactMap { request in request.period.map { ($0, .incoming(request, needsCheck: false)) } }
+                .compactMap { request in request.period.map { ($0, .incoming(request, needsCheck: false), false) } }
         case let .sent(id):
-            sent.first { $0.id == id }.map { order in subscription.paidPeriods.map { ($0, .sent(order)) } } ?? []
+            sent.first { $0.id == id }.map { order in
+                subscription.paidPeriods.map { ($0, .sent(order), false) } + subscription.submittedPeriods.map { ($0, .sent(order), true) }
+            } ?? []
         }
         return payments.sorted { $0.period.startsAt > $1.period.startsAt }
     }

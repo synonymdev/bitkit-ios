@@ -1310,8 +1310,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     orders[index].status = Self.status(record.status, current: orders[index].status, isSubscription: record.recurring)
                     orders[index].stopReason = PaykitPaymentReference.stopReason(record.stopReason)
                     if record.recurring {
-                        orders[index].paidPeriods = record.periods.filter(\.credited)
-                            .map { .init(startsAt: $0.billingPeriod.startsAt, endsAt: $0.billingPeriod.endsAt) }
+                        orders[index].paidPeriods = record.periods.filter(\.credited).map { .init($0.billingPeriod) }
+                        orders[index].submittedPeriods = record.periods.filter { $0.paid && !$0.credited }.map { .init($0.billingPeriod) }
                     }
                 }
                 // The payee's own record reads requested before the payer's inbox has the request: only its delivery says.

@@ -3838,6 +3838,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.first?.paidPeriods, [.init(startsAt: 0, endsAt: 1)], "A proof alone doesn't show that the money came")
     }
 
+    func testAPeriodWhoseProofIsNotConfirmedYetIsListedAsPending() async throws {
+        let hash = Data(repeating: 6, count: 32)
+        var order = try sentOrder(to: key(2).publicKey)
+        order.frequency = .monthly
+        order.requestHash = hash
+        try orders.save([order])
+        var request = payee(2, hash: hash, status: .accepted, recurring: true)
+        request.periods = [(true, true), (true, false), (false, false)].enumerated().map { index, proof in
+            PeriodView(
+                record: Data([UInt8(20 + index)]), billingPeriod: BillingPeriod(startsAt: UInt64(index), endsAt: UInt64(index + 1)),
+                details: [], paid: proof.0, credited: proof.1, receipt: nil
+            )
+        }
+        await wallet.set(activity: [[request], [request]])
+        let host = host()
+
+        await host.afterReceive(wallet)
+
+        let model = await PaymentRequestsModel(host: host)
+        await model.load()
+        let subscription = try XCTUnwrap(orders.saved.first.flatMap(PaykitSubscription.init))
+        let payments = await model.payments(of: subscription)
+        XCTAssertEqual(payments.map(\.period.startsAt), [1, 0], "The payer sent no proof for the last one")
+        XCTAssertEqual(payments.map(\.isPending), [true, false])
+        XCTAssertEqual(subscription.paidPeriods.map(\.startsAt), [0])
+    }
+
     func testAShopsPaidPeriodIsNotConfirmed() async {
         var request = payee(2, hash: Data(repeating: 6, count: 32), status: .accepted, recurring: true)
         request.label = "shop"

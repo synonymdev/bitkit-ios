@@ -35,6 +35,8 @@ struct PaykitSubscription: Identifiable, Hashable {
     let deliveryStatus: DeliveryStatus?
     let lifecycleState: PaykitSubscriptionState
     let paidPeriods: [BillingPeriod]
+    /// The periods of one the user created whose payment has a proof but isn't confirmed yet, so none counts as paid.
+    let submittedPeriods: [BillingPeriod]
 
     /// The recurring request a contact sent; nil for a one-time request and for one in a state or an asset Bitkit doesn't show.
     init?(_ request: RecurringRequest, payee: String) {
@@ -55,6 +57,7 @@ struct PaykitSubscription: Identifiable, Hashable {
         deliveryStatus = nil
         lifecycleState = state
         paidPeriods = request.periods.filter(\.paid).map(\.billingPeriod)
+        submittedPeriods = []
     }
 
     /// The recurring request this wallet sent; nil for a one-time request.
@@ -71,7 +74,8 @@ struct PaykitSubscription: Identifiable, Hashable {
         isHeld = false
         isUnavailable = false
         metadata = PaykitSubscriptionMetadata(json: request.metadataJson)
-        paidPeriods = (request.paidPeriods ?? []).map { BillingPeriod(startsAt: $0.startsAt, endsAt: $0.endsAt) }
+        paidPeriods = (request.paidPeriods ?? []).map(\.billingPeriod)
+        submittedPeriods = (request.submittedPeriods ?? []).map(\.billingPeriod)
         let isAccepted = [.accepted, .proofReceived, .paid].contains(request.status)
         wasAccepted = isAccepted || !paidPeriods.isEmpty
         deliveryStatus = switch request.status {

@@ -600,7 +600,8 @@ struct SubscriptionDetailView: View {
                         titleOverride: subscription.note ?? t("subscriptions__subscription"),
                         subtitleOverride: Self.dateFormatter.string(from: payment.period.startDate),
                         isHighlighted: false,
-                        paymentDirection: subscription.isCreatedByUser ? .outgoing : .incoming
+                        paymentDirection: payment.isPending ? nil : subscription.isCreatedByUser ? .outgoing : .incoming,
+                        amountStatus: payment.isPending ? t("wallet__payment_request_status_pending").localizedLowercase : nil
                     )
                 }
             }
