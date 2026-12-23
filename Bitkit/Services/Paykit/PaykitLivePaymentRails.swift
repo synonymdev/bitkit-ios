@@ -26,6 +26,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let signedSends: PaykitSignedSends
     private let swaps: PaykitSwaps
     private let paymentTags: PaykitPaymentTags
+    /// Whether the activity has the send with this payment hash as paid.
+    private let hasPaidActivity: @Sendable (String) async throws -> Bool
     /// The savings wallet's journal of sends, and the node that makes them.
     private let savingsSends: OnchainSendAttemptService
     private let savingsNode: any OnchainSending
@@ -40,6 +42,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         signedSends: PaykitSignedSends = .live,
         swaps: PaykitSwaps? = nil,
         paymentTags: PaykitPaymentTags = .live,
+        hasPaidActivity: @escaping @Sendable (String) async throws -> Bool = PaykitLivePaymentRails.hasPaidActivity,
         savingsSends: OnchainSendAttemptService = .shared,
         savingsNode: (any OnchainSending)? = nil,
         isNodeOn: (@Sendable () -> Bool)? = nil
@@ -52,6 +55,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         self.signedSends = signedSends
         self.swaps = swaps ?? .live(lightning)
         self.paymentTags = paymentTags
+        self.hasPaidActivity = hasPaidActivity
         self.savingsSends = savingsSends
         self.savingsNode = savingsNode ?? lightning
         self.isNodeOn = isNodeOn ?? { lightning.isRunning }
@@ -108,8 +112,11 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         if let amountMsats, let asked = invoice.amountMilliSatoshis(), asked != amountMsats {
             return .invoiceAmountDiffers
         }
-        let expiresAt = invoice.secondsSinceEpoch().saturatingAdd(invoice.expiryTimeSeconds())
-        return Double(expiresAt) <= now.timeIntervalSince1970 ? .invoiceExpired : nil
+        return Double(expiresAt(invoice)) <= now.timeIntervalSince1970 ? .invoiceExpired : nil
+    }
+
+    private static func expiresAt(_ invoice: LDKNode.Bolt11Invoice) -> UInt64 {
+        invoice.secondsSinceEpoch().saturatingAdd(invoice.expiryTimeSeconds())
     }
 
     /// `LightningService` keys a send by its payment hash on both rails, so the journal's hash is the attempt's key.
@@ -119,8 +126,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         maxFeeMsats: UInt64?,
         attemptId _: String,
         tags: [String],
-        onAdmitted: @escaping @Sendable () throws -> Void
-    ) async throws -> PaykitLightningRail? {
+        onAdmitted: @escaping @Sendable (PaykitLightningRail) throws -> Void
+    ) async throws {
         guard let invoice = try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11) else {
             throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceInvalid.rawValue)
         }
@@ -135,21 +142,21 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             sats = PaykitBitcoin.satsRoundedUp(msats: amountMsats)
         }
         let invoiceHash = String(invoice.paymentHash())
-        return try await tagged(tags, invoiceHash) { keepTags in
-            try await submitLightning(bolt11, sats: sats, invoiceHash: invoiceHash, maxFeeMsats: maxFeeMsats) {
-                try onAdmitted()
+        try await tagged(tags, invoiceHash) { keepTags in
+            try await submitLightning(bolt11, sats: sats, invoiceHash: invoiceHash, maxFeeMsats: maxFeeMsats) { rail in
+                try onAdmitted(rail)
                 keepTags()
             }
         }
     }
 
     private func submitLightning(
-        _ bolt11: String, sats: UInt64?, invoiceHash: String, maxFeeMsats: UInt64?, onAdmitted: @escaping @Sendable () throws -> Void
-    ) async throws -> PaykitLightningRail? {
+        _ bolt11: String, sats: UInt64?, invoiceHash: String, maxFeeMsats: UInt64?,
+        onAdmitted: @escaping @Sendable (PaykitLightningRail) throws -> Void
+    ) async throws {
         let admitted = SubmissionMark()
-        let paymentHash: String
         do {
-            paymentHash = try await lightning.send(
+            _ = try await lightning.send(
                 bolt11: bolt11,
                 sats: sats,
                 params: maxFeeMsats.map {
@@ -161,8 +168,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
                 retriesSendInDoubt: false,
                 recheckBeforeSubmission: { try PaykitRailCancellation.check() },
                 beforeSubmission: PaykitRailCancellation.submissionCheck(),
-                onAdmitted: {
-                    try onAdmitted()
+                onAdmitted: { rail in
+                    try onAdmitted(rail == .ldk ? .ldk : .spark)
                     admitted.set()
                 }
             )
@@ -182,11 +189,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         // The hash of an earlier payment of the invoice: this send never went out.
         guard admitted.isSet else { throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAlreadyPaid.rawValue) }
-        return switch lightning.attemptRail(paymentHash: paymentHash) {
-        case .ldk: .ldk
-        case .channelFree: .spark
-        case nil: nil
-        }
     }
 
     /// Keeps `tags` once the wallet admits `send`, right before it goes out, so a payment the app was killed during still
@@ -229,19 +231,53 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return Self.outboundAttempts(payments, paymentHash: paymentHash)
     }
 
-    func isOwnLightningFailure(paymentHash: String, on rail: PaykitLightningRail, sparkAttemptsBefore: Int?) async -> Bool {
-        switch rail {
+    func nodeRecordMs(paymentHash: String) async -> UInt64? {
+        switch await ldkOutbound(paymentHash: paymentHash) {
+        case let .found(payment): payment.timestampMs
+        case .unknown: 0
+        case .unavailable: nil
+        }
+    }
+
+    func isLightningSendOver(_ attempt: PaykitMethodAttempt) async -> Bool {
+        guard let paymentHash = attempt.paymentHash else { return false }
+        switch attempt.lightningSentOn {
         case .ldk:
-            // A send resets LDK's one entry for the invoice, so after this send returned its failure is this send's.
-            return await ldkOutbound(paymentHash: paymentHash).payment?.status == .failed
+            // The node records a payment only after it went out, and never tells the end of one it has no record of.
+            guard let before = attempt.nodeRecordMsBefore, let payment = await ldkOutbound(paymentHash: paymentHash).payment else { return false }
+            return payment.status == .failed && payment.timestampMs != before
         case .spark:
-            guard let before = sparkAttemptsBefore, let payments = try? await lightning.channelFreeRailPayments() else { return false }
+            // Asked before the list is read, so the list is no older than the sync.
+            let isComplete = await hasSparkSyncedSinceExpiry(attempt)
+            guard let payments = try? await lightning.channelFreeRailPayments() else { return false }
             let attempts = payments.filter {
                 $0.direction == .outbound && $0.paymentHash.caseInsensitiveCompare(paymentHash) == .orderedSame
             }
             // Spark lists one entry per attempt: once it lists this send's, and none is pending or paid, this one failed.
-            return attempts.count > before && attempts.allSatisfy { $0.status == .failed }
+            guard attempts.allSatisfy({ $0.status == .failed }) else { return false }
+            if attempt.sparkAttemptsBefore.map({ attempts.count > $0 }) == true {
+                return true
+            }
+            // One it doesn't list can still go out until the invoice expires. One that was paid can be in the activity
+            // before Spark lists it.
+            guard isComplete else { return false }
+            return await (try? hasPaidActivity(paymentHash)) == false
+        case nil:
+            return false
         }
+    }
+
+    @Sendable
+    static func hasPaidActivity(_ paymentHash: String) async throws -> Bool {
+        guard case let .lightning(activity) = try await CoreService.shared.activity.getActivity(id: paymentHash)
+        else { return false }
+        return activity.txType == .sent && activity.status == .succeeded
+    }
+
+    private func hasSparkSyncedSinceExpiry(_ attempt: PaykitMethodAttempt) async -> Bool {
+        guard let invoice = attempt.bolt11.flatMap({ try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: $0) })
+        else { return false }
+        return await lightning.channelFreeRailHasSynced(after: Self.expiresAt(invoice))
     }
 
     static func outboundAttempts(_ payments: [ChannelFreeRailPayment], paymentHash: String) -> Int {
@@ -255,7 +291,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     }
 
     private func ldkOutbound(paymentHash: String) async -> LookedUp {
-        guard let payments = await lightning.listPayments() else { return .unavailable }
+        guard let payments = await lightning.nodePayments() else { return .unavailable }
         guard let payment = payments.first(where: {
             $0.direction == .outbound && Self.hash(of: $0.kind)?.caseInsensitiveCompare(paymentHash) == .orderedSame
         }) else { return .unknown }
@@ -1328,7 +1364,7 @@ struct PaykitSwaps: Sendable {
                     bolt11: bolt11, params: maxFeeSats.map(PubkySwapsRouteService.routeParameters),
                     recheckBeforeSubmission: { try PaykitRailCancellation.check() },
                     beforeSubmission: PaykitRailCancellation.submissionCheck(),
-                    onAdmitted: onAdmitted
+                    onAdmitted: { _ in onAdmitted() }
                 )
             },
             claimTxid: { try await PubkySwapsRouteService.claimTxid(swapId: $0) },

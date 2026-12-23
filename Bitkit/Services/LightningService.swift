@@ -1652,8 +1652,8 @@ class LightningService: NodeLifecycleService {
 
     /// Returns the hash of an invoice an earlier send already paid without sending it again. A Spark send of the invoice in
     /// doubt goes out again under its own key unless `retriesSendInDoubt` is false, which refuses this one as a duplicate.
-    /// `onAdmitted` runs only for a send that goes out itself, right before it is submitted; one that throws there sends
-    /// nothing.
+    /// `onAdmitted` runs only for a send that goes out itself, with its rail right before it is submitted; one that throws
+    /// there sends nothing.
     func send(
         bolt11: String,
         sats: UInt64? = nil,
@@ -1661,7 +1661,7 @@ class LightningService: NodeLifecycleService {
         retriesSendInDoubt: Bool = true,
         recheckBeforeSubmission: @escaping () async throws -> Void = {},
         beforeSubmission: @escaping () throws -> Void = {},
-        onAdmitted: @escaping () throws -> Void = {}
+        onAdmitted: @escaping (LightningPaymentRail) throws -> Void = { _ in }
     ) async throws -> PaymentHash {
         let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11)
         let paymentHash = invoice.map { String($0.paymentHash()) }
@@ -1727,7 +1727,7 @@ class LightningService: NodeLifecycleService {
                             isRefusedAtAdmission = true
                             throw error
                         }
-                        try onAdmitted()
+                        try onAdmitted(.channelFree)
                         // Noted once admitted, so a refused attempt never takes the place of the one that went out.
                         self?.noteAttempt(on: .channelFree, bolt11: bolt11)
                         self?.recordRailAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
@@ -1801,7 +1801,7 @@ class LightningService: NodeLifecycleService {
                 guard let self else { return }
                 try admitSend(paymentHash: sendKey, on: .ldk, since: mark)
                 isAdmitted = true
-                try onAdmitted()
+                try onAdmitted(.ldk)
                 noteAttempt(on: .ldk, bolt11: bolt11)
                 recordLdkAttempt(paymentHash: paymentHash, expiresAt: expiresAt)
             }) {
@@ -1821,7 +1821,12 @@ class LightningService: NodeLifecycleService {
     }
 
     /// The node's payment list; tests replace it, as they run without a node.
-    lazy var nodePayments: () async -> [PaymentDetails]? = { [unowned self] in await listPayments() }
+    var nodePayments: () async -> [PaymentDetails]? {
+        get { replacedNodePayments.withLockUnchecked { $0 } ?? { [unowned self] in await listPayments() } }
+        set { replacedNodePayments.withLockUnchecked { $0 = newValue } }
+    }
+
+    private let replacedNodePayments = OSAllocatedUnfairLock<(() async -> [PaymentDetails]?)?>(uncheckedState: nil)
 
     /// Whether this build runs the channel-free rail, so a rail that isn't connected may still hold payments; the app
     /// sets it, as extensions build this service without the rail.
@@ -3249,6 +3254,11 @@ extension LightningService {
     func isStaleFailure(_ event: Event, from rail: LightningPaymentRail) -> Bool {
         guard case let .paymentFailed(paymentId, paymentHash, _) = event, let hash = paymentHash ?? paymentId else { return false }
         return isStaleFailure(paymentHash: hash, from: rail)
+    }
+
+    /// Whether Spark's list is complete up to `seconds`, by a wallet sync later than that.
+    func channelFreeRailHasSynced(after seconds: UInt64) async -> Bool {
+        await (channelFreeRail ?? channelFreePaymentHistory)?.hasSynced(after: seconds) ?? false
     }
 
     /// The rail's Lightning payments, none where the rail doesn't run; throws when the rail could not list them, runs
