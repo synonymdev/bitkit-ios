@@ -90,7 +90,7 @@ final class PaykitWalletService: Sendable {
     static let walletOpenedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: walletOpenedNotification)
         .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
-    /// Posted after each feed read the open wallet handled to the end, with nothing more waiting to be read at once.
+    /// Posted once the open wallet handled the requests of a feed read with nothing more waiting to be read at once.
     static let feedReadNotification = Notification.Name("PaykitFeedRead")
 
     /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
@@ -181,9 +181,10 @@ final class PaykitWalletService: Sendable {
     /// sign-out, a profile deletion, a wipe and when Paykit is turned off, which take the contacts' payment lists back; after
     /// any other close the contacts keep them.
     ///
-    /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying them. That signs
-    /// with the Pubky session, so it runs before the session goes, and once no start can open another wallet. It gets the
-    /// time `remoteCleanup` has left; a wipe passes the one its other remote steps share.
+    /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying
+    /// them. With no wallet open the installed one opens for that alone. That signs with the Pubky session, so it runs before
+    /// the session goes, and once no start can open another wallet. It gets the time `remoteCleanup` has left; a wipe passes
+    /// the one its other remote steps share.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
         let cleanup = if let remoteCleanup {
             remoteCleanup
@@ -282,6 +283,7 @@ final class PaykitWalletService: Sendable {
             await PaykitWalletService.runFeed(wallet, attempt: attempt)
         },
         removeStore: { try PaykitWalletService.removeStore() },
+        openForTeardown: { await PaykitWalletService.openForWithdrawal() },
         opened: {
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
@@ -304,6 +306,33 @@ final class PaykitWalletService: Sendable {
 
     /// What is left to do for a restored wallet beside its feed.
     private static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+
+    /// The installed wallet, opened only to withdraw the public endpoints while none is open, as before the node
+    /// started. It pays nothing. Nil when they are down already, no wallet is installed or no session is left to write
+    /// with.
+    private static func openForWithdrawal() async -> NativeWallet? {
+        guard await !PaykitPublicEndpoints.shared.isTakenDown,
+              let state = try? KeychainPaykitEnrollmentStateStore().load(),
+              let appId = state.appId, let identity = state.identity,
+              state.matches(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey),
+              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
+        else { return nil }
+        let ownSession = await PubkySessionService.shared.sessionSecret(for: identity)
+        guard let session = state.ringSession ?? ownSession else { return nil }
+        do {
+            try await PubkySessionService.shared.configureClient()
+            let homeserver = PaykitHomeserver(sessionSecret: {
+                PubkyPublicKeyFormat.matches($0, identity) ? session : nil
+            })
+            return try await walletHost(
+                store: PaykitWalletStore(directory: Env.paykitStorage), homeserver: homeserver,
+                isWalletOpen: { false }, method: PaykitWakePaymentMethod()
+            ).load(appId: appId)
+        } catch {
+            Logger.warn("Paykit wallet not opened to withdraw its endpoints: \(describe(error))", context: context)
+            return nil
+        }
+    }
 
     private static func removeStore() throws {
         if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
@@ -416,14 +445,16 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// The host of the app's wallet: it pays with the app's own payment method, while the wallet is open.
+    /// The host of the app's wallet: it pays with the app's own payment method, while the wallet is open, unless `method`
+    /// gives another.
     static func walletHost(
-        store: PaykitWalletStore, homeserver: PaykitHomeserver, isWalletOpen: @escaping @Sendable () -> Bool
+        store: PaykitWalletStore, homeserver: PaykitHomeserver, isWalletOpen: @escaping @Sendable () -> Bool,
+        method: PaymentMethod? = nil
     ) throws -> WalletHost {
         try WalletHost(
             store: store,
             homeserver: homeserver,
-            method: PaykitWalletPaymentMethod(
+            method: method ?? PaykitWalletPaymentMethod(
                 rails: PaykitLivePaymentRails.shared,
                 onUsdtReceived: { attemptId, payer, payment in
                     if let attemptId {
@@ -565,7 +596,7 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    private static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
+    static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
         do {
             try PaykitBackedUpRecords().restore()
         } catch {
@@ -607,11 +638,13 @@ final class PaykitWalletService: Sendable {
                     }
                     await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
                     guard !Task.isCancelled else { return }
-                    await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
-                    guard !Task.isCancelled else { return }
+                    // Before what the read brought is shown: a request an Allowance covers doesn't open for the user then.
                     await PaykitWalletAllowances.shared.afterReceive(wallet)
                     guard !Task.isCancelled else { return }
                     PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: hasReconciled)
+                    // Before the endpoints and the outbox, which can wait for the network.
+                    feedReads.read()
+                    NotificationCenter.default.post(name: feedReadNotification, object: nil)
                     await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
                     guard !Task.isCancelled else { return }
                 }
@@ -621,8 +654,17 @@ final class PaykitWalletService: Sendable {
                 // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
                 await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
                 guard !Task.isCancelled else { return }
-                try await wallet.flush()
+                var flushError: Error?
+                do { try await wallet.flush() } catch { flushError = error }
                 guard !Task.isCancelled else { return }
+                if step != .readAgain {
+                    // Last, but also after a flush that failed: a withdrawal may be owed.
+                    await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
+                    guard !Task.isCancelled else { return }
+                }
+                if let flushError {
+                    throw flushError
+                }
                 let notices = try await wallet.notices()
                 guard !Task.isCancelled else { return }
                 for notice in notices {
@@ -634,10 +676,6 @@ final class PaykitWalletService: Sendable {
                         try await Task.sleep(for: listingPauses.next())
                     }
                     continue
-                }
-                if !Task.isCancelled {
-                    feedReads.read()
-                    NotificationCenter.default.post(name: feedReadNotification, object: nil)
                 }
                 if step == .backOff {
                     Logger.warn("Paykit feed stopped at an event it needs handled", context: context)

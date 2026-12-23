@@ -221,7 +221,7 @@ class PubkyProfileManager: ObservableObject {
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
         ContactEdits().moveOlderEdits()
-        isProfileSetupPending = UserDefaults.standard.bool(forKey: Self.profileSetupPendingKey)
+        isProfileSetupPending = Self.isStoredProfileSetupPending
     }
 
     var hasExistingIdentity: Bool {
@@ -1869,7 +1869,12 @@ class PubkyProfileManager: ObservableObject {
     nonisolated static let cachedIdentityKey = "pubky_profile_identity"
     private static let cachedImageUriKey = "pubky_profile_image_uri"
     private static let cachedProfileOwnerKey = "pubky_profile_owner"
-    private static let profileSetupPendingKey = "pubky_profile_setup_pending"
+    private nonisolated static let profileSetupPendingKey = "pubky_profile_setup_pending"
+
+    /// `isProfileSetupPending` for callers off the main actor.
+    nonisolated static var isStoredProfileSetupPending: Bool {
+        UserDefaults.standard.bool(forKey: profileSetupPendingKey)
+    }
 
     var displayName: String? {
         profile?.name ?? cachedName

@@ -13,6 +13,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         /// Runs while the wallet is open; the attempt it opened in ends once a shutdown or wipe begins.
         var feed: @Sendable (Wallet, PaykitOpenAttempt) async -> Void
         var removeStore: @Sendable () throws -> Void
+        /// Opens the installed wallet for a teardown that finds none open; nil when there is nothing to tear down.
+        var openForTeardown: @Sendable () async -> Wallet? = { nil }
         /// Called once a start's wallet is open and current.
         var opened: @Sendable () -> Void = {}
         /// Awaited when a start finds nothing to open: Paykit is off, or nobody is signed in.
@@ -70,8 +72,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it. The attempt ends first, so a start
-    /// still under way opens nothing; `teardown` then makes its last calls on the open wallet before it closes. Shutdowns
-    /// run one at a time, so only the first finds the wallet open and an overlapping one waits for it.
+    /// still under way opens nothing; `teardown` then makes its last calls on the open wallet before it closes, or on
+    /// the installed one when none is open. Shutdowns run one at a time, so only the first finds the wallet open and an
+    /// overlapping one waits for it.
     func shutdown(identityLeaves: Bool = false, teardown: Teardown? = nil) async {
         try? await shutdown(identityLeaves: identityLeaves, teardown: teardown, then: {})
     }
@@ -128,6 +131,11 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         case let .open(attempt):
             try await open(attempt)
         case let .close(identityLeaves, teardown, body):
+            if wallet == nil, let teardown, let installed = await operations.openForTeardown() {
+                // Closed again within this step, so the store never has two.
+                await teardown(installed)
+                await operations.close(installed)
+            }
             await close(identityLeaves: identityLeaves, teardown: teardown)
             try body()
         }
