@@ -3089,6 +3089,32 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(asked.withLock { $0 }, 1, "Only the repeat's own lookup asked the rail; the earlier lookup's mark changed")
     }
 
+    func testAPaidAttemptIsNotFailedByALookupThatAnswersLate() async throws {
+        let paid = MethodOutcome.paid(proofJson: onchainProof(txid: txid), paidAtMs: nil)
+        for late in [PaykitRailOnchainStatus.failed, .unsent] {
+            setUpJournal()
+            rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
+            rails.onchainResult = .failure(PaykitRailInDoubt())
+            _ = try await method().pay(payment: payment(p2wpkh, payload: address))
+            let (journal, txid) = try (XCTUnwrap(journal), txid)
+            // Another lookup saves the payment as paid while this one's rail answers.
+            rails.onchainLookupGate = {
+                _ = try? journal.update("attempt-1") {
+                    $0.txid = txid
+                    $0.state = .paid
+                }
+            }
+            rails.onchainLookup = late
+
+            let outcome = try await method().payment(attemptId: "attempt-1")
+
+            XCTAssertEqual(outcome, paid, "\(late)")
+            let attempt = try XCTUnwrap(journal.attempt("attempt-1"))
+            XCTAssertEqual(attempt.state, .paid, "\(late)")
+            XCTAssertNil(attempt.failureReason, "\(late)")
+        }
+    }
+
     func testARouteAnswerCountsOnlyForTheRecordItWasReadFrom() {
         let spark = PaykitRailOnchainSend(route: .spark, address: address, sats: 1500, startedAt: 100, withdrawalKey: "key-1")
         let swap = PaykitRailOnchainSend(route: .swap, address: address, sats: 1500, startedAt: 200)
