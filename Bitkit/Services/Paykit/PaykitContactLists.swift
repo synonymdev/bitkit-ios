@@ -739,7 +739,8 @@ actor PaykitContactLists {
 
     private func isServerReachable() async -> Bool {
         guard let lastSync = await sources.lastSync() else { return false }
-        return sources.now() <= lastSync + Self.syncMaxAgeSecs
+        // A sync the clock shows as still to come is from before it was set back.
+        return (lastSync ... lastSync + Self.syncMaxAgeSecs).contains(sources.now())
     }
 
     private func isOpen(_ wallet: Any) -> Bool {

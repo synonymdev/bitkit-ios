@@ -1119,6 +1119,23 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2", "bcrt1qlist3", "bcrt1qlist4"])
     }
 
+    func testASyncFromBeforeTheClockWasSetBackDoesNotCount() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.lastSync = { $0 + 1 } }
+        await receive(lists, wallet)
+        source.update {
+            $0.lastSync = { $0 }
+            $0.funded = ["bcrt1qlist1"]
+        }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
     func testAnAddressTheServerCouldNotBeAskedAboutIsAskedAboutAtTheNextSync() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()
