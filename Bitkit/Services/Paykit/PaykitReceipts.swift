@@ -12,8 +12,8 @@ struct PaykitSentReceipt: Codable, Hashable {
     var payments: [String]?
 }
 
-/// The received payments whose receipt was sent before a restore, by payment hash, transaction ID or USDT transfer ID in
-/// lower case: the orders that carry their receipts don't come back with it.
+/// The received payments whose receipt was sent before a restore or on Bitkit 3.2, by payment hash, transaction ID or USDT
+/// transfer ID in lower case: the orders that carry their receipts don't come back with it.
 struct PaykitRestoredReceipts: @unchecked Sendable {
     var defaults: UserDefaults = .standard
     var orders: PaykitSentRequestStoring = PaykitSentRequestFile.live
@@ -33,7 +33,7 @@ struct PaykitRestoredReceipts: @unchecked Sendable {
         Set(PaykitReceipts.states(of: orders).filter { $0.value == .sent }.keys)
     }
 
-    /// Adds a backup's payments. A receipt this wallet still holds itself shows its own state.
+    /// Adds a backup's payments, or those of 3.2. A receipt this wallet still holds itself shows its own state.
     func restore(_ payments: [String]) {
         let here = Set(load())
         let all = here.union(payments.map { $0.lowercased() })
