@@ -72,6 +72,23 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         return count
     }
 
+    func testWhatWasTakenOverFrom32IsWrittenAsInTheSample() throws {
+        let sample = try sample()
+        let (alice, nameless) = (
+            "pubkyyadycbogyadycbogyadycbogyadycbogyadycbogyadycbogyady", "pubkyyhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdoqba8yhdo"
+        )
+        var backup = PaykitWalletBackup()
+
+        backup.addLegacyContacts([alice: "Alice", nameless: ""], except: [], of: identity)
+        backup.setLegacyImportDone(of: identity)
+
+        XCTAssertEqual(backup.parts["legacyImport"]?.object?[identity.hex], sample.parts["legacyImport"]?.object?[identity.hex])
+        XCTAssertEqual(sample.legacyContactNames(of: identity), [alice: "Alice", nameless: ""])
+        XCTAssertTrue(sample.isLegacyImportDone(of: identity))
+        XCTAssertEqual(sample.legacyContactNames(of: otherIdentity), [alice: "Bob"], "Each identity has its own")
+        XCTAssertFalse(sample.isLegacyImportDone(of: otherIdentity))
+    }
+
     func testBothAppsRecordsComeBackAndTheNextBackupCarriesEveryPartOn() throws {
         let sample = try sample()
         try saved.update { $0.add(sample) }

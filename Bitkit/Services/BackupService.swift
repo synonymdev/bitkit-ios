@@ -1786,11 +1786,7 @@ class BackupService {
                 }
                 let activeOnchainAttempt = try await onchainAttempts.backupSnapshot(wallet: attemptWallet)
                 // After the send: one that finishes meanwhile settles its proof first, so the backup has one or the other.
-                let legacyPaykit = try await LegacyPaykitWalletBackup.retained(
-                    storage: legacyPaykitStorage, sending: onchainAttempts.blockingAttempt()
-                ) {
-                    try await self.fetchBackup(BackupCategory.wallet.rawValue)
-                }
+                let legacyPaykit = try await legacyPaykitWalletBackup()
                 let paykitWallet = try PaykitBackedUpRecords().snapshot()
                 let payload = try WalletBackupV1(
                     version: 1,
@@ -2084,6 +2080,25 @@ class BackupService {
             return try await BackupMerge.mergeActivities(payload, activity: CoreService.shared.activity)
         default:
             return false
+        }
+    }
+
+    /// The Paykit v0.1 fields every wallet backup carries on, taken from the stored backup the first time. Throws while a wallet
+    /// restore still has to finish.
+    func legacyPaykitWalletBackup() async throws -> LegacyPaykitWalletBackup {
+        try walletRestoreGate.requireReplacementBackupAllowed()
+        let wipeGeneration = try captureWipeGeneration()
+        return try await LegacyPaykitWalletBackup.retained(
+            storage: legacyPaykitStorage, sending: onchainAttempts.blockingAttempt(),
+            whileCurrent: { write in
+                // Written together with the check, so nothing of a wiped wallet is kept for the next one.
+                try self.stateQueue.sync {
+                    guard !self.isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+                    try write()
+                }
+            }
+        ) {
+            try await self.fetchBackup(BackupCategory.wallet.rawValue)
         }
     }
 

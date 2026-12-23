@@ -315,16 +315,20 @@ private actor RecordingContactsHost: PaykitContactsHost {
         saved.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
-    func saveContact(publicKey: String) async throws {
+    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws {
         blockedKeys.removeAll { $0 == publicKey }
         saves.append(publicKey)
         saved.append(publicKey)
         if let duringSave, duringSave.publicKey == publicKey {
             await duringSave.run()
         }
+        await onSaved()
     }
 
-    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
+    func saveContactUnlessBlocked(
+        publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> Bool {
+        guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
         guard !isDeleted(), !blockedKeys.contains(publicKey) else { return false }
         try await saveContact(publicKey: publicKey)
         return true

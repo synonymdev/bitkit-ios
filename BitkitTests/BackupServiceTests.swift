@@ -2044,6 +2044,42 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(fetches, 1)
     }
 
+    func testTwoFirstReadsOfThePaykitFieldsKeepWhatWasAddedInBetween() async throws {
+        let storage = MemoryLegacyStorage()
+        let added: [String: JSONValue] = ["sentReceipts": .object(["payer": .array([.string("late")])])]
+
+        let second = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) {
+            _ = try await LegacyPaykitWalletBackup.retained(storage: storage.storage) { nil }
+            try LegacyPaykitWalletBackup.add(added, sending: nil, to: storage.storage)
+            return nil
+        }
+
+        XCTAssertEqual(second.paykitPaymentState, added)
+        XCTAssertEqual(try JSONDecoder().decode(LegacyPaykitWalletBackup.self, from: XCTUnwrap(storage.data)), second)
+    }
+
+    func testAWipeWhileThePaykitFieldsAreFirstReadKeepsNothing() async throws {
+        let kept = MemoryLegacyStorage()
+        var wipe = {}
+        var storage = kept.storage
+        storage.loadPaymentLists = {
+            wipe()
+            return nil
+        }
+        let service = try BackupService(
+            defaults: makeIsolatedDefaults(), legacyPaykit: storage,
+            walletRestoreGate: WalletBackupRestoreGate(load: { nil }, store: { _ in }, clear: {}), fetchBackup: { _ in self.masterBackup }
+        )
+        wipe = { service.setWiping(true) }
+
+        do {
+            _ = try await service.legacyPaykitWalletBackup()
+            XCTFail("The wiped wallet's fields are given out")
+        } catch is CancellationError {}
+
+        XCTAssertNil(kept.data, "Nothing of a wiped wallet is kept for the next one")
+    }
+
     /// The fixture's attempt as one paying a v0.1 request from `payer`.
     private func requestAttempt(payer: String, periodStartsAt: String? = nil) throws -> OnchainSendAttemptBackup {
         var attempt = try XCTUnwrap(

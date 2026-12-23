@@ -124,7 +124,7 @@ struct AppScene: View {
     /// `scenePhase` mirrored, so a task reads it live rather than the value its copy of the scene held.
     @State private var isSceneActive = false
     @State private var isSheetSlidingOut = false
-    @State private var shopContactImport: (id: UUID, task: Task<Void, Never>)?
+    @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
     @State private var paymentRequests = PaymentRequestsModel()
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
@@ -275,12 +275,12 @@ struct AppScene: View {
             .task(id: wakeRegistrationInputs) { await WakeManager.shared.registerIfAllowed(wakeRegistrationInputs) }
             .task(id: [scenePhase == .active, network.isConnected, wipeCoordinator.isGateUp]) {
                 guard scenePhase == .active, network.isConnected, !wipeCoordinator.isGateUp else { return }
-                await PubkyForegroundUpkeep(publicKey: pubkyForUpkeep, importShopContacts: startShopContactImport).run()
+                await PubkyForegroundUpkeep(publicKey: pubkyForUpkeep, importContacts: startContactImport).run()
             }
             // The allow list is local, so contacts load offline too; going online again reads pubky.app.
             .task(id: [localContactSession, foregroundContactSession]) {
-                shopContactImport?.task.cancel()
-                shopContactImport = nil
+                contactImport?.task.cancel()
+                contactImport = nil
                 await refreshForegroundContacts()
             }
             .onChange(of: currency.hasStaleData) { _, newValue in handleCurrencyStaleData(newValue) }
@@ -451,7 +451,7 @@ struct AppScene: View {
                 guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session,
                       let check = pubkyProfile.sessionCheck(), check.session == session
                 else { return }
-                startShopContactImport()
+                startContactImport()
                 // Tied to the sign-in alone: a read the app's going to the background interrupts still applies.
                 contactsManager.reloadAfterWalletOpened(for: session.publicKey) {
                     check.isCurrent() && pubkyProfile.automaticPaykitSession == session
@@ -1267,7 +1267,7 @@ struct AppScene: View {
 
     private func refreshForegroundContacts() async {
         guard let session = localContactSession, pubkyProfile.automaticPaykitSession == session else { return }
-        startShopContactImport()
+        startContactImport()
         do {
             try await contactsManager.refreshContacts(for: session.publicKey) { pubkyProfile.isCurrent(session) }
         } catch is CancellationError {
@@ -1282,28 +1282,28 @@ struct AppScene: View {
         return pubkyProfile.automaticPaykitSession?.publicKey
     }
 
-    private func startShopContactImport() {
-        guard shopContactImport == nil, let session = foregroundContactSession,
+    private func startContactImport() {
+        guard contactImport == nil, let session = foregroundContactSession,
               pubkyProfile.automaticPaykitSession == session
         else { return }
         let id = UUID()
         let task = Task {
             defer {
-                if shopContactImport?.id == id {
-                    shopContactImport = nil
+                if contactImport?.id == id {
+                    contactImport = nil
                 }
             }
             do {
-                try await contactsManager.importShopContacts(for: session.publicKey) {
+                try await contactsManager.importSavedContacts(for: session.publicKey) {
                     foregroundContactSession == session && pubkyProfile.automaticPaykitSession == session
                 }
             } catch is CancellationError {
                 return
             } catch {
-                Logger.warn("Failed to import Shop contacts: \(error)", context: "AppScene")
+                Logger.warn("Failed to import contacts: \(PaykitWalletService.describe(error))", context: "AppScene")
             }
         }
-        shopContactImport = (id, task)
+        contactImport = (id, task)
     }
 
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
