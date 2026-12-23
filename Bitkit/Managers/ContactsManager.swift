@@ -145,7 +145,7 @@ private enum ContactsLoadResult {
 }
 
 /// Membership lives on the Paykit wallet's Dispatch allow list, through `PaykitContactsHost`. Profiles come from
-/// pubky.app; an edit writes a local profile override, which backups carry.
+/// pubky.app; an edit stays in the app, by identity, and backups carry it.
 @MainActor
 class ContactsManager: ObservableObject {
     /// How long a contact profile resolved in this session is shown without being looked up again.
@@ -185,14 +185,15 @@ class ContactsManager: ObservableObject {
     private var resolvedProfiles: [String: ResolvedContactProfile] = [:]
     private var resolvedProfilesOwner: String?
     private var resolvedProfilesGeneration = 0
-    /// Contacts removed in this session and not added back, so an edit or tag change still queued for one writes no
-    /// override back.
+    /// Contacts removed in this session and not added back, so an edit or tag change still queued for one writes
+    /// nothing back.
     private var removedContactKeys: Set<String> = []
-    /// How many times each contact was removed in this session. An edit or tag change writes its override only while the
+    /// How many times each contact was removed in this session. An edit or tag change is written only while the
     /// count is the one it started with, so one queued before a removal writes nothing even once the contact is added back.
     private var contactRemovals: [String: Int] = [:]
     private let contactsHost: any PaykitContactsHost
     private let deletedContacts: DeletedContacts
+    private let contactEdits = ContactEdits()
     private let fetchFollows: @Sendable (String) async throws -> [String]
     private let fetchRemoteProfile: @Sendable (String) async throws -> PubkyProfile?
     private let hasDispatchApp: @Sendable (String) async throws -> Bool
@@ -491,16 +492,17 @@ class ContactsManager: ObservableObject {
 
                 var seen = Set<String>()
                 let keys = entries.compactMap { PubkyPublicKeyFormat.normalized($0.publicKey) }.filter { seen.insert($0).inserted }
-                let overrides = Self.loadContactProfileOverrides()
+                contactEdits.claim(seen, for: publicKey)
+                let edits = contactEdits.edits(of: publicKey)
                 legacyNames = legacyPaykitImport.contactNames(of: publicKey)
-                contacts = keys.map { savedContact(publicKey: $0, overrides: overrides) }.sorted(by: Self.isOrderedByName)
+                contacts = keys.map { savedContact(publicKey: $0, edits: edits) }.sorted(by: Self.isOrderedByName)
                 // A contact removed here and saved again, as from another device, is listed again and takes edits; an edit
                 // started before its removal is still refused by its removal count.
                 removedContactKeys.subtract(keys)
                 hasLoaded = true
                 let now = currentDate()
                 refreshContactProfiles(
-                    for: keys.filter { overrides[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true }
+                    for: keys.filter { edits[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true }
                 )
 
                 if isPaykitUIEnabled() {
@@ -605,9 +607,9 @@ class ContactsManager: ObservableObject {
         }
     }
 
-    private func savedContact(publicKey: String, overrides: [String: PubkyProfileData]) -> PubkyContact {
-        if let override = overrides[publicKey] {
-            return PubkyContact(publicKey: publicKey, profile: override.toProfile(publicKey: publicKey))
+    private func savedContact(publicKey: String, edits: [String: PubkyContactEdit]) -> PubkyContact {
+        if let edit = edits[publicKey] {
+            return PubkyContact(publicKey: publicKey, profile: edit.profile.toProfile(publicKey: publicKey))
         }
         let name = legacyNames[publicKey]
         return PubkyContact(
@@ -721,7 +723,7 @@ class ContactsManager: ObservableObject {
         guard let refresh = profileRefresh,
               refresh.pendingKeys.contains(key),
               resolvedProfiles[key] == nil,
-              Self.loadContactProfileOverrides()[key] == nil
+              shownEdits[key] == nil
         else { return }
 
         profileRefresh?.pendingKeys.remove(key)
@@ -750,14 +752,14 @@ class ContactsManager: ObservableObject {
     /// already shows its profile nothing is published.
     private func applyResolvedProfiles(_ profiles: [String: PubkyProfile]) {
         guard !profiles.isEmpty else { return }
-        let overrides = Self.loadContactProfileOverrides()
+        let edits = shownEdits
         var refreshed = contacts
         var hasChanges = false
         for index in refreshed.indices {
             let publicKey = refreshed[index].publicKey
             // The old name can have come after the lookup.
             guard let profile = profiles[publicKey]?.withNameFallback(legacyNames[publicKey]),
-                  overrides[publicKey] == nil,
+                  edits[publicKey] == nil,
                   !refreshed[index].profile.hasSameContent(as: profile)
             else { continue }
             refreshed[index] = PubkyContact(publicKey: publicKey, profile: profile)
@@ -769,6 +771,11 @@ class ContactsManager: ObservableObject {
         isApplyingProfileRefresh = true
         contacts = refreshed
         isApplyingProfileRefresh = false
+    }
+
+    /// The edits of the identity whose contacts the rows are.
+    private var shownEdits: [String: PubkyContactEdit] {
+        resolvedProfilesOwner.map { contactEdits.edits(of: $0) } ?? [:]
     }
 
     private func useResolvedProfiles(of ownerPublicKey: String) {
@@ -976,7 +983,7 @@ class ContactsManager: ObservableObject {
     ///
     /// An edit belongs to the session Save was tapped in, bound before it waits for anything. Once `isSessionCurrent` is
     /// false, or a reset or another owner's load has run, it stops quietly and returns nil: `makeEdit` does not run, or its
-    /// result or error is dropped, and it writes no local override and reports no error. The lookup or upload it waits for
+    /// result or error is dropped, and it writes no edit and reports no error. The lookup or upload it waits for
     /// can finish after a sign-out, and the next identity may have saved a contact with the same key. `expectedIdentity` is
     /// the pubky signed in when Save was tapped; the edit is dropped just as quietly unless it is still signed in when the
     /// edit is written, or when `makeEdit` throws `identityChanged` for an avatar upload refused the same way.
@@ -1035,9 +1042,8 @@ class ContactsManager: ObservableObject {
         }
     }
 
-    /// Writes the contact's local override. `isCurrent` is checked once the signed-in identity is read, with
-    /// nothing suspending between that check and the writes: sign-out clears the local overrides, so an edit that lands
-    /// after the session changed must not write one back. Returns the saved profile, or nil when the edit was dropped.
+    /// Writes the edit for the identity it was made in. `isCurrent` is checked once the signed-in identity is read, with
+    /// nothing suspending between that check and the writes. Returns the saved profile, or nil when the edit was dropped.
     @discardableResult
     private func updateContact(
         publicKey: String,
@@ -1074,7 +1080,7 @@ class ContactsManager: ObservableObject {
             Logger.info("Dropped a contact update for a removed contact", context: "ContactsManager")
             return nil
         }
-        Self.upsertContactProfileOverride(publicKey: prefixedKey, data: contactData)
+        contactEdits.save(contactData, of: prefixedKey, by: expectedIdentity, now: currentDate())
 
         let updatedProfile = contactData.toProfile(publicKey: prefixedKey)
         if let index = contacts.firstIndex(where: { $0.publicKey == prefixedKey }) {
@@ -1088,11 +1094,12 @@ class ContactsManager: ObservableObject {
 
     /// Saves a tag change made on a contact's screen over the contact's latest profile once the changes queued before it
     /// for that contact are done, so each one applies over the tags the last one saved. It first waits for the lookup of a
-    /// profile the row is still waiting for, so the save keeps the bio, links and avatar that lookup finds. `shownProfile`
-    /// stands in when the contact is no longer listed.
+    /// profile the row is still waiting for, so the save keeps the bio, links and avatar that lookup finds. An edit another
+    /// device made counts from its merge, before the row shows it. `shownProfile` stands in when the contact is no longer
+    /// listed.
     ///
     /// A change belongs to the session it was queued in. Once `isSessionCurrent` is false, or a reset or another owner's
-    /// load has run, it stops quietly: it writes no local override and reports no error. `expectedIdentity` is the pubky
+    /// load has run, it stops quietly: it writes no edit and reports no error. `expectedIdentity` is the pubky
     /// signed in when the change was queued; the change is dropped just as quietly unless it is still signed in.
     func updateContactTags(
         publicKey: String,
@@ -1112,7 +1119,8 @@ class ContactsManager: ObservableObject {
             guard isCurrent(), isListed(), !Task.isCancelled else { return }
             await resolvePendingContactProfile(publicKey: publicKey)
             guard isCurrent(), isListed(), !Task.isCancelled else { return }
-            let latest = contacts.first(where: { $0.publicKey == key })?.profile ?? shownProfile
+            let latest = contactEdits.edits(of: expectedIdentity)[key]?.profile.toProfile(publicKey: key)
+                ?? contacts.first(where: { $0.publicKey == key })?.profile ?? shownProfile
             await updateContact(
                 publicKey: publicKey,
                 name: latest.name,
@@ -1153,7 +1161,7 @@ class ContactsManager: ObservableObject {
         runningRemovals = [:]
     }
 
-    /// Removes the contact from the allow list, then drops its override. Also stops the profile lookups of the contact, the
+    /// Removes the contact from the allow list, then drops its edit. Also stops the profile lookups of the contact, the
     /// running refresh's and any a screen started. Throws `CancellationError` when a reset or a sign-in change overtook the
     /// removal, leaving the next session's state as it is.
     func removeContact(publicKey: String) async throws {
@@ -1192,7 +1200,9 @@ class ContactsManager: ObservableObject {
         contactRemovals[prefixedKey, default: 0] += 1
         tagChanges[prefixedKey]?.cancel()
         tagChanges[prefixedKey] = nil
-        Self.removeContactProfileOverrides(publicKeys: [prefixedKey])
+        if let owner {
+            contactEdits.remove([prefixedKey], of: owner)
+        }
         contacts.removeAll { $0.publicKey == prefixedKey }
 
         Logger.info("Removed contact \(PubkyPublicKeyFormat.redacted(prefixedKey))", context: "ContactsManager")
@@ -1243,14 +1253,20 @@ class ContactsManager: ObservableObject {
             contactRemovals[key, default: 0] += 1
         }
         removedContactKeys.formUnion(deletedKeys)
-        Self.removeContactProfileOverrides(publicKeys: deletedKeys)
+        if let owner {
+            contactEdits.remove(deletedKeys, of: owner)
+        }
         contacts.removeAll { deletedKeys.contains($0.publicKey) }
         if let failure {
             throw failure
         }
 
-        // Every saved contact is gone, so clear any local-only state too.
-        Self.clearContactProfileOverrides()
+        // Every saved contact is gone, so clear any local-only state too. An edit merged from another device for a contact
+        // not saved here would come back with the next merge otherwise.
+        if let owner {
+            contactEdits.edits(of: owner).keys.forEach { deletedContacts.add($0, of: owner) }
+            contactEdits.removeAll(of: owner)
+        }
         contacts.removeAll()
         Logger.info("Deleted all contacts", context: "ContactsManager")
     }
@@ -1262,7 +1278,9 @@ class ContactsManager: ObservableObject {
             return
         } catch {
             Logger.warn("Continuing after contact cleanup failed: \(error)", context: "ContactsManager")
-            Self.clearContactProfileOverrides()
+            if let owner = await currentIdentity() {
+                contactEdits.removeAll(of: owner)
+            }
             contacts.removeAll()
         }
     }
@@ -1507,35 +1525,6 @@ class ContactsManager: ObservableObject {
 
     private nonisolated static func contactKey(for publicKey: String) -> String {
         PubkyPublicKeyFormat.normalized(publicKey) ?? ensurePubkyPrefix(publicKey)
-    }
-
-    /// Overrides keep the key and format Paykit v0.1 used, which backups carry through `BackupService`.
-    private nonisolated static func loadContactProfileOverrides() -> [String: PubkyProfileData] {
-        BackupService.storedContactProfileOverrides() ?? [:]
-    }
-
-    private nonisolated static func saveContactProfileOverrides(_ overrides: [String: PubkyProfileData]) {
-        BackupService.restoreContactProfileOverrides(overrides)
-        Task { @MainActor in
-            SettingsViewModel.shared.notifyAppStateChanged()
-        }
-    }
-
-    private nonisolated static func upsertContactProfileOverride(publicKey: String, data: PubkyProfileData) {
-        var overrides = loadContactProfileOverrides()
-        overrides[contactKey(for: publicKey)] = data
-        saveContactProfileOverrides(overrides)
-    }
-
-    private nonisolated static func removeContactProfileOverrides(publicKeys: Set<String>) {
-        let overrides = loadContactProfileOverrides()
-        guard overrides.keys.contains(where: publicKeys.contains) else { return }
-        saveContactProfileOverrides(overrides.filter { !publicKeys.contains($0.key) })
-    }
-
-    private nonisolated static func clearContactProfileOverrides() {
-        guard !loadContactProfileOverrides().isEmpty else { return }
-        saveContactProfileOverrides([:])
     }
 
     nonisolated static func isMissingContactsDataError(_ error: Error) -> Bool {

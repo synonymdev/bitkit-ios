@@ -319,13 +319,14 @@ extension BackupMerge {
         return try JSONSerialization.data(withJSONObject: copy)
     }
 
-    /// Puts this device's own Pubky session and contact profile overrides back into a METADATA copy merged for upload,
-    /// none included: signing out clears them, and the other copy's would sign a restore back in.
+    /// Puts this device's own Pubky session and contacts back into a METADATA copy merged for upload, none included. The
+    /// other copy's session would sign a restore back in; its contacts were merged into this device's own beforehand, less
+    /// those deleted.
     static func keepingOwnMetadataState(merged: Data, local: Data) throws -> Data {
         guard merged != local, var copy = try JSONSerialization.jsonObject(with: merged) as? [String: Any],
               let own = try JSONSerialization.jsonObject(with: local) as? [String: Any]
         else { return merged }
-        for key in ["pubkySession", "pubkyContactProfileOverrides"] {
+        for key in ["pubkySession", "pubkyContactProfileOverrides", "pubkyContactEdits", "pubkyRingContacts"] {
             copy[key] = present(own[key])
         }
         return try JSONSerialization.data(withJSONObject: copy)
@@ -360,14 +361,6 @@ extension BackupMerge {
 
         private struct AllocationState: Decodable {
             let highestAccountIndexByWallet: [String: UInt32]?
-        }
-
-        private struct Lenient<T: Decodable>: Decodable {
-            let value: T?
-
-            init(from decoder: Decoder) throws {
-                value = try? T(from: decoder)
-            }
         }
 
         init(from decoder: Decoder) throws {

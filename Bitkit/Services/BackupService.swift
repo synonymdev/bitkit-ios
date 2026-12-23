@@ -1232,6 +1232,7 @@ class BackupService {
                 let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
 
                 try await restoreAppCacheData(payload.cache)
+                try await CoreService.shared.activity.keepHardwareContacts(payload.cache.hwActivityContacts)
                 try await CoreService.shared.activity.upsertPreActivityMetadata(BackupMerge.withoutBlankTags(payload.tagMetadata))
                 // Core and the next payment sync also apply these rows, so a failed copy leaves the rest of the restore to run.
                 do {
@@ -1250,8 +1251,8 @@ class BackupService {
                 } catch {
                     Logger.warn("Failed to restore pubky session backup state: \(error)", context: "BackupService")
                 }
-                // After the session: signing in as another identity clears the cached overrides.
-                Self.restoreContactProfileOverrides(payload.pubkyContactProfileOverrides)
+                ContactEdits().merge(Self.contactEdits(of: payload))
+                RingContacts().merge(payload.pubkyRingContacts ?? [:])
                 DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
 
                 // App-owned, so it takes no part in the core field migration above and never sets
@@ -1394,6 +1395,14 @@ class BackupService {
 
         // METADATA (deleted contacts)
         DeletedContacts.changedPublisher
+            .sink { @Sendable [weak self] _ in
+                guard let self, !self.shouldSkipBackup() else { return }
+                markObservedBackupRequired(category: .metadata)
+            }
+            .store(in: &listeners)
+
+        // METADATA (contact edits)
+        ContactEdits.changedPublisher
             .sink { @Sendable [weak self] _ in
                 guard let self, !self.shouldSkipBackup() else { return }
                 markObservedBackupRequired(category: .metadata)
@@ -1852,7 +1861,8 @@ class BackupService {
 
         case .metadata:
             let currentTime = UInt64(Date().timeIntervalSince1970 * 1000)
-            let cache = await SettingsViewModel.shared.getAppCacheData()
+            var cache = await SettingsViewModel.shared.getAppCacheData()
+            cache.hwActivityContacts = try await CoreService.shared.activity.hardwareContacts()
             let pubkySession = try PubkyProfileManager.snapshotSessionBackupState()
 
             // Neither read may fall back to an empty list: this envelope is the only copy of the
@@ -1878,6 +1888,8 @@ class BackupService {
             let hwWalletRenames = HwKnownDeviceStorage.backupRenames()
             let droppedJadeWalletIds = HwKnownDeviceStorage.backedUpDroppedJadeWalletIds()
             let deletedContacts = DeletedContacts().all
+            let contactEdits = ContactEdits().all
+            let ringContacts = RingContacts().all
 
             let payload = MetadataBackupV1(
                 version: 1,
@@ -1885,7 +1897,11 @@ class BackupService {
                 tagMetadata: preActivityMetadata,
                 cache: cache,
                 pubkySession: pubkySession,
-                pubkyContactProfileOverrides: Self.storedContactProfileOverrides(),
+                pubkyContactProfileOverrides: Self.contactProfileOverrides(
+                    of: contactEdits, signedIn: UserDefaults.standard.string(forKey: PubkyProfileManager.cachedIdentityKey)
+                ),
+                pubkyContactEdits: contactEdits.isEmpty ? nil : contactEdits,
+                pubkyRingContacts: ringContacts.isEmpty ? nil : ringContacts,
                 pubkyDeletedContacts: deletedContacts.isEmpty ? nil : deletedContacts,
                 hwWalletNames: hwWalletNames.isEmpty ? nil : hwWalletNames,
                 hwWalletRenames: hwWalletRenames.isEmpty ? nil : hwWalletRenames,
@@ -2108,8 +2124,13 @@ class BackupService {
             // Another device's removal of a Jade must hold here too, and survive this device's next upload.
             let marked = HwKnownDeviceStorage.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds ?? [], notify: false)
             let deleted = DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
+            let edited = ContactEdits().merge(Self.contactEdits(of: payload), deleted: DeletedContacts().all)
+            let ring = RingContacts().merge(
+                payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all, deletedThere: payload.pubkyDeletedContacts ?? [:]
+            )
+            let assigned = try await CoreService.shared.activity.keepHardwareContacts(payload.cache.hwActivityContacts, notify: false)
             let cached = try await mergeCacheAndWalletNames(stored: data)
-            return merged.changed || marked || deleted || cached
+            return merged.changed || marked || deleted || edited || ring || assigned || cached
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "activities": migrateBackupActivitiesJson,
@@ -2389,21 +2410,32 @@ class BackupService {
         await vssBackupClient.markSeen(key: category.rawValue, value: data)
     }
 
-    /// Contacts' profile overrides stay as Paykit v0.1 stored them until contacts return, so backups keep carrying them.
-    private static let contactProfileOverridesKey = "pubkyContactProfileOverrides"
-
-    static func storedContactProfileOverrides(defaults: UserDefaults = .standard) -> [String: PubkyProfileData]? {
-        let data = defaults.data(forKey: contactProfileOverridesKey)
-        let overrides = data.flatMap { try? JSONDecoder().decode([String: PubkyProfileData].self, from: $0) }
-        return overrides?.isEmpty == false ? overrides : nil
+    /// The edits `backup` holds, those from a version that kept no identity included. In a backup of the wallet's own
+    /// identity they are its edits, whether or not it can sign in now; of any other one they tell nothing.
+    static func contactEdits(
+        of backup: MetadataBackupV1, walletIdentity: () throws -> String = PubkyProfileManager.walletSeedPublicKey
+    ) -> PubkyContactEdits {
+        let edits = backup.pubkyContactEdits ?? [:]
+        let older = (backup.pubkyContactProfileOverrides ?? [:]).filter { contact, profile in
+            !edits.values.contains { $0[contact]?.profile == profile }
+        }
+        guard !older.isEmpty else { return edits }
+        var identity = ContactEdits.unknownIdentity
+        if backup.pubkySession?.kind == .localSeed {
+            do {
+                identity = try walletIdentity()
+            } catch {
+                Logger.warn("Failed to derive the wallet's own identity: \(error)", context: "BackupService")
+            }
+        }
+        return edits.merged(with: [identity: older.mapValues { PubkyContactEdit(profile: $0) }])
     }
 
-    static func restoreContactProfileOverrides(_ overrides: [String: PubkyProfileData]?, defaults: UserDefaults = .standard) {
-        guard let overrides, !overrides.isEmpty, let data = try? JSONEncoder().encode(overrides) else {
-            defaults.removeObject(forKey: contactProfileOverridesKey)
-            return
-        }
-        defaults.set(data, forKey: contactProfileOverridesKey)
+    /// The edits as an older version reads them back: the signed-in identity's and those of none known.
+    static func contactProfileOverrides(of edits: PubkyContactEdits, signedIn: String?) -> [String: PubkyProfileData]? {
+        let own = signedIn.flatMap { edits[PubkyPublicKeyFormat.normalized($0) ?? $0] } ?? [:]
+        let profiles = (edits[ContactEdits.unknownIdentity] ?? [:]).merging(own) { $1 }.mapValues(\.profile)
+        return profiles.isEmpty ? nil : profiles
     }
 
     /// The backup's info is frozen at its last upload: it only fills an empty cache, so a fresh restore keeps fee rates when

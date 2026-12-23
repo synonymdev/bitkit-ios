@@ -1335,13 +1335,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let preferenceKeys = ["pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_setup_pending"]
         let savedPreferences = preferenceKeys.map { defaults.object(forKey: $0) }
-        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
             AdoptedPubkyReference.current = savedReference
             for (key, value) in zip(preferenceKeys, savedPreferences) {
                 defaults.set(value, forKey: key)
             }
-            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, value) in zip(keys, savedCredentials) {
                 if let value {
                     try? Keychain.upsert(key: key, data: value)
@@ -1506,13 +1504,11 @@ final class PubkyProfileManagerTests: XCTestCase {
         let defaults = UserDefaults.standard
         let preferenceKeys = ["pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_setup_pending"]
         let savedPreferences = preferenceKeys.map { defaults.object(forKey: $0) }
-        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
             AdoptedPubkyReference.current = savedReference
             for (key, value) in zip(preferenceKeys, savedPreferences) {
                 defaults.set(value, forKey: key)
             }
-            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, value) in zip(keychainKeys, savedCredentials) {
                 if let value {
                     try? Keychain.upsert(key: key, data: value)
@@ -2556,9 +2552,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         snapshotAppDefaultsDomain()
         let keys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey]
         let saved = try keys.map { try Keychain.load(key: $0) }
-        let savedOverrides = BackupService.storedContactProfileOverrides()
         defer {
-            BackupService.restoreContactProfileOverrides(savedOverrides)
             for (key, data) in zip(keys, saved) {
                 if let data {
                     try? Keychain.upsert(key: key, data: data)
