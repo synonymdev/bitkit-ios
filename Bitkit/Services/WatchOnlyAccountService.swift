@@ -708,10 +708,13 @@ final class WatchOnlyAccountManager {
         }
     }
 
-    /// Finishes the setup of the account given to a shop whose approval completed after the user left it.
+    /// Finishes the setup of the account given to a shop whose approval completed after the user left it. A setup that runs
+    /// finishes by itself.
     func finishSetup(shop: WatchOnlyAccountShop) async throws {
         try await lifecycleCoordinator.withLock {
-            for account in accounts where account.shop == shop && account.setupState == .authorizing {
+            for account in accounts(for: node.currentWalletIndex)
+                where account.shop == shop && account.setupState == .authorizing && account.id != activeAuthorizationAttempt?.accountId
+            {
                 accounts = try WatchOnlyAccountStore.markSetupActive(id: account.id, defaults: defaults)
             }
         }

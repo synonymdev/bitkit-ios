@@ -134,7 +134,10 @@ struct PaykitShopConnection {
             }
         } catch {
             if Self.isBeforeSending(error) {
-                answers.withLock { $0[key] = nil }
+                // One made before may have reached the shop.
+                if made == nil {
+                    answers.withLock { $0[key] = nil }
+                }
                 ring.end(request.rawUrl)
             }
             // While an answer is kept the shop may have the account already, so it stays watched.
@@ -211,7 +214,7 @@ struct PaykitShopConnection {
         var message = Data([Self.messageVersion]) + payload + accountStatement.signature + accountStatement.certificate
         if let usdtAddress {
             let address = usdtAddress.dropFirst("0x".count).hexaData
-            guard address.count == 20 else { throw PubkyAuthRequestError.invalidPaymentDetails }
+            guard "0x" + address.hex == usdtAddress.lowercased(), address.count == 20 else { throw PubkyAuthRequestError.invalidPaymentDetails }
             let statement = try await signer.wallet.signStatement(label: Self.usdtLabel, fields: [shop.requestHash, seller.key, address])
             message += address + statement.signature
         }
@@ -244,7 +247,9 @@ extension PaykitShopConnection {
         let pubky: String
 
         init(secretKeyHex: String) throws {
-            key = try Curve25519.Signing.PrivateKey(rawRepresentation: secretKeyHex.hexaData).publicKey.rawRepresentation
+            var secret = secretKeyHex.hexaData
+            defer { secret.resetBytes(in: 0 ..< secret.count) }
+            key = try Curve25519.Signing.PrivateKey(rawRepresentation: secret).publicKey.rawRepresentation
             pubky = try String(PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: secretKeyHex).dropFirst("pubky".count))
         }
 

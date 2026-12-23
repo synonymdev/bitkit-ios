@@ -317,7 +317,12 @@ final class PaykitShopConnectionTests: XCTestCase {
     @MainActor
     func testUsdtAddressThatIsNotTwentyBytesIsNotSent() async {
         let manager = makeManager()
-        for address in ["0x1111", "", "1111111111111111111111111111111111111111", "0xzz11111111111111111111111111111111111111"] {
+        let twentyBytes = String(repeating: "11", count: 20)
+        let addresses = [
+            "0x1111", "", twentyBytes, "0xzz" + twentyBytes.dropFirst(2), "11" + twentyBytes, "0x" + twentyBytes.dropLast(),
+            "0x" + twentyBytes + "zz",
+        ]
+        for address in addresses {
             let shop = FakeShopApproval(manager: manager, usdtAddress: address) { _ in XCTFail("\(address) must not be sent") }
             await assertThrows(PubkyAuthRequestError.invalidPaymentDetails) {
                 try await shop.connect(shopTestAuthUrl(claim: .bitcoinAndUsdt))
@@ -739,6 +744,25 @@ final class PaykitShopConnectionTests: XCTestCase {
         }
     }
 
+    /// The first delivery may have reached the shop.
+    @MainActor
+    func testAKeptAnswerStaysWhenItsRetryIsNeverSent() async throws {
+        let manager = makeManager()
+        var failures: [PubkyCompanionClaimError] = [.RelayDeliveryFailure(reason: ""), .EncryptionFailure(reason: "")]
+        let shop = FakeShopApproval(manager: manager) { _ in throw failures.removeFirst() }
+
+        for _ in 1 ... 2 {
+            do {
+                try await shop.connect(shopTestAuthUrl())
+                XCTFail("Expected the delivery to fail")
+            } catch is PubkyCompanionClaimError {}
+        }
+
+        XCTAssertNotNil(try shop.answer(for: shopTestAuthUrl()))
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.authorizing])
+        XCTAssertEqual(manager.accounts.map(\.isTrackingEnabled), [true])
+    }
+
     @MainActor
     func testNewLinkOfTheShopGoesOnWithItsUnfinishedAccount() async throws {
         let manager = makeManager()
@@ -772,6 +796,33 @@ final class PaykitShopConnectionTests: XCTestCase {
         await approval.resume()
 
         XCTAssertEqual(manager.accounts.map(\.setupState), [.active, .authorizing, .authorizing])
+    }
+
+    /// An earlier approval of the shop can complete while a new link is on its way.
+    @MainActor
+    func testAnotherApprovalDoesNotFinishASetupThatRuns() async {
+        let manager = makeManager()
+        let shop = FakeShopApproval(manager: manager) { _ in
+            try await manager.finishSetup(shop: shopTestOwner())
+            throw PubkyCompanionClaimError.InvalidClaim(reason: "")
+        }
+
+        _ = try? await shop.connect(shopTestAuthUrl())
+
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.pendingDelivery])
+        XCTAssertEqual(manager.accounts.map(\.isTrackingEnabled), [false])
+    }
+
+    @MainActor
+    func testAnApprovalFinishesNoSetupOfAnotherBitcoinWallet() async throws {
+        let node = ApprovalFakeWatchOnlyAccountNode()
+        let manager = makeManager(node)
+        try await FakeShopApproval(manager: manager, outcome: .success(.pending)).connect(shopTestAuthUrl())
+
+        node.currentWalletIndex = 1
+        try await manager.finishSetup(shop: shopTestOwner())
+
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.authorizing])
     }
 
     // MARK: - An account per shop
