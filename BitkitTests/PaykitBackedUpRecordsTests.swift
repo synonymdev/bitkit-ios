@@ -86,6 +86,10 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
                 kind: .paid
             ),
             LegacyPaykitPayment(
+                id: "ccccdddd-1111-4222-8333-000000000004", contact: nameless, amount: Amount(asset: "btc", value: "0.0002"),
+                at: 1_782_203_300_000, kind: .failed
+            ),
+            LegacyPaykitPayment(
                 id: "ccccdddd-1111-4222-8333-000000000002", contact: nameless, amount: Amount(asset: "btc", value: "0.00015"),
                 at: 1_782_203_400_250, kind: .pending
             ),
@@ -103,7 +107,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
 
         XCTAssertEqual(backup.parts["legacyImport"]?.object?[identity.hex], sample.parts["legacyImport"]?.object?[identity.hex])
         XCTAssertEqual(sample.legacyContactNames(of: identity), [alice: "Alice", nameless: ""])
-        XCTAssertEqual(sample.legacyPayments(of: identity).sorted { $0.at < $1.at }, payments)
+        XCTAssertEqual(sample.legacyPayments(of: identity).sorted { $0.at < $1.at }, payments.filter { $0.kind != .failed })
         XCTAssertTrue(sample.isLegacyNoticeShown(of: identity))
         XCTAssertTrue(sample.isLegacyImportDone(of: identity))
         XCTAssertEqual(sample.legacyContactNames(of: otherIdentity), [alice: "Bob"], "Each identity has its own")
