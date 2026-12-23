@@ -177,7 +177,7 @@ final class PaykitWalletService: Sendable {
         try await lifecycle.wipe()
     }
 
-    private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
+    static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
@@ -205,6 +205,7 @@ final class PaykitWalletService: Sendable {
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
         feedEnded: {
+            unfinishedRestore.withLock { $0 = nil }
             feedReads.closed()
             PaykitStoreBackups.shared.closed()
         },
@@ -215,8 +216,8 @@ final class PaykitWalletService: Sendable {
         }
     )
 
-    /// What is left to do for a restored wallet beside its feed.
-    private static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
+    /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.
+    static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
 
     private static func removeStore() throws {
         if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
@@ -287,7 +288,6 @@ final class PaykitWalletService: Sendable {
         return key
     }
 
-    /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once
     /// The key that signs for a pubky made in Bitkit; nil for one Pubky Ring signs for. Throws when it can't be read now, and
     /// when a sign-out took it away meanwhile: neither says that there is no signer.
     static func signerKeyHex(
@@ -299,6 +299,7 @@ final class PaykitWalletService: Sendable {
         return key
     }
 
+    /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once
     /// another installation signs for it. A pubky made in Bitkit shares none.
     static func sharingSignerId<Wallet>(
         _ signerIds: PaykitSignerIdStore, attempt: PaykitOpenAttempt,
@@ -419,8 +420,8 @@ final class PaykitWalletService: Sendable {
                 }
             }
             do {
-                try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                 identitySecret = try signerKeyHex()?.hexaData
+                try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
             } catch {
                 Logger.warn("The signer of a restored Paykit wallet isn't back: \(describe(error))", context: context)
             }

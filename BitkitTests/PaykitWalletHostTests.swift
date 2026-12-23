@@ -1771,6 +1771,20 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { nil }), "A sign-out removed it")
     }
 
+    /// What is left of a restore holds the store, which a wipe deletes once the wallet closed.
+    func testAClosedWalletKeepsNothingOfItsRestore() {
+        final class Store: Sendable {}
+        var store: Store? = Store()
+        weak let held = store
+        PaykitWalletService.unfinishedRestore.withLock { [store] finish in finish = { _ = store } }
+        store = nil
+        XCTAssertNotNil(held)
+
+        PaykitWalletService.operations.feedEnded()
+
+        XCTAssertNil(held)
+    }
+
     func testAfterAnUpgradeFrom32TheWalletOpensForAnIdentityLinkedFromRing() {
         snapshotAppDefaults("adoptedPubkySourceApp", "adoptedPubkyPubky")
         // As 3.2 stores the link.
