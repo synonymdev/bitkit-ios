@@ -357,6 +357,7 @@ final class PaykitStoreUploadTests: XCTestCase {
         var error: Error?
         var readError: Error?
         var writeError: Error?
+        var beforeWrite: () async -> Void = {}
         private(set) var writes = 0
         /// As the server's client does: it hands a copy over once, also when the write after it failed.
         private var seen: Set<Data> = []
@@ -371,6 +372,7 @@ final class PaykitStoreUploadTests: XCTestCase {
             }
             let next = try await build()
             seen.insert(next)
+            await beforeWrite()
             if let writeError {
                 throw writeError
             }
@@ -568,5 +570,31 @@ final class PaykitStoreUploadTests: XCTestCase {
         stores.closed()
         await service.backUpChangedPaykitStore()
         XCTAssertEqual(server.writes, 1)
+    }
+
+    func testBeforeAResetARunningUploadEndsAndTheLastChangeFollows() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        let (writing, isWriting) = AsyncStream<Void>.makeStream()
+        let (held, release) = AsyncStream<Void>.makeStream()
+        server.beforeWrite = {
+            isWriting.yield()
+            for await _ in held {}
+        }
+        let running = Task { await service.triggerBackup(category: .paykitStore) }
+        for await _ in writing {
+            break
+        }
+        stores.changed()
+
+        let last = Task { await service.backUpChangedPaykitStore() }
+        try await Task.sleep(for: .milliseconds(100))
+        release.finish()
+        let outcome = await running.value
+        await last.value
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(server.writes, 2)
+        XCTAssertFalse(stores.needsBackup)
     }
 }

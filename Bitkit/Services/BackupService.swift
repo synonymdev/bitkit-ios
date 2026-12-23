@@ -827,8 +827,10 @@ class BackupService {
 
     /// For a wallet about to be deleted, while its Paykit app is still open.
     func backUpChangedPaykitStore() async {
-        guard paykitStores.needsBackup else { return }
-        await triggerBackup(category: .paykitStore)
+        // An upload that ran already may be of the store before its last change.
+        for _ in 0 ..< 2 where paykitStores.needsBackup {
+            guard await triggerBackup(category: .paykitStore, isScheduled: false, waitForExisting: true) == .completed else { return }
+        }
     }
 
     private func prepareMetadataBackup(generation: UInt64) async throws {
