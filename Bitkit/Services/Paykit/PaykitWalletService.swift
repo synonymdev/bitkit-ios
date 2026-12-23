@@ -77,7 +77,7 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.publisher(for: walletOpenedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
     }
 
-    /// Posted after each feed read the open wallet handled to the end, with nothing more waiting to be read at once.
+    /// Posted once the open wallet handled the requests of a feed read with nothing more waiting to be read at once.
     static let feedReadNotification = Notification.Name("PaykitFeedRead")
 
     static var feedReadPublisher: AnyPublisher<Void, Never> {
@@ -415,7 +415,7 @@ final class PaykitWalletService: Sendable {
 
     // MARK: - Feed
 
-    private static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
+    static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
         await PaykitPublicEndpoints.shared.resume(attempt)
         var hasResumedPayments = false
         var listingPauses = ListingPauses()
@@ -443,6 +443,9 @@ final class PaykitWalletService: Sendable {
                     }
                     await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
                     guard !Task.isCancelled else { return }
+                    // Before the steps that can wait for the network, so the requests this read brought show at once.
+                    feedReads.read()
+                    NotificationCenter.default.post(name: feedReadNotification, object: nil)
                     await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
                     guard !Task.isCancelled else { return }
                 }
@@ -459,10 +462,6 @@ final class PaykitWalletService: Sendable {
                         try await Task.sleep(for: listingPauses.next())
                     }
                     continue
-                }
-                if !Task.isCancelled {
-                    feedReads.read()
-                    NotificationCenter.default.post(name: feedReadNotification, object: nil)
                 }
                 if step == .backOff {
                     Logger.warn("Paykit feed stopped at an event it needs handled", context: context)

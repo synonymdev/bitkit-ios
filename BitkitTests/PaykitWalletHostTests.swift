@@ -1322,6 +1322,21 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 }
 
 final class PaykitWalletServiceTests: XCTestCase {
+    func testAFeedReadShowsItsRequestsWhileThePublicEndpointsStillWaitForTheHomeserver() async {
+        let wallet = FeedWallet()
+        let attempt = PaykitOpenAttempt()
+        let read = expectation(forNotification: PaykitWalletService.feedReadNotification, object: nil)
+
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+        await fulfillment(of: [read], timeout: 5)
+
+        attempt.end()
+        feed.cancel()
+        wallet.release()
+        await feed.value
+        XCTAssertTrue(wallet.hasReadNotices, "The endpoints were being brought up to date")
+    }
+
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
         let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .renewalSeen))
         let alsoHandled = WalletEvent(id: Data([2]), owners: [], data: .other)
@@ -1596,5 +1611,83 @@ final class PaykitWalletServiceTests: XCTestCase {
         let overLimit = PubkyError.InvalidInput(reason: "fetch Pubky file: response exceeds 5242880 bytes")
         guard case .TooLarge = PaykitHomeserver.readError(overLimit) else { return XCTFail("over-limit read") }
         guard case .Refused = PaykitHomeserver.readError(PubkyError.InvalidInput(reason: "bad path")) else { return XCTFail("invalid read") }
+    }
+}
+
+/// A wallet with no Rust object behind it, whose feed holds nothing new. The notices, which the public endpoints read
+/// first, come only once released.
+private final class FeedWallet: NativeWallet, @unchecked Sendable {
+    private let released = AsyncStream<Void>.makeStream()
+    private let readNotices = OSAllocatedUnfairLock(initialState: false)
+
+    var hasReadNotices: Bool {
+        readNotices.withLock { $0 }
+    }
+
+    init() {
+        super.init(noPointer: NoPointer())
+    }
+
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
+    }
+
+    func release() {
+        released.continuation.finish()
+    }
+
+    override func receive() async throws -> WalletReceiveReport {
+        WalletReceiveReport(
+            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil, events: [], applied: [],
+            heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
+            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
+            accountGone: false, divergent: [], appRecordOwed: nil
+        )
+    }
+
+    override func notices() async throws -> [WalletNotice] {
+        readNotices.withLock { $0 = true }
+        // Like a Paykit call, this ignores cancellation.
+        await Task { [released] in for await _ in released.stream {} }.value
+        return []
+    }
+
+    override func unacknowledgedEvents() async throws -> [WalletEvent] {
+        []
+    }
+
+    override func resumePayments() async throws -> [PaymentOutcome] {
+        []
+    }
+
+    override func payments() async throws -> [PaymentEntry] {
+        []
+    }
+
+    override func paymentOutcomes() async throws -> [PaymentOutcome] {
+        []
+    }
+
+    override func requests() async throws -> [OneTimeRequest] {
+        []
+    }
+
+    override func payeeActivity() async throws -> [PayeeRequest] {
+        []
+    }
+
+    override func payeeActivityLeftOut() async throws -> UInt64 {
+        0
+    }
+
+    override func blockedCounterparties() async throws -> [Data] {
+        []
+    }
+
+    override func flush() async throws {}
+
+    override func feedWait(seconds _: UInt32) async throws -> FeedWake {
+        try await Task.sleep(for: .seconds(3600))
+        return .quiet
     }
 }
