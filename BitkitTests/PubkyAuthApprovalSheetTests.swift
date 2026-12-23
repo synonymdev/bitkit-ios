@@ -1131,7 +1131,17 @@ private actor ApprovalCompanionGate {
 }
 
 final class ApprovalFakeWatchOnlyAccountNode: Bitkit.WatchOnlyAccountNodeHandling {
-    var currentWalletIndex = 0
+    /// The wallet from the second read on, as when it is switched between two steps.
+    var nextWalletIndex: Int?
+    private var walletIndex = 0
+    var currentWalletIndex: Int {
+        get {
+            defer { walletIndex = nextWalletIndex ?? walletIndex }
+            return walletIndex
+        }
+        set { walletIndex = newValue }
+    }
+
     var failNextTrackingPreparation = false
     var checkCancellationWhenDisabling = false
     private(set) var trackingChanges: [Bool] = []
