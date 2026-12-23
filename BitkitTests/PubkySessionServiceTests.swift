@@ -168,6 +168,9 @@ final class PubkySessionServiceTests: XCTestCase {
         PubkyProfileManager.isNodeRunning = { true }
         _ = try await service.signIn(secretKeyHex: "secret-key")
         XCTAssertEqual(starts, 1)
+
+        _ = try await service.signIn(secretKeyHex: "secret-key", startsPaykitWallet: false)
+        XCTAssertEqual(starts, 1, "Its caller starts the wallet and waits for the answer")
     }
 
     func testASignOutDuringTheHopToTheMainActorFailsTheSignIn() async throws {
