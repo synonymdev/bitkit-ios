@@ -440,7 +440,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination] {
         let payer = try await openDestinations()
-        return try await destinations(held: held) {
+        let request = try await openWallet().requests().first { $0.id == id }
+        return try await destinations(PaykitPreview(hasRates: request?.conversion != nil), held: held) {
             try await payer.requestDestinationPreview(id: id, options: $0)
         }
     }
@@ -449,8 +450,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func periodDestinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination] {
         guard let period = request.period else { throw PaykitRequestsError.unknownRequest }
         let payer = try await openDestinations()
-        try await readFeedUnlessFresh(openWallet())
-        return try await destinations(held: request.held) {
+        let wallet = try await openWallet()
+        try await readFeedUnlessFresh(wallet)
+        let recurring = try await wallet.recurringRequests().first { $0.id == request.requestId }
+        return try await destinations(PaykitPreview(hasRates: recurring?.conversion != nil), held: request.held) {
             try await payer.periodDestinationPreview(id: request.requestId, period: period, options: $0)
         }
     }
@@ -587,7 +590,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async throws -> [PaykitDestination] {
         let payee = try Self.peer(publicKey)
         let payer = try await openContactPay()
-        return try await destinations(judgesAmount: isEntered, isPublic: isPublic) {
+        return try await destinations(PaykitPreview(judgesAmount: isEntered), isPublic: isPublic) {
             try await payer.contactDestinationPreview(payee: payee, amount: amount, options: $0)
         }
     }
@@ -639,11 +642,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Every way to pay, the wallet's first choice first, each with what the review shows before the user approves it. That
     /// it goes to a blocked payee is never approved, so such a payment has none.
     private func destinations(
-        judgesAmount: Bool = true, isPublic: Bool = false, held: PaymentRefusal? = nil,
+        _ preview: PaykitPreview, isPublic: Bool = false, held: PaymentRefusal? = nil,
         _ ask: (PaymentOptions) async throws -> [ShownDestination]
     ) async throws -> [PaykitDestination] {
         let confirmed = held.map { [$0] } ?? []
-        let shown = try await plans.previewing(PaykitPreview(judgesAmount: judgesAmount)) {
+        let shown = try await plans.previewing(preview) {
             try await ask(PaymentOptions(
                 endpoint: nil, listApp: nil, publicEndpointsConfirmed: isPublic, unconfirmedIdentityConfirmed: false,
                 confirmedRefusals: confirmed
@@ -663,7 +666,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 isPublic: isPublic, confirmations: confirmed + $0.confirmations
             )
         }
-        return await withoutRefusingLnurls(destinations, judgesAmount: judgesAmount)
+        return await withoutRefusingLnurls(destinations, judgesAmount: preview.judgesAmount)
     }
 
     /// Leaves out an LNURL that can't be read or doesn't take the amount, while there is another way to pay.

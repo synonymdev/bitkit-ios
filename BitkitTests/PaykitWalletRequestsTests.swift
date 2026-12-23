@@ -1484,6 +1484,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(asked.allSatisfy { $0.endpoint == nil && $0.expectedPayloadHash == nil }, "Paykit takes no such name in a preview")
     }
 
+    func testOnlyAPreviewOfARequestWithRatesSaysThatItHasThem() async throws {
+        let contact = try key(1)
+        let plain = oneTime(payee: contact.bytes)
+        var rated = oneTime(payee: contact.bytes)
+        rated.conversion = .fixed(rates: [ConversionRate(asset: "usdt", value: "100000")])
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+
+        for request in [plain, rated] {
+            await wallet.set(requests: [request])
+            _ = try await host.destinations(of: request.id, held: nil)
+        }
+        _ = try await host.destinations(
+            ofContact: contact.publicKey, amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: false
+        )
+
+        let previews = await destinations.previews
+        XCTAssertEqual(previews, [PaykitPreview(), PaykitPreview(hasRates: true), PaykitPreview()])
+    }
+
     func testOnePreviewListsEveryWayToPayWithWhatTheReviewShows() async throws {
         let price = price(sats: 1500)
         let transfer = PaykitFakeRefusal(.transfer(

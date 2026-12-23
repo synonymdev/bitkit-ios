@@ -473,7 +473,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     private func answer(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> Answer {
-        guard isPayable(candidate, amount: amount, judgesAmount: true), candidate.identifier != PaykitUsdt.identifier || usdt.isTurnedOn()
+        // The review of a request with rates showed what it comes to in USDT.
+        guard isPayable(candidate, amount: amount, judgesAmount: true, hasRates: plan?.rail == .usdt),
+              candidate.identifier != PaykitUsdt.identifier || usdt.isTurnedOn()
         else { return .notPaid }
         guard let plan else { return .notNow(Self.needsTheUser) }
         // For a price in another currency Paykit works out what the endpoint gets only after this, and then pays the reviewed
@@ -523,7 +525,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             default: 2
             }
         }
-        let payable = candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
+        let payable = candidates.filter {
+            isPayable($0, amount: amount, judgesAmount: preview.judgesAmount, hasRates: preview.hasRates)
+        }
         let withoutUsdt = payable.filter { $0.identifier != PaykitUsdt.identifier }
         return (usdt.isTurnedOn() || withoutUsdt.isEmpty ? payable : withoutUsdt)
             .sorted { (order($0), Self.rank($0.identifier)) < (order($1), Self.rank($1.identifier)) }
@@ -531,15 +535,17 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     /// Whether this wallet pays `amount` to the endpoint, whatever its balances. One priced in another currency is
-    /// payable by the rate its request agreed, which Paykit applies; without a rate `transfer` refuses it.
-    private func isPayable(_ candidate: EndpointCandidate, amount: Amount?, judgesAmount: Bool) -> Bool {
+    /// payable by the rate its request agreed, which Paykit applies; without a rate `transfer` refuses it. One priced in
+    /// bitcoin goes to USDT only if its request `hasRates`, so any other still has Paykit ask the payee for details it can pay.
+    private func isPayable(_ candidate: EndpointCandidate, amount: Amount?, judgesAmount: Bool, hasRates: Bool) -> Bool {
         // The payee could never confirm a payment of 0, whatever asset it is in.
         let isZero = amount.map { $0.value.allSatisfy { "0.".contains($0) } } ?? false
         guard !isZero else { return false }
         let isBitcoin = amount?.asset == PaykitBitcoin.asset
         let isUsdt = amount?.asset == PaykitUsdt.asset
         if candidate.identifier == PaykitUsdt.identifier {
-            return !isBitcoin && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil) && PaykitUsdt.address(payload: candidate.payload) != nil
+            return (!isBitcoin || hasRates) && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
+                && PaykitUsdt.address(payload: candidate.payload) != nil
         }
         guard let rail = Self.rail(of: candidate.identifier), !isUsdt else { return false }
         let msats = isBitcoin ? amount.flatMap(PaykitBitcoin.msats) : nil

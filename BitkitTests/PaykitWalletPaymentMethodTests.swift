@@ -870,6 +870,55 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         }
     }
 
+    /// Paykit names the sats the request asks for, and works out the USDT by its rate after this step.
+    func testARequestInBitcoinIsPaidInUsdtOnlyByARateItAgreed() throws {
+        let price = PaykitBitcoin.amount(sats: 1500)
+        let usdt = FakeUsdt()
+        usdt.spendable = 1_500_020
+        rails.balances = (1500, 1500)
+        let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 })
+        let candidates = [
+            EndpointCandidate(id: 0, identifier: PaykitUsdt.identifier, payload: usdtAddress),
+            candidate(1, p2wpkh), candidate(2, PaykitBitcoin.lightningBolt11),
+        ]
+        func offered(_ candidates: [EndpointCandidate], _ amount: Amount) throws -> [UInt32] {
+            try subject.selectEndpoints(candidates: candidates, amount: amount).payable
+        }
+
+        rails.plan = nil
+        rails.previewed = PaykitPreview()
+        XCTAssertEqual(try offered(candidates, price), [2, 1])
+        XCTAssertEqual(try offered([candidates[0]], price), [])
+
+        rails.previewed = PaykitPreview(hasRates: true)
+        XCTAssertEqual(try offered(candidates, price), [2, 1, 0], "Bitcoin comes first, as the request is priced in it")
+        XCTAssertEqual(try offered([candidates[0]], price), [0])
+        XCTAssertEqual(try offered(candidates, PaykitBitcoin.amount(sats: 0)), [])
+        XCTAssertThrowsError(
+            try subject.transfer(endpoint: PaykitUsdt.identifier, payload: usdtAddress, amount: price),
+            "Rates without one for USDT pay nothing in it"
+        )
+
+        rails.previewed = nil
+        rails.plan = .usdt(units: 1_500_000, feeCap: 20)
+        let covered = try subject.selectEndpoints(candidates: candidates, amount: price)
+        XCTAssertEqual(covered.payable, [0])
+        XCTAssertEqual(covered.failures, [])
+
+        usdt.spendable = 1_500_019
+        let short = try subject.selectEndpoints(candidates: candidates, amount: price)
+        XCTAssertEqual(short.payable, [])
+        XCTAssertEqual(short.failures, [EndpointFailure(id: 0, error: .NotSubmitted(reason: "balance too low"))])
+
+        usdt.spendable = 1_500_020
+        rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500)
+        XCTAssertEqual(try offered(candidates, price), [1])
+        rails.plan = nil
+        XCTAssertEqual(
+            try subject.selectEndpoints(candidates: [candidates[0]], amount: price).failures, [], "Nobody approved an amount in USDT"
+        )
+    }
+
     func testUsdtTakesNoPaymentOfZeroWhateverAssetItIsIn() throws {
         let usdt = FakeUsdt()
         usdt.spendable = 5_000_000
