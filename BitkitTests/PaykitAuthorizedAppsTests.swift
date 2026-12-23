@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import os
 import Paykit
 import XCTest
 
@@ -188,6 +189,53 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         }
     }
 
+    /// The start, the return to the front and each opened wallet finish them.
+    func testDisconnectsAreFinishedOnceAtATime() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId, .removed)]
+        var apps = authorizedApps(host)
+        apps.endGrants = { [apps] _, _ in
+            host.record("grants")
+            await apps.finishDisconnects()
+            throw PubkyError.Transport(reason: "")
+        }
+
+        await apps.finishDisconnects()
+        XCTAssertEqual(host.calls, ["revoke", "grants"])
+
+        await authorizedApps(host).finishDisconnects()
+        XCTAssertEqual(host.calls, ["revoke", "grants", "revoke", "grants"], "What failed is tried again")
+    }
+
+    func testAnOpenListHearsOfWhatEndsWithoutIt() async {
+        let host = FakeAppHost()
+        host.apps = [summary(shopAppId, .removed)]
+        let changes = countAppListChanges()
+
+        await authorizedApps(host).finishDisconnects()
+        XCTAssertEqual(changes(), 1)
+        await authorizedApps(host).finishDisconnects()
+        XCTAssertEqual(changes(), 1, "Nothing was left")
+
+        await PaykitAppApproval.tell([
+            ResumedAppApproval(appId: shopAppId, outcome: .completed), ResumedAppApproval(appId: otherAppId, outcome: .pending),
+        ])
+        XCTAssertEqual(changes(), 2)
+    }
+
+    func testNamesKeptAtTheSameTimeAreAllKept() {
+        let records = PaykitAppRecords(defaults: defaults)
+        let ids = (0 ..< 200).map { Data([UInt8($0)]) }
+
+        DispatchQueue.concurrentPerform(iterations: ids.count) { index in
+            records.setName("shop \(index)", of: ids[index], identity: "pubky")
+            records.setDisconnected(ids[index], identity: "pubky")
+        }
+
+        XCTAssertEqual(ids.compactMap { records.name(of: $0, identity: "pubky") }.count, ids.count)
+        XCTAssertTrue(ids.allSatisfy { records.isDisconnected($0, identity: "pubky") })
+    }
+
     func testFinishingDisconnectsTouchesOnlyWhatTheUserDisconnected() async {
         let host = FakeAppHost()
         host.apps = [summary(ownAppId), summary(shopAppId, expiresAtMs: 1), summary(otherAppId, .unknown, expiresAtMs: 1)]
@@ -373,5 +421,17 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         await apps.finishDisconnects()
 
         XCTAssertEqual(host.calls, [])
+    }
+}
+
+extension XCTestCase {
+    /// How often an open list of the apps was told to read them again since this call.
+    func countAppListChanges() -> () -> Int {
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let observer = NotificationCenter.default.addObserver(forName: PaykitAuthorizedApps.changedNotification, object: nil, queue: nil) { _ in
+            count.withLock { $0 += 1 }
+        }
+        addTeardownBlock { NotificationCenter.default.removeObserver(observer) }
+        return { count.withLock { $0 } }
     }
 }

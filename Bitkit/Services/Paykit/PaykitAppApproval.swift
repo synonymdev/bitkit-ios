@@ -45,6 +45,8 @@ final class PaykitSigningWallet: Sendable {
     /// The answers made for shops while the wallet is open, so none outlasts a sign-out or a wipe.
     let shopAnswers = OSAllocatedUnfairLock(initialState: [PaykitShopAnswer.Key: PaykitShopAnswer]())
     let progress = PaykitAppApprovalProgress()
+    /// Whether a run goes on with the disconnects that were cut short.
+    let isFinishingDisconnects = OSAllocatedUnfairLock(initialState: false)
     private let host: PaykitAppApprovalHost
     private let sign: Sign
     private let revokeStore: @Sendable () -> Void
@@ -339,6 +341,7 @@ struct PaykitAppApproval: Sendable {
     static func tell(_ approvals: [ResumedAppApproval]) {
         for approval in approvals where approval.outcome != .pending {
             ended.send(approval)
+            NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil)
         }
     }
 
