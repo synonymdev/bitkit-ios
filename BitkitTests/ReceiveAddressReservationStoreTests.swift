@@ -257,6 +257,24 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertEqual(highest, ["nativeSegwit": 1])
     }
 
+    func testTheOtherPhonesRecordOfWhoGotAnAddressReservesItByItself() async throws {
+        let defaults = try makeIsolatedDefaults()
+        defaults.set(AddressWallet.address(3), forKey: "onchainAddress")
+        let store = ReceiveAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)
+
+        await store.mergeBackup(
+            ["nativeSegwit": 1], givenAddresses: [carol: [PaykitGivenAddress(
+                addressType: "nativeSegwit", receiveIndex: 3, address: AddressWallet.address(3)
+            )]], legacyPublicAddresses: []
+        )
+
+        XCTAssertNil(defaults.string(forKey: "onchainAddress"), "Receive still shows Carol's address")
+        let next = try await store.newAddress(for: bob, addressType: .nativeSegwit)
+        XCTAssertEqual(next, AddressWallet.address(4))
+        let highest = await store.backupSnapshot()
+        XCTAssertEqual(highest, ["nativeSegwit": 4])
+    }
+
     func testAnAddressForAnUnreadableContactIsRefusedBeforeOneIsTaken() async throws {
         let wallet = AddressWallet()
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: wallet.operations)

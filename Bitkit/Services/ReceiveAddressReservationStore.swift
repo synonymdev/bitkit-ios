@@ -119,9 +119,7 @@ actor ReceiveAddressReservationStore {
             ceilings[addressType] = max(ceilings[addressType] ?? 0, ceiling)
         }
         let given = Self.joined(ledger.contactAssignmentHistory, givenAddresses ?? [:])
-        for entry in given.values.joined() {
-            ceilings[entry.addressType] = max(ceilings[entry.addressType] ?? 0, entry.receiveIndex)
-        }
+        ceilings = Self.ceilings(ceilings, reaching: given)
 
         // An older backup cannot release addresses that this wallet already exposed, nor forget who got one.
         ledger = Ledger(
@@ -156,7 +154,9 @@ actor ReceiveAddressReservationStore {
         // Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may
         // still mean the other device reserved an index below it, which the shown address may be. Indexes start at zero,
         // so a type with no restored ceiling takes the other device's, zero included.
-        let raised = highestReservedReceiveIndexByAddressType.filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
+        let raised = Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses).filter { entry in
+            highest[entry.key].map { entry.value > $0 } ?? true
+        }
         guard addresses != currentAddresses || !raised.isEmpty else { return }
         // As after a restore: the cached receive address may be one the other device reserved or exposed. Removed before
         // the addresses and ceilings are saved, so a stop between the two never leaves it cached.
@@ -176,6 +176,11 @@ actor ReceiveAddressReservationStore {
             persist()
         }
         Self.walletBackupDataChangedSubject.send()
+    }
+
+    /// An address a contact got is reserved also when the ceilings kept beside the record don't reach it.
+    private static func ceilings(_ ceilings: [String: UInt32], reaching given: [String: [PaykitGivenAddress]]) -> [String: UInt32] {
+        given.values.joined().reduce(into: ceilings) { $0[$1.addressType] = max($0[$1.addressType] ?? 0, $1.receiveIndex) }
     }
 
     /// Every address of both records, each once per contact. Nothing is dropped, not even under a key that isn't a
