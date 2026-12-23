@@ -399,12 +399,7 @@ struct AppScene: View {
             .onReceive(PaykitWalletAllowances.eventPublisher) { event in
                 handlePaykitAllowanceEvent(event)
             }
-            // A subscription's payment falls due without a feed read.
-            .onChange(of: paymentRequests.pending.map(\.id)) { before, now in
-                if !Set(now).isSubset(of: before) {
-                    presentIfReady()
-                }
-            }
+            .onNewPaymentRequest(in: paymentRequests) { presentIfReady() }
             // As master does: once a sheet has closed and finished sliding out, the next request comes up. Until then a
             // sheet counts as up; a new sheet or replacement meanwhile cancels the wait.
             .task(id: PaymentRequestSheetState(id: sheets.activeSheetConfiguration?.id, isReplacing: sheets.isReplacingSheet)) {

@@ -263,6 +263,43 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.pending.map { $0.actionable?.period?.startsAt }, [renewal], "Nothing else happened meanwhile")
     }
 
+    private struct Scene: View {
+        let model: PaymentRequestsModel
+        let onNew: () -> Void
+
+        var body: some View {
+            Color.clear.onNewPaymentRequest(in: model, perform: onNew)
+        }
+    }
+
+    func testARenewalThatFallsDueAsksTheSceneToOpenItOnce() async throws {
+        try listRenewing()
+        await model.load()
+        var opened: [UInt64?] = []
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: Scene(model: model) { [unowned self] in
+            opened += model.pending.map { $0.actionable?.period?.startsAt }
+        })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        date = start.addingTimeInterval(1)
+        try listRenewing()
+        for _ in 0 ..< 300 where opened.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(opened, [renewal])
+
+        await model.load()
+        host.incoming = []
+        await model.load()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(opened, [renewal], "Neither the same list nor one it left opens anything")
+    }
+
     func testARenewalThatFallsDueDuringALoadIsListedByItself() async throws {
         try listRenewing()
         host.whileReading = { [unowned self] in
