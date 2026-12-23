@@ -151,16 +151,6 @@ jobs:
           mkdir -p "$HOME/.docker/cli-plugins"
           ln -sf "$(brew --prefix)/bin/docker-compose" "$HOME/.docker/cli-plugins/docker-compose"
 
-      - name: Start simulator boot without waiting for readiness
-        run: |
-          defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
-          udid=$(xcrun simctl list devices available -j | jq -er \
-            --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
-            --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
-          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl boot "$udid"
-          open -a Simulator --args -CurrentDeviceUDID "$udid"
-
       - name: Start ARM64 Docker with QEMU software emulation
         id: engine
         timeout-minutes: 20
@@ -204,6 +194,16 @@ jobs:
           YAML
           docker compose config --format json lnd |
             jq -e '.services.lnd.volumes | any(.target == "/home/lnd/.lnd" and .type == "volume")'
+
+      - name: Start simulator boot alongside Docker Compose
+        run: |
+          defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
+          udid=$(xcrun simctl list devices available -j | jq -er \
+            --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
+            --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid"
+          open -a Simulator --args -CurrentDeviceUDID "$udid"
 
       - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
         id: backend
@@ -293,6 +293,7 @@ jobs:
         timeout-minutes: 2
         run: |
           tail -50 "$RUNNER_TEMP/native-trezor/"*.log || true
+          tail -n 40 "$HOME"/.colima/_lima/colima/serial*.log || true
           colima status || true
           docker ps -a || true
           df -h
