@@ -31,7 +31,7 @@ struct PaykitDestination {
     let payload: String
     let payloadHash: Data
     let amount: Amount
-    /// One of the contact's public endpoints, which the review says.
+    /// One of the contact's public endpoints, which the payment has to name as such.
     var isPublic = false
     /// What Paykit wants the user to have seen before it pays this, such as the price a rate made.
     var confirmations: [PaymentRefusal] = []

@@ -64,4 +64,27 @@ final class SharedPubkyKeychainTests: XCTestCase {
             }
         }
     }
+
+    /// Pubky Ring reads the entry by this account and takes every account of the other service for a pubky made in Bitkit.
+    func testASignerIdIsSharedUnderItsOwnServiceAndGoesWithTheLocalState() async {
+        snapshotAppDefaultsDomain()
+        SharedSignerId.removeAll()
+        defer { SharedSignerId.removeAll() }
+        let key = String(repeating: "y", count: 52)
+
+        SharedSignerId.share(Data(repeating: 0xAB, count: 16), for: "pubky\(key)")
+
+        var item: AnyObject?
+        let status = SecItemCopyMatching([
+            kSecClass: kSecClassGenericPassword, kSecAttrAccessGroup: Env.sharedKeychainGroup, kSecAttrService: SharedSignerId.service,
+            kSecAttrAccount: "to.bitkit:\(key)", kSecReturnData: true,
+        ] as CFDictionary, &item)
+        XCTAssertEqual(status, errSecSuccess)
+        XCTAssertEqual(item as? Data, Data(String(repeating: "ab", count: 16).utf8))
+        XCTAssertNotEqual(SharedSignerId.service, SharedPubkyKeychain.service)
+
+        await PubkyProfileManager.clearLocalAppState()
+
+        XCTAssertNil(SharedSignerId.shared(for: key))
+    }
 }

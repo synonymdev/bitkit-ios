@@ -168,6 +168,9 @@ final class PubkySessionServiceTests: XCTestCase {
         PubkyProfileManager.isNodeRunning = { true }
         _ = try await service.signIn(secretKeyHex: "secret-key")
         XCTAssertEqual(starts, 1)
+
+        _ = try await service.signIn(secretKeyHex: "secret-key", startsPaykitWallet: false)
+        XCTAssertEqual(starts, 1, "Its caller starts the wallet and waits for the answer")
     }
 
     func testASignOutDuringTheHopToTheMainActorFailsTheSignIn() async throws {
@@ -479,11 +482,113 @@ final class PubkySessionServiceTests: XCTestCase {
         AdoptedPubkyReference.current = (sourceApp: "ring", pubky: Self.rawPublicKey)
         do {
             try await service.ensureDispatchSession(secretKeyHex: "secret-key")
-            XCTFail("A Ring identity is never signed in here")
+            XCTFail("The key of an identity held before the link must not sign in")
         } catch PubkyServiceError.identityChanged {}
         AdoptedPubkyReference.current = nil
         let recorded = await calls.entries
         XCTAssertEqual(recorded, [])
+    }
+
+    func testADispatchSignInForALinkedPubkyUsesTheSharedKeyAndKeepsNoCopy() async throws {
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
+        // Under Bitkit's own source, the only one a test can write.
+        SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ownSourceApp, pubky)
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+
+        try await service.ensureDispatchSession(secretKeyHex: secretKeyHex)
+
+        XCTAssertEqual(try Keychain.loadString(key: .paykitSession), "new-secret")
+        XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+    }
+
+    /// As when the node comes up while the sign-in with a pubky picked from Ring is failing.
+    @MainActor
+    func testAWalletStartBehindAFailedRingSignInKeepsNoCopyOfRingsKey() async throws {
+        TeardownSeams.stub()
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
+        let ringRecord: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: SharedPubkyKeychain.service,
+            kSecAttrAccessGroup as String: Env.sharedKeychainGroup,
+            kSecAttrAccount as String: "\(SharedPubkyKeychain.ringSourceApp):\(pubky)",
+        ]
+        SecItemDelete(ringRecord as CFDictionary)
+        defer { SecItemDelete(ringRecord as CFDictionary) }
+        let added = SecItemAdd(ringRecord.merging([kSecValueData as String: Data(secretKeyHex.utf8)]) { $1 } as CFDictionary, nil)
+        XCTAssertEqual(added, errSecSuccess)
+        let (ringSignIn, startSignIn, calls) = (Gate(), Gate(), CallLog())
+        let (queued, queue) = AsyncStream.makeStream(of: Void.self)
+        let service = PubkySessionService(backend: .stub(
+            signIn: { _ in
+                await calls.record("signIn")
+                if await calls.entries.count == 1 {
+                    await ringSignIn.pass()
+                    throw URLError(.timedOut)
+                }
+                await startSignIn.pass()
+                return Self.grantSession(secret: "new-secret")
+            },
+            revoke: { await calls.record("revoke \($0)") },
+            queuedSignInChange: { queue.yield() }
+        ))
+
+        let adoption = Task {
+            try await PubkyProfileManager().adoptRingIdentity(pubky: pubky, signIn: { key in
+                do {
+                    _ = try await service.signIn(secretKeyHex: key)
+                } catch {
+                    // `signInWithRingKey` looks up the identity record before it gives up; the queued start goes on meanwhile.
+                    await startSignIn.waitUntilEntered()
+                    throw error
+                }
+            })
+        }
+        await ringSignIn.waitUntilEntered()
+        let start = Task { try await service.ensureDispatchSession(secretKeyHex: secretKeyHex) }
+        await Self.first(queued)
+        ringSignIn.open()
+        let adopted = try? await adoption.value
+        XCTAssertNil(adopted)
+        XCTAssertNil(AdoptedPubkyReference.current, "The user sees a failed sign-in")
+        startSignIn.open()
+        _ = try? await start.value
+        TeardownSeams.restore()
+
+        XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey), "Ring's key is never kept as Bitkit's own")
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
+        let recorded = await calls.entries
+        XCTAssertEqual(recorded, ["signIn", "signIn", "revoke new-secret"], "No grant of a pubky nobody signed in with stays")
+    }
+
+    func testARingSignInThatEndsDuringTheClientSetupKeepsNoCopyOfRingsKey() async throws {
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
+        let gate = Gate()
+        let service = PubkySessionService(backend: .stub(
+            configureClient: { await gate.pass() },
+            signIn: { _ in Self.grantSession(secret: "new-secret") },
+            revoke: { _ in }
+        ))
+        // Under Bitkit's own source, the only one a test can write.
+        SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ownSourceApp, pubky)
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+
+        let start = Task { try await service.ensureDispatchSession(secretKeyHex: secretKeyHex) }
+        await gate.waitUntilEntered()
+        AdoptedPubkyReference.current = nil
+        gate.open()
+
+        do {
+            try await start.value
+            XCTFail("A sign-in whose reference is gone must not go on")
+        } catch PubkyServiceError.identityChanged {}
+        XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
+        XCTAssertNil(try Keychain.loadString(key: .paykitSession))
     }
 
     func testASignInCalledDuringAFailingSignOutIsRefused() async throws {

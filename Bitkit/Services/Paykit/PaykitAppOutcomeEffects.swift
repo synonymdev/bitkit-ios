@@ -264,7 +264,7 @@ struct PaykitPaymentChecks: Sendable {
     }
 }
 
-/// The contact each USDT transfer paid through Paykit went to, by transfer ID; USDT transfers carry no contact.
+/// The contact each USDT transfer paid through Paykit went to or came from, by transfer ID; USDT transfers carry no contact.
 struct PaykitUsdtContacts: @unchecked Sendable {
     let defaults: UserDefaults
     static let key = "paykitUsdtContacts"

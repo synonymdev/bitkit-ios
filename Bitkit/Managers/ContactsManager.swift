@@ -58,13 +58,9 @@ enum ContactsManagerError: LocalizedError {
     case invalidPublicKey
     case cannotAddYourself
     case alreadyExists
-    /// A pubky adopted from Pubky Ring: Bitkit holds no key of its own to enroll its Paykit wallet with.
-    case ringIdentity
 
     var errorDescription: String? {
         switch self {
-        case .ringIdentity:
-            return t("contacts__unavailable_ring")
         case .invalidPublicKey:
             return t("contacts__add_error_invalid_key")
         case .cannotAddYourself:

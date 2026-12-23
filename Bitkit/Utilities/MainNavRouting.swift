@@ -5,10 +5,9 @@ func canRoutePubkyContactLink(
     isPubkyInitialized: Bool,
     hasLoadedContacts: Bool,
     hasSignedInIdentity: Bool,
-    isRingIdentity: Bool = false
+    isOwnLink: Bool = false
 ) -> Bool {
-    // A Ring identity's contacts never load, so its links route without them.
-    !isPaykitUIActive || (isPubkyInitialized && (!hasSignedInIdentity || isRingIdentity || hasLoadedContacts))
+    !isPaykitUIActive || (isPubkyInitialized && (!hasSignedInIdentity || isOwnLink || hasLoadedContacts))
 }
 
 @MainActor
@@ -24,15 +23,8 @@ func preparePubkyContactLink(
     guard profile.isAuthenticated else { return (try? hasStoredIdentity()) == false }
     // A sign-in, sign-out or Ring adoption under way leaves no session; the link waits for the one that follows.
     guard let session = profile.currentSession else { return false }
-    // Contacts of a Ring identity never load. As for a scan, its own profile and known contacts still open; a link that
-    // would open Add Contact fails at once instead of waiting for the wallet.
-    if profile.isRingAdoptedIdentity {
-        guard let linkPublicKey,
-              PubkyPublicKeyFormat.matches(linkPublicKey, profile.publicKey)
-              || contacts.contacts.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, linkPublicKey) })
-        else { throw ContactsManagerError.ringIdentity }
-        return !Task.isCancelled
-    }
+    // The user's own link opens the profile, which needs neither the wallet nor the contacts.
+    guard !PubkyPublicKeyFormat.matches(linkPublicKey, session.publicKey) else { return true }
     do {
         try await contacts.refreshContacts(for: session.publicKey) { profile.isCurrent(session) }
     } catch {
@@ -189,11 +181,7 @@ final class ContactLinkRouter {
             Logger.warn("Failed to load contacts before routing contact link: \(error)", context: "ContactLinkRouter")
             // A failed link is dropped, so a later foreground or session change doesn't route it again.
             app.dropPendingDeepLink(url)
-            if case ContactsManagerError.ringIdentity = error {
-                app.toast(type: .error, title: t("contacts__nav_title"), description: error.localizedDescription)
-            } else {
-                app.toast(type: .error, title: t("other__qr_error_header"), description: t("other__qr_error_text"))
-            }
+            app.toast(type: .error, title: t("other__qr_error_header"), description: t("other__qr_error_text"))
             return false
         }
     }
@@ -215,9 +203,7 @@ final class ContactLinkRouter {
         guard isCurrent() else { return false }
         if isOpen {
             do {
-                return try await preparePubkyContactLink(
-                    profile: profile, contacts: contacts, linkPublicKey: PubkyContactLink.publicKey(from: url)
-                ) && isCurrent()
+                return try await preparePubkyContactLink(profile: profile, contacts: contacts) && isCurrent()
             } catch is CancellationError {
                 return false
             } catch {

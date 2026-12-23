@@ -191,12 +191,21 @@ final class PaykitWakePaymentMethod: PaymentMethod, @unchecked Sendable {
         throw MethodError.Unknown(reason: Self.reason)
     }
 
-    /// The app method's rule, read from the proof alone: a failure here would drop a proof for good.
-    func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {
-        Self.settlementId(proofJson: proofJson)
+    /// Never false, which would drop a proof for good.
+    func paidBy(proof _: MethodProof, sender _: Data) async throws -> Bool {
+        throw MethodError.Unknown(reason: Self.reason)
     }
 
-    static func settlementId(proofJson: Data) -> Data? {
-        PaykitBitcoin.Proof(json: proofJson)?.settlementId ?? PaykitUsdt.Proof(json: proofJson)?.settlementId
+    /// The app method's rule, read from the proof alone: a failure here would drop a proof for good.
+    func settlementId(endpoint: String, proofJson: Data) throws -> Data? {
+        Self.settlementId(endpoint: endpoint, proofJson: proofJson)
+    }
+
+    static func settlementId(endpoint: String, proofJson: Data) -> Data? {
+        if endpoint == PaykitUsdt.identifier {
+            return PaykitUsdt.Proof(json: proofJson)?.settlementId
+        }
+        guard let proof = PaykitBitcoin.Proof(json: proofJson), proof.isForEndpoint(endpoint) else { return nil }
+        return proof.settlementId
     }
 }

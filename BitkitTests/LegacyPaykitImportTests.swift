@@ -170,7 +170,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     private var contacts: PaykitWalletContacts {
-        PaykitWalletContacts(wallet: { [wallet] in wallet }, denyListRead: { _, _ in })
+        PaykitWalletContacts(wallet: { [wallet] in wallet }, denyListChanged: {})
     }
 
     /// The import as a start of the app has it.
@@ -713,7 +713,7 @@ final class LegacyPaykitImportTests: XCTestCase {
                 guard !isOpen else { return wallet }
                 await self.open(Self.seller)
                 return other
-            }, denyListRead: { _, _ in })
+            }, denyListChanged: {})
 
             await assertRunFails(start(host: host))
 
@@ -802,7 +802,7 @@ final class LegacyPaykitImportTests: XCTestCase {
                 await self.addBack(Self.robin)
             }
             return wallet
-        }, denyListRead: { _, _ in })
+        }, denyListChanged: {})
         let legacyImport = start(host: host)
         running = legacyImport
 

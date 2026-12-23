@@ -340,8 +340,8 @@ final class PaykitWalletContactsTests: XCTestCase {
             peers: [AllowedPeer(pubky: saved.bytes, kept: true, reply: nil), AllowedPeer(pubky: replyOnly.bytes, kept: false, reply: reply)],
             deny: [blocked.bytes]
         )
-        let read = OSAllocatedUnfairLock<[Set<Data>]>(initialState: [])
-        let host = PaykitWalletContacts(wallet: { wallet }, denyListRead: { list, _ in read.withLock { $0.append(list) } })
+        let changes = OSAllocatedUnfairLock(initialState: 0)
+        let host = PaykitWalletContacts(wallet: { wallet }, denyListChanged: { changes.withLock { $0 += 1 } })
 
         for person in [blocked, saved, replyOnly, unknown] {
             try await host.blockContact(publicKey: person.publicKey, evenIfSaved: { false }, isStillCurrent: { true })
@@ -350,7 +350,7 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         let calls = await wallet.calls
         XCTAssertEqual(calls.filter { $0 != .allowList }, [.block(replyOnly.bytes), .block(unknown.bytes), .block(saved.bytes)])
-        XCTAssertEqual(read.withLock { $0.last }, [blocked.bytes, saved.bytes], "The request lists follow a block at once")
+        XCTAssertEqual(changes.withLock { $0 }, 3, "The request lists follow each block at once")
     }
 
     /// Fails `removeReply`, as a dropped connection would.

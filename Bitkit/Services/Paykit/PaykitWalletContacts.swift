@@ -19,20 +19,20 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     static let shared = PaykitWalletContacts()
 
     private let wallet: @Sendable () async -> PaykitContactsWallet?
-    /// Told each deny list read here, so the request lists follow an unblock at once.
-    private let denyListRead: @Sendable (Set<Data>, AnyObject) -> Void
+    /// Runs after each block and unblock, so the request lists follow it at once.
+    private let denyListChanged: @Sendable () -> Void
     private let turns = Turns()
 
     init(
         wallet: @escaping @Sendable () async -> PaykitContactsWallet? = { await PaykitWalletService.shared.nativeWallet },
-        denyListRead: @escaping @Sendable (Set<Data>, AnyObject) -> Void = { PaykitWalletRequests.shared.keepDenyList($0, of: $1) }
+        denyListChanged: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() }
     ) {
         self.wallet = wallet
-        self.denyListRead = denyListRead
+        self.denyListChanged = denyListChanged
     }
 
     func contacts() async throws -> [PaykitContactEntry] {
-        let list = try await allowList(openWallet())
+        let list = try await openWallet().allowList()
         let denied = Set(list.deny)
         return try list.peers
             .filter { $0.kept && !denied.contains($0.pubky) }
@@ -43,10 +43,9 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
         try await turns.run {
-            let denied = try await allowList(wallet).deny
-            if denied.contains(peer) {
+            if try await wallet.allowList().deny.contains(peer) {
                 try await wallet.unblock(peer: peer)
-                denyListRead(Set(denied).subtracting([peer]), wallet as AnyObject)
+                denyListChanged()
             }
             try await wallet.keepPeer(peer: peer)
         }
@@ -58,14 +57,14 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
         return try await turns.run {
-            guard !isDeleted(), try await !allowList(wallet).deny.contains(peer) else { return false }
+            guard !isDeleted(), try await !wallet.allowList().deny.contains(peer) else { return false }
             try await wallet.keepPeer(peer: peer)
             return true
         }
     }
 
     func savedAndBlocked() async throws -> (saved: Set<String>, blocked: Set<String>) {
-        let list = try await allowList(openWallet())
+        let list = try await openWallet().allowList()
         let denied = Set(list.deny)
         let saved = try list.peers.filter { $0.kept && !denied.contains($0.pubky) }.map { try Self.publicKey($0.pubky) }
         return (Set(saved), Set(denied.compactMap { try? Self.publicKey($0) }))
@@ -77,11 +76,11 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
         try await turns.run {
-            let list = try await allowList(wallet)
+            let list = try await wallet.allowList()
             let isSaved = list.peers.contains { $0.pubky == peer && $0.kept }
             guard !list.deny.contains(peer), try !isSaved || evenIfSaved() else { return }
             try await wallet.block(peer: peer)
-            denyListRead(Set(list.deny).union([peer]), wallet as AnyObject)
+            denyListChanged()
         }
     }
 
@@ -91,7 +90,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
         try await turns.run {
-            let allowed = try await allowList(wallet).peers.first { $0.pubky == peer }
+            let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
             if allowed?.reply != nil {
                 try await wallet.removeReply(peer: peer)
             }
@@ -114,12 +113,6 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             last = Task { _ = await turn.result }
             return try await turn.value
         }
-    }
-
-    private func allowList(_ wallet: PaykitContactsWallet) async throws -> AllowList {
-        let list = try await wallet.allowList()
-        denyListRead(Set(list.deny), wallet as AnyObject)
-        return list
     }
 
     private func openWallet() async throws -> PaykitContactsWallet {

@@ -267,7 +267,7 @@ struct AppScene: View {
             .onChange(of: scenePhase, initial: true) { _, newValue in handleScenePhaseChange(newValue) }
             .onChange(of: network.isConnected) { _, isConnected in handleNetworkChange(isConnected) }
             .onChange(of: wipeCoordinator.gate) { previous, gate in handleWipeGateChange(from: previous, to: gate) }
-            .onOpenURL { url in app.retainDeepLink(url, whileLocked: isLockedForDeepLinks) }
+            .onOpenURL { url in receiveDeepLink(url) }
             // Bridge the vendor managers' device state into the watch-only manager without coupling them:
             // each bumps devicesRevision on any device or connection change.
             .onChange(of: trezorManager.devicesRevision) { _, _ in pushHardwareDevices() }
@@ -448,7 +448,7 @@ struct AppScene: View {
                 }
 
                 if let url = DeepLinkRouter.shared.consume() {
-                    app.retainDeepLink(url, whileLocked: isLockedForDeepLinks)
+                    receiveDeepLink(url)
                 }
 
                 // Listen for quick action notifications
@@ -478,11 +478,34 @@ struct AppScene: View {
 
     private func handleDeepLinkNotification(_ notification: Notification) {
         if let retainedURL = DeepLinkRouter.shared.consume() {
-            app.retainDeepLink(retainedURL, whileLocked: isLockedForDeepLinks)
+            receiveDeepLink(retainedURL)
             return
         }
         if let receivedURL = notification.object as? URL {
-            app.retainDeepLink(receivedURL, whileLocked: isLockedForDeepLinks)
+            receiveDeepLink(receivedURL)
+        }
+    }
+
+    /// A return from Pubky Ring only wakes the sign-in that waits for it: it is never routed, shown or logged.
+    private func receiveDeepLink(_ url: URL) {
+        guard PaykitRingLink.isReturn(url) else {
+            app.retainDeepLink(url, whileLocked: isLockedForDeepLinks)
+            return
+        }
+        Task {
+            if await PaykitWalletService.shared.ringSignIn.receive(url) {
+                await resumeRingSignIn()
+            }
+        }
+    }
+
+    private func resumeRingSignIn() async {
+        do {
+            try await pubkyProfile.resumeRingSignIn()
+        } catch is CancellationError {
+            return
+        } catch {
+            app.toast(type: .error, title: t("profile__adopt_error_title"), description: AppViewModel.toastDescription(for: error))
         }
     }
 
@@ -734,6 +757,7 @@ struct AppScene: View {
 
             let initializePubkyTask = Task {
                 await pubkyProfile.initialize()
+                await resumeRingSignIn()
             }
 
             await startWallet()
@@ -1198,10 +1222,10 @@ struct AppScene: View {
     }
 
     /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list
-    /// is local, so this needs no network. A Ring identity has no contacts here, and nothing reads while a wipe runs.
+    /// is local, so this needs no network, and nothing reads while a wipe runs.
     private var localContactSession: PubkyProfileManager.SignedInSession? {
         guard isContactRefreshForeground, PaykitFeatureFlags.isUIEnabled, wallet.walletExists == true, !wipeCoordinator.isGateUp,
-              pubkyProfile.authState == .authenticated, !pubkyProfile.isRingAdoptedIdentity
+              pubkyProfile.authState == .authenticated
         else { return nil }
         return pubkyProfile.currentSession
     }
