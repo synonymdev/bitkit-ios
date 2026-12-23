@@ -500,7 +500,8 @@ struct AppScene: View {
         do {
             guard try await pubkyProfile.resumeRingSignIn() else { return }
             await PubkyChoiceView.leaveAfterResumedSignIn(
-                navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager
+                navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager,
+                hasSeenProfileIntro: app.hasSeenProfileIntro, hasSeenContactsIntro: app.hasSeenContactsIntro
             )
         } catch is CancellationError {
             return

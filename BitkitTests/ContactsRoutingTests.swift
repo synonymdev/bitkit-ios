@@ -321,10 +321,11 @@ final class ContactsRoutingTests: XCTestCase {
         profile.publicKey = ownKey
         profile.authState = .authenticated
         let navigation = NavigationViewModel()
-        func leave(_ path: [Route]) async -> [Route] {
+        func leave(_ path: [Route], hasSeenProfileIntro: Bool = true, hasSeenContactsIntro: Bool = true) async -> [Route] {
             navigation.path = path
             await PubkyChoiceView.leaveAfterResumedSignIn(
-                navigation: navigation, pubkyProfile: profile, contactsManager: DiscoveryCountingContactsManager(), isContactsEnabled: true
+                navigation: navigation, pubkyProfile: profile, contactsManager: DiscoveryCountingContactsManager(),
+                hasSeenProfileIntro: hasSeenProfileIntro, hasSeenContactsIntro: hasSeenContactsIntro, isContactsEnabled: true
             )
             return navigation.path
         }
@@ -335,8 +336,17 @@ final class ContactsRoutingTests: XCTestCase {
         profile.profile = makeContact(ownKey).profile
         let waiting = await leave([.pubkyChoice])
         XCTAssertEqual(waiting, [.payContacts], "As after a sign-in the screen waited for")
-        let elsewhere = await leave([.contacts])
-        XCTAssertEqual(elsewhere, [.contacts])
+        // Profile and Contacts show the choice screen themselves once their intros were seen.
+        for route in [Route.profile, .contacts] {
+            let embedded = await leave([route])
+            XCTAssertEqual(embedded, [.payContacts])
+            let profileIntro = await leave([route], hasSeenProfileIntro: false)
+            XCTAssertEqual(profileIntro, [route])
+        }
+        let contactsIntro = await leave([.contacts], hasSeenContactsIntro: false)
+        XCTAssertEqual(contactsIntro, [.contacts])
+        let elsewhere = await leave([.settings])
+        XCTAssertEqual(elsewhere, [.settings])
         let home = await leave([])
         XCTAssertEqual(home, [])
     }

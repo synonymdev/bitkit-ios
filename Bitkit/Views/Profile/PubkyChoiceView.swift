@@ -110,9 +110,18 @@ struct PubkyChoiceView: View {
         navigation: NavigationViewModel,
         pubkyProfile: PubkyProfileManager,
         contactsManager: ContactsManager,
+        hasSeenProfileIntro: Bool,
+        hasSeenContactsIntro: Bool,
         isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
     ) async {
-        guard navigation.currentRoute == .pubkyChoice, let adopted = pubkyProfile.profile,
+        let wasShown = switch navigation.currentRoute {
+        case .pubkyChoice: true
+        // Without an identity, these show this screen themselves.
+        case .profile: hasSeenProfileIntro
+        case .contacts: hasSeenProfileIntro && hasSeenContactsIntro
+        default: false
+        }
+        guard wasShown, let adopted = pubkyProfile.profile,
               let destination = await destinationAfterAdoption(
                   of: adopted, pubkyProfile: pubkyProfile, contactsManager: contactsManager, isContactsEnabled: isContactsEnabled
               )
