@@ -687,12 +687,12 @@ extension ChannelFreeRailTests {
 
     /// What the send screens do with a payment of the invoice: `pending` holds the hashes they show as pending.
     private func payFromASendScreen(
-        _ wallet: WalletViewModel? = nil, timeoutSeconds: TimeInterval = 0.2
+        _ wallet: WalletViewModel? = nil, sats: UInt64? = nil, timeoutSeconds: TimeInterval = 0.2
     ) async -> (pending: [String], result: Result<WalletViewModel.SettledLightningPayment, Error>) {
         var pending: [String] = []
         do {
             let settled = try await (wallet ?? WalletViewModel()).sendWithTimeout(
-                bolt11: Self.invoice, timeoutSeconds: timeoutSeconds, onTimeout: { pending.append($0) }
+                bolt11: Self.invoice, sats: sats, timeoutSeconds: timeoutSeconds, onTimeout: { pending.append($0) }
             )
             return (pending, .success(settled))
         } catch {
@@ -739,6 +739,33 @@ extension ChannelFreeRailTests {
 
         let listed = await payFromASendScreen()
         XCTAssertEqual(listed.pending, [hash])
+    }
+
+    func testPayingAgainWithAnotherAmountDoesNotShowTheEarlierPayment() async throws {
+        let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
+        defer { SparkSendAttempts.clear() }
+        try await sendInDoubtAfterALeafFailure()
+        SparkSendAttempts.set(paymentHash: hash, attempt: 0, amountSats: 1000, expiresAt: 2, now: 1)
+        // Spark would return the earlier payment under the same key, so another amount is refused.
+        rail.keyedSends = [hash]
+        rail.refusal = Bitkit.ChannelFreeRailSendRefused(reason: "another amount")
+
+        // The earlier one is still open, or Spark makes it right then.
+        for isMade in [false, true] {
+            rail.onSend = { [rail] in
+                rail?.payments = isMade
+                    ? [Bitkit.ChannelFreeRailPayment(paymentHash: hash, direction: .outbound, status: .succeeded, preimage: nil)] : []
+            }
+            rail.payments = []
+            let other = await payFromASendScreen(sats: 2000)
+            rail.payments = []
+            let same = await payFromASendScreen(sats: 1000, timeoutSeconds: isMade ? 5 : 0.2)
+
+            XCTAssertEqual(other.pending, [], "made: \(isMade)")
+            XCTAssertThrowsError(try other.result.get(), "made: \(isMade)") { XCTAssertFalse($0 is Bitkit.PaymentTimeoutError, "\($0)") }
+            XCTAssertEqual(same.pending, isMade ? [] : [hash], "made: \(isMade)")
+            XCTAssertEqual(try? same.result.get().paymentHash, isMade ? hash : nil, "made: \(isMade)")
+        }
     }
 
     func testAPaymentSparkMadeDespiteItsErrorShowsAsSent() async throws {

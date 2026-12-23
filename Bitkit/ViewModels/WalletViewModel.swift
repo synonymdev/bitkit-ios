@@ -1194,6 +1194,10 @@ class WalletViewModel: ObservableObject {
             paymentHash = try await String(lightningService.send(bolt11: bolt11, sats: sats))
         } catch {
             guard let unsettledHash = await lightningService.unsettledRailSend(bolt11: bolt11) else { throw error }
+            // The earlier payment of an amountless invoice isn't this one when their amounts differ.
+            if let sats, let earlierSats = SparkSendAttempts.latestAmountSats(paymentHash: unsettledHash), earlierSats != sats {
+                throw error
+            }
             Logger.warn("Waiting for the outcome of '\(unsettledHash)', Spark may still pay it: \(error)", context: "WalletViewModel")
             paymentHash = unsettledHash
         }
