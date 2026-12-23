@@ -124,7 +124,8 @@ final class PaykitContactListsTests: XCTestCase {
             var addresses: [String] = []
             var invoices = 0
             var backups = 0
-            var publishedAtBackup: [Int] = []
+            var failsBackup = false
+            var duringBackup: (@Sendable () async -> Void)?
         }
 
         private let lock = NSLock()
@@ -164,7 +165,13 @@ final class PaykitContactListsTests: XCTestCase {
                 usedAddresses: { addresses in self.update { addresses.intersection($0.paid) } },
                 receivedPaymentHashes: { self.update { $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
-                backUp: { self.update { $0.backups += 1 } },
+                backUp: {
+                    await self.update { $0.duringBackup }?()
+                    return self.update { state in
+                        state.backups += 1
+                        return !state.failsBackup
+                    }
+                },
                 now: { self.update { $0.now } }
             )
         }
@@ -433,6 +440,46 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(tries.first, published.first)
         XCTAssertEqual(source.update { $0.addresses }, ["bcrt1qlist1"])
         XCTAssertEqual(source.update { $0.invoices }, 1)
+    }
+
+    func testAListLeftBetweenItsRecordAndItsBackupIsBackedUpBeforeItGoesOut() async throws {
+        let wallet = try makeWallet([key(1)])
+        let closing = makeLists()
+        source.update { $0.duringBackup = { await closing.walletClosed() } }
+        await receive(closing, wallet)
+        let tries = await wallet.tries
+        XCTAssertEqual(tries.count, 0)
+
+        source.update { $0.duringBackup = nil }
+        await receive(makeLists(), wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+        XCTAssertEqual(source.update { $0.backups }, 2, "Nothing says that the first backup was completed")
+    }
+
+    func testAListIsBackedUpBeforeEachTryUntilOneBackupHoldsIt() async throws {
+        source.update { $0.failsBackup = true }
+        let wallet = try makeWallet([key(1)])
+        await wallet.failNextPublishes([Offline(), Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        var tries = await wallet.tries
+        XCTAssertEqual(tries.count, 1, "It goes out all the same while the backup server can't be reached")
+        XCTAssertEqual(source.update { $0.backups }, 1)
+
+        source.update {
+            $0.failsBackup = false
+            $0.now += 60
+        }
+        await receive(lists, wallet)
+        XCTAssertEqual(source.update { $0.backups }, 2)
+
+        source.update { $0.now += 120 }
+        await receive(lists, wallet)
+        tries = await wallet.tries
+        XCTAssertEqual(tries.count, 3)
+        XCTAssertEqual(source.update { $0.backups }, 2, "One completed backup is enough")
     }
 
     func testAFailedSendIsTriedAgainWithTheSameListAfterAGrowingPause() async throws {

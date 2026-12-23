@@ -847,16 +847,17 @@ class BackupService {
 
     /// Backs up the wallet before an address just recorded as a contact's is sent to them, so a restore still knows whose it
     /// is. Waits no longer than `timeout`: while the backup server can't be reached the address goes out all the same, and
-    /// the backup stays due.
-    func backUpWalletBeforeSending(within timeout: Duration = .seconds(3)) async {
+    /// the backup stays due. True when a backup with the address was completed in that time.
+    func backUpWalletBeforeSending(within timeout: Duration = .seconds(3)) async -> Bool {
         markBackupRequired(category: .wallet)
-        let (uploads, end) = AsyncStream<Void>.makeStream()
+        let (results, end) = AsyncStream<Bool>.makeStream()
         Task {
-            let outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+            var outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
             // A run already under way may have read the wallet before the address was recorded.
             if outcome == .completed, getBackupStatus(category: .wallet).isRequired {
-                _ = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+                outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
             }
+            end.yield(outcome == .completed)
             end.finish()
         }
         let deadline = Task {
@@ -864,7 +865,7 @@ class BackupService {
             end.finish()
         }
         defer { deadline.cancel() }
-        for await _ in uploads {}
+        return await results.first { _ in true } ?? false
     }
 
     func persistUsdtRecoveryBackup(snapshot: String) async throws {

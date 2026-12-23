@@ -34,6 +34,8 @@ struct PaykitContactListRecords: Codable, Equatable {
         let invoice: Invoice?
         let usdtAddress: String?
         let madeAt: UInt64
+        /// A completed wallet backup holds whose address this is.
+        var isBackedUp = false
         /// Paykit took it, so it is out or goes out by itself.
         var isSent = false
 
@@ -161,7 +163,8 @@ actor PaykitContactLists {
         var usedAddresses: @Sendable (_ among: Set<String>) async throws -> Set<String>
         var receivedPaymentHashes: @Sendable () async -> Set<String>
         var isWatched: @Sendable (_ address: String) -> Bool
-        var backUp: @Sendable () async -> Void
+        /// True when a backup was completed, false while the server can't be reached.
+        var backUp: @Sendable () async -> Bool
         var now: @Sendable () -> UInt64
     }
 
@@ -368,20 +371,19 @@ actor PaykitContactLists {
                 records = PaykitContactListRecords(identity: identity)
             }
         }
-        let renewed = try await renewLists(contacts, waiting: waiting, attempt)
-        if renewed.hasNewList {
-            await sources.backUp()
-            try attempt.check()
-        }
-        try await sendLists(contacts.filter { !renewed.outdated.contains($0) }, wallet, attempt)
+        let outdated = try await renewLists(contacts, waiting: waiting, attempt)
+        let now = sources.now()
+        let ready = contacts.filter { contact in !outdated.contains(contact) && retries[contact].map { $0.at <= now } ?? true }
+        try await backUpLists(of: ready, attempt)
+        try await sendLists(to: ready, wallet, attempt)
     }
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
-    /// unchanged at the next pass. `outdated` are the contacts whose list can't be used any more and wasn't replaced, so
-    /// it isn't sent.
+    /// unchanged at the next pass. Returns the contacts whose list can't be used any more and wasn't replaced, so it isn't
+    /// sent.
     private func renewLists(
         _ contacts: [String], waiting: [ListWaitingForEndpoints], _ attempt: PaykitOpenAttempt
-    ) async throws -> (hasNewList: Bool, outdated: Set<String>) {
+    ) async throws -> Set<String> {
         let rails = await sources.rails()
         let lists = try file.load().lists.filter { contacts.contains($0.key) }
         let paid = await paidPayloads(of: lists.values)
@@ -397,8 +399,7 @@ actor PaykitContactLists {
         // One that only lacks an invoice can be paid as it is.
         var outdated = Set(due.filter { $0.1 != .lightningReady }.map(\.0))
         // Spark is about to take invoices: a list made without one would need another address right after.
-        guard !due.isEmpty, rails.lightning != .connecting else { return (false, outdated) }
-        var hasNewList = false
+        guard !due.isEmpty, rails.lightning != .connecting else { return outdated }
         for (contact, reason) in due where !removed.contains(contact) {
             do {
                 var invoice: PaykitContactListRecords.Invoice?
@@ -416,7 +417,6 @@ actor PaykitContactLists {
                 guard !removed.contains(contact) else { continue }
                 let list = PaykitContactListRecords.List(address: address, invoice: invoice, usdtAddress: usdt.address, madeAt: sources.now())
                 try file.update { $0.give(list, to: contact) }
-                hasNewList = true
                 outdated.remove(contact)
                 Logger.info("New private payment list, reason=\(reason)", context: Self.context)
             } catch {
@@ -426,7 +426,7 @@ actor PaykitContactLists {
                 break
             }
         }
-        return (hasNewList, outdated)
+        return outdated
     }
 
     private func reason(
@@ -463,11 +463,24 @@ actor PaykitContactLists {
         return nil
     }
 
-    private func sendLists(_ contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
+    /// Backs the wallet up before the lists that no completed backup holds go out, so a restore still knows whose each address
+    /// is. While that fails they go out all the same, and one whose send fails too is backed up before the next try.
+    private func backUpLists(of contacts: [String], _ attempt: PaykitOpenAttempt) async throws {
+        let lists = try file.load().lists.filter { contacts.contains($0.key) && !$0.value.isSent && !$0.value.isBackedUp }
+        guard !lists.isEmpty else { return }
+        let isBackedUp = await sources.backUp()
+        try attempt.check()
+        guard isBackedUp else { return }
+        try file.update { records in
+            for (contact, list) in lists where records.lists[contact] == list {
+                records.lists[contact]?.isBackedUp = true
+            }
+        }
+    }
+
+    private func sendLists(to contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         for contact in contacts {
-            guard let list = try file.load().lists[contact], !list.isSent, !removed.contains(contact),
-                  retries[contact].map({ $0.at <= sources.now() }) ?? true
-            else { continue }
+            guard let list = try file.load().lists[contact], !list.isSent, !removed.contains(contact) else { continue }
             let send = Task { try await wallet.publishListTo(recipient: PaykitWalletContacts.peer(contact), endpoints: list.endpoints) }
             sending[contact] = send
             let result = await send.result

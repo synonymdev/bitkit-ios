@@ -431,8 +431,9 @@ final class BackupServiceTests: XCTestCase {
             await uploads.add(key, data)
         })
 
-        await service.backUpWalletBeforeSending(within: .seconds(60))
+        let isBackedUp = await service.backUpWalletBeforeSending(within: .seconds(60))
 
+        XCTAssertTrue(isBackedUp)
         let keys = await uploads.keys
         XCTAssertEqual(keys, [BackupCategory.wallet.rawValue])
         XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
@@ -462,8 +463,9 @@ final class BackupServiceTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(300))
         release.finish()
         _ = await earlier.value
-        await sending.value
+        let isBackedUp = await sending.value
 
+        XCTAssertTrue(isBackedUp)
         let all = await uploads.all
         XCTAssertEqual(all, [Data("before".utf8), Data("recorded".utf8)])
         XCTAssertFalse(service.getBackupStatus(category: .wallet).isRequired)
@@ -482,8 +484,9 @@ final class BackupServiceTests: XCTestCase {
             })
 
             // Returns while the server still hasn't answered, or this test never ends.
-            await service.backUpWalletBeforeSending(within: .milliseconds(200))
+            let isBackedUp = await service.backUpWalletBeforeSending(within: .milliseconds(200))
 
+            XCTAssertFalse(isBackedUp)
             XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired, isUnreachable ? "unreachable" : "no answer")
             service.setWiping(true)
             release.finish()
