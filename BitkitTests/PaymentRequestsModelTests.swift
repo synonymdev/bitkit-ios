@@ -373,7 +373,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertFalse(model.isOpening(request.id))
         isDismissed = await model.dismiss(entry, app: app, isShown: { true })
         XCTAssertTrue(isDismissed)
-        XCTAssertEqual(host.declined, [request.id])
+        XCTAssertEqual(host.declined, [request.id.request])
     }
 
     func testASentRequestOfferedBothWaysShowsTheOneThatPaidIt() throws {

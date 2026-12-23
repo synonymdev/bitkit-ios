@@ -36,7 +36,6 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertEqual(events.take(), ["begin", "stop", "cleanup", "end"])
 
         PubkyProfileManager.startPaykitWallet = { events.record("start") }
-        PubkyProfileManager.isNodeRunning = { true }
         await XCTAssertThrowsErrorAsync {
             try await PubkyProfileManager().signOut(performSessionCleanup: { throw KeychainError.failedToDelete })
         }
