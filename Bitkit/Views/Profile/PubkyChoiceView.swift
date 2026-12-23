@@ -53,8 +53,11 @@ struct PubkyChoiceView: View {
         _ pubky: String,
         visit: PaykitOpenAttempt = PaykitOpenAttempt(),
         pubkyProfile: PubkyProfileManager,
+        shops: PaykitRingShopApproval? = nil,
         reloadRows: () -> Void
     ) async throws -> PubkyProfile? {
+        // A shop that waits for an earlier sign-in doesn't come back with this one.
+        (shops ?? .shared).signInEnded()
         pubkyProfile.cancelRingIdentityLookups(except: pubky)
         do {
             return try await pubkyProfile.signInWithRingIdentity(pubky: pubky, visit: visit)

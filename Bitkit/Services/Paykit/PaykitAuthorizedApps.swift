@@ -150,7 +150,6 @@ struct PaykitAuthorizedApps {
         do {
             for app in try await summaries(signer) where app.isRevoked && !hasEnded(app, identity: signer.wallet.publicKey) {
                 try await disconnect(app.appId, signer: signer)
-                NotificationCenter.default.post(name: Self.changedNotification, object: nil)
             }
         } catch WalletError.NotSigner {
             return
@@ -173,6 +172,7 @@ struct PaykitAuthorizedApps {
             Logger.warn("App removal is not finished: \(PaykitWalletService.describe(error))", context: Self.context)
             path = app.appRecordPath
         }
+        defer { NotificationCenter.default.post(name: Self.changedNotification, object: nil) }
         do {
             // Each only while the wallet is open, so none starts for the identity after a sign-out or a wipe.
             try await signer.wallet.run { _ in try await endGrants(signer.secretKeyHex, path) }
