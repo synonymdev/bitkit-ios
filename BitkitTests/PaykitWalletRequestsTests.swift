@@ -124,6 +124,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return oneTimeRequests
         }
 
+        func identity() async throws -> Data {
+            try PaykitWalletContacts.peer(PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "09", count: 32)))
+        }
+
         private var blocked: Set<Data> = []
 
         func set(blocked: Set<Data>) {
@@ -512,7 +516,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         effects appEffects: PaykitOutcomeEffects? = nil,
         walletBackup: PaykitWalletBackup = PaykitWalletBackup(),
         openIdentity: String? = nil,
-        uploadIcon: @escaping @Sendable (Data) async throws -> String = { _ in throw PaykitRequestsError.walletUnavailable },
+        uploadIcon: @escaping @Sendable (Data, String) async throws -> String = { _, _ in throw PaykitRequestsError.walletUnavailable },
         automaticPayments: PaykitAutomaticPayments = PaykitAutomaticPayments(wallet: { nil }),
         openWallet: (@Sendable () async -> PaykitRequestsWallet?)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
@@ -733,6 +737,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let allSent = try await host.sentRequests()
         XCTAssertEqual(allIncoming.map(\.payee), [blocked.publicKey, blocked.publicKey, other.publicKey])
         XCTAssertEqual(allSent.count, 2)
+    }
+
+    func testNothingARestoreHoldsForABlockedContactIsListed() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try key(1)
+        // Paykit keeps the status of what a restore holds, whoever the payee is.
+        await wallet.set(requests: [oneTime(payee: contact.bytes, status: .held)])
+        await wallet.set(recurring: [recurring(status: .held, payee: contact.bytes, acceptedAt: startMs)])
+        let host = host(now: { [startMs] in Date(paykitMs: startMs + 1000) })
+        let held = try await host.incomingRequests()
+        XCTAssertEqual(held.map(\.status), [.held, .held])
+
+        await wallet.set(blocked: [contact.bytes])
+
+        let requests = try await host.incomingRequests()
+        XCTAssertTrue(requests.isEmpty)
     }
 
     func testNoSubscriptionWithABlockedContactIsListed() async throws {
@@ -4338,12 +4358,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         for change in ["unchanged", "expired", "cleared", "identity"] {
             let open = OSAllocatedUnfairLock<PaykitRequestsWallet?>(initialState: wallet)
-            let uploads = OSAllocatedUnfairLock<[Data]>(initialState: [])
+            let uploads = OSAllocatedUnfairLock<[(icon: Data, identity: String)]>(initialState: [])
             try orders.save([])
             let before = await wallet.drafts.count
             let service = host(
-                uploadIcon: { icon in
-                    uploads.withLock { $0.append(icon) }
+                uploadIcon: { icon, identity in
+                    uploads.withLock { $0.append((icon, identity)) }
                     switch change {
                     case "expired": try await Task.sleep(for: .milliseconds(300))
                     case "cleared": open.withLock { $0 = nil }
@@ -4364,7 +4384,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 XCTAssertNotEqual(change, "unchanged")
                 XCTAssertEqual(error as? PaykitRequestsError, change == "expired" ? .requestExpired : .walletUnavailable, change)
             }
-            XCTAssertEqual(uploads.withLock { $0 }, [Data([1])], change)
+            XCTAssertEqual(uploads.withLock { $0.map(\.icon) }, [Data([1])], change)
+            XCTAssertEqual(uploads.withLock { $0.map(\.identity) }, try [key(9).publicKey], "Only the wallet's own identity may take it")
             let sent = await wallet.drafts.count - before
             XCTAssertEqual(sent, change == "unchanged" ? 1 : 0, change)
             XCTAssertEqual(orders.saved.count, change == "unchanged" ? 1 : 0, change)
@@ -4373,9 +4394,42 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(elsewhere.isEmpty, "Another identity never sends it")
     }
 
+    func testNothingGoesOutFromAnotherWalletThanItWasMadeWith() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let other = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(sendResult: .success(queued))
+        await other.set(sendResult: .success(queued))
+        let payer = try key(2).publicKey
+        let sends: [(PaykitWalletRequests) async throws -> PaykitSentRequest] = [
+            { try await $0.sendSubscription(self.proposal(), to: payer) },
+            { try await $0.sendRequest(to: payer, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints) },
+        ]
+
+        for send in sends {
+            // Another identity signs in before it goes out.
+            let opened = OSAllocatedUnfairLock(initialState: 0)
+            let service = host(openWallet: {
+                opened.withLock {
+                    $0 += 1
+                    return $0 == 1 ? wallet : other
+                }
+            })
+            do {
+                _ = try await send(service)
+                XCTFail("expected no wallet")
+            } catch {
+                XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
+            }
+        }
+
+        let drafts = await (wallet.drafts, other.drafts)
+        XCTAssertTrue(drafts.0.isEmpty && drafts.1.isEmpty)
+        XCTAssertTrue(orders.saved.isEmpty)
+    }
+
     func testOversizedCreatorProposalIsRejectedBeforeIconUploadOrEnqueue() async throws {
         let uploads = OSAllocatedUnfairLock(initialState: 0)
-        let service = host(uploadIcon: { _ in
+        let service = host(uploadIcon: { _, _ in
             uploads.withLock { $0 += 1 }
             return "pubky://creator/icon"
         })

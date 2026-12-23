@@ -178,7 +178,7 @@ struct PaykitSubscription: Identifiable, Hashable {
     }
 
     func isExpiredVisible(at date: Date) -> Bool {
-        isUnavailable || isExpired(at: date) && (isPayer ? wasAccepted : !paidPeriods.isEmpty)
+        isUnavailable || isExpired(at: date) && (isPayer ? wasAccepted : !(paidPeriods + submittedPeriods).isEmpty)
     }
 
     func canCancel(at date: Date) -> Bool {

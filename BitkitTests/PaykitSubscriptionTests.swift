@@ -76,6 +76,7 @@ final class PaykitSubscriptionTests: XCTestCase {
     private func created(
         _ status: PaykitSentRequest.Status,
         paid: [BillingPeriod] = [],
+        submitted: [BillingPeriod] = [],
         expiresAt: String? = nil
     ) throws -> PaykitSubscription {
         var order = try PaykitSentRequest(
@@ -84,6 +85,7 @@ final class PaykitSubscriptionTests: XCTestCase {
         )
         order.frequency = .monthly
         order.paidPeriods = paid.map { .init(startsAt: $0.startsAt, endsAt: $0.endsAt) }
+        order.submittedPeriods = submitted.map { .init(startsAt: $0.startsAt, endsAt: $0.endsAt) }
         return try XCTUnwrap(PaykitSubscription(order))
     }
 
@@ -429,6 +431,16 @@ final class PaykitSubscriptionTests: XCTestCase {
 
         XCTAssertEqual(subscriptionNextTransitionDate(subscriptions: [weekly], now: now), try date("2027-01-22T08:00:00Z"))
         XCTAssertEqual(subscriptionNextTransitionDate(subscriptions: [yearly], now: now), try date("2028-01-01T08:00:00Z"))
+    }
+
+    func testACanceledCreatorSubscriptionStaysListedWhileAPaymentIsUnconfirmed() throws {
+        let now = try date("2027-02-15T08:00:00Z")
+        let subscription = try created(.cancelled, submitted: [period(january, february)])
+
+        let sections = subscriptionSections(subscriptions: [subscription], now: now)
+
+        XCTAssertEqual(sections.expired, [subscription])
+        XCTAssertTrue(sections.created.isEmpty)
     }
 
     func testExpiredCreatorSubscriptionsKeepPaidHistoryAccessible() throws {
