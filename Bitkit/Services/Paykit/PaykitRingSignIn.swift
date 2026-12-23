@@ -105,6 +105,8 @@ actor PaykitRingSignIn {
     private let calls: PaykitRingSignInCalls
     private var attempt: PaykitOpenAttempt?
     private var run: Task<Ending, Never>?
+    /// The visit that asked for `run`, nil when Bitkit goes on by itself.
+    private var asking: PaykitOpenAttempt?
     /// The run `pause` left, until it is known to be over: it may still save a grant, which the relay hands out once.
     private var left: Task<Ending, Never>?
     private var acknowledging: Task<Void, Never>?
@@ -142,13 +144,13 @@ actor PaykitRingSignIn {
         } while run != nil
         if let state = openState(for: pubky) {
             guard !mayStillGetGrant(state) else { return .failed }
-            return await start { attempt in try await self.reopen(state, attempt: attempt) }
+            return await start(for: visit) { attempt in try await self.reopen(state, attempt: attempt) }
         }
         repeat {
             await end()
             guard visit.isCurrent, turns == turn else { return .cancelled }
         } while run != nil
-        return await start { attempt in try await self.request(pubky: pubky, attempt: attempt) }
+        return await start(for: visit) { attempt in try await self.request(pubky: pubky, attempt: attempt) }
     }
 
     /// Goes on with a sign-in an earlier launch, a wait the user left or a failure Ring may still turn around left open. Nil
@@ -166,7 +168,7 @@ actor PaykitRingSignIn {
             await end()
             return nil
         }
-        let ending = await start { _ in state }
+        let ending = await start(for: nil) { _ in state }
         return (state.pubky, ending)
     }
 
@@ -195,6 +197,13 @@ actor PaykitRingSignIn {
         self.requestId = nil
         left = run
         await waitForLeft(cancelling: requestId)
+    }
+
+    /// `pause` for the screen that shows `visit`: only when that visit asked for the sign-in that runs. One Bitkit goes on with
+    /// by itself, or another visit asked for, isn't its to end.
+    func pause(for visit: PaykitOpenAttempt) async {
+        guard asking === visit else { return }
+        await pause()
     }
 
     /// Ends the sign-in for good, as for a sign-out or a wipe: nothing it does from now on is saved, and a session it holds but
@@ -271,8 +280,11 @@ actor PaykitRingSignIn {
         return current
     }
 
-    private func start(_ state: @escaping (PaykitOpenAttempt) async throws -> PaykitRingSignInState?) async -> Ending {
+    private func start(
+        for visit: PaykitOpenAttempt?, _ state: @escaping (PaykitOpenAttempt) async throws -> PaykitRingSignInState?
+    ) async -> Ending {
         starts += 1
+        asking = visit
         let attempt = currentAttempt()
         let task = Task {
             do {

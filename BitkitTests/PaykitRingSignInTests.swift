@@ -640,12 +640,16 @@ final class PaykitRingSignInTests: XCTestCase {
 
     // MARK: - Leaving the wait
 
-    /// Leaves the wait of `signIn` after `seconds`, as the user does with Back.
-    private func leave(_ signIn: PaykitRingSignIn, after seconds: TimeInterval) -> XCTestExpectation {
+    /// Leaves the wait of `signIn` after `seconds`, as the user does with Back, from the screen that shows `visit`.
+    private func leave(_ signIn: PaykitRingSignIn, after seconds: TimeInterval, visit: PaykitOpenAttempt? = nil) -> XCTestExpectation {
         let left = expectation(description: "left")
         world.after(seconds) {
             Task {
-                await signIn.pause()
+                if let visit {
+                    await signIn.pause(for: visit)
+                } else {
+                    await signIn.pause()
+                }
                 left.fulfill()
             }
             // The wait ends at its next look, which this lets run.
@@ -796,6 +800,29 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertNotNil(saved)
         XCTAssertEqual(world.saved, saved)
         XCTAssertTrue(world.hasPendingStore)
+    }
+
+    func testLeavingAScreenEndsOnlyTheWaitThatScreenStarted() async throws {
+        let (visit, other) = (PaykitOpenAttempt(), PaykitOpenAttempt())
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        // Another screen goes away while this one waits.
+        world.after(10) { Task { await signIn.pause(for: other) } }
+        world.ring = { [world] url in world.after(30) { world.approve(url) } }
+        let waited = await signIn.signIn(pubky: Self.pubky, visit: visit)
+        XCTAssertEqual(waited, .signedIn)
+
+        world.ring = { _ in }
+        let left = leave(signIn, after: 30, visit: visit)
+        let leaving = await signIn.signIn(pubky: Self.pubky, visit: visit)
+        await fulfillment(of: [left], timeout: 10)
+        XCTAssertEqual(leaving, .cancelled)
+
+        // Bitkit goes on by itself, whatever screen the user leaves meanwhile, also the one that asked.
+        let url = try XCTUnwrap(world.openedLinks.last)
+        world.after(10) { Task { await signIn.pause(for: visit) } }
+        world.after(30) { [world] in world.approve(url) }
+        let resumed = await signIn.resume()
+        XCTAssertEqual(resumed?.ending, .signedIn)
     }
 
     func testLeavingBeforeTheWaitBeginsOpensNothingAndKeepsTheSavedRequest() async {
