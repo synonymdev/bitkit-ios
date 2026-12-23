@@ -338,10 +338,10 @@ struct PubkyAuthApprovalSheet: View {
         }
         .onChange(of: isApprovedByRing, initial: true) { _, isApproved in
             // Whatever the sheet shows by now: the user has authorized the shop here and in Ring.
-            guard isApproved, state.canDismiss, !showsOutcome else { return }
+            guard isApproved, state.canDismiss, !showsOutcome, let choice = ring.approvedChoice(for: config.request.rawUrl) else { return }
             state = .authorizing
             let tap = AuthorizeTap(publicKey: shownPublicKey, isStillUnlocked: app.lockCheck())
-            Task { await authorizeShop(tap) }
+            Task { await authorizeShop(tap, approvedChoice: choice) }
         }
         .onDisappear(perform: leaveRing)
         .interactiveDismissDisabled(!state.canDismiss)
@@ -851,7 +851,7 @@ struct PubkyAuthApprovalSheet: View {
     private func performAuthorization(_ tap: AuthorizeTap) async {
         guard state == .authorizing else { return }
         guard config.request.shop == nil else {
-            await authorizeShop(tap)
+            await authorizeShop(tap, approvedChoice: ring.approvedChoice(for: config.request.rawUrl))
             return
         }
         do {
@@ -899,12 +899,13 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     /// Approves the shop, whether or not the user stays to see how it ends.
+    /// - Parameter approvedChoice: What the user chose before Ring had the link. What the sheet shows by now doesn't count then.
     @MainActor
-    private func authorizeShop(_ tap: AuthorizeTap) async {
+    private func authorizeShop(_ tap: AuthorizeTap, approvedChoice: PaykitShopConnection.Choice?) async {
         let visit = PaykitOpenAttempt()
         self.visit = visit
         let link = config.request.rawUrl
-        let choice = ring.approvedChoice(for: link) ?? PaykitShopConnection.Choice(
+        let choice = approvedChoice ?? PaykitShopConnection.Choice(
             accountName: watchOnlyAccountName,
             accountId: offersAccountChoice ? selectedAccountId : nil,
             usdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil
@@ -920,7 +921,7 @@ struct PubkyAuthApprovalSheet: View {
                 signIn: ringSignIn(tap, link: link, choice: choice, visit: visit),
                 show: {
                     loadAnswer()
-                    state = $0
+                    state = $0 == .authorize ? authorizeAgain(approvedChoice) : $0
                     if $0 == .success {
                         app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
                     }
@@ -928,7 +929,7 @@ struct PubkyAuthApprovalSheet: View {
             ).run()
         } catch is CancellationError {
             loadAnswer()
-            state = .authorize
+            state = authorizeAgain(approvedChoice)
         } catch {
             loadAnswer()
             Logger.error("Failed to approve a shop: \(PaykitWalletService.describe(error))", context: "PubkyAuthApprovalSheet")
@@ -936,9 +937,16 @@ struct PubkyAuthApprovalSheet: View {
             if pubkyAuthEndsShopLink(error) {
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop link is used up")
             } else {
-                state = .authorize
+                state = authorizeAgain(approvedChoice)
             }
         }
+    }
+
+    /// Where the user can try again. A sheet that went on with `approvedChoice` hasn't asked what to share, so it does first,
+    /// unless that choice still counts.
+    private func authorizeAgain(_ approvedChoice: PaykitShopConnection.Choice?) -> ApprovalState {
+        guard approvedChoice != nil else { return .authorize }
+        return Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing)
     }
 
     /// Has Ring approve Bitkit itself, as the contacts do; nil for a pubky that isn't linked from Ring.

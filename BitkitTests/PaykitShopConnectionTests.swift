@@ -150,6 +150,32 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertNil(try ring.state())
     }
 
+    /// The user opened another shop's link meanwhile, and Ring has that one now.
+    @MainActor
+    func testAShopThatEndsLeavesTheOneRingHasNow() async throws {
+        let other = shopTestAuthUrl(shop: 8)
+        let failures: [Error?] = [nil, PubkyCompanionClaimError.EncryptionFailure(reason: "")]
+        for failure in failures {
+            let (manager, ring) = (makeManager(), FakeRing())
+            var openOther: (() async throws -> Void)?
+            let shop = makeShop(manager, ring) { _ in
+                try await openOther?()
+                if let failure {
+                    throw failure
+                }
+            }
+            let approval = shop.ring
+            openOther = { try await approval.ask(link: other, pubky: ring.pubky, choice: .init(accountName: "Other")) }
+            _ = try await shop.connect(shopTestAuthUrl())
+            _ = try approval.receive(ring.returnLink("x-success"))
+
+            _ = try? await shop.connect(shopTestAuthUrl())
+
+            XCTAssertEqual(try ring.state()?.link, other)
+            XCTAssertEqual(try approval.receive(ring.returnLink("x-success"))?.ending, .approved)
+        }
+    }
+
     /// Bitkit was closed while Ring had the link: the choice made before counts, whatever the new sheet has.
     @MainActor
     func testRelaunchedAppSharesWhatTheUserChose() async throws {

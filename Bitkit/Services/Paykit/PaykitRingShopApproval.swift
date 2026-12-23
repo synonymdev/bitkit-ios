@@ -64,7 +64,11 @@ final class PaykitRingShopApproval {
 
     /// The link Ring approved, until what the user chose is shared, or the one whose turn it is now that Ring approved Bitkit
     /// itself. The sheet showing it goes on by itself.
-    private(set) var approvedLink: String?
+    var approvedLink: String? {
+        approved?.link
+    }
+
+    private var approved: (link: String, choice: PaykitShopConnection.Choice)?
 
     @ObservationIgnored private let calls: Calls
     /// Whether the saved link is this launch's own.
@@ -95,15 +99,14 @@ final class PaykitRingShopApproval {
 
     /// What the user had chosen when Ring got the link it approved.
     func approvedChoice(for link: String) -> PaykitShopConnection.Choice? {
-        guard link == approvedLink, let state = load(), state.link == link else { return nil }
-        return state.choice
+        approved?.link == link ? approved?.choice : nil
     }
 
     /// Opens Ring with the shop's own link. Asking again for a link goes on with the time it has left.
     func ask(link: String, pubky: String, choice: PaykitShopConnection.Choice) async throws {
         guard try await calls.openRing(keep(link: link, pubky: pubky, choice: choice, step: .waiting)) else {
             Logger.warn("Pubky Ring did not open for a shop", context: Self.context)
-            end()
+            end(link)
             throw Ending.failed
         }
     }
@@ -116,7 +119,7 @@ final class PaykitRingShopApproval {
         _ = try keep(link: link, pubky: pubky, choice: choice, step: .signingIn)
         defer {
             if !isLockedSince() {
-                end()
+                end(link)
             }
         }
         try await signIn()
@@ -129,8 +132,15 @@ final class PaykitRingShopApproval {
             end()
             return (state.link, .timedOut)
         }
-        approvedLink = state.link
+        approved = (state.link, state.choice)
         return (state.link, .signedIn)
+    }
+
+    /// Ring didn't approve Bitkit itself, so the shop that waited for it gets no turn.
+    func signInEnded() {
+        if load()?.step == .signingIn {
+            end()
+        }
     }
 
     /// Takes note of a return from Ring; nil when it isn't the one of the link Ring has.
@@ -165,14 +175,21 @@ final class PaykitRingShopApproval {
             end()
             return (state.link, .timedOut)
         case .approved, .unconfirmed:
-            approvedLink = state.link
+            approved = (state.link, state.choice)
             return (state.link, state.step == .approved ? .approved : .unconfirmed)
         }
     }
 
-    /// Forgets the link, as once its shop has everything or the user signs out.
+    /// Forgets `link`, as once its shop has everything. A newer one that took its place stays.
+    func end(_ link: String) {
+        if approvedLink == link || load()?.link == link {
+            end()
+        }
+    }
+
+    /// Forgets the link there is, as when the user signs out.
     func end() {
-        approvedLink = nil
+        approved = nil
         do {
             try calls.delete()
         } catch {
@@ -195,7 +212,7 @@ final class PaykitRingShopApproval {
             link: link, pubky: pubky, returnNonce: nonce,
             expiresAt: saved?.expiresAt ?? calls.now().addingTimeInterval(Self.lifetime), choice: choice, step: step
         ))
-        approvedLink = nil
+        approved = nil
         return ringLink
     }
 
@@ -209,7 +226,7 @@ final class PaykitRingShopApproval {
             Logger.warn("Approved shop link not saved: \(type(of: error))", context: Self.context)
             return false
         }
-        approvedLink = state.link
+        approved = (state.link, state.choice)
         return true
     }
 

@@ -782,11 +782,15 @@ class PubkyProfileManager: ObservableObject {
     /// - Returns: Whether the pubky is signed in through it.
     func resumeRingSignIn(
         resume: () async -> (pubky: String, ending: PaykitRingSignIn.Ending)? = { await PaykitWalletService.shared.ringSignIn.resume() },
-        adopt: ((String) async throws -> Void)? = nil
+        adopt: ((String) async throws -> Void)? = nil,
+        shops: PaykitRingShopApproval? = nil
     ) async throws -> Bool {
         guard isInitialized else { return false }
         let revision = Self.sessionRevision
         guard let (pubky, ending) = await resume() else { return false }
+        if ending != .signedIn {
+            (shops ?? .shared).signInEnded()
+        }
         switch ending {
         case .signedIn:
             guard !PubkyPublicKeyFormat.matches(publicKey, pubky) else {

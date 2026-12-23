@@ -93,7 +93,7 @@ struct PaykitShopConnection {
             try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice)
             return nil
         }
-        guard let claim = request.bitkitClaim else { return try await approve(shop, by: approver, signer: signer) }
+        guard let claim = request.bitkitClaim else { return try await approve(request.rawUrl, of: shop, by: approver, signer: signer) }
 
         // From here on in the wallet of the approval: once it closed, nothing is set up, signed or sent.
         let account = try await signer.wallet.run { _ in
@@ -135,7 +135,7 @@ struct PaykitShopConnection {
         } catch {
             if Self.isBeforeSending(error) {
                 answers.withLock { $0[key] = nil }
-                ring.end()
+                ring.end(request.rawUrl)
             }
             // While an answer is kept the shop may have the account already, so it stays watched.
             if isNew, answers.withLock({ $0[key] }) == nil {
@@ -144,7 +144,7 @@ struct PaykitShopConnection {
             throw error
         }
 
-        let outcome = try await approve(shop, by: approver, signer: signer)
+        let outcome = try await approve(request.rawUrl, of: shop, by: approver, signer: signer)
         // Ring finishes its own approval, so there the account is all that was left.
         let isFinished = if case .ring = approver {
             true
@@ -173,12 +173,14 @@ struct PaykitShopConnection {
         }
     }
 
-    private func approve(_ shop: PaykitShopRequest, by approver: Approver, signer: PaykitAppSigner) async throws -> AppApprovalOutcome? {
+    private func approve(
+        _ link: String, of shop: PaykitShopRequest, by approver: Approver, signer: PaykitAppSigner
+    ) async throws -> AppApprovalOutcome? {
         switch approver {
         case let .bitkit(app):
             return try await approval.approve(app, of: shop, signer: signer)
         case let .ring(outcome):
-            ring.end()
+            ring.end(link)
             return outcome
         }
     }
