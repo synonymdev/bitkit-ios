@@ -1,5 +1,6 @@
 @testable import Bitkit
 import Foundation
+import os
 import Paykit
 import XCTest
 
@@ -13,6 +14,8 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         private var holdsFirst: Bool
         private var held: CheckedContinuation<Void, Never>?
         private let acceptError: Error?
+        private let away = OSAllocatedUnfairLock(initialState: false)
+        private var failure: Error?
         private(set) var reads = 0
         private(set) var accepted: [RequestId] = []
         private(set) var declined: [RequestId] = []
@@ -34,6 +37,15 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             self.acceptError = acceptError
         }
 
+        nonisolated var isWalletAway: Bool {
+            away.withLock { $0 }
+        }
+
+        func fail(with failure: Error, isAway: Bool) {
+            self.failure = failure
+            away.withLock { $0 = isAway }
+        }
+
         func release() {
             held?.resume()
             held = nil
@@ -45,6 +57,9 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
 
         func subscriptions() async throws -> [PaykitSubscription] {
             reads += 1
+            if let failure {
+                throw failure
+            }
             let answer = answers.count > 1 ? answers.removeFirst() : answers[0]
             if holdsFirst {
                 holdsFirst = false
@@ -152,6 +167,23 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         await first.value
 
         XCTAssertEqual(model.subscriptions.map(\.id), [newer.id], "The older load's answer never overwrites the newer one")
+    }
+
+    func testTheSubscriptionsStayAsReadWhileTheWalletIsClosedForTheBackground() async throws {
+        let shown = try subscription(1)
+        let host = FakeHost(subscriptions: [[shown]])
+        let model = SubscriptionsModel(host: host)
+        await model.load()
+
+        for failure in [PaykitRequestsError.walletUnavailable, WalletError.Closed] as [Error] {
+            await host.fail(with: failure, isAway: true)
+            await model.load()
+            XCTAssertEqual(model.subscriptions.map(\.id), [shown.id])
+        }
+
+        await host.fail(with: PaykitRequestsError.walletUnavailable, isAway: false)
+        await model.load()
+        XCTAssertEqual(model.subscriptions.map(\.id), [], "After a sign-out nothing shows")
     }
 
     func testAcceptingASubscriptionGivesItsPaymentDueNow() async throws {

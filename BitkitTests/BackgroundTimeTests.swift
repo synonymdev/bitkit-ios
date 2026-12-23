@@ -51,6 +51,18 @@ final class BackgroundTimeTests: XCTestCase {
         XCTAssertEqual(tasks.ended, [UIBackgroundTaskIdentifier(rawValue: 7)])
     }
 
+    func testExpirationTellsTheOwnerBeforeTheTaskEnds() {
+        let tasks = FakeTasks()
+        var endedWhenTold: Int?
+        let backgroundTime = BackgroundTime(name: "work", begin: tasks.begin, end: tasks.end, onExpiration: { endedWhenTold = tasks.ended.count })
+
+        tasks.expiration?()
+
+        XCTAssertEqual(endedWhenTold, 0, "iOS can suspend the app as soon as the task ended")
+        XCTAssertEqual(tasks.ended.count, 1)
+        backgroundTime.end()
+    }
+
     func testExpirationBeforeTheIdentifierIsStoredStillEndsTheTask() {
         let tasks = FakeTasks()
         tasks.expireOnBegin = true
@@ -68,13 +80,23 @@ final class BackgroundTimeTests: XCTestCase {
         XCTAssertEqual(tasks.ended, [UIBackgroundTaskIdentifier(rawValue: 7)])
     }
 
-    func testWithoutTheAppsHooksNoTaskIsEnded() {
+    func testTimeThatIOSDoesNotGiveIsRefusedAndNotEnded() {
         let tasks = FakeTasks()
         let backgroundTime = BackgroundTime(name: "work", begin: { _, _ in .invalid }, end: tasks.end)
 
         backgroundTime.end()
 
+        XCTAssertTrue(backgroundTime.isRefused)
         XCTAssertEqual(tasks.ended, [])
+    }
+
+    func testWithoutTheAppsHooksNoTimeIsRefused() {
+        let (begin, end) = (BackgroundTime.beginTask, BackgroundTime.endTask)
+        BackgroundTime.beginTask = nil
+        defer { (BackgroundTime.beginTask, BackgroundTime.endTask) = (begin, end) }
+
+        XCTAssertFalse(BackgroundTime(name: "work").isRefused)
+        XCTAssertFalse(FakeTasks().make().isRefused)
     }
 
     /// Runs `body` with `tasks` installed as the app's hooks.

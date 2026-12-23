@@ -9,12 +9,17 @@ import SQLite3
 /// and durably, scans return keys in ascending byte order, and acquisition excludes other
 /// processes until release or process death. Process exclusion is an `flock` per namespace, which
 /// the kernel releases when the process ends.
+///
+/// iOS ends an app that it suspends while it holds such a lock, or SQLite's own, on a file of the app group. So the store
+/// has background time from before it opens, is revoked once that runs out, and doesn't open when iOS gives it none.
 final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     private let lock = NSLock()
     /// Nil once the store was revoked.
     private var db: OpaquePointer?
+    private var revoked = false
     private let lockDirectory: URL
     private var owners: [String: (owner: Data, fd: Int32)] = [:]
+    private var backgroundTime: BackgroundTime?
 
     init(directory: URL) throws {
         let fm = FileManager.default
@@ -29,8 +34,17 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         lockDirectory = directory.appendingPathComponent("locks", isDirectory: true)
         try fm.createDirectory(at: lockDirectory, withIntermediateDirectories: true)
         try fm.setAttributes(protection, ofItemAtPath: lockDirectory.path)
+        let backgroundTime = BackgroundTime(name: "paykit store", onExpiration: { [weak self] in self?.revoke() })
+        guard !backgroundTime.isRefused else { throw StorageError.Unavailable }
+        // The time can end while the store opens: `revoke` then waits, and one that came first leaves it closed.
+        try lock.withLock {
+            guard !revoked else { throw StorageError.Unavailable }
+            self.backgroundTime = backgroundTime
+            try openDatabase(at: Self.databaseUrl(in: directory).path, protection: protection)
+        }
+    }
 
-        let path = Self.databaseUrl(in: directory).path
+    private func openDatabase(at path: String, protection: [FileAttributeKey: Any]) throws {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
             | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
@@ -39,7 +53,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         // Every namespace and process shares this file, so a writer waits for another's commit or checkpoint
         // instead of failing at once with SQLITE_BUSY.
         sqlite3_busy_timeout(db, Self.busyTimeoutMs)
-        try fm.setAttributes(protection, ofItemAtPath: path)
+        try FileManager.default.setAttributes(protection, ofItemAtPath: path)
         try exec("PRAGMA journal_mode=WAL")
         try exec("PRAGMA synchronous=FULL")
         try exec("CREATE TABLE IF NOT EXISTS entries (ns TEXT NOT NULL, k BLOB NOT NULL, v BLOB NOT NULL, PRIMARY KEY (ns, k)) WITHOUT ROWID")
@@ -65,11 +79,19 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     /// Takes the store from every call that still has it: from here on it reads and writes nothing, while another handle can
     /// acquire the store.
     func revoke() {
-        lock.withLock {
+        let backgroundTime = lock.withLock {
+            revoked = true
             releaseAll()
             sqlite3_close_v2(db)
             db = nil
+            defer { self.backgroundTime = nil }
+            return self.backgroundTime
         }
+        backgroundTime?.end()
+    }
+
+    var isRevoked: Bool {
+        lock.withLock { revoked }
     }
 
     private func releaseAll() {

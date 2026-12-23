@@ -215,6 +215,9 @@ final class PaymentRequestsModel {
             self.subscriptions = subscriptions ?? self.subscriptions
             listedAt = started
             isRead = true
+        } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
+            // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
+            return false
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
             // notification loads them once it opens.

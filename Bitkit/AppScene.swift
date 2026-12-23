@@ -1417,6 +1417,7 @@ struct AppScene: View {
         }
         Logger.info("Scene phase changed: \(newPhase)", context: "AppScene")
         BackupService.shared.setAppActive(newPhase == .active)
+        PaykitBackgroundClose.shared.sceneChanged(to: newPhase)
 
         let returnedFromBackground = foregroundReturnTracker.scenePhaseChanged(to: newPhase)
 
