@@ -57,7 +57,7 @@ struct ContactsListView: View {
         .onDisappear {
             visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.
-            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
         // Contacts can arrive from any load, such as the one an opened wallet starts, not only this screen's.
         .onChange(of: contactsManager.contacts.isEmpty) { _, isEmpty in

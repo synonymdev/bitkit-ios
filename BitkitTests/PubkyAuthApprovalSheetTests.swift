@@ -872,6 +872,18 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertEqual(states, [.authorize])
     }
 
+    @MainActor
+    func testShopRingApprovesWhileTheSheetStillWorksGoesOn() async throws {
+        var answers: [AppApprovalOutcome?] = [nil, .completed]
+        var states: [PubkyAuthApprovalSheet.ApprovalState] = []
+
+        try await PubkyAuthShopAuthorization(
+            approve: { answers.removeFirst() }, isApprovedByRing: { true }, show: { states.append($0) }
+        ).run()
+
+        XCTAssertEqual(states, [.success])
+    }
+
     /// A Bitkit Ring hasn't approved asks for that first, and only once.
     @MainActor
     func testRingApprovesBitkitItselfFirst() async throws {
@@ -902,6 +914,58 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertTrue(PubkyAuthApprovalSheet.ApprovalState.signingIn.canDismiss)
     }
 
+    /// A sign-in through Ring ends the turn itself, and keeps it when a lock interrupts it.
+    @MainActor
+    func testApprovalThatFailsEndsTheShopsTurn() async {
+        let failure = PubkyError.Transport(reason: "")
+        let approvals: [([Error], signInFails: Bool, turnsEnded: Int)] = [
+            ([failure], false, 1), ([WalletError.NotSigner, failure], false, 0), ([WalletError.NotSigner], true, 0),
+        ]
+        for (errors, signInFails, turnsEnded) in approvals {
+            var errors = errors
+            var ended = 0
+            do {
+                try await PubkyAuthShopAuthorization(
+                    approve: { throw errors.removeFirst() },
+                    signIn: {
+                        if signInFails {
+                            throw CancellationError()
+                        }
+                    },
+                    endTurn: { ended += 1 },
+                    show: { _ in }
+                ).run()
+                XCTFail("Expected the approval to fail")
+            } catch {}
+
+            XCTAssertEqual(ended, turnsEnded)
+        }
+    }
+
+    /// The user was told that Bitkit finishes it by itself.
+    @MainActor
+    func testApprovalTheUserLeftBeforeRingOpenedIsToldToHaveFailed() async {
+        for isSlow in [true, false] {
+            let (finishing, finishingShown) = AsyncStream<Void>.makeStream()
+            do {
+                try await PubkyAuthShopAuthorization(
+                    patience: isSlow ? .zero : .seconds(60),
+                    approve: {
+                        if isSlow {
+                            for await _ in finishing {}
+                        }
+                        throw CancellationError()
+                    },
+                    show: { _ in finishingShown.finish() }
+                ).run()
+                XCTFail("Expected the approval to end")
+            } catch {
+                XCTAssertEqual(error as? PaykitRingShopApproval.Ending, isSlow ? .failed : nil)
+                XCTAssertEqual(error is CancellationError, !isSlow)
+            }
+        }
+    }
+
     @MainActor
     func testRingSignInTheUserLeavesEndsTheApproval() async throws {
         var approvals = 0
@@ -929,12 +993,12 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let request = try parseShopTestUrl(link)
         let answers: [(PaykitRingShopApproval.Ending, toast: String?, closes: Bool, opens: Bool)] = [
             (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.signedIn, nil, false, true), (.cancelled, nil, false, false),
-            (.refused, "pubky_auth__service_sign_in_again", false, false), (.failed, "other__try_again", false, false),
+            (.refused, "pubky_auth__service_sign_in_again", true, false), (.failed, "other__try_again", false, false),
             (.timedOut, "pubky_auth__service_sign_in_again", true, false),
             (.unusable, "pubky_auth__service_sign_in_again", true, false),
         ]
         for (ending, toast, closes, opens) in answers {
-            for (isOpen, isLocked) in [(true, false), (true, true), (false, false)] {
+            for (isOpen, isUsedUp) in [(true, false), (false, false), (false, true)] {
                 ToastWindowManager.shared.hideToast()
                 let sheets = SheetViewModel()
                 let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
@@ -942,12 +1006,12 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
                     sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
                 }
 
-                app.continueShopApproval(link: link, after: ending, whileLocked: isLocked)
+                app.continueShopApproval(link: link, after: ending, approvedByRing: isUsedUp ? nil : link)
 
                 XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, toast.map { t($0) }, "\(ending)")
                 XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem != nil, isOpen && !closes, "\(ending)")
-                // An open sheet goes on by itself; whether it is still open after a lock shows once the link is routed.
-                XCTAssertEqual(app.pendingDeepLinkURL?.absoluteString, opens && (!isOpen || isLocked) ? link : nil, "\(ending)")
+                // An open sheet goes on by itself, also once it shows again after a lock.
+                XCTAssertEqual(app.pendingDeepLinkURL?.absoluteString, opens && !isOpen && !isUsedUp ? link : nil, "\(ending)")
             }
         }
     }
@@ -1036,6 +1100,46 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
             XCTAssertEqual(toast.type, type)
             XCTAssertEqual(toast.title, t(title))
             XCTAssertEqual(toast.description, description.map { t($0) })
+        }
+    }
+
+    @MainActor
+    func testAnOpenSheetShowsTheSuccessOfItsShopWithoutAToast() throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        let appId = try XCTUnwrap(request.shop?.appId)
+        let ended: [(appId: Data, AppApprovalOutcome, isOpen: Bool, isTold: Bool)] = [
+            (appId, .completed, true, false), (appId, .completed, false, true), (appId, .unconfirmed, true, true),
+            (Data(repeating: 1, count: 16), .completed, true, true),
+        ]
+        for (appId, outcome, isOpen, isTold) in ended {
+            ToastWindowManager.shared.hideToast()
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            if isOpen {
+                sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            }
+
+            app.tellResumedShopApproval(ResumedAppApproval(appId: appId, outcome: outcome))
+
+            XCTAssertEqual(ToastWindowManager.shared.currentToast != nil, isTold, "\(outcome)")
+        }
+    }
+
+    /// Behind the lock the sheet would start over, though the approval goes on.
+    @MainActor
+    func testSheetOfAnApprovalThatGoesOnClosesWithTheLock() throws {
+        let request = try parseShopTestUrl(approvalTestAuthUrl())
+        for isLockedSince in [false, true] {
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            let sheet = try XCTUnwrap(sheets.pubkyAuthApprovalSheetItem?.presentationID)
+
+            app.shopApprovalGoesOn(presentationID: UUID(), isLockedSince: isLockedSince)
+            XCTAssertNotNil(sheets.pubkyAuthApprovalSheetItem)
+            app.shopApprovalGoesOn(presentationID: sheet, isLockedSince: isLockedSince)
+            XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem == nil, isLockedSince)
         }
     }
 

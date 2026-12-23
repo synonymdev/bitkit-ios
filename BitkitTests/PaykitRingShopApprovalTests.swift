@@ -34,7 +34,7 @@ final class PaykitRingShopApprovalTests: XCTestCase {
         let link = shopTestAuthUrl()
         let returns: [(name: String, code: String?, ending: PaykitRingShopApproval.Ending, step: PaykitRingShopState.Step?)] = [
             ("x-success", nil, .approved, .approved), ("x-error", "dispatch-pending/unconfirmed", .unconfirmed, .unconfirmed),
-            ("x-cancel", nil, .cancelled, nil), ("x-error", "dispatch-refused/label-taken", .refused, .waiting),
+            ("x-cancel", nil, .cancelled, nil), ("x-error", "dispatch-refused/label-taken", .refused, nil),
             ("x-error", "dispatch-pending/retry", .failed, .waiting), ("x-error", "dispatch-pending/clock", .failed, .waiting),
             ("x-error", "AUTH_ERROR", .failed, .waiting), ("x-error", nil, .failed, .waiting),
         ]
@@ -55,6 +55,8 @@ final class PaykitRingShopApprovalTests: XCTestCase {
                 XCTAssertEqual(try ring.state()?.step, step, code ?? name)
                 XCTAssertEqual(approval.approvedLink, isApproved ? link : nil, code ?? name)
                 XCTAssertEqual(approval.approvedChoice(for: link), isApproved ? choice : nil, code ?? name)
+                // The profile may not be loaded yet.
+                XCTAssertEqual(approval.approvedPubky(for: link), isApproved ? ring.pubky : nil, code ?? name)
                 XCTAssertNil(approval.approvedChoice(for: shopTestAuthUrl(shop: 8)))
                 let outcome = try approval.outcome(of: link, pubky: ring.pubky)
                 XCTAssertEqual(outcome, step == .approved ? .completed : step == .unconfirmed ? .unconfirmed : nil, code ?? name)
@@ -121,7 +123,7 @@ final class PaykitRingShopApprovalTests: XCTestCase {
     }
 
     @MainActor
-    func testStartGoesOnOnlyWithWhatRingApproved() throws {
+    func testStartGoesOnOnlyWithWhatRingApproved() async throws {
         let steps: [(PaykitRingShopState.Step, PaykitRingShopApproval.Ending?, isKept: Bool)] = [
             (.approved, .approved, true), (.unconfirmed, .unconfirmed, true), (.waiting, nil, true), (.signingIn, .timedOut, false),
         ]
@@ -133,13 +135,59 @@ final class PaykitRingShopApprovalTests: XCTestCase {
                 ))
                 let approval = ring.approval()
 
-                let resumed = approval.resume()
+                let resumed = await approval.resume()
 
                 XCTAssertEqual(resumed?.ending, isLate ? nil : ending, step.rawValue)
                 XCTAssertEqual(try ring.state() != nil, isKept && !isLate, step.rawValue)
                 XCTAssertEqual(approval.approvedChoice(for: shopTestAuthUrl()), !isLate && isKept && step != .waiting ? choice : nil, step.rawValue)
             }
         }
+    }
+
+    /// The start goes on with the sign-in right after this, and then it is the shop's turn.
+    @MainActor
+    func testStartLeavesAShopWhoseSignInStillGoesOn() async throws {
+        let ring = FakeRing()
+        ring.isSigningIn = true
+        try ring.save(.init(
+            link: shopTestAuthUrl(), pubky: ring.pubky, returnNonce: "n", expiresAt: ring.now + 1, choice: choice, step: .signingIn
+        ))
+        let approval = ring.approval()
+
+        let resumed = await approval.resume()
+
+        XCTAssertNil(resumed)
+        XCTAssertEqual(approval.signedIn()?.ending, .signedIn)
+        XCTAssertEqual(approval.approvedPubky(for: shopTestAuthUrl()), ring.pubky)
+    }
+
+    /// Ring can answer in the moment the app locks. The sheet after the unlock goes on.
+    @MainActor
+    func testShopIsNextWhenTheSignInEndsRightAfterALock() async throws {
+        let ring = FakeRing()
+        let approval = ring.approval()
+
+        do {
+            try await approval.signIn(link: shopTestAuthUrl(), pubky: ring.pubky, choice: choice, isLockedSince: { true }) {}
+            XCTFail("Expected the approval behind the lock to end")
+        } catch is CancellationError {}
+
+        XCTAssertEqual(approval.approvedChoice(for: shopTestAuthUrl()), choice)
+        XCTAssertEqual(ring.opened, [])
+    }
+
+    @MainActor
+    func testAnApprovalThatEndsLeavesAnotherShopsTurn() throws {
+        let ring = FakeRing()
+        try ring.save(.init(
+            link: shopTestAuthUrl(), pubky: ring.pubky, returnNonce: "n", expiresAt: ring.now + 1, choice: choice, step: .signingIn
+        ))
+        let approval = ring.approval()
+
+        approval.signInEnded(of: shopTestAuthUrl(shop: 8))
+        XCTAssertNotNil(try ring.state())
+        approval.signInEnded(of: shopTestAuthUrl())
+        XCTAssertNil(try ring.state())
     }
 
     /// Only a relaunched Bitkit tells the user that the shop didn't get its turn after Bitkit's own approval.
@@ -151,7 +199,8 @@ final class PaykitRingShopApprovalTests: XCTestCase {
             do {
                 try await approval.signIn(link: shopTestAuthUrl(), pubky: ring.pubky, choice: choice, isLockedSince: { false }) {
                     XCTAssertEqual(try ring.state()?.step, .signingIn)
-                    XCTAssertNil(approval.resume())
+                    let resumed = await approval.resume()
+                    XCTAssertNil(resumed)
                     XCTAssertNotNil(try ring.state())
                     if let failure {
                         throw failure
@@ -246,6 +295,7 @@ final class FakeRing {
     let pubky = "4bfmrcuwfq4ksqoupn6wcfxrh5enr1izdeyszmhfrntuf1mzoh5o"
     var opens = true
     var isLinked = true
+    var isSigningIn = false
     var canBeRead = true
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var whileOpening: () throws -> Void = {}
@@ -256,6 +306,7 @@ final class FakeRing {
         PaykitRingShopApproval(calls: .init(
             openRing: { self.open($0) },
             isLinked: { self.isLinked && PubkyPublicKeyFormat.matches($0, self.pubky) },
+            isSigningIn: { self.isSigningIn && PubkyPublicKeyFormat.matches($0, self.pubky) },
             load: {
                 guard self.canBeRead else { throw KeychainError.failedToLoad }
                 return self.saved

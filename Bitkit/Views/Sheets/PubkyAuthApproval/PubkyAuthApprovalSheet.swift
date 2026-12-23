@@ -80,7 +80,8 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
 func pubkyAuthEndsShopLink(_ error: Error) -> Bool {
     switch error {
     case PaykitAppApprovalError.dropped, PaykitAppApprovalError.unconfirmed, PaykitAppApprovalError.labelTaken,
-         WalletError.ApprovalRefused, PaykitRingShopApproval.Ending.timedOut, PaykitRingShopApproval.Ending.unusable: true
+         WalletError.ApprovalRefused, PaykitRingShopApproval.Ending.refused, PaykitRingShopApproval.Ending.timedOut,
+         PaykitRingShopApproval.Ending.unusable: true
     default: pubkyAuthIsUnusableShopLink(error) || PaykitShopConnection.isBeforeSending(error)
     }
 }
@@ -154,17 +155,25 @@ struct PubkyAuthShopAuthorization {
     let approve: @MainActor () async throws -> AppApprovalOutcome?
     /// Has Pubky Ring approve Bitkit itself; nil for a pubky that isn't linked from Ring.
     var signIn: (@MainActor () async throws -> Void)?
+    /// Whether Pubky Ring approved the shop before `approve` returned.
+    var isApprovedByRing: @MainActor () -> Bool = { false }
+    /// Ends the shop's turn, so that a later sign-in through Ring doesn't bring it back. `signIn` sees to that itself: a lock can
+    /// interrupt it, and then the shop keeps its turn.
+    var endTurn: @MainActor () -> Void = {}
     let show: (PubkyAuthApprovalSheet.ApprovalState) -> Void
 
     func run() async throws {
         do {
-            try await authorize()
+            return try await authorize()
         } catch WalletError.NotSigner where signIn != nil {
             show(.signingIn)
-            try await signIn?()
-            show(.authorizing)
-            try await authorize()
+        } catch {
+            endTurn()
+            throw error
         }
+        try await signIn?()
+        show(.authorizing)
+        try await authorize()
     }
 
     private func authorize() async throws {
@@ -174,12 +183,22 @@ struct PubkyAuthShopAuthorization {
             show(.finishing)
         }
         defer { slow.cancel() }
-        let outcome = try await BackgroundTime.during("paykit app approval") { try await approve() }
+        let outcome: AppApprovalOutcome?
+        do {
+            outcome = try await BackgroundTime.during("paykit app approval") { try await approve() }
+        } catch is CancellationError {
+            slow.cancel()
+            // Whoever was told that it goes on by itself has to hear that it doesn't.
+            guard case .success = await slow.result else { throw CancellationError() }
+            throw PaykitRingShopApproval.Ending.failed
+        }
         slow.cancel()
         switch outcome {
         case .completed: show(.success)
         case .pending: show(.finishing)
-        case nil: show(.authorize)
+        case nil:
+            guard isApprovedByRing() else { return show(.authorize) }
+            try await authorize()
         case .unconfirmed: throw PaykitAppApprovalError.unconfirmed
         case .dropped: throw PaykitAppApprovalError.dropped
         }
@@ -211,6 +230,8 @@ struct PubkyAuthApprovalSheet: View {
     @State private var hasChosen = false
     /// The user's stay for the approval that runs. Pubky Ring isn't opened once it ended.
     @State private var visit = PaykitOpenAttempt()
+    /// Whether this approval's own call still runs. One that ends meanwhile is an earlier approval.
+    @State private var isApproving = false
 
     private let ring = PaykitRingShopApproval.shared
 
@@ -332,10 +353,12 @@ struct PubkyAuthApprovalSheet: View {
             loadAccounts()
         }
         .onReceive(PaykitAppApproval.ended) { approval in
-            guard state == .finishing, approval.appId == config.request.shop?.appId else { return }
+            guard approval.appId == config.request.shop?.appId else { return }
+            let isOwn = state == .finishing && !isApproving
             if approval.outcome == .completed {
+                guard isOwn else { return app.toastResumedShopApproval(.completed) }
                 state = .success
-            } else {
+            } else if isOwn {
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop approval ended")
             }
         }
@@ -351,10 +374,16 @@ struct PubkyAuthApprovalSheet: View {
             // Whatever the sheet shows by now: the user has authorized the shop here and in Ring.
             guard state.canDismiss, !showsOutcome else { return }
             state = .authorizing
-            let tap = authorizeTap()
+            let tap = authorizeTap(ring.approvedPubky(for: config.request.rawUrl))
             Task { await authorizeShop(tap) }
         }
-        .onDisappear(perform: leaveRing)
+        .onDisappear {
+            leaveRing()
+            // A lock closes the sheet too, and it would open again at its start.
+            if state == .finishing {
+                sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop approval goes on")
+            }
+        }
         .interactiveDismissDisabled(!state.canDismiss)
         .fullScreenCover(item: $tapToCheck) { tap in
             AuthCheck(
@@ -829,7 +858,7 @@ struct PubkyAuthApprovalSheet: View {
     @MainActor
     private func onAuthorize() async {
         guard state.beginAuthorization() else { return }
-        let tap = authorizeTap()
+        let tap = authorizeTap(shownPublicKey)
 
         switch resolvePubkyApprovalLocalAuthMode(
             isPinEnabled: settings.pinEnabled,
@@ -916,6 +945,8 @@ struct PubkyAuthApprovalSheet: View {
     private func authorizeShop(_ tap: AuthorizeTap) async {
         let visit = PaykitOpenAttempt()
         self.visit = visit
+        isApproving = true
+        defer { isApproving = false }
         do {
             try await PubkyAuthShopAuthorization(
                 approve: { [request = config.request, shownPublicKey = tap.publicKey, choice = tap.choice, usdt, settings] in
@@ -925,11 +956,15 @@ struct PubkyAuthApprovalSheet: View {
                     )
                 },
                 signIn: ringSignIn(tap, visit: visit),
+                isApprovedByRing: { isApprovedByRing },
+                endTurn: { ring.signInEnded(of: config.request.rawUrl) },
                 show: {
                     loadAnswer()
                     state = $0 == .authorize ? startOver : $0
                     if $0 == .success {
                         app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
+                    } else if $0 == .finishing {
+                        app.shopApprovalGoesOn(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
                     }
                 }
             ).run()
@@ -960,6 +995,8 @@ struct PubkyAuthApprovalSheet: View {
         guard let pubky = tap.publicKey, ring.isLinked(pubky) else { return nil }
         return { [ring, pubkyProfile, link = config.request.rawUrl] in
             guard let choice = tap.choice else { throw CancellationError() }
+            // Nothing is kept for a shop whose sheet has closed by now.
+            try visit.check()
             try await ring.signIn(link: link, pubky: pubky, choice: choice, isLockedSince: { !tap.isStillUnlocked() }) {
                 try await pubkyProfile.retryPaykitWallet(visit: visit)
             }
@@ -970,7 +1007,7 @@ struct PubkyAuthApprovalSheet: View {
     private func leaveRing() {
         visit.end()
         if state == .signingIn {
-            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
     }
 
@@ -1000,8 +1037,8 @@ struct PubkyAuthApprovalSheet: View {
         return try? PaykitShopConnection.Seller(secretKeyHex: secretKeyHex).shop(appId: shop.appId)
     }
 
-    private func authorizeTap() -> AuthorizeTap {
-        AuthorizeTap(publicKey: shownPublicKey, choice: choice, isStillUnlocked: app.lockCheck())
+    private func authorizeTap(_ publicKey: String?) -> AuthorizeTap {
+        AuthorizeTap(publicKey: publicKey, choice: choice, isStillUnlocked: app.lockCheck())
     }
 
     /// What the user chose to share: before Ring had the link, whatever the sheet shows by now, or else here.
