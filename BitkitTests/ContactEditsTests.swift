@@ -106,6 +106,18 @@ final class ContactEditsTests: XCTestCase {
         XCTAssertEqual(contacts.all, [me: [RingContact(publicKey: alice, name: "Al"), RingContact(publicKey: carol, name: "Carol")]])
     }
 
+    func testARingContactDeletedHereComesBackOnlyFromAPhoneThatKnowsTheDeletion() throws {
+        let contacts = try RingContacts(defaults: isolatedDefaults())
+        let theirs = [me: [RingContact(publicKey: alice, name: "Alice"), RingContact(publicKey: bob, name: "Bob")]]
+
+        contacts.merge(theirs, deleted: [me: [bob]], deletedThere: [:])
+        XCTAssertEqual(contacts.all, [me: [RingContact(publicKey: alice, name: "Alice")]])
+
+        // It has the deletion and still the contact, as one the user added back: this phone only carries the list.
+        contacts.merge(theirs, deleted: [me: [bob]], deletedThere: [me: [bob]])
+        XCTAssertEqual(contacts.all, theirs)
+    }
+
     private func profile(_ name: String) -> PubkyProfileData {
         PubkyProfileData(name: name, bio: "", image: nil, links: [], tags: [])
     }

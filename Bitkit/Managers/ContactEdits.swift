@@ -109,25 +109,40 @@ struct ContactEdits {
 /// backups don't drop them.
 struct RingContacts {
     static let key = "pubkyRingContacts"
+    private static let lock = NSLock()
     var defaults: UserDefaults = .standard
 
     var all: [String: [RingContact]] {
+        Self.lock.withLock { stored }
+    }
+
+    private var stored: [String: [RingContact]] {
         defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([String: [RingContact]].self, from: $0) } ?? [:]
     }
 
-    /// Takes over the lists of `others`, a backup's or another device's, and keeps the contacts only this one has unless
-    /// their identity `deleted` them. Returns whether anything changed.
+    /// Takes over the lists of `others`, a backup's or another device's, and keeps the contacts only this one has, both
+    /// without those their identity `deleted`. One that `others` list although they have the deletion themselves,
+    /// `deletedThere`, was added back or kept there, and this device only carries the list, so it stays. Returns whether
+    /// anything changed.
     @discardableResult
-    func merge(_ others: [String: [RingContact]], deleted: [String: [String]] = [:]) -> Bool {
-        let before = all
-        var merged = others
-        for (identity, contacts) in before {
-            let theirs = Set((others[identity] ?? []).map(\.publicKey)).union(deleted[identity] ?? [])
-            merged[identity, default: []] += contacts.filter { !theirs.contains($0.publicKey) }
+    func merge(
+        _ others: [String: [RingContact]], deleted: [String: [String]] = [:], deletedThere: [String: [String]] = [:]
+    ) -> Bool {
+        Self.lock.withLock {
+            let before = stored
+            var merged = others
+            for (identity, contacts) in others {
+                let unseen = Set(deleted[identity] ?? []).subtracting(deletedThere[identity] ?? [])
+                merged[identity] = contacts.filter { !unseen.contains($0.publicKey) }
+            }
+            for (identity, contacts) in before {
+                let theirs = Set((others[identity] ?? []).map(\.publicKey)).union(deleted[identity] ?? [])
+                merged[identity, default: []] += contacts.filter { !theirs.contains($0.publicKey) }
+            }
+            merged = merged.filter { !$0.value.isEmpty }
+            guard merged != before, let data = try? JSONEncoder().encode(merged) else { return false }
+            defaults.set(data, forKey: Self.key)
+            return true
         }
-        merged = merged.filter { !$0.value.isEmpty }
-        guard merged != before, let data = try? JSONEncoder().encode(merged) else { return false }
-        defaults.set(data, forKey: Self.key)
-        return true
     }
 }
