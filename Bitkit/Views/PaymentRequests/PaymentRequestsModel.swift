@@ -26,6 +26,7 @@ final class PaymentRequestsModel {
 
     private let host: PaykitRequestsHost
     private let checks: PaykitPaymentChecks
+    private let isWalletPaused: () -> Bool
     private let now: () -> Date
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
@@ -39,10 +40,12 @@ final class PaymentRequestsModel {
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
         checks: PaykitPaymentChecks = .live,
+        isWalletPaused: @escaping () -> Bool = { PaykitWalletPause.shared.stands },
         now: @escaping () -> Date = { Date() }
     ) {
         self.host = host
         self.checks = checks
+        self.isWalletPaused = isWalletPaused
         self.now = now
     }
 
@@ -60,9 +63,14 @@ final class PaymentRequestsModel {
         checked.contains { $0.isFor(request) }
     }
 
+    /// The request of `entry` when the user can pay or dismiss it here, which they can't while the wallet stands still.
+    func actionable(_ entry: PaymentRequestEntry) -> PaykitIncomingRequest? {
+        isWalletPaused() ? nil : entry.actionable
+    }
+
     /// The requests the user can pay or dismiss, newest first.
     var pending: [PaymentRequestEntry] {
-        Self.newestFirst(entries.filter { $0.actionable != nil })
+        Self.newestFirst(entries.filter { actionable($0) != nil })
     }
 
     /// The requests that wait on someone, newest first. One whose date isn't known comes first, so it isn't missed.
@@ -103,7 +111,7 @@ final class PaymentRequestsModel {
     /// Why the request can't be opened to pay now, nil when it can. The caller tells the user, so an expiry named here isn't
     /// told a second time.
     func obstacle(toPaying id: PaykitIncomingRequest.ID) -> PaymentRequestObstacle? {
-        guard let request = incoming.first(where: { $0.id == id })?.shown(beingPaid: host.requestsBeingPaid, at: now()) else {
+        guard !isWalletPaused(), let request = incoming.first(where: { $0.id == id })?.shown(beingPaid: host.requestsBeingPaid, at: now()) else {
             return .unavailable
         }
         if needsCheck(request) {

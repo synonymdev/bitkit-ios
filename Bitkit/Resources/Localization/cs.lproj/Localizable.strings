@@ -2176,6 +2176,9 @@
 "subscriptions__allowances_paused_restore_description" = "Tato peněženka byla obnovena ze zálohy. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.";
 "subscriptions__allowances_paused_resume" = "Obnovit";
 "subscriptions__allowances_paused_title" = "Automatické platby pozastaveny";
+"subscriptions__phone_paused_title" = "Platby na tomto telefonu pozastaveny";
+"subscriptions__phone_paused_description" = "Tato peněženka byla obnovena na jiném telefonu, proto jsou zde požadavky, předplatná a automatické platby pozastaveny. Pokud použijete tento telefon, pozastaví se na tom druhém.";
+"subscriptions__phone_paused_use" = "Použít tento telefon";
 "subscriptions__allowances_empty_description" = "Můžete nastavit limity útraty a automaticky tak vyřizovat žádosti o platbu od důvěryhodných kontaktů.";
 "subscriptions__allowance_add" = "Přidat povolení";
 "subscriptions__allowance_title" = "Povolení plateb";

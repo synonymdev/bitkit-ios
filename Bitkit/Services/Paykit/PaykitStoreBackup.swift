@@ -103,11 +103,20 @@ protocol PaykitBackupWallet: AnyObject, Sendable {
 }
 
 extension NativeWallet: PaykitBackupWallet {
-    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs.
+    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs, nor that another
+    /// phone took over: the read that finds that out still answers, and Paykit refuses those after it.
     func readFeed() async throws -> WalletReceiveReport {
-        let report = try await receive()
-        PaykitStoreBackups.shared.read(report)
-        return report
+        do {
+            let report = try await receive()
+            PaykitStoreBackups.shared.read(report)
+            if try await paused() != nil {
+                PaykitWalletPause.shared.set(true)
+            }
+            return report
+        } catch {
+            PaykitWalletPause.shared.isTold(by: error)
+            throw error
+        }
     }
 }
 
@@ -226,7 +235,8 @@ final class PaykitStoreBackups: @unchecked Sendable {
             )
         } catch let error as WalletError {
             Logger.warn("Paykit's store not backed up: \(PaykitWalletService.describe(error))", context: Self.context)
-            // The app left its identity or stopped: what is backed up stays.
+            PaykitWalletPause.shared.isTold(by: error)
+            // The app left its identity or stopped, or another phone took over: what is backed up stays.
             if case .Recovery = error {
                 return nil
             }

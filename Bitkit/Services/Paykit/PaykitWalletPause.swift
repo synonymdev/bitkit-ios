@@ -1,0 +1,75 @@
+import Combine
+import Foundation
+import os
+import Paykit
+
+/// Whether this phone's Paykit wallet stands still because it was restored on another phone. Paykit then refuses every payment,
+/// send, read and backup from here with the code `paused`, while what the wallet held stays readable. Only the user takes it
+/// back, see `PaykitTakeBack`.
+final class PaykitWalletPause: Sendable {
+    static let shared = PaykitWalletPause()
+
+    static let changedNotification = Notification.Name("PaykitWalletPauseChanged")
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
+        .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+
+    private let state = OSAllocatedUnfairLock(initialState: false)
+
+    /// Stays as it is while the wallet is closed, so what tells of it doesn't go and come back.
+    var stands: Bool {
+        state.withLock { $0 }
+    }
+
+    func set(_ stands: Bool) {
+        let isChanged = state.withLock { state in
+            defer { state = stands }
+            return state != stands
+        }
+        if isChanged {
+            NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+        }
+    }
+
+    /// Whether `error` is the refusal of a wallet that stands still, which it does from then on.
+    @discardableResult
+    func isTold(by error: Error) -> Bool {
+        guard case let WalletError.Recovery(failure) = error, failure.code() == "paused" else { return false }
+        set(true)
+        return true
+    }
+}
+
+/// This phone carries on with the wallet that was restored on another one, which stands still in its turn. Only the user's tap
+/// runs it.
+struct PaykitTakeBack: Sendable {
+    /// The wallet backup keeps nothing of this wallet's app.
+    struct NoBackup: Error {}
+
+    /// The other phone's backup: the newest one, as a wallet that stands still takes none.
+    var newestBackup: @Sendable () async throws -> PaykitStoreBackup.Store
+    /// Closes the wallet, and runs the rest before anything opens it again.
+    var closeWallet: @Sendable (_ then: @escaping @Sendable () async throws -> Void) async throws -> Void
+    /// Restores the backup over the closed wallet's store, which keeps what only this phone holds.
+    var restore: @Sendable (PaykitStoreBackup.Store) async throws -> Void
+    /// Answers with what kept the wallet closed.
+    var openWallet: @Sendable () async -> Error?
+
+    /// On an error the wallet stands still as before, and the user can try again.
+    func run() async throws {
+        let backup = try await newestBackup()
+        let restored: Result<Void, Error>
+        do {
+            try await closeWallet { try await restore(backup) }
+            restored = .success(())
+        } catch {
+            restored = .failure(error)
+        }
+        // Also after a failure, so what the wallet holds is readable again.
+        let failure = await openWallet()
+        try restored.get()
+        if let failure {
+            throw failure
+        }
+    }
+}

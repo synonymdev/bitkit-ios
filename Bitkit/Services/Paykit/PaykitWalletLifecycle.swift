@@ -30,7 +30,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     private enum Step {
         case open(PaykitOpenAttempt)
-        case close(identityLeaves: Bool, appLeaves: Bool, Teardown?, Installed, then: @Sendable () throws -> Void)
+        case close(identityLeaves: Bool, appLeaves: Bool, Teardown?, Installed, then: @Sendable () async throws -> Void)
     }
 
     typealias Teardown = @Sendable (Wallet) async -> Void
@@ -89,7 +89,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         appLeaves: Bool = false,
         teardown: Teardown? = nil,
         installed: @escaping Installed = { nil },
-        then body: @escaping @Sendable () throws -> Void
+        then body: @escaping @Sendable () async throws -> Void
     ) async throws {
         attempt?.end(identityLeaves: identityLeaves, appLeaves: appLeaves)
         attempt = nil
@@ -141,7 +141,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 await appLeaves ? operations.leave(opened) : operations.close(opened)
             }
             await close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: teardown)
-            try body()
+            try await body()
         }
     }
 

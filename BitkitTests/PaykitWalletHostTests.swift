@@ -199,6 +199,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         var killWith: Error = Killed()
         var closed: [String] = []
         var restored: [Data] = []
+        /// The one opened last.
+        private var openWallet = ""
         /// What the restored app's reads of the feed tell, in order.
         var feed: [PaykitRestoredFeed] = []
         var onApprove: () -> Void = {}
@@ -274,23 +276,26 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             references.insert(reference)
             try run(.complete)
             onComplete()
-            return "wallet"
+            openWallet = "wallet"
+            return openWallet
         }
 
         func load(appId _: Data) async throws -> String {
             try run(.load)
-            return "wallet"
+            openWallet = "wallet"
+            return openWallet
         }
 
         func restore(appId: Data, bytes: Data) async throws -> String {
             XCTAssertEqual(appId, Data([0xC1]))
             restored.append(bytes)
             try run(.restore)
-            return "restored"
+            openWallet = "restored"
+            return openWallet
         }
 
         func readFeed(_ wallet: String) async throws -> PaykitRestoredFeed {
-            XCTAssertEqual(wallet, calls.contains(.restore) ? "restored" : "wallet")
+            XCTAssertEqual(wallet, openWallet)
             try run(.read)
             return feed.isEmpty ? .current : feed.removeFirst()
         }
@@ -518,6 +523,70 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     }
 
     /// The first read can register a new receive key, which the same backup restored again would not know.
+    /// As in a wallet another phone took over, which this one takes back.
+    private func inUse(ringSession: Bool = false) -> MemoryStateStore {
+        let stateStore = MemoryStateStore()
+        var state = PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([0xC1]), identity: "pubkyA",
+            scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
+        )
+        state.ringSession = ringSession ? "session" : nil
+        stateStore.state = state
+        return stateStore
+    }
+
+    func testAWalletTakenBackIsFinishedLikeARestoredOne() async throws {
+        let steps = FakeSteps()
+        let backup = Backup()
+        backup.signerId = steps.account.signerId
+        let stateStore = inUse()
+
+        try await flow(steps, stateStore, backup).takeBack(stored)
+
+        XCTAssertEqual(steps.calls, [.restore])
+        XCTAssertEqual(steps.restored, [stored.data])
+        XCTAssertEqual(steps.closed, ["restored"], "The next opening loads it")
+        XCTAssertEqual(stateStore.state?.isRestoring, true)
+
+        let opened = try await open(opening(steps, stateStore, backup) { nil })
+        try await finish(opened)
+
+        XCTAssertTrue(steps.isSigner, "It signs for the identity again")
+        XCTAssertEqual(stateStore.state?.isRestoring, nil)
+        XCTAssertEqual(stateStore.state?.appId, Data([0xC1]))
+    }
+
+    func testATakeBackThatFailsLeavesTheWalletAsItWas() async throws {
+        let steps = FakeSteps()
+        let stateStore = inUse()
+        let before = stateStore.state
+        steps.killAt = .restore
+
+        do {
+            try await flow(steps, stateStore).takeBack(stored)
+            XCTFail("expected the failure")
+        } catch is Killed {}
+
+        XCTAssertEqual(stateStore.state, before)
+        XCTAssertEqual(steps.closed, [])
+    }
+
+    func testATakeBackLeavesSigningToPubkyRingAndTakesNoOtherAppsBackup() async throws {
+        let steps = FakeSteps()
+        let stateStore = inUse(ringSession: true)
+        let before = stateStore.state
+        try await flow(steps, stateStore).takeBack(stored)
+        XCTAssertEqual(stateStore.state, before)
+        XCTAssertEqual(steps.calls, [.restore])
+
+        let other = PaykitStoreBackup.Store(appId: Data([0xC2]), cursor: stored.cursor, data: stored.data)
+        do {
+            try await flow(steps, stateStore).takeBack(other)
+            XCTFail("expected no restore of another app")
+        } catch is PaykitTakeBack.NoBackup {}
+        XCTAssertEqual(steps.calls, [.restore])
+    }
+
     func testARestoredWalletThatWasNotReadYetIsKeptAndReadAgain() async throws {
         let steps = FakeSteps()
         let stateStore = MemoryStateStore()
@@ -1941,6 +2010,44 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
+    /// The feed is all that pays, sends, publishes and backs up by itself.
+    func testAWalletThatStandsStillPaysSendsAndBacksUpNothing() async {
+        defer { PaykitWalletPause.shared.set(false) }
+        let refused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+        // It opens paused, a read that still answers finds it out, or Paykit refuses the read.
+        let cases: [(name: String, opensPaused: Bool, pause: WalletPause?, error: Error?, receives: Int)] = [
+            ("opens paused", true, WalletPause(n: 2, seenAtMs: 1), refused, 0),
+            ("found by a read", false, WalletPause(n: 2, seenAtMs: 1), nil, 1),
+            ("refused", false, nil, refused, 1),
+        ]
+        for paused in cases {
+            PaykitWalletPause.shared.set(paused.opensPaused)
+            let wallet = FeedWallet()
+            wallet.pause = paused.pause
+            wallet.receiveError = paused.error
+            wallet.events = [WalletEvent(id: Data([1]), owners: [], data: .account(event: .registeredElsewhere(n: 2, atMs: 1)))]
+            let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+
+            // Ends by itself, so nothing asks Paykit again and again either.
+            let ended: Bool? = await withDeadline(.seconds(5)) {
+                await PaykitWalletService.runFeed(wallet, attempt: PaykitOpenAttempt())
+                return true
+            }
+            await fulfillment(of: [told], timeout: 5)
+
+            XCTAssertEqual(ended, true, paused.name)
+            XCTAssertTrue(PaykitWalletPause.shared.stands, paused.name)
+            XCTAssertEqual(wallet.receives, paused.receives, paused.name)
+            XCTAssertEqual(wallet.paymentResumes, 0, paused.name)
+            XCTAssertEqual(wallet.allowanceReads, 0, "No automatic payment is looked for: \(paused.name)")
+            XCTAssertEqual(wallet.flushCount, 0, paused.name)
+            XCTAssertFalse(PaykitStoreBackups.shared.isReady, paused.name)
+            XCTAssertNil(PaykitWalletService.lastFeedReadIdentity, paused.name)
+            XCTAssertEqual(wallet.acknowledged, [Data([1])], paused.name)
+            wallet.release()
+        }
+    }
+
     func testANewAppsFirstReadOfTheFeedIsKept() async throws {
         let store = KeychainPaykitEnrollmentStateStore()
         let saved = try Keychain.load(key: .paykitEnrollment)
@@ -2432,6 +2539,13 @@ final class PaykitWalletServiceTests: XCTestCase {
 /// A wallet with no Rust object behind it, whose feed holds nothing new. The notices, which the public endpoints read
 /// first, come only once released.
 private final class FeedWallet: NativeWallet, @unchecked Sendable {
+    /// Whether another phone took over, and what the read of the feed that finds it out ends with.
+    var pause: WalletPause?
+    var receiveError: Error?
+    var events: [WalletEvent] = []
+    private(set) var acknowledged: [Data] = []
+    private(set) var receives = 0
+
     let noticesRead: XCTestExpectation = {
         let expectation = XCTestExpectation(description: "The endpoints are being brought up to date")
         expectation.assertForOverFulfill = false
@@ -2473,8 +2587,20 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         released.continuation.finish()
     }
 
+    override func paused() async throws -> WalletPause? {
+        pause
+    }
+
+    override func acknowledgeEvents(through: Data) async throws {
+        acknowledged.append(through)
+    }
+
     override func receive() async throws -> WalletReceiveReport {
-        WalletReceiveReport(
+        receives += 1
+        if let receiveError {
+            throw receiveError
+        }
+        return WalletReceiveReport(
             generation: 1, sequence: 1, stopped: isStopped, more: hasMore, heldCursor: nil, events: [], applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
@@ -2494,11 +2620,14 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func unacknowledgedEvents() async throws -> [WalletEvent] {
-        []
+        events
     }
 
+    private(set) var paymentResumes = 0
+
     override func resumePayments() async throws -> [PaymentOutcome] {
-        []
+        paymentResumes += 1
+        return []
     }
 
     override func payments() async throws -> [PaymentEntry] {

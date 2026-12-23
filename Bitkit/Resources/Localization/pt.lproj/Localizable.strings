@@ -1834,6 +1834,9 @@
 "subscriptions__allowances_paused_restore_description" = "Esta carteira foi restaurada a partir de um backup. Os pedidos vão pedir a sua aprovação até retomar.";
 "subscriptions__allowances_paused_resume" = "Retomar";
 "subscriptions__allowances_paused_title" = "Pagamentos automáticos em pausa";
+"subscriptions__phone_paused_title" = "Pagamentos em pausa neste telefone";
+"subscriptions__phone_paused_description" = "Esta carteira foi restaurada noutro telefone, por isso os pedidos, as subscrições e os pagamentos automáticos estão em pausa aqui. Se usar este telefone, ficam em pausa no outro.";
+"subscriptions__phone_paused_use" = "Usar este telefone";
 "subscriptions__allowances_empty_description" = "Pode definir limites de gastos para pagar automaticamente pedidos de pagamento de contactos de confiança.";
 "subscriptions__allowance_add" = "Adicionar pré-aprovação";
 "subscriptions__allowance_title" = "Pré-aprovação";

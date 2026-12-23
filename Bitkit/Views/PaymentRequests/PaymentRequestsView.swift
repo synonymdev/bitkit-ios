@@ -374,8 +374,11 @@ struct PaymentRequestsScreen: View {
 
             GeometryReader { geometry in
                 ScrollView(showsIndicators: false) {
-                    PaymentRequestsView()
-                        .frame(minHeight: geometry.size.height)
+                    VStack(spacing: 0) {
+                        WalletPausedNotice()
+                        PaymentRequestsView()
+                    }
+                    .frame(minHeight: geometry.size.height)
                 }
             }
             .overlay(alignment: .bottom) {
@@ -492,7 +495,7 @@ struct PaymentRequestsView: View {
 
     @ViewBuilder
     private func activeRequestCard(_ entry: PaymentRequestEntry) -> some View {
-        if let request = entry.actionable {
+        if let request = paymentRequests.actionable(entry) {
             PaymentRequestCard(
                 request: entry,
                 isActionDisabled: paymentRequests.isOpening(request.id),
@@ -594,7 +597,7 @@ struct PaymentRequestDetailView: View {
                             details(request, createdAt: createdAt)
                         }
                         counterparty(request)
-                        if request.canPay {
+                        if request.canPay, paymentRequests.actionable(request) != nil {
                             tags
                                 .disabled(isOpening)
                         }
@@ -626,7 +629,7 @@ struct PaymentRequestDetailView: View {
                     .padding(.bottom, 120)
                 }
 
-                if let actionable = request.actionable {
+                if let actionable = paymentRequests.actionable(request) {
                     actions(request, actionable: actionable)
                 }
             } else if paymentRequests.hasLoaded {

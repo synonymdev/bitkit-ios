@@ -373,8 +373,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// Why automatic payments are paused, or nil when none are. While one Allowance can be resumed that is what counts, since
     /// the user resumes all of them at once. One whose resume can't be read, as without a connection, is paused all the same.
+    /// Nil also while the whole wallet stands still, which has its own notice.
     func pausedPayments() async throws -> PaykitPausedPayments? {
         let wallet = try await openWallet()
+        guard !PaykitWalletPause.shared.stands else { return nil }
         guard lock.withLock({ alarm == nil }) else { return PaykitPausedPayments(pause: .unavailable) }
         var pauses: [PaykitAllowancePause] = []
         var offers: [(record: Data, offer: PaykitPausedPayments.Offer)] = []

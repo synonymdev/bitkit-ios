@@ -311,16 +311,34 @@ final class PaykitStoreBackupsTests: XCTestCase {
         let backups = launch()
         let wallet = FakeBackupWallet(failures: [
             WalletError.NeedsUser(failure: PaykitFakeFailure(code: "client_not_now")),
+            // As the first one after a load does without a connection.
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "dispatch_unavailable")),
             WalletError.Recovery(failure: PaykitFakeFailure(code: "left")),
         ])
         try await backups.received(wallet, cursor: cursor(1))
 
-        do {
-            _ = try await backups.take()
-            XCTFail("expected the failure")
-        } catch PaykitStoreBackups.Unavailable.notTaken {}
+        for _ in 0 ..< 2 {
+            do {
+                _ = try await backups.take()
+                XCTFail("expected the failure")
+            } catch PaykitStoreBackups.Unavailable.notTaken {}
+            XCTAssertTrue(backups.needsBackup)
+        }
         let stopped = try await backups.take()
         XCTAssertNil(stopped)
+    }
+
+    func testABackupThatFindsThatAnotherPhoneTookOverIsNone() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let backups = launch()
+        try await backups.received(
+            FakeBackupWallet(failures: [WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))]), cursor: cursor(1)
+        )
+
+        let taken = try await backups.take()
+
+        XCTAssertNil(taken)
+        XCTAssertTrue(PaykitWalletPause.shared.stands)
     }
 
     func testEventsTooLargeForABackupAreAcknowledgedOnce() async throws {

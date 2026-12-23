@@ -158,14 +158,7 @@ private struct AllowancesPausedNotice: View {
     let paused: PaykitPausedPayments
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            BodyMSBText(t("subscriptions__allowances_paused_title"))
-            BodySText(description, textColor: .white64)
-                .padding(.top, 4)
-            if paused.pause == .walletRestored(mayHaveEnded: true) {
-                BodySText(t("subscriptions__allowances_paused_ended_description"), textColor: .white64)
-                    .padding(.top, 4)
-            }
+        PaymentsPausedCard(title: t("subscriptions__allowances_paused_title"), descriptions: descriptions) {
             if paused.pause.canResume {
                 CustomButton(
                     title: t("subscriptions__allowances_paused_resume"),
@@ -176,23 +169,19 @@ private struct AllowancesPausedNotice: View {
                     await resume()
                 }
                 .accessibilityIdentifier("AllowancesResume")
-                .padding(.top, 16)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color.gray6)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("AllowancesPaused")
         .paymentAuthorization(authorization)
     }
 
-    private var description: String {
+    private var descriptions: [String] {
         switch paused.pause {
-        case .walletRestored: t("subscriptions__allowances_paused_restore_description")
-        case .needsConfirmation: t("subscriptions__allowances_paused_description")
-        case .unavailable: t("subscriptions__allowance_error_unavailable")
+        case let .walletRestored(mayHaveEnded):
+            [t("subscriptions__allowances_paused_restore_description")]
+                + (mayHaveEnded ? [t("subscriptions__allowances_paused_ended_description")] : [])
+        case .needsConfirmation: [t("subscriptions__allowances_paused_description")]
+        case .unavailable: [t("subscriptions__allowance_error_unavailable")]
         }
     }
 

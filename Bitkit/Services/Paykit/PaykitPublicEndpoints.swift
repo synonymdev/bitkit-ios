@@ -371,8 +371,9 @@ actor PaykitPublicEndpoints {
             } catch {
                 guard (try? Self.check(generation)) != nil else { return }
                 Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
-                // Its signer took the app off the identity, and with it what it published.
-                guard !PaykitWalletService.isRemoved(error) else { return }
+                // Its signer took the app off the identity, and with it what it published, or another phone took over, whose
+                // endpoints these are now.
+                guard !PaykitWalletService.isRemoved(error), !PaykitWalletPause.shared.isTold(by: error) else { return }
                 // Paykit read the feed for it and isn't at its end yet, so the feed of a wallet opened later makes the edit.
                 if case let WalletError.RetryLater(failure) = error, failure.code() == "record_read_owed" {
                     return

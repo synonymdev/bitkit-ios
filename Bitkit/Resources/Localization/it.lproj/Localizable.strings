@@ -2147,6 +2147,9 @@
 "subscriptions__allowances_paused_restore_description" = "Questo wallet è stato ripristinato da un backup. Le richieste chiederanno la tua approvazione finché non riprendi.";
 "subscriptions__allowances_paused_resume" = "Riprendi";
 "subscriptions__allowances_paused_title" = "Pagamenti automatici in pausa";
+"subscriptions__phone_paused_title" = "Pagamenti in pausa su questo telefono";
+"subscriptions__phone_paused_description" = "Questo wallet è stato ripristinato su un altro telefono, quindi richieste, abbonamenti e pagamenti automatici sono in pausa qui. Se usi questo telefono, andranno in pausa sull'altro.";
+"subscriptions__phone_paused_use" = "Usa questo telefono";
 "subscriptions__allowances_empty_description" = "Puoi impostare limiti di spesa per pagare automaticamente le richieste di pagamento dei contatti fidati.";
 "subscriptions__allowance_add" = "Aggiungi Plafond";
 "subscriptions__allowance_title" = "Plafond";

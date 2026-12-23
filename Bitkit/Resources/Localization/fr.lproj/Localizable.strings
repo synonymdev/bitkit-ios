@@ -2187,6 +2187,9 @@
 "subscriptions__allowances_paused_restore_description" = "Ce portefeuille a été restauré à partir d'une sauvegarde. Les demandes attendront votre accord jusqu'à la reprise.";
 "subscriptions__allowances_paused_resume" = "Reprendre";
 "subscriptions__allowances_paused_title" = "Paiements automatiques en pause";
+"subscriptions__phone_paused_title" = "Paiements en pause sur ce téléphone";
+"subscriptions__phone_paused_description" = "Ce portefeuille a été restauré sur un autre téléphone, les demandes, les abonnements et les paiements automatiques sont donc en pause ici. Si vous utilisez ce téléphone, ils seront mis en pause sur l'autre.";
+"subscriptions__phone_paused_use" = "Utiliser ce téléphone";
 "subscriptions__allowances_empty_description" = "Vous pouvez définir des limites de dépenses pour régler automatiquement les demandes de paiement de contacts de confiance.";
 "subscriptions__allowance_add" = "Ajouter une allocation";
 "subscriptions__allowance_title" = "Allocation";

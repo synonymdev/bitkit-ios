@@ -82,7 +82,11 @@ final class PaymentRequestsModelTests: XCTestCase {
         url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
     )
 
-    private lazy var model = PaymentRequestsModel(host: host, checks: checks, now: { [unowned self] in date })
+    private var isWalletPaused = false
+
+    private lazy var model = PaymentRequestsModel(
+        host: host, checks: checks, isWalletPaused: { [unowned self] in isWalletPaused }, now: { [unowned self] in date }
+    )
 
     private func received(
         _ hash: UInt8, age: TimeInterval = 0, status: OneTimeRequestStatus = .open, expiresIn seconds: TimeInterval? = 3600, asset: String = "btc"
@@ -119,6 +123,22 @@ final class PaymentRequestsModelTests: XCTestCase {
             [.sent(newer.id), .incoming(received(1).id), .sent(older.id), .incoming(received(3).id)]
         )
         XCTAssertEqual(model.history.map(\.id), [.sent(paid.id), .incoming(received(2).id)])
+    }
+
+    func testAWalletThatStandsStillListsItsRequestsButPaysNone() async {
+        host.incoming = [received(1)]
+        isWalletPaused = true
+
+        await model.load()
+
+        XCTAssertEqual(model.active.map(\.id), [.incoming(received(1).id)])
+        XCTAssertEqual(model.pending.map(\.id), [])
+        XCTAssertNil(model.active.first.flatMap(model.actionable))
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .unavailable)
+
+        isWalletPaused = false
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(received(1).id)])
+        XCTAssertNil(model.obstacle(toPaying: received(1).id))
     }
 
     func testAReceivedRequestSaysWhenItWasMadeAndWhyItWasStopped() {

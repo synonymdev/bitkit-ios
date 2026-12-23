@@ -1030,6 +1030,26 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertFalse(isTakenDown)
     }
 
+    func testAWalletAnotherPhoneTookOverWithdrawsNothing() async {
+        defer { PaykitWalletPause.shared.set(false) }
+        let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await endpoints.afterReceive(wallet)
+        let before = await wallet.published
+        await wallet.standStill()
+
+        let ended: Bool? = await withDeadline(.seconds(5)) {
+            await endpoints.withdraw(wallet)
+            return true
+        }
+
+        XCTAssertEqual(ended, true, "The endpoints are the other phone's, so a sign-out doesn't wait for it")
+        XCTAssertTrue(PaykitWalletPause.shared.stands)
+        let published = await wallet.published
+        XCTAssertFalse(before.isEmpty)
+        XCTAssertEqual(published, before)
+    }
+
     /// A wallet just loaded holds the record as it was saved here, while another phone of the same app may have
     /// published a newer one, which Paykit takes over as it reads the feed.
     func testAWithdrawalTakesDownWhatANewerRecordOfAnotherPhoneOffers() async {
@@ -1212,6 +1232,7 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     private var newer: [PublicEndpoint]?
     private var refusesNextEdit = false
     private var isAppRemoved = false
+    private var isPaused = false
     private var hangsOnce = false
     private var holdsNextOwnRead = false
     private var heldOwnRead: CheckedContinuation<Void, Never>?
@@ -1267,6 +1288,10 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         isAppRemoved = true
     }
 
+    func standStill() {
+        isPaused = true
+    }
+
     func holdNewerRecord(_ endpoints: [PublicEndpoint]) {
         newer = endpoints
         published = endpoints
@@ -1281,6 +1306,9 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     private func beginEdit() throws {
         if isAppRemoved {
             throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed"))
+        }
+        if isPaused {
+            throw WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
         }
         if refusesNextEdit {
             refusesNextEdit = false

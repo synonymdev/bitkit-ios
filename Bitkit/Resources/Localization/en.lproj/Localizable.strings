@@ -2032,6 +2032,9 @@
 "subscriptions__allowances_paused_restore_description" = "This wallet was restored from a backup. Requests ask for your approval until you resume.";
 "subscriptions__allowances_paused_resume" = "Resume";
 "subscriptions__allowances_paused_title" = "Automatic payments paused";
+"subscriptions__phone_paused_title" = "Payments paused on this phone";
+"subscriptions__phone_paused_description" = "This wallet was restored on another phone, so requests, subscriptions and automatic payments are paused here. If you use this phone, they pause on the other one.";
+"subscriptions__phone_paused_use" = "Use This Phone";
 "subscriptions__allowances_empty_description" = "You can set spending limits to automatically fulfill payment requests from trusted peers.";
 "subscriptions__allowance_add" = "Add Allowance";
 "subscriptions__allowance_title" = "Allowance";

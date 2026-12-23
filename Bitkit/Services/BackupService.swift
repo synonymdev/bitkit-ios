@@ -802,12 +802,24 @@ class BackupService {
         }
     }
 
+    /// Adds what another phone keeps for Paykit in the wallet backup, such as the signer ID it carries on with.
+    func addStoredPaykitRecords() async throws {
+        guard let stored = try await fetchBackup(BackupCategory.wallet.rawValue),
+              let paykitWallet = try? JSONDecoder().decode(WalletBackupV1.self, from: stored).paykitWallet
+        else { return }
+        try PaykitWalletBackupStore.keychain.update { $0.add(paykitWallet) }
+    }
+
     /// Puts the open wallet's store in the stored copy, which keeps those of other identities. One that must not go there
     /// leaves the stored copy as it is and isn't tried again before its next change.
     private func backUpPaykitStore(wipeGeneration: UInt64) async throws {
         guard putMerged != nil, let taken = try await paykitStores.take() else { return }
         do {
-            try await changePaykitStores(storedPaykitStores(), wipeGeneration: wipeGeneration) { try $0.set(taken.store, of: taken.identity) }
+            try await changePaykitStores(storedPaykitStores(), wipeGeneration: wipeGeneration) {
+                // Another phone took over meanwhile, so the stored copy is its.
+                guard !PaykitWalletPause.shared.stands else { throw CancellationError() }
+                try $0.set(taken.store, of: taken.identity)
+            }
         } catch let refusal as PaykitStoreBackup.Refusal {
             Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
         }

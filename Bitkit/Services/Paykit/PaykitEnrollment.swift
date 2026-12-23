@@ -241,6 +241,26 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         return wallet
     }
 
+    /// Restores `backup`, the newest one of the app this phone has, over its store, where another phone took over. The next
+    /// opening does what is left, as after any restore. On an error the wallet is as it was.
+    func takeBack(_ backup: PaykitStoreBackup.Store) async throws {
+        guard let saved = try savedState(), let appId = saved.appId, appId.hex == backup.appId else { throw PaykitTakeBack.NoBackup() }
+        // Pubky Ring, which granted the session, signs for its pubky.
+        if saved.ringSession == nil {
+            var state = saved
+            state.isRestoring = true
+            state.restoredSignerId = try signerIds.load()
+            // Before the restore, so one that a crash cuts off after it is finished too.
+            try stateStore.save(state)
+        }
+        do {
+            try await steps.close(steps.restore(appId: appId, bytes: backup.data))
+        } catch {
+            try? stateStore.save(saved)
+            throw error
+        }
+    }
+
     /// Paykit checks a backup before it writes any of it, so every refusal is of the backup itself. A store that failed isn't one.
     private static func isRefusal(ofBackup error: Error) -> Bool {
         switch error as? WalletError {

@@ -140,9 +140,12 @@ struct SubscriptionsView: View {
             InsetHeaderScrollView(
                 header: { header },
                 content: {
-                    tabContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.horizontal, 16)
+                    VStack(spacing: 0) {
+                        WalletPausedNotice()
+                        tabContent
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.horizontal, 16)
                 }
             )
 
