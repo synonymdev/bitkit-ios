@@ -3031,6 +3031,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(named.withLock { $0 }, 1)
     }
 
+    func testAClosedWalletsLocksReadersWaitForThePeopleOf32Again() async throws {
+        let seller = try key(1)
+        let locksReaders = try locksReaders(
+            saving: OSAllocatedUnfairLock(initialState: []), backup: OSAllocatedUnfairLock(initialState: nil),
+            open: OSAllocatedUnfairLock(initialState: nil)
+        )
+        XCTAssertTrue(locksReaders.allowSaving(for: seller.publicKey))
+
+        await host(locksReaders: locksReaders).walletClosed()
+
+        XCTAssertTrue(locksReaders.allowSaving(for: seller.publicKey))
+    }
+
     func testAPayingLocksReaderIsSavedAfterAWholeFeedReadAndOnlyInTheOpenWallet() async throws {
         let (seller, reader) = try (key(1), key(3))
         await wallet.set(identity: seller.bytes)

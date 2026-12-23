@@ -1030,10 +1030,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// The wallet closed. Returns once no work with it writes any more.
+    /// The wallet closed. Returns once no work with it writes any more, and what was learned for it counts no longer.
     func walletClosed() async {
         await outcomesHandled()
         await ordersSettled()
+        locksReaders().walletClosed()
     }
 
     /// The people that Bitkit 3.2 left `seller` are in, which the readers of locked posts waited for.

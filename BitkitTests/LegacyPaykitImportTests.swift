@@ -1060,4 +1060,17 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertEqual(pages, 1)
         XCTAssertEqual(takenOver, [Self.owner])
     }
+
+    func testAnImportWhoseSignInEndedLetsNoLocksReadersBeSaved() async throws {
+        state = .success(current)
+        try await run(start())
+        var takenOver: [String] = []
+        let manager = manager(takenOver: { takenOver.append($0) })
+
+        try? await manager.importSavedContacts(for: Self.owner) { false }
+        XCTAssertEqual(takenOver, [])
+
+        try await manager.importSavedContacts(for: Self.owner) { true }
+        XCTAssertEqual(takenOver, [Self.owner])
+    }
 }

@@ -253,6 +253,66 @@ final class PaykitLocksReadersTests: XCTestCase {
         XCTAssertEqual(contacts, [reader.publicKey])
     }
 
+    func testWhatWasLearnedForAClosedWalletDoesNotCountForTheNextOne() async {
+        let readers = readers()
+        pay()
+        world.withLock { $0.isOffline = true }
+        await check([purchase(by: reader)], with: readers)
+        XCTAssertEqual(world.withLock { $0.profileReads }.count, 1)
+        world.withLock { $0.isOffline = false }
+
+        readers.walletClosed()
+
+        await check([purchase(by: reader)], with: readers)
+        var contacts = await contacts.saved
+        XCTAssertEqual(contacts, [], "The people of 3.2 may be missing in the next wallet")
+        XCTAssertTrue(readers.allowSaving(for: seller.publicKey))
+        await check([purchase(by: reader)], with: readers)
+        contacts = await self.contacts.saved
+        XCTAssertEqual(contacts, [reader.publicKey], "A look-up that failed for the closed wallet holds nobody up")
+    }
+
+    func testAPurchaseLongOverInAClosedWalletIsLookedForInTheNextOne() async {
+        let readers = readers()
+        world.withLock { $0.now = Date(timeIntervalSince1970: 1500 + 25 * 60 * 60) }
+        await check([purchase(by: reader)], with: readers)
+
+        readers.walletClosed()
+        _ = readers.allowSaving(for: seller.publicKey)
+        await check([purchase(by: reader)], with: readers)
+
+        XCTAssertEqual(world.withLock { $0.lookedFor }.count, 2)
+    }
+
+    func testACheckOfAClosedWalletNeitherHoldsUpTheNextOnesNorSavesAnybody() async throws {
+        pay()
+        let started = expectation(description: "The first wallet's check is under way")
+        let (held, release) = AsyncStream.makeStream(of: Void.self)
+        let isFirst = OSAllocatedUnfairLock(initialState: true)
+        let readers = readers(readDeletions: {
+            guard isFirst.withLock({ value in defer { value = false }; return value }) else { return }
+            started.fulfill()
+            // Like a call that ignores the cancellation of its task.
+            await Task.detached { for await _ in held {} }.value
+        })
+        let first = readers.check([purchase(by: reader)], wallet: wallet)
+        await fulfillment(of: [started], timeout: 1)
+
+        readers.walletClosed()
+        _ = readers.allowSaving(for: seller.publicKey)
+        let saved = expectation(forNotification: PaykitLocksReaders.savedNotification, object: nil)
+        let second = readers.check([purchase(by: reader)], wallet: wallet)
+        await fulfillment(of: [saved], timeout: 2)
+        try await contacts.removeContact(publicKey: reader.publicKey)
+
+        world.withLock { $0.isWalletOpen = false }
+        release.finish()
+        await first?.value
+        await second?.value
+        let contacts = await contacts.saved
+        XCTAssertEqual(contacts, [])
+    }
+
     func testAPurchaseLongOverIsNotLookedForAgainAndOneTheWalletCouldNotAnswerIs() async {
         let readers = readers()
         world.withLock {

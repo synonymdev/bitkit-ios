@@ -376,7 +376,7 @@ class ContactsManager: ObservableObject {
     func importSavedContacts(for publicKey: String, isSessionCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard try await legacyPaykitImport.run(for: publicKey, contactsSaved: {
             try? await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
-        }, isStillCurrent: isSessionCurrent) else { return }
+        }, isStillCurrent: isSessionCurrent), isSessionCurrent() else { return }
         await legacyContactsTakenOver(publicKey)
         _ = try await shopContactImporter.importPage(publicKey: publicKey, refreshContacts: {
             try await self.loadFreshContacts(for: publicKey, while: isSessionCurrent)
