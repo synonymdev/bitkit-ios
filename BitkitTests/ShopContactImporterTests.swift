@@ -315,7 +315,7 @@ private actor RecordingContactsHost: PaykitContactsHost {
         saved.map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
-    func saveContact(publicKey: String) async throws {
+    func saveContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
         blockedKeys.removeAll { $0 == publicKey }
         saves.append(publicKey)
         saved.append(publicKey)
@@ -329,11 +329,11 @@ private actor RecordingContactsHost: PaykitContactsHost {
     ) async throws -> Bool {
         guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
         guard !isDeleted(), !blockedKeys.contains(publicKey) else { return false }
-        try await saveContact(publicKey: publicKey)
+        try await saveContact(publicKey: publicKey, isStillCurrent: isStillCurrent)
         return true
     }
 
-    func removeContact(publicKey: String) async throws {
+    func removeContact(publicKey: String, isStillCurrent _: @escaping @Sendable () async -> Bool) async throws {
         saved.removeAll { $0 == publicKey }
     }
 }

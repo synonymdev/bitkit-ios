@@ -868,7 +868,7 @@ class ContactsManager: ObservableObject {
             legacyPaykitImport.forget(publicKey, of: owner)
         }
         do {
-            try await contactsHost.saveContact(publicKey: publicKey)
+            try await contactsHost.saveContact(publicKey: publicKey) { await isCurrent() }
         } catch {
             if let owner, isCurrent(), let saved = try? await contactsHost.contacts(), isCurrent(),
                !saved.contains(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })
@@ -1173,7 +1173,7 @@ class ContactsManager: ObservableObject {
             deletedContacts.add(prefixedKey, of: owner)
         }
         do {
-            try await contactsHost.removeContact(publicKey: prefixedKey)
+            try await contactsHost.removeContact(publicKey: prefixedKey) { await isCurrent() }
         } catch {
             // A sign-out or reset that closed the wallet fails the removal with a wallet error; that is its cancellation.
             guard isCurrent() else { throw CancellationError() }
@@ -1222,7 +1222,7 @@ class ContactsManager: ObservableObject {
                 deletedContacts.add(key, of: owner)
             }
             do {
-                try await contactsHost.removeContact(publicKey: key)
+                try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
                 deletedKeys.insert(key)
             } catch {
                 guard isCurrent() else { break }

@@ -966,7 +966,7 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     private func addBack(_ contact: String) async {
         running?.forget(contact, of: Self.owner)
-        try? await contacts.saveContact(publicKey: contact)
+        try? await contacts.saveContact(publicKey: contact) { true }
     }
 
     func testAContactAddedWhileItIsBeingBlockedStays() async throws {

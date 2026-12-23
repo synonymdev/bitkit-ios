@@ -39,9 +39,9 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             .map { try PaykitContactEntry(publicKey: Self.publicKey($0.pubky), hasReplyGrant: $0.reply != nil) }
     }
 
-    func saveContact(publicKey: String) async throws {
+    func saveContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
         let peer = try Self.peer(publicKey)
-        let wallet = try await openWallet()
+        let wallet = try await openWallet(while: isStillCurrent)
         try await turns.run {
             let denied = try await allowList(wallet).deny
             if denied.contains(peer) {
@@ -87,9 +87,9 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
 
     /// Removes the reply grant and, last, the kept peer, each only when it applies: a delete cut short leaves the contact
     /// listed, so deleting it again finishes it.
-    func removeContact(publicKey: String) async throws {
+    func removeContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
         let peer = try Self.peer(publicKey)
-        let wallet = try await openWallet()
+        let wallet = try await openWallet(while: isStillCurrent)
         try await turns.run {
             let allowed = try await allowList(wallet).peers.first { $0.pubky == peer }
             if allowed?.reply != nil {

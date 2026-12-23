@@ -4,6 +4,17 @@ import os
 import Paykit
 import XCTest
 
+/// Changes of a user who stays signed in.
+extension PaykitContactsHost {
+    func saveContact(publicKey: String) async throws {
+        try await saveContact(publicKey: publicKey) { true }
+    }
+
+    func removeContact(publicKey: String) async throws {
+        try await removeContact(publicKey: publicKey) { true }
+    }
+}
+
 final class PaykitWalletContactsTests: XCTestCase {
     private enum Call: Equatable {
         case allowList, keep(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data)
@@ -74,6 +85,30 @@ final class PaykitWalletContactsTests: XCTestCase {
             .allowList, .unblock(denied.bytes), .keep(denied.bytes),
             .allowList, .keep(other.bytes),
         ])
+    }
+
+    func testASaveOrRemovalOverASignOutTouchesNoOtherWallet() async throws {
+        let peer = try key(1)
+        let other = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: reply)])
+        let isSignedIn = OSAllocatedUnfairLock(initialState: true)
+        let host = PaykitWalletContacts(wallet: {
+            isSignedIn.withLock { $0 = false }
+            return other
+        }, denyListRead: { _, _ in })
+
+        for change in [
+            { try await host.saveContact(publicKey: peer.publicKey) { isSignedIn.withLock { $0 } } },
+            { try await host.removeContact(publicKey: peer.publicKey) { isSignedIn.withLock { $0 } } },
+        ] {
+            isSignedIn.withLock { $0 = true }
+            do {
+                try await change()
+                XCTFail("Another identity's wallet opened meanwhile")
+            } catch PubkyServiceError.identityChanged {}
+        }
+
+        let calls = await other.calls
+        XCTAssertEqual(calls, [])
     }
 
     func testASaveTheUserDidNotPickLeavesABlockedPeerBlocked() async throws {
