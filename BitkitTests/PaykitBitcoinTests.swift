@@ -129,11 +129,12 @@ final class PaykitBitcoinTests: XCTestCase {
     }
 
     func testAPaymentPaykitCantMakeYetSaysThatItsDetailsAreAwaited() {
-        XCTAssertEqual(
-            PaymentRequestDisplay.refusalKey("client_not_now", otherwise: "wallet__payment_request_refused"),
-            "wallet__payment_request_waiting_for_details"
-        )
-        XCTAssertEqual(PaymentRequestObstacle(refusal: "client_not_now"), .waitingForDetails)
+        for code in ["client_not_now", "value_awaits_key"] {
+            XCTAssertEqual(
+                PaymentRequestDisplay.refusalKey(code, otherwise: "wallet__payment_request_refused"), "wallet__payment_request_waiting_for_details"
+            )
+            XCTAssertEqual(PaymentRequestObstacle(refusal: code), .waitingForDetails)
+        }
     }
 
     func testAPayloadMustBeAnAddressOfExactlyTheKindAndNetworkItsEndpointNames() {

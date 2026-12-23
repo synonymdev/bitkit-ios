@@ -222,6 +222,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let at: Date
     }
 
+    private var lastRequests = PaykitLastListed<RequestId, OneTimeRequest>(id: \.id)
+    private var lastSubscriptions = PaykitLastListed<RequestId, RecurringRequest>(id: \.id)
+
     /// The check for payments without a proof: under way, asked for again meanwhile, and still owed an answer.
     private var isCheckingReceived = false
     private var isReceivedCheckWanted = false
@@ -282,7 +285,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
         let wallet = try await openWallet()
-        let requests = try await wallet.requests().entries
+        let list = try await wallet.requests()
+        let requests = lock.withLock { lastRequests.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
         let blocked = try await wallet.blockedCounterparties()
         let beingPaid = requestsBeingPaid
         let covered = await automaticPayments().covered(among: requests)
@@ -302,9 +306,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return await addingPaidEndpoints(listed, wallet: wallet)
     }
 
+    /// The subscriptions the user pays or is offered, as the screens show them.
+    private func recurringRequests(_ wallet: PaykitRequestsWallet) async throws -> [RecurringRequest] {
+        let list = try await wallet.recurringRequests()
+        return lock.withLock { lastSubscriptions.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
+    }
+
     /// The payments the user's subscriptions ask for, the one due longest first as in 3.2.
     private func periods(_ wallet: PaykitRequestsWallet) async throws -> [PaykitIncomingRequest] {
-        let recurring = try await wallet.recurringRequests().entries
+        let recurring = try await recurringRequests(wallet)
         guard !recurring.isEmpty else { return [] }
         let payments = try await wallet.payments()
         let dismissed = dismissedPeriods()
@@ -329,7 +339,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func subscriptions() async throws -> [PaykitSubscription] {
         let wallet = try await openWallet()
         let blocked = try await wallet.blockedCounterparties()
-        let paid = try await wallet.recurringRequests().entries.filter { !blocked.contains($0.id.payee) }.compactMap { request in
+        let paid = try await recurringRequests(wallet).filter { !blocked.contains($0.id.payee) }.compactMap { request in
             (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
         }
         return try await paid + sentRequests().compactMap(PaykitSubscription.init)
@@ -339,7 +349,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func activeSubscriptionEnds(with publicKey: String) async throws -> [Date?] {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
-        let paid = try await wallet.recurringRequests().entries.filter { $0.id.payee == peer && $0.isSubscribed }.map(\.recurrence.endDate)
+        let paid = try await recurringRequests(wallet).filter { $0.id.payee == peer && $0.isSubscribed }.map(\.recurrence.endDate)
         let sold = try await wallet.payeeActivity().entries.filter {
             $0.payer == peer && $0.recurring && [.accepted, .proofReceived, .receipted].contains($0.status)
         }.map { $0.recurrence?.endDate }

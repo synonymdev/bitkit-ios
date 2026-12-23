@@ -121,7 +121,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             if isPaying {
                 await waitForPay()
             }
-            return OneTimeRequestList(entries: oneTimeRequests, leftOut: 0)
+            return OneTimeRequestList(entries: oneTimeRequests, leftOut: requestsLeftOut)
         }
 
         func identity() async throws -> Data {
@@ -193,13 +193,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         private var recurring: [RecurringRequest] = []
+        /// How many records each of the payer's two lists leaves out.
+        private var requestsLeftOut: UInt64 = 0
+
+        func set(requestsLeftOut: UInt64) {
+            self.requestsLeftOut = requestsLeftOut
+        }
 
         func set(recurring: [RecurringRequest]) {
             self.recurring = recurring
         }
 
         func recurringRequests() async throws -> RecurringRequestList {
-            RecurringRequestList(entries: recurring, leftOut: 0)
+            RecurringRequestList(entries: recurring, leftOut: requestsLeftOut)
         }
 
         private(set) var accepted: [(id: RequestId, options: AcceptOptions?)] = []
@@ -732,6 +738,36 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let allSent = try await host.sentRequests()
         XCTAssertEqual(allIncoming.map(\.payee), [blocked.publicKey, blocked.publicKey, other.publicKey])
         XCTAssertEqual(allSent.count, 2)
+    }
+
+    func testWhatIsShownStaysWhilePaykitCantReadIt() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (contact, other) = try (key(1), key(2))
+        let host = host(now: { [startMs] in Date(paykitMs: startMs + 1000) })
+        await wallet.set(requests: [oneTime(payee: contact.bytes), oneTime(payee: other.bytes)])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: contact.bytes, acceptedAt: startMs)])
+        let shown = try await host.incomingRequests()
+        XCTAssertEqual(shown.map(\.status), [.payable, .payable, .payable])
+
+        await wallet.set(requests: [oneTime(payee: other.bytes, status: .rejected, stoppedBy: .payer)])
+        await wallet.set(recurring: [])
+        await wallet.set(requestsLeftOut: 1)
+
+        for _ in 0 ..< 2 {
+            let requests = try await host.incomingRequests()
+            XCTAssertEqual(requests.filter { $0.payee == contact.publicKey }.map(\.status), [.payable, .payable])
+            XCTAssertEqual(requests.filter { $0.payee == other.publicKey }.map(\.status), [.declined], "What it can read is up to date")
+            let subscriptions = try await host.subscriptions()
+            XCTAssertEqual(subscriptions.count, 1)
+            let ends = try await host.activeSubscriptionEnds(with: contact.publicKey)
+            XCTAssertEqual(ends.count, 1)
+        }
+
+        await wallet.set(requestsLeftOut: 0)
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.map(\.payee), [other.publicKey])
+        let subscriptions = try await host.subscriptions()
+        XCTAssertTrue(subscriptions.isEmpty)
     }
 
     func testNothingARestoreHoldsForABlockedContactIsListed() async throws {
