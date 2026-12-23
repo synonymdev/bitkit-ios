@@ -507,12 +507,12 @@ actor PaykitContactLists {
     /// Another phone on this wallet may have given its address away too. The pass that follows makes a new list.
     private func drop(_ list: PaykitContactListRecords.List, of contact: String) throws {
         Logger.info("Private payment list dropped: another phone reserved its address", context: Self.context)
-        isPassOwed = true
         try file.update { records in
             if records.lists[contact] == list {
                 records.lists[contact] = nil
             }
         }
+        isPassOwed = true
     }
 
     private func sendLists(to contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {

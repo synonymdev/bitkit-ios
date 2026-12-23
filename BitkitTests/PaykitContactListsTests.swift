@@ -538,6 +538,33 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.backups }, 2, "The new list is backed up before it goes out too")
     }
 
+    func testAListThatCantBeDroppedIsTriedOnceAPassAndNeverGoesOut() async throws {
+        let file: URL = file
+        source.update {
+            $0.taken = ["bcrt1qlist1"]
+            $0.duringBackup = { [source] in
+                // The record can't be written from the first backup on, and can again at the third.
+                let backups = source.update { $0.backups }
+                if backups == 0 {
+                    try? FileManager.default.removeItem(at: file)
+                    try? FileManager.default.createDirectory(at: file.appendingPathComponent("full"), withIntermediateDirectories: true)
+                } else if backups == 2 {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+        }
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+
+        await receive(lists, wallet)
+        XCTAssertEqual(source.update { $0.backups }, 1)
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+
+        let tries = await wallet.tries
+        XCTAssertEqual(tries.map(\.address), ["bcrt1qlist2"])
+    }
+
     func testNeitherAContactsAddressNorOneOfTheWalletsOwnMoneyFromTheOtherPhoneGoesOut() async throws {
         let (alice, bob) = try (key(1), key(2))
         let given = PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 0, address: "bcrt1qindex0")
