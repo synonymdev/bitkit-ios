@@ -184,6 +184,20 @@ enum PaykitAllowancePause: Equatable {
     }
 }
 
+/// The automatic payments as the user sees them paused. A yes to that confirms the `offers` alone.
+struct PaykitPausedPayments {
+    enum Offer {
+        case resume(AllowanceResumeToken)
+        case confirm(AllowanceHold)
+        /// It couldn't be read, so the user wasn't told yet what resuming means.
+        case unread
+    }
+
+    let pause: PaykitAllowancePause
+    /// By the record of the Allowance each is for.
+    var offers: [(record: Data, offer: Offer)] = []
+}
+
 enum PaykitAllowanceError: LocalizedError {
     case unavailable
 
@@ -298,6 +312,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// Accepting as the payer grants this wallet's executor, on the user's yes.
     func accept(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
+        if allowance.isAllower {
+            try await automaticPayments.leaveOpenRequests(under: allowance.record)
+        }
         _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
             if allowance.isAllower {
                 try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true)
@@ -306,7 +323,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             }
         }
         if allowance.isAllower {
-            await automaticPayments.leaveOlderRequests()
+            await automaticPayments.payWaiting()
         }
         notifyChanged()
     }
@@ -324,28 +341,38 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
             try await wallet.endAllowance(record: allowance.record)
         }
+        await automaticPayments.payWaiting()
         notifyChanged()
     }
 
     /// Why automatic payments are paused, or nil when none are. While one Allowance can be resumed that is what counts, since
     /// the user resumes all of them at once. One whose resume can't be read, as without a connection, is paused all the same.
-    func automaticPaymentPause() async throws -> PaykitAllowancePause? {
+    func pausedPayments() async throws -> PaykitPausedPayments? {
         let wallet = try await openWallet()
-        guard lock.withLock({ alarm == nil }) else { return .unavailable }
+        guard lock.withLock({ alarm == nil }) else { return PaykitPausedPayments(pause: .unavailable) }
         var pauses: [PaykitAllowancePause] = []
+        var offers: [(record: Data, offer: PaykitPausedPayments.Offer)] = []
         for allowance in try await wallet.allowances() where Self.isPaused(allowance) {
+            var resume: AllowanceResume?
             do {
-                try await pauses.append(Self.pause(of: allowance, resume: wallet.allowanceResume(record: allowance.record)))
+                resume = try await wallet.allowanceResume(record: allowance.record)
             } catch {
                 try Task.checkCancellation()
                 Logger.warn("An Allowance's resume not read: \(PaykitWalletService.describe(error))", context: Self.context)
-                pauses.append(Self.pause(of: allowance, resume: nil))
+            }
+            pauses.append(Self.pause(of: allowance, resume: resume))
+            switch resume {
+            case let .offered(offer): offers.append((allowance.record, .resume(offer.token)))
+            case .notOffered(.notHeld) where allowance.confirmationNeeded:
+                offers.append((allowance.record, .confirm(allowance.hold)))
+            case .notOffered: break
+            case nil: offers.append((allowance.record, .unread))
             }
         }
         let bySignificance: [PaykitAllowancePause] = [
             .walletRestored(mayHaveEnded: true), .walletRestored(mayHaveEnded: false), .needsConfirmation, .unavailable,
         ]
-        return bySignificance.first(where: pauses.contains)
+        return bySignificance.first(where: pauses.contains).map { PaykitPausedPayments(pause: $0, offers: offers) }
     }
 
     private static func pause(of allowance: AllowanceView, resume: AllowanceResume?) -> PaykitAllowancePause {
@@ -359,46 +386,62 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         return allowance.resumeNeeded ? .walletRestored(mayHaveEnded: mayHaveEnded) : .needsConfirmation
     }
 
-    /// Turns automatic payments on again for every paused Allowance, on the user's yes to the `pause` they saw. One that
-    /// can't go on doesn't stop the others, and what Paykit says of it stays on the screen.
-    func resumeAutomaticPayments(after pause: PaykitAllowancePause?) async throws {
+    /// Turns automatic payments on again for every Allowance the user saw as `paused`, on their yes to that. One that
+    /// can't go on doesn't stop the others, and what Paykit says of it stays on the screen, as does one that changed
+    /// since: the screen reads it again, and the user can tap again.
+    func resumeAutomaticPayments(_ paused: PaykitPausedPayments) async throws {
         let wallet = try await openWallet()
         var failure: Error?
-        for allowance in try await wallet.allowances() where Self.isPaused(allowance) {
+        for (record, offer) in paused.offers {
             do {
-                try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
-                    // Read again each time: a feed read in between can end it or set another hold.
-                    guard let current = try await wallet.allowances().first(where: { $0.record == allowance.record }), Self.isPaused(current)
-                    else { return }
-                    try await resume(current, after: pause, wallet: wallet)
+                try await automaticPayments.leaveOpenRequests(under: record, isResumed: true)
+                let isResumed = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                    // A feed read in between can end it.
+                    let isPaused = try await wallet.allowances().contains { $0.record == record && Self.isPaused($0) }
+                    guard isPaused else { return false }
+                    return try await confirm(offer, of: record, wallet: wallet)
                 }
-                automaticPayments.clearNotResumed(allowance.record)
+                if isResumed {
+                    automaticPayments.clearNotResumed(record)
+                } else {
+                    Logger.info("An Allowance isn't resumed as the user saw it", context: Self.context)
+                }
             } catch {
                 Logger.warn("Automatic payments not resumed: \(PaykitWalletService.describe(error))", context: Self.context)
                 failure = failure ?? error
             }
         }
-        await automaticPayments.leaveOlderRequests()
+        await automaticPayments.payWaiting()
         notifyChanged()
         if let failure {
             throw failure
         }
     }
 
-    private func resume(_ allowance: AllowanceView, after pause: PaykitAllowancePause?, wallet: PaykitAllowancesWallet) async throws {
-        switch try await wallet.allowanceResume(record: allowance.record) {
-        case let .offered(offer) where offer.confirmsAllowance && allowance.resumeNeeded && pause != .walletRestored(mayHaveEnded: true):
-            // The user wasn't told yet that it may have ended, which shows once the screen has loaded again.
-            Logger.info("An Allowance that may have ended isn't resumed yet", context: Self.context)
-        case let .offered(offer):
-            // Something changed since the offer: nothing was resumed, and the user can tap again.
-            if case .changed = try await wallet.confirmAllowanceResume(token: offer.token, userConfirmed: true) {
-                Logger.info("An Allowance changed while its automatic payments were resumed", context: Self.context)
+    /// Whether Paykit took the user's yes. It takes none for an offer that changed since they saw it.
+    private func confirm(
+        _ offer: PaykitPausedPayments.Offer, of record: Data, wallet: PaykitAllowancesWallet
+    ) async throws -> Bool {
+        switch offer {
+        case let .resume(token):
+            switch try await wallet.confirmAllowanceResume(token: token, userConfirmed: true) {
+            case .resumed: return true
+            case .changed: return false
             }
-        case .notOffered(.notHeld) where allowance.confirmationNeeded:
-            try await wallet.confirmAllowanceExecutor(hold: allowance.hold, userConfirmed: true)
-        case let .notOffered(reason):
-            Logger.info("Automatic payments can't be resumed: \(reason)", context: Self.context)
+        case let .confirm(hold):
+            do {
+                try await wallet.confirmAllowanceExecutor(hold: hold, userConfirmed: true)
+                return true
+            } catch let error as WalletError {
+                let code = PaykitWalletRequests.failure(of: error)?.code()
+                guard code == "allowance_confirmation_needed" else { throw error }
+                // It is held for something newer.
+                return false
+            }
+        case .unread:
+            // Asked again only so the user hears why it still can't be read.
+            _ = try await wallet.allowanceResume(record: record)
+            return false
         }
     }
 
