@@ -15,6 +15,8 @@ final class LegacyPaykitImportTests: XCTestCase {
     private static let blocked = "p37b3zjjsn5a9wj46uniud9x6uz1ifaspa6kphzr9x6c5ynomxao"
     private static let seller = "3kj4afafdba8diu5oxd96dz6orrqt5nfgbmi473go6ju8s64z36y"
 
+    private static let overridesKey = "pubkyContactProfileOverrides"
+
     private struct Dropped: Error {}
 
     private enum Write: Equatable {
@@ -99,11 +101,14 @@ final class LegacyPaykitImportTests: XCTestCase {
     private var openIdentity: String? = "pubky\(owner)"
     private var now = Date(timeIntervalSince1970: 1_800_000_000)
     private var isSignedIn = true
+    private var running: LegacyPaykitImport?
     private var reloads = 0
 
     override func setUpWithError() throws {
         try super.setUpWithError()
         defaults = try makeIsolatedDefaults()
+        snapshotAppDefaults(Self.overridesKey)
+        UserDefaults.standard.removeObject(forKey: Self.overridesKey)
     }
 
     /// What 3.2 had uploaded, and what it had on the homeserver after the user deleted Robin and renamed Alex.
@@ -457,6 +462,56 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
     }
 
+    func testWhomTheUserAddsBackInContactsIsNotBlockedAgain() async throws {
+        state = .success(uploaded)
+        await wallet.fail([Self.alex])
+        let manager = manager()
+        do {
+            try await manager.importSavedContacts(for: Self.owner) { true }
+            XCTFail("The failed contact is reported")
+        } catch {}
+        await assertLists(saved: [Self.robin], blocked: [Self.blocked])
+        // The user deletes Robin and adds Robin back, before a run got through.
+        try await manager.removeContact(publicKey: Self.robin)
+        try await manager.addContact(publicKey: Self.robin, ownPublicKey: Self.owner)
+
+        await wallet.fail([])
+        state = .success(current)
+        now += 61
+        try await manager.importSavedContacts(for: Self.owner) { true }
+
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAContactAddedBackRightBeforeItWouldBeBlockedStays() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        try await run(start())
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [])
+        state = .success(current)
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let host = PaykitWalletContacts(wallet: { [wallet] in
+            if calls.withLock({ $0 += 1; return $0 }) == 2 {
+                await self.addBack(Self.robin)
+            }
+            return wallet
+        }, denyListRead: { _, _ in })
+        let legacyImport = start(host: host)
+        running = legacyImport
+
+        try await run(legacyImport)
+
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
+        XCTAssertEqual(try names, [Self.alex: "Alex"])
+    }
+
+    private func addBack(_ contact: String) async {
+        running?.forget(contact, of: Self.owner)
+        try? await contacts.saveContact(publicKey: contact)
+    }
+
     func testAContactAddedWhileItIsBeingBlockedStays() async throws {
         state = .success(old([], blocked: [Self.robin]))
         let contacts = contacts
@@ -488,15 +543,25 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     // MARK: - The names on screen and the Shop
 
-    private func manager(_ profiles: [String: Bitkit.PubkyProfile] = [:], shop: ShopContactImporter? = nil) -> ContactsManager {
-        ContactsManager(
-            contactsHost: contacts, deletedContacts: DeletedContacts(defaults: defaults), fetchRemoteProfile: { profiles[$0] },
+    private func manager(
+        _ profiles: [String: Bitkit.PubkyProfile] = [:], waitingFor held: (key: String, lookup: Task<Void, Never>)? = nil,
+        shop: ShopContactImporter? = nil
+    ) -> ContactsManager {
+        let owner = "pubky\(Self.owner)"
+        return ContactsManager(
+            contactsHost: contacts, deletedContacts: DeletedContacts(defaults: defaults), fetchFollows: { _ in [] },
+            fetchRemoteProfile: {
+                if $0 == held?.key {
+                    await held?.lookup.value
+                }
+                return profiles[$0]
+            }, hasDispatchApp: { _ in false }, currentIdentity: { owner },
             shopContactImporter: shop ?? ShopContactImporter(
                 listPage: { _, _, _ in [] },
                 fetchFile: { _, _ in Data() },
                 saveContacts: { _, _, _ in false }
             ),
-            legacyPaykitImport: start()
+            legacyPaykitImport: start(), isPaykitUIEnabled: false
         )
     }
 

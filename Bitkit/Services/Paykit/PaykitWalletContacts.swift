@@ -72,14 +72,14 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     }
 
     func blockContact(
-        publicKey: String, evenIfSaved: Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+        publicKey: String, evenIfSaved: @escaping @Sendable () throws -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
     ) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
         try await turns.run {
             let list = try await allowList(wallet)
             let isSaved = list.peers.contains { $0.pubky == peer && $0.kept }
-            guard !list.deny.contains(peer), evenIfSaved || !isSaved else { return }
+            guard !list.deny.contains(peer), try !isSaved || evenIfSaved() else { return }
             try await wallet.block(peer: peer)
             denyListRead(Set(list.deny).union([peer]), wallet as AnyObject)
         }

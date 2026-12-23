@@ -1852,6 +1852,7 @@ final class ContactsManagerTests: XCTestCase {
             currentIdentity: { identity },
             currentDate: { clock.now() },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
+            legacyPaykitImport: LegacyPaykitImport(saved: PaykitWalletBackupStore(load: { nil }, save: { _ in })),
             walletStarts: walletStarts ?? PaykitWalletStarts(),
             currentSignIn: { signIn.current },
             isPaykitUIEnabled: isPaykitUIEnabled

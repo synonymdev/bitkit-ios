@@ -344,9 +344,9 @@ final class PaykitWalletContactsTests: XCTestCase {
         let host = PaykitWalletContacts(wallet: { wallet }, denyListRead: { list, _ in read.withLock { $0.append(list) } })
 
         for person in [blocked, saved, replyOnly, unknown] {
-            try await host.blockContact(publicKey: person.publicKey, evenIfSaved: false, isStillCurrent: { true })
+            try await host.blockContact(publicKey: person.publicKey, evenIfSaved: { false }, isStillCurrent: { true })
         }
-        try await host.blockContact(publicKey: saved.publicKey, evenIfSaved: true, isStillCurrent: { true })
+        try await host.blockContact(publicKey: saved.publicKey, evenIfSaved: { true }, isStillCurrent: { true })
 
         let calls = await wallet.calls
         XCTAssertEqual(calls.filter { $0 != .allowList }, [.block(replyOnly.bytes), .block(unknown.bytes), .block(saved.bytes)])

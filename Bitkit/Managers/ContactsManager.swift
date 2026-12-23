@@ -839,6 +839,9 @@ class ContactsManager: ObservableObject {
             Logger.info("Dropped a contact add that a reset overtook", context: "ContactsManager")
             throw CancellationError()
         }
+        if let owner {
+            legacyPaykitImport.forget(prefixedKey, of: owner)
+        }
         try await overtaken(unless: isCurrent) {
             try await contactsHost.saveContact(publicKey: prefixedKey)
         }
@@ -905,6 +908,9 @@ class ContactsManager: ObservableObject {
             guard isCurrent() else { break }
             do {
                 try Task.checkCancellation()
+                if let owner {
+                    legacyPaykitImport.forget(contact.publicKey, of: owner)
+                }
                 try await contactsHost.saveContact(publicKey: contact.publicKey)
                 imported.append(contact)
             } catch {

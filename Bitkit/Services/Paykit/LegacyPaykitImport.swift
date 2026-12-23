@@ -4,8 +4,11 @@ import Foundation
 /// The contact calls the import from Bitkit 3.2 makes.
 protocol LegacyPaykitImportHost: Sendable {
     func savedAndBlocked() async throws -> (saved: Set<String>, blocked: Set<String>)
-    /// Blocks someone the user deleted on 3.2. A saved contact stays one, as the user added it here, unless `evenIfSaved`.
-    func blockContact(publicKey: String, evenIfSaved: Bool, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
+    /// Blocks someone the user deleted on 3.2. A saved contact stays one, as the user added it here, unless `evenIfSaved`,
+    /// which is asked while no other save or removal can come in between.
+    func blockContact(
+        publicKey: String, evenIfSaved: @escaping @Sendable () throws -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async throws
     func saveContactUnlessBlocked(
         publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
     ) async throws -> Bool
@@ -56,6 +59,8 @@ final class LegacyPaykitImport {
     /// Identities with nothing left to take over before the next start.
     private var finished: Set<String> = []
     private var retryAt: Date?
+    /// Whom the user added here since the start, by identity, so a run that began before never counts them as contacts of 3.2.
+    private var addedHere: [String: Set<String>] = [:]
 
     /// `readDeletions` adds what the user deleted on another device.
     init(
@@ -80,6 +85,7 @@ final class LegacyPaykitImport {
 
     func reset() {
         finished = []
+        addedHere = [:]
         retryAt = nil
     }
 
@@ -87,6 +93,19 @@ final class LegacyPaykitImport {
     func contactNames(of publicKey: String) -> [String: String] {
         guard let identity = try? PaykitWalletContacts.peer(publicKey), let backup = try? saved.current() else { return [:] }
         return backup.legacyContactNames(of: identity).filter { !$0.value.isEmpty }
+    }
+
+    /// The user is adding `contact` to `publicKey`'s contacts, so it is no longer one taken over, which a later run could still
+    /// block. Called before it is saved.
+    func forget(_ contact: String, of publicKey: String) {
+        guard let publicKey = PubkyPublicKeyFormat.normalized(publicKey), let contact = PubkyPublicKeyFormat.normalized(contact) else { return }
+        addedHere[publicKey, default: []].insert(contact)
+        do {
+            let identity = try PaykitWalletContacts.peer(publicKey)
+            try saved.update { $0.addLegacyContacts([:], except: [contact], of: identity) }
+        } catch {
+            Logger.warn("A contact added again stays one from 3.2: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
     /// Takes over what is still missing for `publicKey`. Returns whether all that can be read now is in, so that others may
@@ -134,21 +153,25 @@ final class LegacyPaykitImport {
         try check()
 
         // Blocks first, so no import saves someone the user deleted on 3.2.
-        let taken = try saved.current().legacyContactNames(of: identity)
         let blocked = try await host.savedAndBlocked().blocked
         for person in try old.blockedPublicKeys.map(Self.contactKey) where !blocked.contains(person) {
             try check()
-            try await host.blockContact(publicKey: person, evenIfSaved: taken[person] != nil, isStillCurrent: isCurrent)
+            let isTakenOver: @Sendable () throws -> Bool = { [saved] in
+                try saved.current().legacyContactNames(of: identity)[person] != nil
+            }
+            try await host.blockContact(publicKey: person, evenIfSaved: isTakenOver, isStillCurrent: isCurrent)
         }
 
         try await readDeletions()
         let here = try await host.savedAndBlocked()
         try check()
+        let taken = try saved.current().legacyContactNames(of: identity)
         let names = try Dictionary(old.contacts.map { try (Self.contactKey($0.publicKey), Self.name(of: $0)) }) { first, _ in first }
+            .filter { !addedHere[publicKey, default: []].contains($0.key) }
         let new = names.keys.filter { !here.saved.contains($0) && !here.blocked.contains($0) && !deleted.contains($0, of: publicKey) }.sorted()
         // Without those the user added here: a later run could take them for contacts of 3.2 and block them.
         try saved.update {
-            $0.addLegacyContacts(names.filter { new.contains($0.key) || taken[$0.key] != nil }, blocked: here.blocked, of: identity)
+            $0.addLegacyContacts(names.filter { new.contains($0.key) || taken[$0.key] != nil }, except: here.blocked, of: identity)
         }
         for (index, contact) in new.enumerated() {
             try check()

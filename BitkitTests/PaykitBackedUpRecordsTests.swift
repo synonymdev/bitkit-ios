@@ -79,7 +79,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         )
         var backup = PaykitWalletBackup()
 
-        backup.addLegacyContacts([alice: "Alice", nameless: ""], blocked: [], of: identity)
+        backup.addLegacyContacts([alice: "Alice", nameless: ""], except: [], of: identity)
         backup.setLegacyImportDone(of: identity)
 
         XCTAssertEqual(backup.parts["legacyImport"]?.object?[identity.hex], sample.parts["legacyImport"]?.object?[identity.hex])

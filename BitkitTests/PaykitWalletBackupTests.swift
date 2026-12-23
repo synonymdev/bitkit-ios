@@ -194,12 +194,12 @@ final class PaykitWalletBackupTests: XCTestCase {
     func testTakenOverContactsKeepTheirNameAndABlockedOneIsNoLongerTakenOver() {
         var backup = PaykitWalletBackup()
 
-        backup.addLegacyContacts(["a": "Alice", "b": "", "c": "Cleo"], blocked: [], of: identity)
-        backup.addLegacyContacts(["a": "Al", "b": "Bob"], blocked: ["c"], of: identity)
+        backup.addLegacyContacts(["a": "Alice", "b": "", "c": "Cleo"], except: [], of: identity)
+        backup.addLegacyContacts(["a": "Al", "b": "Bob"], except: ["c"], of: identity)
         XCTAssertEqual(backup.legacyContactNames(of: identity), ["a": "Alice", "b": "Bob"])
         XCTAssertEqual(backup.legacyContactNames(of: other), [:])
 
-        backup.addLegacyContacts([:], blocked: ["a", "b"], of: identity)
+        backup.addLegacyContacts([:], except: ["a", "b"], of: identity)
         XCTAssertTrue(backup.isEmpty, "Nothing left to say writes no part")
     }
 

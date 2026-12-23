@@ -102,11 +102,11 @@ struct PaykitWalletBackup: Codable, Equatable {
         legacyImport(of: identity)["done"] == .bool(true)
     }
 
-    /// Adds contacts taken over, keeping the names already here, and drops the blocked ones: whoever of those the user adds
-    /// back is no longer one the import saved.
-    mutating func addLegacyContacts(_ names: [String: String], blocked: Set<String>, of identity: Data) {
+    /// Adds contacts taken over, keeping the names already here, and drops those that no longer are ones the import saved: the
+    /// blocked, and whom the user added here.
+    mutating func addLegacyContacts(_ names: [String: String], except dropped: Set<String>, of identity: Data) {
         let kept = legacyContactNames(of: identity).merging(names) { here, new in here.isEmpty ? new : here }
-            .filter { !blocked.contains($0.key) }
+            .filter { !dropped.contains($0.key) }
         setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
     }
 
