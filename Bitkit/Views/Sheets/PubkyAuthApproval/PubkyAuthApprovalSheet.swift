@@ -174,13 +174,21 @@ struct PubkyAuthApprovalSheet: View {
     let config: PubkyAuthApprovalSheetItem
 
     @State private var state: ApprovalState
-    @State private var isShowingAuthCheck = false
+    /// The tap whose PIN is asked for.
+    @State private var tapToCheck: AuthorizeTap?
     @State private var existingAccounts: [WatchOnlyAccountRecord] = []
     @State private var selectedAccountId: UUID?
     @State private var deliveredAccountId: UUID?
 
     private var createsIdentity: Bool {
         Self.requiresIdentityCreation(for: config.request, profile: pubkyProfile)
+    }
+
+    /// What the sheet showed when the user tapped Authorize. The PIN or Face ID comes after, and the profile can change behind it.
+    struct AuthorizeTap: Identifiable {
+        let id = UUID()
+        let publicKey: String?
+        let isStillUnlocked: () -> Bool
     }
 
     enum ApprovalState: Equatable {
@@ -280,16 +288,16 @@ struct PubkyAuthApprovalSheet: View {
             }
         }
         .interactiveDismissDisabled(!state.canDismiss)
-        .fullScreenCover(isPresented: $isShowingAuthCheck) {
+        .fullScreenCover(item: $tapToCheck) { tap in
             AuthCheck(
                 onCancel: {
-                    isShowingAuthCheck = false
+                    tapToCheck = nil
                     state = .authorize
                 },
                 onPinVerified: {
-                    isShowingAuthCheck = false
+                    tapToCheck = nil
                     Task {
-                        await performAuthorization()
+                        await performAuthorization(tap)
                     }
                 }
             )
@@ -724,6 +732,7 @@ struct PubkyAuthApprovalSheet: View {
     @MainActor
     private func onAuthorize() async {
         guard state.beginAuthorization() else { return }
+        let tap = AuthorizeTap(publicKey: shownPublicKey, isStillUnlocked: app.lockCheck())
 
         switch resolvePubkyApprovalLocalAuthMode(
             isPinEnabled: settings.pinEnabled,
@@ -731,21 +740,21 @@ struct PubkyAuthApprovalSheet: View {
             isBiometrySupported: BiometricAuth.isAvailable
         ) {
         case .authCheck:
-            isShowingAuthCheck = true
+            tapToCheck = tap
         case .biometrics:
-            await authorizeWithBiometrics()
+            await authorizeWithBiometrics(tap)
         case .none:
-            await performAuthorization()
+            await performAuthorization(tap)
         }
     }
 
     @MainActor
-    private func authorizeWithBiometrics() async {
+    private func authorizeWithBiometrics(_ tap: AuthorizeTap) async {
         let biometricResult = await BiometricAuth.authenticate()
 
         switch biometricResult {
         case .success:
-            await performAuthorization()
+            await performAuthorization(tap)
         case .cancelled:
             state = .authorize
         case let .failed(message):
@@ -755,10 +764,10 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     @MainActor
-    private func performAuthorization() async {
+    private func performAuthorization(_ tap: AuthorizeTap) async {
         guard state == .authorizing else { return }
         if let shop = config.request.shop {
-            await authorizeShop(shop)
+            await authorizeShop(shop, tap)
             return
         }
         do {
@@ -818,18 +827,17 @@ struct PubkyAuthApprovalSheet: View {
 
     /// Approves the shop, whether or not the user stays to see how it ends.
     @MainActor
-    private func authorizeShop(_ shop: PaykitShopRequest) async {
+    private func authorizeShop(_ shop: PaykitShopRequest, _ tap: AuthorizeTap) async {
         let link = config.request.rawUrl
-        let isStillUnlocked = app.lockCheck()
         do {
             try await PubkyAuthShopAuthorization(
-                approve: { [shownPublicKey] in
+                approve: { [shownPublicKey = tap.publicKey] in
                     try await PaykitAppApproval().approve(shop, link: link, shownPublicKey: shownPublicKey)
                 },
                 show: {
                     state = $0
                     if $0 == .success {
-                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !isStillUnlocked())
+                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
                     }
                 }
             ).run()
