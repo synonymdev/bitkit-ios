@@ -292,6 +292,17 @@ final class PaykitSubscriptionTests: XCTestCase {
 
     // MARK: Dates and status
 
+    func testAReviewSaysHowOftenASubscriptionIsDue() throws {
+        XCTAssertEqual(try SubscriptionFrequency.title(recurrence()), t("subscriptions__monthly_subscription"))
+        for (unit, key) in [
+            (RecurrenceUnit.day, "subscriptions__every_days"), (.week, "subscriptions__every_weeks"), (.month, "subscriptions__every_months"),
+            (.year, "subscriptions__every_years"),
+        ] {
+            XCTAssertEqual(try SubscriptionFrequency.title(recurrence(every: 3, unit: unit)), t(key, variables: ["count": "3"]))
+        }
+        XCTAssertEqual(try SubscriptionFrequency.title(recurrence(unit: .hour)), t("subscriptions__unsupported_frequency"))
+    }
+
     func testExpiredSubscriptionEndDateFallsBackToLastPaidPeriod() throws {
         let openEnded = try created(.accepted, paid: [period(january, february), period(february, march)])
 
