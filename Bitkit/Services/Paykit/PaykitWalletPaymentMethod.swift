@@ -906,8 +906,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     ) throws {
         let isCancelled = Task.isCancelled || !isWalletOpen()
         let refusal = isCancelled ? nil : PaykitRailCancellation.request?.refusal
-        guard isCancelled || refusal != nil || error is CancellationError || reason == "cancelled" else { return }
-        let why = refusal?.rawValue ?? "cancelled"
+        guard isCancelled || refusal != nil || error is CancellationError || reason == PaykitMethodAttempt.cancelled else { return }
+        let why = refusal?.rawValue ?? PaykitMethodAttempt.cancelled
         _ = try markFailed(attempt, reason: why, with: change)
         throw MethodError.NotSubmitted(reason: why)
     }

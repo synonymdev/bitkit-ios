@@ -93,6 +93,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isAppActive: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
     private let isBehind: @Sendable (PaykitAutomaticPaymentsWallet) -> Bool
+    private let isStoreLost: @Sendable () -> Bool
     private let pay: Pay
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     private let now: @Sendable () -> Date
@@ -127,6 +128,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isBehind: @escaping @Sendable (PaykitAutomaticPaymentsWallet) -> Bool = {
             PaykitWalletRequests.shared.isBehind($0)
         },
+        isStoreLost: @escaping @Sendable () -> Bool = { PaykitWalletService.isStoreLost },
         pay: @escaping Pay = {
             try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2, isDue: $3)
         },
@@ -141,6 +143,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isAppActive = isAppActive
         self.canPay = canPay
         self.isBehind = isBehind
+        self.isStoreLost = isStoreLost
         self.pay = pay
         self.tell = tell
         self.now = now
@@ -375,7 +378,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                         }
                     }
                 }
-                switch try await payment.value {
+                let result = try await payment.value
+                guard !isCutShort(result) else { return .notPaid }
+                switch result {
                 case .refused(code: "allowance_limit"):
                     continue
                 case let .refused(code) where Self.waitingCodes.contains(code):
@@ -395,7 +400,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     break
                 }
             } catch {
-                guard !Task.isCancelled else { return .notPaid }
+                guard !isInterrupted else { return .notPaid }
                 Logger.warn("A covered request stays the user's to pay: \(PaykitWalletService.describe(error))", context: Self.context)
                 handBack(candidate, forGood: false)
             }
@@ -405,6 +410,21 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard await isOpen(candidate.request.id) else { return .notPaid }
         reachLimit(candidate)
         return .notPaid
+    }
+
+    /// Whether the wallet closes or iOS took its store, so what a payment answers can come from that alone.
+    private var isInterrupted: Bool {
+        Task.isCancelled || isStoreLost()
+    }
+
+    /// Whether that kept the payment from being made: nothing was sent, and the next open wallet goes on with the request.
+    private func isCutShort(_ result: PaykitPayResult?) -> Bool {
+        guard isInterrupted else { return false }
+        switch result {
+        case let .refused(code): return !Self.waitingCodes.contains(code)
+        case let .outcome(.failed(attemptId, _)): return (try? journal.attempt(attemptId))?.wasCutShort == true
+        default: return false
+        }
     }
 
     /// Asked right before Paykit is told to pay, since a payment can wait for another one: whether the Allowance
@@ -520,8 +540,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard !allowances.isEmpty else { return [] }
         let (state, handedBackKeys, leftKeys) = try lock.withLock { try (file.load(), handedBack, leftForGood) }
         let records = Set(allowances.map(\.record.hex))
-        // One a payment was ever started for isn't tried again, whatever became of it.
-        let attempted = try Set(journal.attempts().compactMap(\.paysFor))
+        // One a payment was ever started for isn't tried again, whatever became of it, unless a closing wallet stopped it.
+        let attempted = try Set(journal.attempts().filter { !$0.wasCutShort }.compactMap(\.paysFor))
         return requests.compactMap { request in
             let covering = allowances.filter { Self.covers($0, request, in: state) }
             guard !covering.isEmpty, request.status == .open, request.held == nil, !request.manualOnly,
