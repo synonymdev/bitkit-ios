@@ -5,8 +5,8 @@ import UIKit
 
 /// The wallet calls paying under an Allowance reads.
 protocol PaykitAutomaticPaymentsWallet: Sendable {
-    func allowances() async throws -> [AllowanceView]
-    func requests() async throws -> [OneTimeRequest]
+    func allowances() async throws -> AllowanceList
+    func requests() async throws -> OneTimeRequestList
     func admits(peer: Data) async throws -> Bool
     func appId() async throws -> Data
 }
@@ -206,7 +206,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func payRequests(_ wallet: PaykitAutomaticPaymentsWallet) async throws {
         let isReconciled = lock.withLock { reconciled === wallet as AnyObject }
         let allowances = try await payingAllowances(wallet)
-        let requests = try await wallet.requests()
+        let requests = try await wallet.requests().entries
         guard !Task.isCancelled else { return }
         try leaveOlderRequests(requests, allowances: allowances, isNow: false)
         // Without the user in front of it, iOS could stop the app in the middle of a payment.
@@ -324,7 +324,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     func leaveOlderRequests() async {
         guard let wallet = await wallet() else { return }
         do {
-            try await leaveOlderRequests(wallet.requests(), allowances: payingAllowances(wallet), isNow: true)
+            try await leaveOlderRequests(wallet.requests().entries, allowances: payingAllowances(wallet), isNow: true)
         } catch {
             Logger.warn("Requests before an Allowance not noted: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -382,7 +382,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         guard isEnabled() else { return [] }
         let appId = try await wallet.appId()
         var paying: [AllowanceView] = []
-        for allowance in try await wallet.allowances() where Self.pays(allowance) && !isNotResumed(allowance.record) {
+        for allowance in try await wallet.allowances().entries where Self.pays(allowance) && !isNotResumed(allowance.record) {
             if allowance.isExecuted(by: appId), try await wallet.admits(peer: allowance.counterparty) {
                 paying.append(allowance)
             }

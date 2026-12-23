@@ -35,20 +35,20 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             failsNextRead = true
         }
 
-        func allowances() async throws -> [AllowanceView] {
+        func allowances() async throws -> AllowanceList {
             guard !failsNextRead else {
                 failsNextRead = false
                 throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
             }
-            return views
+            return AllowanceList(entries: views, leftOut: 0)
         }
 
         func appId() async throws -> Data {
             PaykitAutomaticPaymentsTests.appId
         }
 
-        func requests() async throws -> [OneTimeRequest] {
-            listed
+        func requests() async throws -> OneTimeRequestList {
+            OneTimeRequestList(entries: listed, leftOut: 0)
         }
     }
 

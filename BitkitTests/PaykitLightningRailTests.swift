@@ -421,9 +421,9 @@ final class PaykitLightningRailTests: XCTestCase {
         let invoice = EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningBolt11, payload: Self.invoice)
 
         let (offered, outcome) = try await plans.previewing {
-            try await (method.selectEndpoints(candidates: [invoice], amount: payment.amount), method.pay(payment: payment))
+            try await (method.selectEndpoints(candidates: [invoice], requestedAmount: payment.amount), method.pay(payment: payment))
         }
-        let later = try method.selectEndpoints(candidates: [invoice], amount: payment.amount)
+        let later = try method.selectEndpoints(candidates: [invoice], requestedAmount: payment.amount)
 
         XCTAssertEqual(offered.payable, [1])
         XCTAssertEqual(outcome, .failed)

@@ -71,7 +71,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             heldRead = nil
         }
 
-        func allowances() async throws -> [AllowanceView] {
+        func allowances() async throws -> AllowanceList {
             reads += 1
             if failsReadsAfterAccept, calls.contains(where: { $0.hasPrefix("accept ") }) {
                 throw WalletError.Closed
@@ -81,7 +81,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
                 holdsNextRead = false
                 await withCheckedContinuation { heldRead = $0 }
             }
-            return answer
+            return AllowanceList(entries: answer, leftOut: 0)
         }
 
         private var proposeError: Error?
@@ -722,7 +722,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let host = PaykitWalletAllowances(
             wallet: { [wallet] in wallet }, state: stateFile, automaticPayments: automaticPayments, tell: { _ in }, storeChanged: {}
         )
-        let requests = try await paying.requests()
+        let requests = try await paying.requests().entries
         let before = await automaticPayments.covered(among: requests)
         XCTAssertEqual(before, .init(waiting: Set(requests.map(\.id))), "It waits for the Allowance's first grant")
 
@@ -739,8 +739,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         var views: [AllowanceView] = []
         var payee = Data(repeating: 1, count: 32)
 
-        func allowances() async throws -> [AllowanceView] {
-            views
+        func allowances() async throws -> AllowanceList {
+            AllowanceList(entries: views, leftOut: 0)
         }
 
         func appId() async throws -> Data {
@@ -751,12 +751,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             true
         }
 
-        func requests() async throws -> [OneTimeRequest] {
-            [OneTimeRequest(
+        func requests() async throws -> OneTimeRequestList {
+            OneTimeRequestList(entries: [OneTimeRequest(
                 id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
                 held: nil, manualOnly: false, divergent: false, receipt: nil
-            )]
+            )], leftOut: 0)
         }
     }
 

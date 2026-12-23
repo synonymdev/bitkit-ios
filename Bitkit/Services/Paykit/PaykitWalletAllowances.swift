@@ -5,7 +5,7 @@ import Paykit
 /// The wallet calls Allowances need (Paykit host guide, "Allowances").
 protocol PaykitAllowancesWallet: Sendable {
     func appId() async throws -> Data
-    func allowances() async throws -> [AllowanceView]
+    func allowances() async throws -> AllowanceList
     func proposeExecutableAllowance(to: Data, terms: AllowanceTerms, userConfirmed: Bool) async throws -> SentAllowance
     func acceptExecutableAllowance(record: Data, userConfirmed: Bool) async throws -> String
     func acceptAllowance(record: Data) async throws -> String
@@ -245,7 +245,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     func allowances() async throws -> [PaykitAllowance] {
         let wallet = try await openWallet()
-        let views = try await wallet.allowances()
+        let views = try await wallet.allowances().entries
         let appId = try await wallet.appId()
         let limits = storedState().limits
         return views.compactMap {
@@ -342,7 +342,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let wallet = try await openWallet()
         guard lock.withLock({ alarm == nil }) else { return .unavailable }
         var pauses: [PaykitAllowancePause] = []
-        for allowance in try await wallet.allowances() where Self.isPaused(allowance) {
+        for allowance in try await wallet.allowances().entries where Self.isPaused(allowance) {
             do {
                 try await pauses.append(Self.pause(of: allowance, resume: wallet.allowanceResume(record: allowance.record)))
             } catch {
@@ -373,11 +373,11 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     func resumeAutomaticPayments(after pause: PaykitAllowancePause?) async throws {
         let wallet = try await openWallet()
         var failure: Error?
-        for allowance in try await wallet.allowances() where Self.isPaused(allowance) {
+        for allowance in try await wallet.allowances().entries where Self.isPaused(allowance) {
             do {
                 try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
                     // Read again each time: a feed read in between can end it or set another hold.
-                    guard let current = try await wallet.allowances().first(where: { $0.record == allowance.record }), Self.isPaused(current)
+                    guard let current = try await wallet.allowances().entries.first(where: { $0.record == allowance.record }), Self.isPaused(current)
                     else { return }
                     try await resume(current, after: pause, wallet: wallet)
                 }
@@ -435,7 +435,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let allowances: [AllowanceView]
         let appId: Data
         do {
-            allowances = try await wallet.allowances()
+            allowances = try await wallet.allowances().entries
             appId = try await wallet.appId()
         } catch {
             Logger.warn("Allowances not read: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -489,7 +489,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private func announceOffers(_ wallet: PaykitAllowancesWallet) async throws {
         let marked = try lock.withLock { try state.load() }.unannouncedOffers
         guard !marked.isEmpty else { return }
-        let allowances = try await wallet.allowances()
+        let allowances = try await wallet.allowances().entries
         guard !Task.isCancelled else { return }
         let accepted = allowances.filter { $0.status == .accepted && $0.role == .allowee && marked.contains($0.record.hex) }
         let isNew = lock.withLock {

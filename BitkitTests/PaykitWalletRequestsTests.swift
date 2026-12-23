@@ -117,11 +117,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await withCheckedContinuation { untilPaid.append($0) }
         }
 
-        func requests() async throws -> [OneTimeRequest] {
+        func requests() async throws -> OneTimeRequestList {
             if isPaying {
                 await waitForPay()
             }
-            return oneTimeRequests
+            return OneTimeRequestList(entries: oneTimeRequests, leftOut: 0)
         }
 
         private var blocked: Set<Data> = []
@@ -194,8 +194,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.recurring = recurring
         }
 
-        func recurringRequests() async throws -> [RecurringRequest] {
-            recurring
+        func recurringRequests() async throws -> RecurringRequestList {
+            RecurringRequestList(entries: recurring, leftOut: 0)
         }
 
         private(set) var accepted: [(id: RequestId, options: AcceptOptions?)] = []
@@ -223,8 +223,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             Data([7])
         }
 
-        func allowances() async throws -> [AllowanceView] {
-            allowanceViews
+        func allowances() async throws -> AllowanceList {
+            AllowanceList(entries: allowanceViews, leftOut: 0)
         }
 
         func admits(peer _: Data) async throws -> Bool {
@@ -296,12 +296,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.beforeActivity = beforeActivity
         }
 
-        func payeeActivity() async throws -> [PayeeRequest] {
+        func payeeActivity() async throws -> PayeeActivityList {
             try beforeActivity?()
             if let recordsOfSent {
-                return drafts.last.map { recordsOfSent(($0.peer, $0.draft)) } ?? []
+                return PayeeActivityList(entries: drafts.last.map { recordsOfSent(($0.peer, $0.draft)) } ?? [], leftOut: leftOut)
             }
-            return activity.count > 1 ? activity.removeFirst() : activity.first ?? []
+            return PayeeActivityList(entries: activity.count > 1 ? activity.removeFirst() : activity.first ?? [], leftOut: leftOut)
         }
 
         private var leftOut: UInt64 = 0
@@ -309,10 +309,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         /// How many records `payeeActivity` leaves out, as this wallet can't open them.
         func set(leftOut: UInt64) {
             self.leftOut = leftOut
-        }
-
-        func payeeActivityLeftOut() async throws -> UInt64 {
-            leftOut
         }
 
         var deliveries: [String: MessageDelivery] = [:]
@@ -1373,7 +1369,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
                     release.withLock { $0 = continuation }
                     start.yield()
                 }
-                let selection = try? method.selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1500))
+                let selection = try? method.selectEndpoints(candidates: candidates, requestedAmount: PaykitBitcoin.amount(sats: 1500))
                 selected.withLock { $0 = selection?.payable }
             })
             let host = host()
