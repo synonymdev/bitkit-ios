@@ -2146,7 +2146,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaymentRequestEntry.sent(order).amount, PaykitBitcoin.amount(sats: 1500))
     }
 
-    func testARequestThatExpiredOffersNothingOrLacksARateIsNotSent() async throws {
+    func testARequestThatExpiredOffersNothingOrLacksARateOrItsUsdtAmountIsNotSent() async throws {
         let payer = try key(2)
         let price = PaykitAmount(asset: .usd, atomic: 510)
         let endpoint = ListEndpoint(identifier: PaykitUsdt.identifier, payload: "0xabc")
@@ -2159,6 +2159,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             (PaykitRequestOffer(price: price, sats: 0, endpoints: [endpoint], rates: usdtRate), Date(timeIntervalSince1970: 1)),
             (PaykitRequestOffer(price: price, sats: 0, endpoints: [endpoint], rates: []), later),
             (PaykitRequestOffer(price: price, sats: 5100, endpoints: [endpoint, invoice], rates: usdtRate), later),
+            // More than an amount of USDT can say.
+            (PaykitRequestOffer(price: PaykitAmount(asset: .usd, atomic: .max / 100), sats: 0, endpoints: [endpoint], rates: usdtRate), later),
         ] {
             do {
                 _ = try await host().sendRequest(to: payer.publicKey, offer: offer, note: "", expiresAt: expiry)
