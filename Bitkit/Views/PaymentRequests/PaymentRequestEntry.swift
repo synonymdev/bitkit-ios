@@ -123,16 +123,8 @@ enum PaymentRequestEntry: Identifiable {
     }
 
     private var usdtReceiptText: String? {
-        guard case let .sent(request) = self else { return nil }
-        if let payment = request.usdtPayment, let fit = request.usdtPaymentFit {
-            return t(PaymentRequestDisplay.statusKey(fit)) + " · " + usdtExactAmount(payment.units) + " USDT"
-        }
-        guard let units = request.usdtUnits else { return nil }
-        switch request.status {
-        case .proofReceived: return t("wallet__payment_request_status_pending")
-        case .paid: return t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(units) + " USDT"
-        default: return nil
-        }
+        guard case let .sent(request) = self, let received = request.usdtReceived, let fit = request.usdtPaymentFit else { return nil }
+        return t(PaymentRequestDisplay.statusKey(fit)) + " · " + usdtExactAmount(received.units) + " USDT"
     }
 
     /// The balance the payment moved on, nil when what Paykit tells about the request doesn't say.
@@ -144,11 +136,11 @@ enum PaymentRequestEntry: Identifiable {
             }
             return request.paidViaSpending ? .spending : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
         case let .sent(request):
-            guard request.usdtPayment == nil else { return .usdt }
+            guard request.usdtReceived == nil else { return .usdt }
             let options: [PaykitPaymentOption?] = [
                 request.address == nil ? nil : .savings,
                 request.invoice == nil ? nil : .spending,
-                (request.acceptedUsdtUnits ?? request.usdtUnits) == nil ? nil : .usdt,
+                request.usdtUnits == nil ? nil : .usdt,
             ]
             let offered = options.compactMap { $0 }
             guard offered.count > 1 else { return offered.first }

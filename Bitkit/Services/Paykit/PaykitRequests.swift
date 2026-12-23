@@ -42,14 +42,6 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         case sending, requested, accepted, declined, cancelled, proofReceived, paid, failed, expired
     }
 
-    /// A USDT transfer this wallet verified for it, whether or not it pays the request.
-    struct UsdtPayment: Codable, Hashable {
-        /// Its activity's ID.
-        let transfer: String
-        let units: UInt64
-        let receivedAtMs: UInt64
-    }
-
     /// How a USDT transfer fits the request it was made for.
     enum UsdtPaymentFit {
         case beforeRequest, underpaid, afterExpiry, verified
@@ -66,14 +58,13 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     var requestHash: Data?
     var record: Data?
     var status: Status = .sending
-    /// A USDT request's amount in atomic units; `sats` is then 0.
+    /// What it takes in USDT, in atomic units; nil when it can't be paid in it.
     var usdtUnits: UInt64?
     /// A price in US dollars, in cents. `sats` is then what its invoice and address expect at the rate its terms fix, 0 when
     /// it takes no bitcoin.
     var usdCents: UInt64?
-    /// What it expects in USDT, nil when it can't be paid in it.
-    var acceptedUsdtUnits: UInt64?
-    var usdtPayment: UsdtPayment?
+    /// The USDT transfer its payer's proof names, also one that doesn't pay it.
+    var usdtReceived: PaykitUsdtReceived?
     /// The sent request's message ID, whose delivery moves the order on from `sending`.
     var msgId: String?
     /// When this wallet had the full amount, confirmed or settled, in Unix milliseconds, whether or not a proof came.
@@ -83,10 +74,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 
     /// What it asks for, in the smallest unit of its asset.
     var price: PaykitAmount {
-        if let usdCents {
-            return PaykitAmount(asset: .usd, atomic: usdCents)
-        }
-        return usdtUnits.map { PaykitAmount(asset: .usdt, atomic: $0) } ?? PaykitAmount(asset: .btc, atomic: sats)
+        usdCents.map { PaykitAmount(asset: .usd, atomic: $0) } ?? PaykitAmount(asset: .btc, atomic: sats)
     }
 
     /// Why the payer rejected or stopped the request, in the payer's own words, so it is shown as such and says nothing about
@@ -110,12 +98,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
 
     /// nil until a USDT transfer was verified for it.
     var usdtPaymentFit: UsdtPaymentFit? {
-        guard let usdtPayment else { return nil }
-        let receivedAt = Date(timeIntervalSince1970: TimeInterval(usdtPayment.receivedAtMs) / 1000)
+        guard let usdtReceived else { return nil }
+        let receivedAt = Date(timeIntervalSince1970: TimeInterval(usdtReceived.receivedAtMs) / 1000)
         if receivedAt < createdAt.addingTimeInterval(-Self.transferTimeTolerance) {
             return .beforeRequest
         }
-        if let expected = acceptedUsdtUnits ?? usdtUnits, usdtPayment.units < expected {
+        if let usdtUnits, usdtReceived.units < usdtUnits {
             return .underpaid
         }
         if let expiresAt, receivedAt > expiresAt {
@@ -201,16 +189,8 @@ protocol PaykitRequestsHost: Sendable {
     /// keeps it.
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
     func decline(_ id: RequestId) async throws
-    /// Sends a request to `payer` for `sats`, payable to `endpoints`, and keeps the order.
-    func sendRequest(
-        to payer: String,
-        sats: UInt64,
-        note: String,
-        expiresAt: Date?,
-        endpoints: [ListEndpoint]
-    ) async throws -> PaykitSentRequest
     /// Sends a request to `payer` for what `offer` asks, and keeps the order.
-    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date) async throws -> PaykitSentRequest
+    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?) async throws -> PaykitSentRequest
     /// The requests sent, newest first, without those to a blocked payer.
     func sentRequests() async throws -> [PaykitSentRequest]
     func cancelSentRequest(_ id: UUID) async throws
@@ -239,10 +219,6 @@ extension PaykitRequestsHost {
     }
 
     func payContact(_: String, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
-        throw PaykitRequestsError.walletUnavailable
-    }
-
-    func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable
     }
 }

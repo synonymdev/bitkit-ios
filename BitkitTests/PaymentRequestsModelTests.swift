@@ -39,9 +39,7 @@ final class PaymentRequestsModelTests: XCTestCase {
             throw PaykitRequestsError.unknownRequest
         }
 
-        func sendRequest(
-            to _: String, sats _: UInt64, note _: String, expiresAt _: Date?, endpoints _: [ListEndpoint]
-        ) async throws -> PaykitSentRequest {
+        func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
             throw PaykitRequestsError.unknownRequest
         }
 
@@ -291,16 +289,13 @@ final class PaymentRequestsModelTests: XCTestCase {
 
     func testAUsdtPaymentOfASentRequestSaysHowItFitsTheRequest() {
         let day: TimeInterval = 24 * 60 * 60
-        func status(units: UInt64, receivedAfter delay: TimeInterval, priceInUsdt: Bool = true) -> String {
-            var order = PaykitSentRequest(
-                id: UUID(), payer: "pubkypayer", sats: 0, note: "", createdAt: start, expiresAt: start.addingTimeInterval(day),
-                invoice: priceInUsdt ? nil : "lnbcrt1", address: nil, status: .proofReceived
-            )
-            order.usdtUnits = priceInUsdt ? 5_000_000 : nil
-            order.usdCents = priceInUsdt ? nil : 500
-            order.acceptedUsdtUnits = 5_000_000
-            order.usdtPayment = PaykitSentRequest.UsdtPayment(
-                transfer: "0xab:7", units: units, receivedAtMs: UInt64(start.addingTimeInterval(delay).timeIntervalSince1970 * 1000)
+        func status(units: UInt64, receivedAfter delay: TimeInterval) -> String {
+            let order = PaykitSentRequest(
+                id: UUID(), payer: "pubkypayer", sats: 5000, note: "", createdAt: start, expiresAt: start.addingTimeInterval(day),
+                invoice: "lnbcrt1", address: nil, status: .proofReceived, usdtUnits: 5_000_000, usdCents: 500,
+                usdtReceived: PaykitUsdtReceived(
+                    transfer: "0xab:7", units: units, receivedAtMs: UInt64(start.addingTimeInterval(delay).timeIntervalSince1970 * 1000)
+                )
             )
             let entry = PaymentRequestEntry.sent(order)
             XCTAssertEqual(entry.amountStatus, entry.statusText)
@@ -318,12 +313,10 @@ final class PaymentRequestsModelTests: XCTestCase {
             (4_000_000, -day - 60, "wallet__payment_request_before_request"),
         ]
         for testCase in cases {
-            for priceInUsdt in [true, false] {
-                XCTAssertEqual(
-                    status(units: testCase.units, receivedAfter: testCase.delay, priceInUsdt: priceInUsdt),
-                    t(testCase.key) + " · " + usdtExactAmount(testCase.units) + " USDT", "\(testCase)"
-                )
-            }
+            XCTAssertEqual(
+                status(units: testCase.units, receivedAfter: testCase.delay),
+                t(testCase.key) + " · " + usdtExactAmount(testCase.units) + " USDT", "\(testCase)"
+            )
         }
     }
 

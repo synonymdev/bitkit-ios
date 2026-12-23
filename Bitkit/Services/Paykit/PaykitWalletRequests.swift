@@ -222,7 +222,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Orders whose money was looked for since launch, so one long over isn't looked for again.
     private var receivedChecked: Set<UUID> = []
     /// USDT transfers verified for a payer's attempt, until they are kept with their order.
-    private var usdtPayments: [String: PaykitSentRequest.UsdtPayment] = [:]
+    private var usdtTransfers: [String: PaykitUsdtReceived] = [:]
 
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
@@ -628,38 +628,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     // MARK: Payee
 
-    func sendRequest(
-        to payer: String,
-        sats: UInt64,
-        note: String,
-        expiresAt: Date?,
-        endpoints: [ListEndpoint]
-    ) async throws -> PaykitSentRequest {
-        let invoice = endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload
-        let address = endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload
-        let order = PaykitSentRequest(
-            id: UUID(), payer: payer, sats: sats, note: note, createdAt: Date(), expiresAt: expiresAt, invoice: invoice, address: address
-        )
-        return try await send(order, amount: PaykitBitcoin.amount(sats: sats), endpoints: endpoints)
-    }
-
-    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date) async throws -> PaykitSentRequest {
+    func sendRequest(to payer: String, offer: PaykitRequestOffer, note: String, expiresAt: Date?) async throws -> PaykitSentRequest {
         let price = offer.price
         guard price.atomic > 0, !offer.endpoints.isEmpty, offer.hasEveryRate else { throw PaykitRequestsError.requestUnavailable }
-        guard expiresAt > now() else { throw PaykitRequestsError.requestExpired }
+        if let expiresAt, expiresAt <= now() {
+            throw PaykitRequestsError.requestExpired
+        }
         var order = PaykitSentRequest(
             id: UUID(), payer: payer, sats: price.asset == .btc ? price.atomic : offer.sats, note: note, createdAt: now(), expiresAt: expiresAt,
             invoice: offer.endpoints.first { $0.identifier == PaykitBitcoin.lightningBolt11 }?.payload,
             address: offer.endpoints.first { PaykitBitcoin.isOnchain($0.identifier) }?.payload
         )
         order.usdCents = price.asset == .usd ? price.atomic : nil
-        order.usdtUnits = price.asset == .usdt ? price.atomic : nil
-        order.acceptedUsdtUnits = offer.usdtUnits
+        order.usdtUnits = offer.usdtUnits
         // The expiry ends when the payer may pay. The deadline is the latest payment time Paykit credits, so at a fixed rate it
         // leaves time for a payment made before the expiry to confirm on-chain. Without a rate none is set.
         return try await send(
             order, amount: price.wire, endpoints: offer.endpoints,
-            paymentDeadline: offer.rates.isEmpty ? nil : expiresAt.addingTimeInterval(Self.confirmationTime),
+            paymentDeadline: offer.rates.isEmpty ? nil : expiresAt?.addingTimeInterval(Self.confirmationTime),
             conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
         )
     }
@@ -950,24 +936,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Takes a USDT transfer the payment method verified for a payer's attempt. It can tell of the same one again.
     func usdtReceived(attemptId: String, _ payment: PaykitUsdtReceived) {
-        lock.withLock {
-            usdtPayments[attemptId] = PaykitSentRequest.UsdtPayment(
-                transfer: payment.transfer.lowercased(), units: payment.units, receivedAtMs: payment.receivedAtMs
-            )
-        }
+        lock.withLock { usdtTransfers[attemptId] = payment }
     }
 
     /// Keeps each verified USDT transfer with the order it was made for. One transfer never counts for two orders.
     private func keepUsdtPayments(_ records: [PayeeRequest]) throws {
-        guard lock.withLock({ !usdtPayments.isEmpty }) else { return }
+        guard lock.withLock({ !usdtTransfers.isEmpty }) else { return }
         try mutateOrders { orders in
             for record in records {
-                guard let hash = record.requestHash, let attemptId = record.attemptId, let payment = usdtPayments[attemptId],
+                guard let hash = record.requestHash, let attemptId = record.attemptId, let payment = usdtTransfers[attemptId],
                       let index = orders.firstIndex(where: { $0.requestHash == hash })
                 else { continue }
-                usdtPayments[attemptId] = nil
-                guard !orders.contains(where: { $0.requestHash != hash && $0.usdtPayment?.transfer == payment.transfer }) else { continue }
-                orders[index].usdtPayment = payment
+                usdtTransfers[attemptId] = nil
+                guard !orders.contains(where: { $0.requestHash != hash && $0.usdtReceived?.transfer == payment.transfer }) else { continue }
+                orders[index].usdtReceived = payment
             }
         }
     }

@@ -13,7 +13,6 @@ struct PaykitRequestOffer: Equatable {
     /// What it expects in USDT, rounded up as Paykit does, nil when it can't be paid in it.
     var usdtUnits: UInt64? {
         guard endpoints.contains(where: { $0.identifier == PaykitUsdt.identifier }) else { return nil }
-        guard price.asset != .usdt else { return price.atomic }
         return rates.first { $0.asset == PaykitAsset.usdt.rawValue }.flatMap { try? price.quoted(to: .usdt, multiplier: $0.value).atomic }
     }
 

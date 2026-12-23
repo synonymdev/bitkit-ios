@@ -7,6 +7,12 @@ import Paykit
 import XCTest
 
 private extension PaykitWalletRequests {
+    /// Sends a request for `sats` that takes bitcoin only.
+    func sendRequest(to payer: String, sats: UInt64, note: String, expiresAt: Date?, endpoints: [ListEndpoint]) async throws -> PaykitSentRequest {
+        let offer = PaykitRequestOffer(price: PaykitAmount(asset: .btc, atomic: sats), sats: sats, endpoints: endpoints, rates: [])
+        return try await sendRequest(to: payer, offer: offer, note: note, expiresAt: expiresAt)
+    }
+
     /// After a receive that just read the feed to its end.
     func afterReceive(_ wallet: PaykitRequestsWallet) async {
         await afterReceive(wallet, end: .complete, returnedAt: Date())
@@ -2018,7 +2024,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"),
             ListEndpoint(identifier: PaykitBitcoin.onchainIdentifiers()[0], payload: address),
         ]
-        let expiry = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = Date(timeIntervalSince1970: 4_000_000_000)
 
         let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: expiry, endpoints: endpoints)
 
@@ -2030,7 +2036,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(sent.draft.amount, PaykitBitcoin.amount(sats: 1500))
         XCTAssertEqual(sent.draft.destination, .endpoints(endpoints: endpoints))
         XCTAssertEqual(sent.draft.paymentReference, "Lunch")
-        XCTAssertEqual(sent.draft.proposalExpiresAtMs, 1_800_000_000_000)
+        XCTAssertEqual(sent.draft.proposalExpiresAtMs, 4_000_000_000_000)
         XCTAssertNil(sent.draft.recurrence)
         XCTAssertEqual(order.status, .requested)
         XCTAssertEqual(order.requestHash, hash)
@@ -2071,7 +2077,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(order.sats, 5100, "a payment that arrives without a proof is checked against these")
         XCTAssertEqual(order.invoice, "lnbcrt1")
         XCTAssertEqual(order.address, address)
-        XCTAssertEqual(order.acceptedUsdtUnits, 5_100_000)
+        XCTAssertEqual(order.usdtUnits, 5_100_000)
         XCTAssertNil(PaymentRequestEntry.sent(order).paymentOption)
         XCTAssertEqual(PaymentRequestEntry.sent(order).amount, draft.amount)
     }
@@ -2283,7 +2289,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let orders = try XCTUnwrap(orders)
         await wallet.set(duringSend: { orders.set(saveError: CocoaError(.fileWriteOutOfSpace)) })
 
-        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: nil, endpoints: [])
+        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Lunch", expiresAt: nil, endpoints: Self.ownEndpoints)
 
         XCTAssertEqual(order.requestHash, hash)
         XCTAssertEqual(order.status, .requested)
@@ -2297,7 +2303,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 5, count: 32))
         )))
 
-        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: [])
+        let order = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
 
         let drafts = await wallet.drafts
         let reference = try XCTUnwrap(drafts.first).draft.paymentReference
@@ -2316,11 +2322,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let family = "👨‍👩‍👧‍👦"
 
         for note in ["Lunch\nand coffee", String(repeating: "💜", count: 256), String(repeating: family, count: 36)] {
-            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: note, expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: note, expiresAt: nil, endpoints: Self.ownEndpoints)
         }
         do {
             _ = try await host().sendRequest(
-                to: payer.publicKey, sats: 1500, note: String(repeating: family, count: 37), expiresAt: nil, endpoints: []
+                to: payer.publicKey, sats: 1500, note: String(repeating: family, count: 37), expiresAt: nil, endpoints: Self.ownEndpoints
             )
             XCTFail("Paykit takes 256 code points")
         } catch {
@@ -2340,7 +2346,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(sendResult: .failure(WalletError.NotSent(failure: PaykitFakeFailure(code: "not_sent"))))
 
         do {
-            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
             XCTFail("The send error reaches the caller")
         } catch is WalletError {}
 
@@ -2354,7 +2360,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(sendResult: .failure(WalletError.NotSent(failure: PaykitFakeFailure(code: "dispatch_not_admitted"))))
 
         do {
-            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
             XCTFail("The send error reaches the caller")
         } catch PaykitRequestsError.contactCantReceive {}
 
@@ -2596,7 +2602,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testARequestToAKeyThatDoesntReadIsNeverSent() async {
         do {
-            _ = try await host().sendRequest(to: "not-a-key", sats: 1500, note: "", expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: "not-a-key", sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
             XCTFail("An invalid key is refused")
         } catch {
             XCTAssertEqual(error as? PaykitRequestsError, .invalidPublicKey)
@@ -2920,7 +2926,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private func usdtOrder(hash: UInt8 = 5) -> PaykitSentRequest {
         var order = PaykitSentRequest(
             id: UUID(), payer: "payer\(hash)", sats: 0, note: "", createdAt: paidAt, expiresAt: nil, invoice: nil, address: nil,
-            usdtUnits: 5_000_000
+            usdtUnits: 5_000_000, usdCents: 500
         )
         order.requestHash = Data(repeating: hash, count: 32)
         order.status = .requested
@@ -2952,7 +2958,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let saved = try XCTUnwrap(orders.saved.first)
         XCTAssertEqual(saved.status, .paid)
-        XCTAssertEqual(saved.usdtPayment?.transfer, "0xab:7")
+        XCTAssertEqual(saved.usdtReceived?.transfer, "0xab:7")
         XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["0xab:7": .sent])
         XCTAssertEqual(
             PaymentRequestEntry.sent(saved).statusText,
@@ -2999,7 +3005,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         await host.afterReceive(wallet)
 
-        XCTAssertEqual(orders.saved.map { $0.usdtPayment?.transfer }, ["0xab:7", nil])
+        XCTAssertEqual(orders.saved.map { $0.usdtReceived?.transfer }, ["0xab:7", nil])
     }
 
     /// The feed carries what every app of the identity sold, and a shop credits its own payments.
