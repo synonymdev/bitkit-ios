@@ -10,6 +10,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var close: @Sendable (Wallet) async -> Void
         /// Called before `close` when the wallet's identity leaves this device: at a sign-out, a profile deletion or a wipe.
         var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
+        /// Opens the installed wallet for an identity that leaves while none is open; nil when it left nothing to take back.
+        var openForTeardown: @Sendable () async -> Wallet? = { nil }
         var feed: @Sendable (Wallet) async -> Void
         var removeStore: @Sendable () throws -> Void
         /// Called once a start's wallet is open and current.
@@ -24,7 +26,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close(identityLeaves: Bool, then: @Sendable () throws -> Void)
+        case open(PaykitOpenAttempt), close(identityLeaves: Bool, opensInstalled: Bool, then: @Sendable () throws -> Void)
     }
 
     private let operations: Operations
@@ -56,18 +58,22 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         return current
     }
 
-    /// Ends the feed and releases the store's writer, so another handle can open it.
+    /// Ends the feed and releases the store's writer, so another handle can open it. An identity that leaves while no wallet
+    /// is open has the installed one opened for its last calls alone.
     func shutdown(identityLeaves: Bool = false) async {
-        try? await shutdown(identityLeaves: identityLeaves, then: {})
+        try? await shutdown(identityLeaves: identityLeaves, opensInstalled: identityLeaves, then: {})
     }
 
     /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it.
-    func shutdown(identityLeaves: Bool = false, then body: @escaping @Sendable () throws -> Void) async throws {
+    func shutdown(
+        identityLeaves: Bool = false, opensInstalled: Bool = false, then body: @escaping @Sendable () throws -> Void
+    ) async throws {
         endAttempt(identityLeaves: identityLeaves)
-        try await run(.close(identityLeaves: identityLeaves, then: body))
+        try await run(.close(identityLeaves: identityLeaves, opensInstalled: opensInstalled, then: body))
     }
 
-    /// Shuts down, then deletes the store; throws when it could not be deleted.
+    /// Shuts down, then deletes the store; throws when it could not be deleted. It opens no installed wallet: the wipe's own
+    /// shutdown did, while the session was still there.
     func wipe() async throws {
         try await shutdown(identityLeaves: true, then: operations.removeStore)
     }
@@ -110,7 +116,12 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             try await open(attempt)
-        case let .close(identityLeaves, body):
+        case let .close(identityLeaves, opensInstalled, body):
+            if opensInstalled, wallet == nil, let installed = await operations.openForTeardown() {
+                // Closed again within this step, so the store never has two.
+                await operations.identityLeaves(installed)
+                await operations.close(installed)
+            }
             await close(identityLeaves: identityLeaves)
             try body()
         }

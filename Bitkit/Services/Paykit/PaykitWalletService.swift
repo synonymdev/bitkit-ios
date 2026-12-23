@@ -158,7 +158,8 @@ final class PaykitWalletService: Sendable {
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     /// A sign-in through Pubky Ring that still waits ends too. `identityLeaves` is true at a sign-out, a profile deletion and
-    /// a wipe, which take the contacts' payment lists back; after any other close the contacts keep them.
+    /// a wipe, which take the contacts' payment lists back, with no wallet open through the installed one; after any other
+    /// close the contacts keep them.
     func shutdown(identityLeaves: Bool) async {
         await Self.shutDown(ringSignIn, lifecycle, identityLeaves: identityLeaves)
         // The requests screens and the header's count reload, and show none once the wallet is gone.
@@ -198,6 +199,7 @@ final class PaykitWalletService: Sendable {
         identityLeaves: { wallet in
             _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
         },
+        openForTeardown: { await PaykitWalletService.openForWithdrawal() },
         feed: { await PaykitWalletService.runFeed($0) },
         removeStore: { try PaykitWalletService.removeStore() },
         opened: {
@@ -215,6 +217,56 @@ final class PaykitWalletService: Sendable {
             PaykitPaymentWaits.setClosing(false)
         }
     )
+
+    /// The installed wallet, opened only to take the contacts' payment lists back while none is open, as before the node
+    /// started. It pays nothing. Nil when no contact holds a list, no wallet is installed or no session is left to write with.
+    private static func openForWithdrawal() async -> NativeWallet? {
+        guard let identity = heldIdentity(), let state = try? KeychainPaykitEnrollmentStateStore().load(), let appId = state.appId,
+              let records = try? PaykitContactListFile.live.load(), hasListsToWithdraw(records, state, leaving: identity),
+              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
+              let session = await homeserverSession(of: state, PubkySessionService.shared) else { return nil }
+        do {
+            try await PubkySessionService.shared.configureClient()
+            let homeserver = PaykitHomeserver(sessionSecret: {
+                PubkyPublicKeyFormat.matches($0, identity) ? session : nil
+            })
+            return try await walletHost(
+                store: PaykitWalletStore(directory: Env.paykitStorage), homeserver: homeserver, method: PaykitWakePaymentMethod()
+            ).load(appId: appId)
+        } catch {
+            Logger.warn("Paykit wallet not opened to withdraw its payment lists: \(describe(error))", context: context)
+            return nil
+        }
+    }
+
+    /// Whether the identity that leaves still has lists out through the installed wallet. A wallet kept from the identity signed
+    /// in before is never touched, also with the session Ring granted it.
+    static func hasListsToWithdraw(_ records: PaykitContactListRecords, _ state: PaykitEnrollmentState, leaving identity: String) -> Bool {
+        state.matches(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey) && records.hasListsToWithdraw(of: identity)
+    }
+
+    /// The identity signed in, until a sign-out or wipe drops its key.
+    static func heldIdentity(
+        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        storedKey: () -> String? = { try? Keychain.loadString(key: .pubkySecretKey) }
+    ) -> String? {
+        if let adopted {
+            return PubkyPublicKeyFormat.normalized(adopted.pubky)
+        }
+        return heldSecretKeyHex(adopted: nil, storedKey: storedKey).flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
+    }
+
+    /// The session an installed wallet writes with: the one Ring granted it, else the identity's own. A wipe before this
+    /// launch restored the session, as from the PIN screen, uses the stored one.
+    static func homeserverSession(of state: PaykitEnrollmentState, _ sessions: PubkySessionService) async -> String? {
+        if let ringSession = state.ringSession {
+            return ringSession
+        }
+        let session = await withDeadline(listWithdrawalLimit) { try? await sessions.currentOrStoredSession() } ?? nil
+        // The session names the raw key, the enrollment the prefixed one.
+        guard let session, PubkyPublicKeyFormat.matches(session.publicKey, state.identity) else { return nil }
+        return session.sessionSecret
+    }
 
     private static func removeStore() throws {
         if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
@@ -299,12 +351,14 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// The host of the app's wallet: it pays with the app's own payment method.
-    static func walletHost(store: PaykitWalletStore, homeserver: PaykitHomeserver) throws -> WalletHost {
+    /// The host of the app's wallet: it pays with the app's own payment method, unless `method` gives another.
+    static func walletHost(
+        store: PaykitWalletStore, homeserver: PaykitHomeserver, method: PaymentMethod? = nil
+    ) throws -> WalletHost {
         try WalletHost(
             store: store,
             homeserver: homeserver,
-            method: PaykitWalletPaymentMethod(
+            method: method ?? PaykitWalletPaymentMethod(
                 rails: PaykitLivePaymentRails.shared,
                 onUsdtReceived: { _, payer, payment in
                     guard let publicKey = try? PaykitWalletContacts.publicKey(payer) else { return }

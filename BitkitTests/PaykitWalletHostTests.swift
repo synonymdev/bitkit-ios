@@ -882,7 +882,9 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
-    private func makeLifecycle(_ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false) -> PaykitWalletLifecycle<String> {
+    private func makeLifecycle(
+        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false, installed: String? = nil, holdLeaving: Bool = false
+    ) -> PaykitWalletLifecycle<String> {
         PaykitWalletLifecycle(operations: .init(
             open: { attempt in
                 let name = recorder.opening(attempt)
@@ -895,7 +897,13 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 return name
             },
             close: { recorder.record("close \($0)") },
-            identityLeaves: { recorder.record("identity leaves \($0)") },
+            identityLeaves: {
+                recorder.record("identity leaves \($0)")
+                while holdLeaving, !recorder.released {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+            },
+            openForTeardown: { installed },
             feed: { wallet in
                 recorder.record("feed \(wallet)")
                 while !Task.isCancelled {
@@ -1208,6 +1216,33 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(wiped, ["identity leaves wallet3", "close wallet3"])
     }
 
+    func testAnIdentityThatLeavesWithNoWalletOpenUsesTheInstalledOneWhichClosesBeforeAStart() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, installed: "installed", holdLeaving: true)
+
+        let shutdown = Task { await lifecycle.shutdown(identityLeaves: true) }
+        await waitUntil { recorder.events.contains("identity leaves installed") }
+        let open = await lifecycle.wallet
+        XCTAssertNil(open, "It never counts as the running wallet")
+        let start = Task { await lifecycle.start() }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertNil(recorder.attempt, "A start waits for it, so the store never has two")
+        recorder.release()
+        await shutdown.value
+        _ = await start.value
+
+        await waitUntil { recorder.events.contains("feed wallet1") }
+        XCTAssertEqual(Array(recorder.events.prefix(3)), ["identity leaves installed", "close installed", "marker wallet1"])
+
+        // The open wallet makes its own last calls. A close that isn't the identity's end opens none, nor does the removal of
+        // the store, after which the session is gone.
+        await lifecycle.shutdown(identityLeaves: true)
+        await lifecycle.shutdown()
+        try await lifecycle.wipe()
+        XCTAssertEqual(recorder.events.filter { $0.contains("leaves") }, ["identity leaves installed", "identity leaves wallet1"])
+        XCTAssertEqual(recorder.events.filter { $0 == "close installed" }.count, 1)
+    }
+
     func testAShutdownKeepsTheStoreAndOnlyAWipeRemovesIt() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
@@ -1222,6 +1257,24 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 }
 
 final class PaykitWalletServiceTests: XCTestCase {
+    /// As when A signs out offline, B signs in and the wallet is wiped before B's opens: A's enrollment is still the one kept.
+    func testOnlyTheIdentityThatLeavesHasItsListsTakenBack() throws {
+        let secret = String(repeating: "01", count: 32)
+        let own = try PubkyProfileManager.publicKeyFromSecretKey(secret)
+        let another = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
+        XCTAssertEqual(PaykitWalletService.heldIdentity(adopted: nil, storedKey: { secret }), own)
+        XCTAssertEqual(PaykitWalletService.heldIdentity(adopted: ("ring", String(another.dropFirst(5))), storedKey: { secret }), another)
+        XCTAssertNil(PaykitWalletService.heldIdentity(adopted: nil, storedKey: { nil }), "Signed out")
+
+        var state = try PaykitEnrollmentState.fresh(identity: own, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        state.ringSession = "ring"
+        var records = PaykitContactListRecords(identity: own)
+        XCTAssertFalse(PaykitWalletService.hasListsToWithdraw(records, state, leaving: own))
+        records.withdrawing = [another]
+        XCTAssertTrue(PaykitWalletService.hasListsToWithdraw(records, state, leaving: own))
+        XCTAssertFalse(PaykitWalletService.hasListsToWithdraw(records, state, leaving: another))
+    }
+
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
         let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .renewalSeen))
         let alsoHandled = WalletEvent(id: Data([2]), owners: [], data: .other)

@@ -1188,6 +1188,8 @@ final class PaykitContactListsTests: XCTestCase {
         }
 
         // Also after a relaunch.
+        let identity = try key(99).publicKey
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity))
         let relaunched = makeLists()
         for expected in [3, 3] {
             await receive(relaunched, wallet)
@@ -1200,6 +1202,7 @@ final class PaykitContactListsTests: XCTestCase {
             withdrawals = await wallet.withdrawn.count
             XCTAssertEqual(withdrawals, expected, "Nothing more once Paykit kept it")
         }
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity))
         let published = await wallet.published
         XCTAssertEqual(published.count, 1)
     }
@@ -1381,8 +1384,12 @@ final class PaykitContactListsTests: XCTestCase {
         let wallet = try makeWallet([alice, bob])
         let lists = makeLists()
         await receive(lists, wallet)
+        let given = try PaykitContactListFile(url: file).load()
+        XCTAssertTrue(try given.hasListsToWithdraw(of: key(99).publicKey))
+        XCTAssertFalse(try given.hasListsToWithdraw(of: key(98).publicKey), "Another identity's lists")
 
         await lists.withdrawAll(wallet)
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey))
         await lists.contactSaved(alice.publicKey)
         await lists.railsChanged()
         lists.nodeSynced(true)

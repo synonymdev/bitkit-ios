@@ -71,6 +71,11 @@ struct PaykitContactListRecords: Codable, Equatable {
             paymentHashes[contact] = (paymentHashes[contact, default: []] + [hash]).suffix(Self.keptPaymentHashes)
         }
     }
+
+    /// Whether a contact may still hold a list `identity` gave them, which it takes back when it leaves this device.
+    func hasListsToWithdraw(of identity: String) -> Bool {
+        PubkyPublicKeyFormat.matches(self.identity, identity) && !(lists.isEmpty && withdrawing.isEmpty)
+    }
 }
 
 /// Keeps the records beside the Paykit store, which is deleted as a whole.
