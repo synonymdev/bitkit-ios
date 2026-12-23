@@ -541,6 +541,29 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertEqual(reveals.count, 1, "Nothing more is revealed once the wallet was wiped")
     }
 
+    func testAWipeWhileAnOldAddressIsWorkedOutKeepsTheOthersOutOfTheNextWallet() async throws {
+        let holder = StoreHolder()
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: .init(
+            resolve: { addressType, index in
+                guard index == 2 else { return AddressWallet.address(index, addressType: addressType) }
+                await holder.store?.clear()
+                await holder.store?.restoreBackup(
+                    nil, givenAddresses: ["next": [PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 1)]]
+                )
+                throw URLError(.notConnectedToInternet)
+            },
+            reveal: { _, _, _ in }
+        ))
+        holder.store = store
+        await store.restoreBackup(nil, givenAddresses: ["contact": [1, 2].map { PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: $0) }])
+
+        _ = await store.contact(forAddresses: [])
+
+        let given = await store.givenAddressesSnapshot()
+        XCTAssertEqual(given?.keys.sorted(), ["next"])
+        XCTAssertEqual(given?["next"]?.map(\.address), [nil], "The wiped wallet's address isn't the next one's")
+    }
+
     func testTheReservedCheckWalksTheRestoredCeilingAndExplicitIndexesOnceEach() async throws {
         let defaults = try makeIsolatedDefaults()
         try seedLedger(defaults, reservedIndexes: [1, 2, 4], restoredCeiling: 2)
