@@ -29,6 +29,8 @@ On iOS, Ring identities are selected from the shared identity list. There is no 
 6. Tap a due subscription reminder with Bitkit open, then repeat with Bitkit closed before the tap.
    After unlock the tap opens the confirmation (`PaymentRequestConfirm`) of that exact unpaid period,
    also when tapped the moment the period starts, and never says that the request is unavailable.
+   With Bitkit closed and the payer paying from a Lightning channel, the swipe (`GRAB`) may load while
+   the wallet starts and then becomes available by itself, without a message that nothing can pay it.
    Record tap-to-screen timing separately from wallet open and unlock.
 7. Pay that period, then verify its reminder is gone and the next one is scheduled for the following
    billing boundary. Cancel the subscription and verify no further reminder is posted.
