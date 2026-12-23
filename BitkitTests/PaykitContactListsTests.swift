@@ -349,6 +349,42 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
     }
 
+    func testAnUnsentListWithoutLightningThatCantBeUsedAnyMoreIsNotSentForWantOfAnInvoice() async throws {
+        let reasons: [(name: String, change: (inout FakeSources.State) -> Void)] = [
+            ("address type no longer watched", { $0.unwatched = ["bcrt1qlist1"] }),
+            ("USDT switched on", { $0.usdtAddress = "0xabc" }),
+        ]
+        let obstacles: [(name: String, change: (inout FakeSources.State) -> Void, sent: [String])] = [
+            ("no invoice can be made", { $0.failsInvoices = true }, []),
+            ("the invoice names no way to this wallet", { $0.hasRouteHints = false }, ["bcrt1qlist2"]),
+        ]
+        for reason in reasons {
+            for obstacle in obstacles {
+                let name = "\(reason.name), \(obstacle.name)"
+                try? FileManager.default.removeItem(at: file)
+                source.update {
+                    $0 = FakeSources.State()
+                    $0.rails.lightning = .unavailable
+                }
+                let wallet = try makeWallet([key(1)])
+                await wallet.failNextPublishes([Offline()])
+                let lists = makeLists()
+                await receive(lists, wallet)
+
+                source.update {
+                    reason.change(&$0)
+                    obstacle.change(&$0)
+                    $0.rails.lightning = .ready
+                    $0.now += 60
+                }
+                await receive(lists, wallet)
+
+                let published = await wallet.published
+                XCTAssertEqual(published.map(\.address), obstacle.sent, name)
+            }
+        }
+    }
+
     func testASparkInvoiceIsReplacedOnlyWhenAnExitTakesSparkOffLightning() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()

@@ -462,14 +462,16 @@ actor PaykitContactLists {
             if !rails.canPay(invoice) {
                 return .invoiceUnpayable
             }
-        } else if rails.lightning == .ready, !isUnreachable {
-            return .lightningReady
         }
         if !sources.isWatched(list.address) {
             return .addressUnwatched
         }
         if usdt.isKnown, usdt.address != list.usdtAddress {
             return .usdtChanged
+        }
+        // Last of what the list itself says: such a list still goes out when no invoice can be made.
+        if list.invoice == nil, rails.lightning == .ready, !isUnreachable {
+            return .lightningReady
         }
         // Until Paykit took the kept list, what it says is about the one before.
         if let waiting, list.isSent, waiting != .notDelivered || list.madeAt + Self.undeliveredPauseSecs <= sources.now() {
