@@ -1,6 +1,7 @@
 @testable import Bitkit
 import Combine
 import LDKNode
+import os
 import XCTest
 
 /// Tests for the multi-address-type feature in SettingsViewModel.
@@ -161,6 +162,38 @@ final class AddressTypeSettingsTests: XCTestCase {
         settings.addressTypesToMonitor = [.nativeSegwit]
         try await BackupService.applyMergedWallet(additions, reservations: reservations)
         XCTAssertEqual(settings.addressTypesToMonitor, [.nativeSegwit], "A type the user turned off stays off until it is given out again")
+    }
+
+    func testAWipeEndsWhatAMergeStillDoesOnTheNodeBeforeTheNextWalletRuns() async throws {
+        let reachedNextWallet = expectation(description: "The next wallet's node was touched")
+        reachedNextWallet.isInverted = true
+        reachedNextWallet.assertForOverFulfill = false
+        let wiped = expectation(description: "Wiped while the first type was added")
+        wiped.assertForOverFulfill = false
+        let isWiped = OSAllocatedUnfairLock(initialState: false)
+        let touchNode: @Sendable () -> Void = {
+            if isWiped.withLock({ $0 }) {
+                reachedNextWallet.fulfill()
+            }
+        }
+        let reservations = ReceiveAddressReservationStore(defaults: .standard, operations: .init(
+            resolve: { _, index in "\(index)" },
+            reveal: { _, _, _ in touchNode() }
+        ))
+        settings.addressTypesToMonitor = [.nativeSegwit]
+        var additions = BackupMerge.WalletAdditions()
+        additions.reservedReceiveIndexCeilings = ["taproot": 4, "legacy": 2]
+
+        try await BackupService.applyMergedWallet(additions, reservations: reservations, monitorOnNode: { _, _ in
+            touchNode()
+            await reservations.clear()
+            await reservations.restoreBackup(["nativeSegwit": 3])
+            isWiped.withLock { $0 = true }
+            wiped.fulfill()
+        })
+
+        await fulfillment(of: [wiped], timeout: 5)
+        await fulfillment(of: [reachedNextWallet], timeout: 0.5)
     }
 
     // MARK: - Required refund address type

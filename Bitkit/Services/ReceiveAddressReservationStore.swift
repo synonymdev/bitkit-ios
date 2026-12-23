@@ -320,11 +320,17 @@ actor ReceiveAddressReservationStore {
         return info
     }
 
-    /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs, once the user
-    /// monitors another address type, and once another device's reservations joined, which this node may not have reached.
-    static func revealReservedForWallet(_ store: ReceiveAddressReservationStore = .shared) async {
+    /// Reveals the app wallet's reserved addresses while no wipe holds wallet work: once the node runs and once the user
+    /// monitors another address type.
+    static func revealReservedForWallet() async {
+        await shared.revealReserved(isCurrent: shared.walletCheck())
+    }
+
+    /// Whether the wallet of this call is still the app's and no wipe holds wallet work, for work that outlives its caller.
+    nonisolated func walletCheck() async -> @Sendable () -> Bool {
+        let started = walletEpoch.withLock { $0 }
         let wipe = await MainActor.run { WipeCoordinator.shared }
-        await store.revealReserved(isCurrent: { wipe.allowsWalletWork })
+        return { [walletEpoch] in wipe.allowsWalletWork && walletEpoch.withLock { $0 } == started }
     }
 
     /// Reveals each monitored address type up to its highest reserved index once the node runs, as 3.2.0 did, so a

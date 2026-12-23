@@ -582,12 +582,17 @@ class SettingsViewModel: NSObject, ObservableObject {
         addressTypes.forEach(ensureMonitoring)
     }
 
-    /// Has the running node watch types `ensureMonitoring` just added. One that isn't running does from its next start.
-    func monitorOnRunningNode(_ addressTypes: Set<AddressScriptType>) async {
+    typealias MonitorOnNode = @Sendable (AddressScriptType, _ isCurrent: @escaping @Sendable () -> Bool) async throws -> Void
+
+    /// Has the running node watch types `ensureMonitoring` just added, until `isCurrent` says their wallet is gone. One that
+    /// isn't running does from its next start.
+    func monitorOnRunningNode(_ addressTypes: Set<AddressScriptType>, isCurrent: @escaping @Sendable () -> Bool, monitor: MonitorOnNode) async {
         for addressType in addressTypes where !lightningService.listMonitoredAddressTypes().contains(addressType) {
+            guard isCurrent() else { return }
             do {
-                try await lightningService.addAddressTypeToMonitor(addressType)
+                try await monitor(addressType, isCurrent)
             } catch {
+                guard isCurrent() else { return }
                 guard !Self.nodeAlreadyInDesiredState(error, enabled: true) else { continue }
                 Logger.warn("\(addressType) is monitored only from the node's next start: \(error)", context: "SettingsViewModel")
             }
