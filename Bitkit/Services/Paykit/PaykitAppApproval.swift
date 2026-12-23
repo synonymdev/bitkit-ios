@@ -480,7 +480,7 @@ struct PaykitAppApproval: Sendable {
             if let earlier, let last = named.last, named.count > earlier {
                 kept = approvals.remove(at: last).outcome
             }
-            await finishSetups(of: approvals, signer: signer)
+            await finishSetups(of: approvals, besides: link, signer: signer)
             await Self.tell(progress.endResume(approvals).filter { kept == nil || $0.appId != shop.appId })
             return kept
         } catch {
@@ -512,12 +512,14 @@ struct PaykitAppApproval: Sendable {
         return resumed.approvals
     }
 
-    private func finishSetups(of approvals: [ResumedAppApproval], signer: PaykitAppSigner) async {
+    /// - Parameter link: The link whose call resumed these. None is surely its own, also when it was open before.
+    private func finishSetups(of approvals: [ResumedAppApproval], besides link: String? = nil, signer: PaykitAppSigner) async {
         let progress = signer.wallet.progress
         progress.settle(approvals)
         for (index, approval) in approvals.enumerated() where approval.outcome == .completed {
             let appId = approval.appId
-            let isNewest = !progress.hasEnded(appId) && !approvals[(index + 1)...].contains { $0.appId == appId }
+            let isTriedAgain = link.map { progress.outcome(of: $0, appId: appId) != nil } ?? false
+            let isNewest = !isTriedAgain && !progress.hasEnded(appId) && !approvals[(index + 1)...].contains { $0.appId == appId }
             await finishSetup(
                 appId: appId, waitingLinks: progress.waitingLinks(appId, isNewest: isNewest), secretKeyHex: signer.secretKeyHex
             )
