@@ -313,6 +313,7 @@ actor PaykitContactLists {
         wallet = nil
         isPassOwed = false
         removed = []
+        endedRemovals = []
         retries = [:]
         isUnreachable = false
         contactsChanged()
@@ -462,14 +463,16 @@ actor PaykitContactLists {
             if !rails.canPay(invoice) {
                 return .invoiceUnpayable
             }
-        } else if rails.lightning == .ready, !isUnreachable {
-            return .lightningReady
         }
         if !sources.isWatched(list.address) {
             return .addressUnwatched
         }
         if usdt.isKnown, usdt.address != list.usdtAddress {
             return .usdtChanged
+        }
+        // Last of what the list itself says: such a list still goes out when no invoice can be made.
+        if list.invoice == nil, rails.lightning == .ready, !isUnreachable {
+            return .lightningReady
         }
         // Until Paykit took the kept list, what it says is about the one before.
         if let waiting, list.isSent, waiting != .notDelivered || list.madeAt + Self.undeliveredPauseSecs <= sources.now() {
@@ -505,16 +508,16 @@ actor PaykitContactLists {
     /// Another phone on this wallet may have given its address away too. The pass that follows makes a new list.
     private func drop(_ list: PaykitContactListRecords.List, of contact: String) throws {
         Logger.info("Private payment list dropped: another phone reserved its address", context: Self.context)
-        isPassOwed = true
         try file.update { records in
             if records.lists[contact] == list {
                 records.lists[contact] = nil
             }
         }
+        isPassOwed = true
     }
 
     private func sendLists(to contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
-        for contact in contacts {
+        for contact in contacts where !removed.contains(contact) {
             guard let list = try file.load().lists[contact], !list.isSent else { continue }
             // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since.
             let isTheirs = await sources.startSending(list.address, contact, list.isBackedUp)

@@ -1038,9 +1038,13 @@ class BackupService {
         paykitWallet: PaykitWalletBackupStore = .keychain,
         attempts: OnchainSendAttemptService = .shared,
         legacyPaykit: LegacyPaykitWalletBackup.Storage = .keychain,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        monitorOnNode: @escaping SettingsViewModel.MonitorOnNode = {
+            try await LightningService.shared.addAddressTypeToMonitor($0, isCurrent: $1)
+        }
     ) async throws {
         guard !additions.isEmpty else { return }
+        let isCurrent = await reservations.walletCheck()
         if !additions.transfers.isEmpty {
             let claimed = await MainActor.run { () -> Set<String>? in
                 guard let balances = LightningService.shared.balances else { return nil }
@@ -1059,10 +1063,11 @@ class BackupService {
             givenAddresses: additions.givenAddresses,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
-        // On its own, so a node that is busy or not running never holds up the backup.
+        // On its own, so a node that is busy or not running never holds up the backup. A wipe doesn't wait for it.
         Task.detached {
-            await SettingsViewModel.shared.monitorOnRunningNode(addressTypes)
-            await ReceiveAddressReservationStore.revealReservedForWallet(reservations)
+            await SettingsViewModel.shared.monitorOnRunningNode(addressTypes, isCurrent: isCurrent, monitor: monitorOnNode)
+            // This node may not have reached the addresses the other device reserved.
+            await reservations.revealReserved(isCurrent: isCurrent)
         }
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
             try await LegacyPaykitWalletBackup.add(

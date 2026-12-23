@@ -342,6 +342,24 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertEqual(holder, bob)
     }
 
+    func testAnAddressWhoseListNeverWentOutIsNoContactsOnceTheOtherPhonesBackupNamesItAsPublished() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        let unsent = try await store.newAddress(for: bob, addressType: .nativeSegwit, isForList: true)
+        let sent = try await store.newAddress(for: bob, addressType: .nativeSegwit, isForList: true)
+        let isSending = await store.startSending(sent, to: bob, isBackedUp: false)
+        XCTAssertTrue(isSending)
+
+        // Published by an earlier version, without a reserved index that reaches them.
+        await store.mergeBackup([:], legacyPublicAddresses: [unsent, sent])
+
+        let given = await store.givenAddressesSnapshot()
+        XCTAssertEqual(given, [bob: [PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 1, address: sent)]])
+        let holder = await store.contact(forAddresses: [unsent])
+        XCTAssertNil(holder)
+        let highest = await store.backupSnapshot()
+        XCTAssertEqual(highest, ["nativeSegwit": 1], "No address becomes free again")
+    }
+
     private func giveThree(to contact: String, by store: ReceiveAddressReservationStore) async throws -> [String] {
         var addresses: [String] = []
         for _ in 0 ..< 3 {

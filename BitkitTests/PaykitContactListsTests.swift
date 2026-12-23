@@ -355,6 +355,42 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
     }
 
+    func testAnUnsentListWithoutLightningThatCantBeUsedAnyMoreIsNotSentForWantOfAnInvoice() async throws {
+        let reasons: [(name: String, change: (inout FakeSources.State) -> Void)] = [
+            ("address type no longer watched", { $0.unwatched = ["bcrt1qlist1"] }),
+            ("USDT switched on", { $0.usdtAddress = "0xabc" }),
+        ]
+        let obstacles: [(name: String, change: (inout FakeSources.State) -> Void, sent: [String])] = [
+            ("no invoice can be made", { $0.failsInvoices = true }, []),
+            ("the invoice names no way to this wallet", { $0.hasRouteHints = false }, ["bcrt1qlist2"]),
+        ]
+        for reason in reasons {
+            for obstacle in obstacles {
+                let name = "\(reason.name), \(obstacle.name)"
+                try? FileManager.default.removeItem(at: file)
+                source.update {
+                    $0 = FakeSources.State()
+                    $0.rails.lightning = .unavailable
+                }
+                let wallet = try makeWallet([key(1)])
+                await wallet.failNextPublishes([Offline()])
+                let lists = makeLists()
+                await receive(lists, wallet)
+
+                source.update {
+                    reason.change(&$0)
+                    obstacle.change(&$0)
+                    $0.rails.lightning = .ready
+                    $0.now += 60
+                }
+                await receive(lists, wallet)
+
+                let published = await wallet.published
+                XCTAssertEqual(published.map(\.address), obstacle.sent, name)
+            }
+        }
+    }
+
     func testASparkInvoiceIsReplacedOnlyWhenAnExitTakesSparkOffLightning() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()
@@ -506,6 +542,33 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(tries.map(\.address), ["bcrt1qlist2", "bcrt1qlist3"])
         XCTAssertEqual(tries.map(\.invoice), ["lnbcrt2", "lnbcrt3"])
         XCTAssertEqual(source.update { $0.backups }, 2, "The new list is backed up before it goes out too")
+    }
+
+    func testAListThatCantBeDroppedIsTriedOnceAPassAndNeverGoesOut() async throws {
+        let file: URL = file
+        source.update {
+            $0.taken = ["bcrt1qlist1"]
+            $0.duringBackup = { [source] in
+                // The record can't be written from the first backup on, and can again at the third.
+                let backups = source.update { $0.backups }
+                if backups == 0 {
+                    try? FileManager.default.removeItem(at: file)
+                    try? FileManager.default.createDirectory(at: file.appendingPathComponent("full"), withIntermediateDirectories: true)
+                } else if backups == 2 {
+                    try? FileManager.default.removeItem(at: file)
+                }
+            }
+        }
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+
+        await receive(lists, wallet)
+        XCTAssertEqual(source.update { $0.backups }, 1)
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+
+        let tries = await wallet.tries
+        XCTAssertEqual(tries.map(\.address), ["bcrt1qlist2"])
     }
 
     func testNeitherAContactsAddressNorOneOfTheWalletsOwnMoneyFromTheOtherPhoneGoesOut() async throws {

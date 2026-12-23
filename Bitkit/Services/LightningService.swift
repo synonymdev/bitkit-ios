@@ -3018,7 +3018,7 @@ extension LightningService {
         }
     }
 
-    func addAddressTypeToMonitor(_ addressType: LDKNode.AddressType) async throws {
+    func addAddressTypeToMonitor(_ addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }) async throws {
         guard let node else {
             throw AppError(serviceError: .nodeNotSetup)
         }
@@ -3029,6 +3029,7 @@ extension LightningService {
         let passphrase = passphraseRaw?.isEmpty == true ? nil : passphraseRaw
 
         try await Self.afterWalletSyncs {
+            guard isCurrent() else { throw CancellationError() }
             try node.addAddressTypeToMonitorWithMnemonic(addressType: addressType, mnemonic: mnemonic, passphrase: passphrase)
         }
     }
