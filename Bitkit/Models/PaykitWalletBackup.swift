@@ -102,11 +102,11 @@ struct PaykitWalletBackup: Codable, Equatable {
         legacyImport(of: identity)["done"] == .bool(true)
     }
 
-    /// Adds contacts taken over, keeping the names already here, and drops the blocked ones: whoever of those the user adds
-    /// back is no longer one the import saved.
-    mutating func addLegacyContacts(_ names: [String: String], blocked: Set<String>, of identity: Data) {
+    /// Adds contacts taken over, keeping the names already here, and drops those that no longer are ones the import saved: the
+    /// blocked, and whom the user added here.
+    mutating func addLegacyContacts(_ names: [String: String], except dropped: Set<String>, of identity: Data) {
         let kept = legacyContactNames(of: identity).merging(names) { here, new in here.isEmpty ? new : here }
-            .filter { !blocked.contains($0.key) }
+            .filter { !dropped.contains($0.key) }
         setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
     }
 
@@ -115,12 +115,32 @@ struct PaykitWalletBackup: Codable, Equatable {
         (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
     }
 
-    /// Adds payments taken over, each in place of the one with its ID, as a later run can read a newer state.
-    mutating func addLegacyPayments(_ payments: [LegacyPaykitPayment], of identity: Data) {
-        guard !payments.isEmpty else { return }
+    /// Adds payments taken over, each in place of a pending one with its ID, as a later run can read a newer state, and drops
+    /// the pending ones that `failed`.
+    mutating func addLegacyPayments(_ payments: [LegacyPaykitPayment], failed: Set<String> = [], of identity: Data) {
         let new = Dictionary(payments.map { ($0.id, $0.json) }) { first, _ in first }
-        let kept = legacyImport(of: identity)["rows"]?.object ?? [:]
-        setLegacyImport("rows", to: .object(kept.merging(new) { _, new in new }), of: identity)
+        let kept = (legacyImport(of: identity)["rows"]?.object ?? [:]).filter { !failed.contains($0.key) || !Self.isPending($0.value) }
+        let all = Self.settled(kept, new)
+        setLegacyImport("rows", to: all.isEmpty ? nil : .object(all), of: identity)
+    }
+
+    private static func isPending(_ payment: JSONValue) -> Bool {
+        payment.object?["kind"] == .string(LegacyPaykitPayment.Kind.pending.rawValue)
+    }
+
+    /// The payments of both: one known to have gone through is never pending again, whoever still says so.
+    private static func settled(_ here: [String: JSONValue], _ new: [String: JSONValue]) -> [String: JSONValue] {
+        here.merging(new) { isPending($0) ? $1 : $0 }
+    }
+
+    /// `imports` of Bitkit 3.2 with each payment still pending there as `other` has it.
+    private static func settlingPayments(in imports: JSONValue, from other: JSONValue) -> JSONValue {
+        guard let all = imports.object, let others = other.object else { return imports }
+        return .object(all.merging(others) { here, theirs in
+            guard var fields = here.object, let payments = fields["rows"]?.object else { return here }
+            fields["rows"] = .object(settled(payments, theirs.object?["rows"]?.object ?? [:]))
+            return .object(fields)
+        })
     }
 
     /// The user was told that the update ended their subscriptions and allowances.
@@ -155,7 +175,7 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
     /// one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added entry by entry
-    /// and field by field, and a part this version doesn't know as a whole.
+    /// and field by field, where a payment pending here ends as it did there, and a part this version doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -164,8 +184,10 @@ struct PaykitWalletBackup: Codable, Equatable {
                 .object(own.merging(theirs) { Self.savedAt($1) > Self.savedAt($0) ? $1 : $0 })
             case let (Part.receipts, .array(own), .array(theirs)):
                 .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
-            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _), (Part.legacyImport, _, _):
+            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _):
                 own.addingMissing(from: theirs)
+            case (Part.legacyImport, _, _):
+                Self.settlingPayments(in: own.addingMissing(from: theirs), from: theirs)
             default:
                 own == .null ? theirs : own
             }

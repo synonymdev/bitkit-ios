@@ -55,12 +55,15 @@ final class PaykitReceiptsTests: XCTestCase {
         let after = PaykitRestoredReceipts(defaults: defaults, orders: here)
         after.restore(backup + ["here"])
         after.restore(["other"])
-        let receipts = PaykitReceipts(restored: after)
+        var isOn = true
+        let receipts = PaykitReceipts(restored: after, isUIEnabled: { isOn })
         await receipts.load()
 
         XCTAssertEqual(receipts.state("SENT"), .sent)
         XCTAssertEqual(receipts.state("other"), .sent)
         XCTAssertEqual(receipts.state("here"), .failed)
+        isOn = false
+        XCTAssertNil(receipts.state("other"), "Switched off, no payment shows its receipt")
         XCTAssertEqual(try after.all(with: here.load()), ["here", "other", "sent"], "The next backup carries the restored ones on")
     }
 
@@ -106,7 +109,7 @@ final class PaykitReceiptsTests: XCTestCase {
                 id: UUID(), payer: "pubkypayer", sats: 1500, note: "", createdAt: Date(timeIntervalSince1970: 50),
                 expiresAt: Date(timeIntervalSince1970: 100), invoice: nil, address: "bcrt1qrequest", status: .requested, usdCents: usdCents
             )
-            return try await received(1500, confirmedAt: confirmedAt).paidAt(request)
+            return try await received(1500, confirmedAt: confirmedAt).payment(request)?.paidAtMs
         }
 
         let inTime = try await paidAt(confirmedAt: 100 + day, usdCents: 150)

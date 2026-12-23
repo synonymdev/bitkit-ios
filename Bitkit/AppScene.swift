@@ -101,6 +101,8 @@ struct AppScene: View {
     @State private var isSceneActive = false
     @State private var isSheetSlidingOut = false
     @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
+    /// The Paykit wallet's shutdown the Dev Settings switch asked for last.
+    @State private var paykitShutdown: Task<Void, Never>?
     @State private var paymentRequests = PaymentRequestsModel()
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
@@ -348,7 +350,7 @@ struct AppScene: View {
             .onChange(of: scenePhase) { _, phase in
                 showPendingExpiryToast()
                 showPendingProfileUpdateToast()
-                showPendingSubscriptionsEndedToast()
+                showPendingSubscriptionsEndedToast(isActive: phase == .active)
                 if phase == .active {
                     presentIfReady()
                 }
@@ -1240,14 +1242,18 @@ struct AppScene: View {
         guard isEnabled else {
             contactsManager.reset()
             paymentRequestPresenter.reset()
-            Task {
+            paykitShutdown = Task {
                 await PaykitWalletService.shared.shutdown(identityLeaves: true)
                 // Without its wallet the list is empty, so nothing more expires.
                 await paymentRequests.load()
             }
             return
         }
-        PubkyProfileManager.startPaykitWallet()
+        Task {
+            // Switched on again at once, the wallet must not open before the shutdown closes it.
+            await paykitShutdown?.value
+            PubkyProfileManager.startPaykitWallet()
+        }
     }
 
     /// The signed-in session whose saved contacts the foreground reads, while contacts are on. The wallet's allow list
@@ -1312,7 +1318,7 @@ struct AppScene: View {
             } catch is CancellationError {
                 return
             } catch {
-                Logger.warn("Failed to import contacts: \(error)", context: "AppScene")
+                Logger.warn("Failed to import contacts: \(PaykitWalletService.describe(error))", context: "AppScene")
             }
         }
         contactImport = (id, task)
@@ -1674,8 +1680,9 @@ struct AppScene: View {
     }
 
     /// Tells once, from the import, that the update ended the user's subscriptions and allowances. It stays until closed.
-    private func showPendingSubscriptionsEndedToast() {
-        guard scenePhase == .active, isPinVerified || !settings.pinEnabled, let session = pubkyProfile.automaticPaykitSession
+    /// A task's `scenePhase` is the one it started with, so by default this goes by the live one.
+    private func showPendingSubscriptionsEndedToast(isActive: Bool? = nil) {
+        guard isActive ?? isSceneActive, isPinVerified || !settings.pinEnabled, let session = pubkyProfile.automaticPaykitSession
         else { return }
         contactsManager.legacyPaykitImport.showDueNotice(for: session.publicKey) {
             app.toast(

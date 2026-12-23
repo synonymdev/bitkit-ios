@@ -2118,12 +2118,16 @@ class BackupService {
         try walletRestoreGate.requireReplacementBackupAllowed()
         let wipeGeneration = try captureWipeGeneration()
         return try await LegacyPaykitWalletBackup.retained(
-            storage: legacyPaykitStorage, sending: OnchainSendAttemptService.shared.blockingAttempt()
+            storage: legacyPaykitStorage, sending: OnchainSendAttemptService.shared.blockingAttempt(),
+            whileCurrent: { write in
+                // Written together with the check, so nothing of a wiped wallet is kept for the next one.
+                try self.stateQueue.sync {
+                    guard !self.isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+                    try write()
+                }
+            }
         ) {
-            let stored = try await self.fetchBackup(BackupCategory.wallet.rawValue)
-            // A wiped wallet's fields are never kept for the next one.
-            try self.requireWipeGeneration(wipeGeneration)
-            return stored
+            try await self.fetchBackup(BackupCategory.wallet.rawValue)
         }
     }
 

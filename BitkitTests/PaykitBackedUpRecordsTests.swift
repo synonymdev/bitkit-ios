@@ -95,7 +95,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         ]
         XCTAssertFalse(backup.isLegacyNoticeShown(of: identity))
 
-        backup.addLegacyContacts([alice: "Alice", nameless: ""], blocked: [], of: identity)
+        backup.addLegacyContacts([alice: "Alice", nameless: ""], except: [], of: identity)
         backup.addLegacyPayments(payments, of: identity)
         backup.setLegacyNoticeShown(of: identity)
         backup.setLegacyImportDone(of: identity)

@@ -1073,7 +1073,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 (try? PaykitWalletContacts.peer(payment.contact)).map { !blocked.contains($0) } ?? false
             }
         } catch {
-            Logger.warn("The payments of Bitkit 3.2 not read: \(error)", context: Self.context)
+            Logger.warn("The payments of Bitkit 3.2 not read: \(PaykitWalletService.describe(error))", context: Self.context)
             return []
         }
     }
