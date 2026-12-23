@@ -5,18 +5,15 @@ import Paykit
 
 /// The answer made for one sign-in link. Delivery can fail after the shop got it, so a retry sends the same bytes again.
 struct PaykitShopAnswer {
+    struct Key: Hashable {
+        let requestHash: Data
+        let claim: PubkyAuthClaim
+    }
+
     let accountId: UUID
     let sharesUsdt: Bool
     let message: Data
     var isDelivered = false
-}
-
-/// The answers made since the app started, by the hash of their request; a link lives for a few minutes.
-@MainActor
-final class PaykitShopAnswers {
-    static let shared = PaykitShopAnswers()
-
-    var byRequest: [Data: PaykitShopAnswer] = [:]
 }
 
 /// Connects the shop whose sign-in link the user accepted: shares the account it watches and, if the user agreed, their USDT
@@ -24,7 +21,6 @@ final class PaykitShopAnswers {
 /// first, and the account is shared once it has.
 @MainActor
 struct PaykitShopConnection {
-    typealias Sign = @Sendable (_ label: String, _ fields: [Data]) async throws -> SignedStatement
     typealias Deliver = @Sendable (_ link: String, _ claim: PubkyAuthClaim, _ message: Data) async throws -> Void
 
     /// What the user chose to share.
@@ -41,26 +37,24 @@ struct PaykitShopConnection {
     private static let messageVersion: UInt8 = 2
 
     var accountManager = WatchOnlyAccountManager.shared
-    var answers = PaykitShopAnswers.shared
     var approval = PaykitAppApproval()
     var records = PaykitAppRecords()
     var ring = PaykitRingShopApproval.shared
     /// Ends when the user leaves the sheet: from then on Pubky Ring isn't opened anymore.
     var visit = PaykitOpenAttempt()
-    var sign: Sign = { label, fields in
-        guard let wallet = await PaykitWalletService.shared.nativeWallet else { throw PaykitAppApprovalError.walletUnavailable }
-        return try await wallet.signStatement(label: label, fields: fields)
-    }
-
     var deliver: Deliver = { link, claim, message in
         try await pubkyDeliverCompanionMessage(
             authUrl: link, queryParameter: PubkyAuthClaim.queryParameter, claimType: claim.rawValue, message: message
         )
     }
 
-    /// The answer already made for a shop's link. One whose account is gone was another wallet's.
-    func answer(for shop: PaykitShopRequest) -> PaykitShopAnswer? {
-        guard let answer = answers.byRequest[shop.requestHash], accountManager.accounts.contains(where: { $0.id == answer.accountId })
+    /// The answer already made for a shop's link, with an account of the current Bitcoin wallet.
+    func answer(
+        for request: PubkyAuthRequest, in wallet: PaykitSigningWallet? = PaykitWalletService.currentSigningWallet
+    ) -> PaykitShopAnswer? {
+        guard let shop = request.shop, let claim = request.bitkitClaim,
+              let answer = wallet?.shopAnswers.withLock({ $0[.init(requestHash: shop.requestHash, claim: claim)] }),
+              accountManager.currentAccount(id: answer.accountId) != nil
         else { return nil }
         return answer
     }
@@ -87,7 +81,7 @@ struct PaykitShopConnection {
         let approver = try await approver(of: request.rawUrl, shop: shop, seller: seller, signer: signer)
         try await signer.wallet.run { _ in records.setName(request.clientID, of: shop.appId, identity: signer.wallet.publicKey) }
         let owner = seller.shop(appId: shop.appId)
-        let made = answer(for: shop)
+        let made = answer(for: request, in: signer.wallet)
 
         var sharedAddress: String?
         if made == nil, request.bitkitClaim?.sharesUsdt == true, isUsdtEnabled(), let approvedAddress = choice.usdtAddress {
@@ -99,46 +93,58 @@ struct PaykitShopConnection {
             try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice)
             return nil
         }
-        guard let claim = request.bitkitClaim else { return try await approve(shop, by: approver, signer: signer) }
+        guard let claim = request.bitkitClaim else { return try await approve(request.rawUrl, of: shop, by: approver, signer: signer) }
 
-        let account = try await account(for: request, owner: owner, made: made, choice: choice)
+        // From here on in the wallet of the approval: once it closed, nothing is set up, signed or sent.
+        let account = try await signer.wallet.run { _ in
+            try await account(for: request, owner: owner, made: made, choice: choice)
+        }
         let attempt = try accountManager.acquireSetupAuthorizationAttempt(id: account.id)
         defer { accountManager.finishSetupAuthorizationAttempt(attempt) }
-        try await accountManager.setShop(owner, id: account.id)
-        // The shop can use the account as soon as it has it, so the account is tracked before it is sent.
         let isNew = account.setupState != .active
+        let answers = signer.wallet.shopAnswers
+        let key = PaykitShopAnswer.Key(requestHash: shop.requestHash, claim: claim)
         do {
-            if isNew {
-                try await accountManager.beginSetupAuthorization(attempt: attempt)
-            } else {
-                try await accountManager.trackReusedAccount(id: account.id)
-            }
-            if made?.isDelivered != true {
-                let answer = if let made {
+            try await signer.wallet.run { _ in
+                // The shop can use the account as soon as it has it, so the account is tracked before it is sent.
+                if isNew {
+                    try await accountManager.beginSetupAuthorization(attempt: attempt)
+                } else {
+                    try await accountManager.trackReusedAccount(id: account.id)
+                }
+                guard made?.isDelivered != true else { return }
+                func make(usdtAddress: String?) async throws -> PaykitShopAnswer {
+                    try await makeAnswer(account: account, shop: shop, seller: seller, signer: signer, usdtAddress: usdtAddress)
+                }
+                var answer = if let made {
                     made
                 } else {
-                    // In the wallet of the approval, so its app signs and no other pubky's.
+                    try await make(usdtAddress: sharedAddress)
+                }
+                if answer.sharesUsdt, !isUsdtEnabled() {
+                    answer = try await make(usdtAddress: nil)
+                }
+                try await accountManager.setShop(owner, id: account.id) { [answer] in
                     try await signer.wallet.run { _ in
-                        try await makeAnswer(account: account, shop: shop, seller: seller, usdtAddress: isUsdtEnabled() ? sharedAddress : nil)
+                        answers.withLock { $0[key] = answer }
+                        try await deliver(request.rawUrl, claim, answer.message)
                     }
                 }
-                answers.byRequest[shop.requestHash] = answer
-                try await deliver(request.rawUrl, claim, answer.message)
-                answers.byRequest[shop.requestHash]?.isDelivered = true
+                answers.withLock { $0[key]?.isDelivered = true }
             }
         } catch {
             if Self.isBeforeSending(error) {
-                answers.byRequest[shop.requestHash] = nil
-                ring.end()
+                answers.withLock { $0[key] = nil }
+                ring.end(request.rawUrl)
             }
             // While an answer is kept the shop may have the account already, so it stays watched.
-            if isNew, answers.byRequest[shop.requestHash] == nil {
+            if isNew, answers.withLock({ $0[key] }) == nil {
                 await cancelSetup(attempt)
             }
             throw error
         }
 
-        let outcome = try await approve(shop, by: approver, signer: signer)
+        let outcome = try await approve(request.rawUrl, of: shop, by: approver, signer: signer)
         // Ring finishes its own approval, so there the account is all that was left.
         let isFinished = if case .ring = approver {
             true
@@ -167,12 +173,14 @@ struct PaykitShopConnection {
         }
     }
 
-    private func approve(_ shop: PaykitShopRequest, by approver: Approver, signer: PaykitAppSigner) async throws -> AppApprovalOutcome? {
+    private func approve(
+        _ link: String, of shop: PaykitShopRequest, by approver: Approver, signer: PaykitAppSigner
+    ) async throws -> AppApprovalOutcome? {
         switch approver {
         case let .bitkit(app):
             return try await approval.approve(app, of: shop, signer: signer)
         case let .ring(outcome):
-            ring.end()
+            ring.end(link)
             return outcome
         }
     }
@@ -181,7 +189,7 @@ struct PaykitShopConnection {
     private func account(
         for request: PubkyAuthRequest, owner: WatchOnlyAccountShop, made: PaykitShopAnswer?, choice: Choice
     ) async throws -> WatchOnlyAccountRecord {
-        if let made, let account = accountManager.accounts.first(where: { $0.id == made.accountId }) {
+        if let made, let account = accountManager.currentAccount(id: made.accountId) {
             return account
         }
         if let unfinished = accountManager.unfinishedAccount(authUrl: request.rawUrl, shop: owner) {
@@ -194,15 +202,18 @@ struct PaykitShopConnection {
     }
 
     private func makeAnswer(
-        account: WatchOnlyAccountRecord, shop: PaykitShopRequest, seller: Seller, usdtAddress: String?
+        account: WatchOnlyAccountRecord, shop: PaykitShopRequest, seller: Seller, signer: PaykitAppSigner, usdtAddress: String?
     ) async throws -> PaykitShopAnswer {
         let payload = try WatchOnlyAccountClaimCodec.encode(record: account)
-        let accountStatement = try await sign(Self.accountLabel, [shop.requestHash, seller.key, payload])
+        let accountStatement = try await signer.wallet.signStatement(
+            label: Self.accountLabel, fields: [shop.requestHash, seller.key, payload]
+        )
         var message = Data([Self.messageVersion]) + payload + accountStatement.signature + accountStatement.certificate
         if let usdtAddress {
             let address = usdtAddress.dropFirst("0x".count).hexaData
             guard address.count == 20 else { throw PubkyAuthRequestError.invalidPaymentDetails }
-            message += try await address + sign(Self.usdtLabel, [shop.requestHash, seller.key, address]).signature
+            let statement = try await signer.wallet.signStatement(label: Self.usdtLabel, fields: [shop.requestHash, seller.key, address])
+            message += address + statement.signature
         }
         return PaykitShopAnswer(accountId: account.id, sharesUsdt: usdtAddress != nil, message: message)
     }

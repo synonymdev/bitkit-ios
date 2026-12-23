@@ -81,6 +81,22 @@ final class PaykitWalletStoreTests: XCTestCase {
         XCTAssertEqual(try second.get(namespace: "ns", key: Data([1])), Data([2]))
     }
 
+    /// A call that outlasts a sign-out or a wipe holds the store until it ends.
+    func testRevokedHandleReadsNothingAndClosesTheDatabase() throws {
+        let store = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try store.acquire(namespace: "ns", owner: Data([1])))
+        XCTAssertTrue(try store.commitIf(namespace: "ns", owner: Data([1]), writes: [.put(key: Data([1]), value: Data([1]))]))
+        let log = PaykitWalletStore.databaseUrl(in: directory).path + "-wal"
+        XCTAssertTrue(FileManager.default.fileExists(atPath: log))
+
+        store.revoke()
+
+        XCTAssertThrowsError(try store.get(namespace: "ns", key: Data([1])))
+        XCTAssertThrowsError(try store.scan(namespace: "ns", prefix: Data(), after: nil, limit: 1))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log), "SQLite removes its log with the last connection")
+        XCTAssertEqual(try PaykitWalletStore(directory: directory).get(namespace: "ns", key: Data([1])), Data([1]))
+    }
+
     func testScanIsAscendingByteOrderWithAfterLimitAndPrefixDelete() throws {
         let store = try PaykitWalletStore(directory: directory)
         let owner = Data([1])

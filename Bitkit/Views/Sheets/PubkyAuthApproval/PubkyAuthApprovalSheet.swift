@@ -198,7 +198,8 @@ struct PubkyAuthApprovalSheet: View {
     let config: PubkyAuthApprovalSheetItem
 
     @State private var state: ApprovalState
-    @State private var isShowingAuthCheck = false
+    /// The tap whose PIN is asked for.
+    @State private var tapToCheck: AuthorizeTap?
     /// What was already made for this link. A retry sends it again, so the user's choices are no longer offered.
     @State private var answer: PaykitShopAnswer?
     @State private var usdtAddress: String?
@@ -217,6 +218,13 @@ struct PubkyAuthApprovalSheet: View {
 
     private var createsIdentity: Bool {
         Self.requiresIdentityCreation(for: config.request, profile: pubkyProfile)
+    }
+
+    /// What the sheet showed when the user tapped Authorize. The PIN or Face ID comes after, and the profile can change behind it.
+    struct AuthorizeTap: Identifiable {
+        let id = UUID()
+        let publicKey: String?
+        let isStillUnlocked: () -> Bool
     }
 
     enum ApprovalState: Equatable {
@@ -251,7 +259,7 @@ struct PubkyAuthApprovalSheet: View {
 
     init(config: PubkyAuthApprovalSheetItem) {
         self.config = config
-        let answer = config.request.shop.flatMap { PaykitShopConnection().answer(for: $0) }
+        let answer = PaykitShopConnection().answer(for: config.request)
         _answer = State(initialValue: answer)
         let isApprovedByRing = PaykitRingShopApproval.shared.approvedLink == config.request.rawUrl
         _state = State(initialValue: Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing))
@@ -330,22 +338,23 @@ struct PubkyAuthApprovalSheet: View {
         }
         .onChange(of: isApprovedByRing, initial: true) { _, isApproved in
             // Whatever the sheet shows by now: the user has authorized the shop here and in Ring.
-            guard isApproved, state.canDismiss, !showsOutcome else { return }
+            guard isApproved, state.canDismiss, !showsOutcome, let choice = ring.approvedChoice(for: config.request.rawUrl) else { return }
             state = .authorizing
-            Task { await authorizeShop() }
+            let tap = AuthorizeTap(publicKey: shownPublicKey, isStillUnlocked: app.lockCheck())
+            Task { await authorizeShop(tap, approvedChoice: choice) }
         }
         .onDisappear(perform: leaveRing)
         .interactiveDismissDisabled(!state.canDismiss)
-        .fullScreenCover(isPresented: $isShowingAuthCheck) {
+        .fullScreenCover(item: $tapToCheck) { tap in
             AuthCheck(
                 onCancel: {
-                    isShowingAuthCheck = false
+                    tapToCheck = nil
                     state = .authorize
                 },
                 onPinVerified: {
-                    isShowingAuthCheck = false
+                    tapToCheck = nil
                     Task {
-                        await performAuthorization()
+                        await performAuthorization(tap)
                     }
                 }
             )
@@ -807,6 +816,7 @@ struct PubkyAuthApprovalSheet: View {
     @MainActor
     private func onAuthorize() async {
         guard state.beginAuthorization() else { return }
+        let tap = AuthorizeTap(publicKey: shownPublicKey, isStillUnlocked: app.lockCheck())
 
         switch resolvePubkyApprovalLocalAuthMode(
             isPinEnabled: settings.pinEnabled,
@@ -814,21 +824,21 @@ struct PubkyAuthApprovalSheet: View {
             isBiometrySupported: BiometricAuth.isAvailable
         ) {
         case .authCheck:
-            isShowingAuthCheck = true
+            tapToCheck = tap
         case .biometrics:
-            await authorizeWithBiometrics()
+            await authorizeWithBiometrics(tap)
         case .none:
-            await performAuthorization()
+            await performAuthorization(tap)
         }
     }
 
     @MainActor
-    private func authorizeWithBiometrics() async {
+    private func authorizeWithBiometrics(_ tap: AuthorizeTap) async {
         let biometricResult = await BiometricAuth.authenticate()
 
         switch biometricResult {
         case .success:
-            await performAuthorization()
+            await performAuthorization(tap)
         case .cancelled:
             state = .authorize
         case let .failed(message):
@@ -838,10 +848,10 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     @MainActor
-    private func performAuthorization() async {
+    private func performAuthorization(_ tap: AuthorizeTap) async {
         guard state == .authorizing else { return }
         guard config.request.shop == nil else {
-            await authorizeShop()
+            await authorizeShop(tap, approvedChoice: ring.approvedChoice(for: config.request.rawUrl))
             return
         }
         do {
@@ -889,37 +899,37 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     /// Approves the shop, whether or not the user stays to see how it ends.
+    /// - Parameter approvedChoice: What the user chose before Ring had the link. What the sheet shows by now doesn't count then.
     @MainActor
-    private func authorizeShop() async {
+    private func authorizeShop(_ tap: AuthorizeTap, approvedChoice: PaykitShopConnection.Choice?) async {
         let visit = PaykitOpenAttempt()
         self.visit = visit
         let link = config.request.rawUrl
-        let choice = ring.approvedChoice(for: link) ?? PaykitShopConnection.Choice(
+        let choice = approvedChoice ?? PaykitShopConnection.Choice(
             accountName: watchOnlyAccountName,
             accountId: offersAccountChoice ? selectedAccountId : nil,
             usdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil
         )
-        let isStillUnlocked = app.lockCheck()
         do {
             try await PubkyAuthShopAuthorization(
-                approve: { [request = config.request, shownPublicKey, usdt, settings] in
+                approve: { [request = config.request, shownPublicKey = tap.publicKey, usdt, settings] in
                     try await PaykitShopConnection(visit: visit).connect(
                         request, shownPublicKey: shownPublicKey, choice: choice,
                         usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
                     )
                 },
-                signIn: ringSignIn(link: link, choice: choice, visit: visit),
+                signIn: ringSignIn(tap, link: link, choice: choice, visit: visit),
                 show: {
                     loadAnswer()
-                    state = $0
+                    state = $0 == .authorize ? authorizeAgain(approvedChoice) : $0
                     if $0 == .success {
-                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !isStillUnlocked())
+                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
                     }
                 }
             ).run()
         } catch is CancellationError {
             loadAnswer()
-            state = .authorize
+            state = authorizeAgain(approvedChoice)
         } catch {
             loadAnswer()
             Logger.error("Failed to approve a shop: \(PaykitWalletService.describe(error))", context: "PubkyAuthApprovalSheet")
@@ -927,19 +937,25 @@ struct PubkyAuthApprovalSheet: View {
             if pubkyAuthEndsShopLink(error) {
                 sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Shop link is used up")
             } else {
-                state = .authorize
+                state = authorizeAgain(approvedChoice)
             }
         }
     }
 
+    /// Where the user can try again. A sheet that went on with `approvedChoice` hasn't asked what to share, so it does first,
+    /// unless that choice still counts.
+    private func authorizeAgain(_ approvedChoice: PaykitShopConnection.Choice?) -> ApprovalState {
+        guard approvedChoice != nil else { return .authorize }
+        return Self.initialState(for: config.request, answer: answer, isApprovedByRing: isApprovedByRing)
+    }
+
     /// Has Ring approve Bitkit itself, as the contacts do; nil for a pubky that isn't linked from Ring.
     private func ringSignIn(
-        link: String, choice: PaykitShopConnection.Choice, visit: PaykitOpenAttempt
+        _ tap: AuthorizeTap, link: String, choice: PaykitShopConnection.Choice, visit: PaykitOpenAttempt
     ) -> (@MainActor () async throws -> Void)? {
-        guard let pubky = pubkyProfile.publicKey, ring.isLinked(pubky) else { return nil }
-        let isStillUnlocked = app.lockCheck()
+        guard let pubky = tap.publicKey, ring.isLinked(pubky) else { return nil }
         return { [ring, pubkyProfile] in
-            try await ring.signIn(link: link, pubky: pubky, choice: choice, isLockedSince: { !isStillUnlocked() }) {
+            try await ring.signIn(link: link, pubky: pubky, choice: choice, isLockedSince: { !tap.isStillUnlocked() }) {
                 try await pubkyProfile.retryPaykitWallet(visit: visit)
             }
         }
@@ -954,7 +970,7 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private func loadAnswer() {
-        answer = config.request.shop.flatMap { PaykitShopConnection().answer(for: $0) }
+        answer = PaykitShopConnection().answer(for: config.request)
         loadAccounts()
     }
 

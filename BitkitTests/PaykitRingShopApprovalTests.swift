@@ -195,6 +195,20 @@ final class PaykitRingShopApprovalTests: XCTestCase {
         }
     }
 
+    /// The user approved the shop with what they chose, so nothing else is shared for them.
+    @MainActor
+    func testTheUsersChoiceDoesntDependOnReadingItAgain() async throws {
+        let ring = FakeRing()
+        let approval = ring.approval()
+        try await approval.ask(link: shopTestAuthUrl(), pubky: ring.pubky, choice: choice)
+        _ = try approval.receive(ring.returnLink("x-success"))
+
+        ring.canBeRead = false
+
+        XCTAssertEqual(approval.approvedLink, shopTestAuthUrl())
+        XCTAssertEqual(approval.approvedChoice(for: shopTestAuthUrl()), choice)
+    }
+
     @MainActor
     func testLinkRingWouldntReturnFromIsRefusedBeforeRingApprovesBitkitItself() async throws {
         let ring = FakeRing()
@@ -232,6 +246,7 @@ final class FakeRing {
     let pubky = "4bfmrcuwfq4ksqoupn6wcfxrh5enr1izdeyszmhfrntuf1mzoh5o"
     var opens = true
     var isLinked = true
+    var canBeRead = true
     var now = Date(timeIntervalSince1970: 1_800_000_000)
     var whileOpening: () throws -> Void = {}
     private(set) var opened: [URL] = []
@@ -241,7 +256,10 @@ final class FakeRing {
         PaykitRingShopApproval(calls: .init(
             openRing: { self.open($0) },
             isLinked: { self.isLinked && PubkyPublicKeyFormat.matches($0, self.pubky) },
-            load: { self.saved },
+            load: {
+                guard self.canBeRead else { throw KeychainError.failedToLoad }
+                return self.saved
+            },
             save: { self.saved = $0 },
             delete: { self.saved = nil },
             now: { self.now }

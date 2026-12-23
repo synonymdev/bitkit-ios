@@ -78,6 +78,11 @@ final class PaykitWalletService: Sendable {
         get async { await lifecycle.wallet == nil ? nil : Self.openSigningWallet.withLock { $0 } }
     }
 
+    /// The same, without waiting for an open or a close that runs.
+    static var currentSigningWallet: PaykitSigningWallet? {
+        openSigningWallet.withLock { $0 }
+    }
+
     /// Posted when a start opens the wallet, so screens that needed it load again.
     static let walletOpenedNotification = Notification.Name("PaykitWalletOpened")
 
@@ -444,7 +449,7 @@ final class PaykitWalletService: Sendable {
            let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
         {
             openSigningWallet.withLock {
-                $0 = PaykitSigningWallet(host: opened.host, publicKey: identity) { opened.store.revoke() }
+                $0 = signingWallet(opened.wallet, host: opened.host, publicKey: identity, store: opened.store)
             }
             feedReads.opened(identity: identity)
             return opened.wallet
@@ -479,12 +484,12 @@ final class PaykitWalletService: Sendable {
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         let peer = try PaykitWalletContacts.peer(identity)
         let signerIds = PaykitSignerIdStore.backedUp(attempt, identity: peer)
-        var signingWallet: PaykitSigningWallet?
+        var opensWith: (host: WalletHost, store: PaykitWalletStore)?
         let opening = PaykitWalletOpening(
             flow: {
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
                 let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), isWalletOpen: { attempt.isCurrent })
-                signingWallet = PaykitSigningWallet(host: host, publicKey: identity) { store.revoke() }
+                opensWith = (host, store)
                 return PaykitEnrollmentFlow(
                     steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
                     stateStore: stateStore,
@@ -504,9 +509,12 @@ final class PaykitWalletService: Sendable {
         let opened = try await sharingSignerId(signerIds, attempt: attempt) {
             try await opening.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
         }
-        openSigningWallet.withLock { [signingWallet] in $0 = signingWallet }
-        if let signingWallet, let unfinished = opened.unfinished {
-            unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
+        if let opensWith {
+            let signingWallet = signingWallet(opened.wallet, host: opensWith.host, publicKey: identity, store: opensWith.store)
+            openSigningWallet.withLock { $0 = signingWallet }
+            if let unfinished = opened.unfinished {
+                unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
+            }
         }
         feedReads.opened(identity: identity)
         return opened.wallet
@@ -533,6 +541,14 @@ final class PaykitWalletService: Sendable {
                 Logger.warn("The signer of a restored Paykit wallet isn't back: \(describe(error))", context: context)
             }
         }
+    }
+
+    private static func signingWallet(
+        _ wallet: NativeWallet, host: WalletHost, publicKey: String, store: PaykitWalletStore
+    ) -> PaykitSigningWallet {
+        PaykitSigningWallet(
+            host: host, publicKey: publicKey, sign: { try await wallet.signStatement(label: $0, fields: $1) }, revokeStore: { store.revoke() }
+        )
     }
 
     // MARK: - Feed
