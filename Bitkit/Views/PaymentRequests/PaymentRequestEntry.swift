@@ -4,7 +4,7 @@ import SwiftUI
 /// A payment request as the request screens list it, received or sent, or a payment from Bitkit 3.2.
 enum PaymentRequestEntry: Identifiable {
     enum ID: Hashable {
-        case incoming(RequestId)
+        case incoming(PaykitIncomingRequest.ID)
         case sent(UUID)
         case legacy(String)
     }
@@ -28,7 +28,7 @@ enum PaymentRequestEntry: Identifiable {
 
     var accessibilityId: String {
         switch self {
-        case let .incoming(request, _): request.id.requestHash.hex
+        case let .incoming(request, _): request.requestId.requestHash.hex + (request.id.periodStart.map { "-\($0)" } ?? "")
         case let .sent(request): request.id.uuidString
         case let .legacy(payment): payment.id
         }
@@ -45,7 +45,7 @@ enum PaymentRequestEntry: Identifiable {
     var amount: Amount {
         switch self {
         case let .incoming(request, _): request.amount
-        case let .sent(request): request.usdtUnits.map(PaykitUsdt.amount(units:)) ?? PaykitBitcoin.amount(sats: request.sats)
+        case let .sent(request): request.price.wire
         case let .legacy(payment): payment.amount
         }
     }
@@ -89,6 +89,14 @@ enum PaymentRequestEntry: Identifiable {
         case .incoming, .sent: true
         case .legacy: false
         }
+    }
+
+    /// Whether this wallet paid it under an Allowance.
+    var isAutoPaid: Bool {
+        if case let .incoming(request, _) = self {
+            return request.isAutoPaid
+        }
+        return false
     }
 
     /// The request the user can still pay or dismiss, nil when it can be neither.
@@ -170,7 +178,7 @@ enum PaymentRequestEntry: Identifiable {
             }
             return request.paidViaSpending ? .spending : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
         case let .sent(request):
-            if request.usdtUnits != nil {
+            if request.price.asset != .btc {
                 return .usdt
             }
             switch (request.invoice, request.address) {

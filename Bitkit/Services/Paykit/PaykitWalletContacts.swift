@@ -19,15 +19,20 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     static let shared = PaykitWalletContacts()
 
     private let wallet: @Sendable () async -> PaykitContactsWallet?
+    private let subscriptionEnds: @Sendable (_ publicKey: String) async throws -> [Date?]
     /// Runs after each block and unblock, so the request lists follow it at once.
     private let denyListChanged: @Sendable () -> Void
     private let turns = Turns()
 
     init(
         wallet: @escaping @Sendable () async -> PaykitContactsWallet? = { await PaykitWalletService.shared.nativeWallet },
+        subscriptionEnds: @escaping @Sendable (_ publicKey: String) async throws -> [Date?] = {
+            try await PaykitWalletRequests.shared.activeSubscriptionEnds(with: $0)
+        },
         denyListChanged: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() }
     ) {
         self.wallet = wallet
+        self.subscriptionEnds = subscriptionEnds
         self.denyListChanged = denyListChanged
     }
 
@@ -85,10 +90,15 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     }
 
     /// Removes the reply grant and, last, the kept peer, each only when it applies: a delete cut short leaves the contact
-    /// listed, so deleting it again finishes it.
+    /// listed, so deleting it again finishes it. Neither side could write about a subscription that still runs, so it has
+    /// to end first.
     func removeContact(publicKey: String) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
+        let ends = try await subscriptionEnds(publicKey)
+        guard ends.isEmpty else {
+            throw PaykitContactsError.activeSubscription(endsAt: ends.contains(nil) ? nil : ends.compactMap(\.self).max())
+        }
         try await turns.run {
             let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }
             if allowed?.reply != nil {

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct DevSettingsView: View {
+    @AppStorage(PaykitFeatureFlags.allowancesEnabledKey) private var allowancesOverride: Bool?
     @AppStorage(ToastWindowManager.disableAllToastsKey) private var disableAllToasts = false
 
     @EnvironmentObject var app: AppViewModel
@@ -89,6 +90,16 @@ struct DevSettingsView: View {
                                 }
                             ),
                             testIdentifier: "PaykitUiToggle"
+                        )
+
+                        SettingsRow(
+                            title: "Enable Allowances",
+                            rightIcon: nil,
+                            toggle: Binding(
+                                get: { allowancesOverride ?? PaykitFeatureFlags.allowancesEnabledByDefault },
+                                set: { allowancesOverride = $0 }
+                            ),
+                            testIdentifier: "AllowancesToggle"
                         )
                     }
 

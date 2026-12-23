@@ -2003,6 +2003,7 @@
 "subscriptions__allowances" = "Assignacions";
 "subscriptions__allowances_empty_headline" = "Configura\n<accent>assignacions</accent>";
 "subscriptions__allowances_paused_description" = "Els teus registres d'assignacions són més antics que altres que aquest moneder ja ha fet servir. Les sol·licituds demanaran la teva aprovació fins que reprenguis.";
+"subscriptions__allowances_paused_ended_description" = "És possible que hagis finalitzat algunes assignacions després d'aquesta còpia de seguretat. Revisa la llista abans de reprendre.";
 "subscriptions__allowances_paused_restore_description" = "Aquest moneder s'ha restaurat a partir d'una còpia de seguretat. Les sol·licituds demanaran la teva aprovació fins que reprenguis.";
 "subscriptions__allowances_paused_resume" = "Reprèn";
 "subscriptions__allowances_paused_title" = "Pagaments automàtics en pausa";

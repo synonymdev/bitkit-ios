@@ -84,7 +84,7 @@ struct PaykitSend {
         let payment: PaykitPayment
         do {
             payment = if let request = context.incomingPaymentRequest {
-                try await host.pay(request.id, plan: plan)
+                try await host.pay(request, plan: plan)
             } else {
                 try await host.payContact(context.publicKey, plan: plan)
             }

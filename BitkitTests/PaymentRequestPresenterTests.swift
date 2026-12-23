@@ -43,6 +43,17 @@ final class PaymentRequestPresenterTests: XCTestCase {
             return answer
         }
 
+        /// The subscriptions a contact proposed.
+        var proposals: [PaykitSubscription] = []
+
+        func set(proposals: [PaykitSubscription]) {
+            self.proposals = proposals
+        }
+
+        func subscriptions() async throws -> [PaykitSubscription] {
+            proposals
+        }
+
         /// Requests that can't be paid yet, as before a release that shows where they go.
         var unpayable: Set<RequestId> = []
 
@@ -66,6 +77,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
         }
 
         func decline(_: RequestId) async throws {}
+        func endSubscription(_: RequestId) async throws {}
 
         func sendRequest(to _: String, sats _: UInt64, note _: String, expiresAt _: Date?,
                          endpoints _: [ListEndpoint]) async throws -> PaykitSentRequest
@@ -83,7 +95,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
     /// What each identity was shown, kept in memory as the keychain keeps it across launches.
     private final class ShownStore: @unchecked Sendable {
         private let lock = NSLock()
-        private var ids: [String: Set<RequestId>] = [:]
+        private var ids: [String: Set<PaykitIncomingRequest.ID>] = [:]
 
         var requests: PaykitShownRequests {
             PaykitShownRequests(
@@ -100,7 +112,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
         var session: String?
         var lastFeedReadIdentity: String?
         var isActive = true
-        var shown: [RequestId] = []
+        var shown: [PaykitIncomingRequest.ID] = []
 
         init(store: ShownStore) {
             self.store = store
@@ -180,6 +192,63 @@ final class PaymentRequestPresenterTests: XCTestCase {
         XCTAssertFalse(feedReads.takeWake(identity: identity), "A read under it needs no wake")
     }
 
+    func testARequestAnAllowanceMayStillPayOpensOnlyOnceItIsTheUsers() async {
+        var awaited = request
+        awaited.awaitsAutomaticPayment = true
+        let host = FakeHost(answers: [[awaited], [awaited, otherRequest], [request, otherRequest]])
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [])
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [otherRequest.id], "It doesn't keep the next one back")
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [otherRequest.id, request.id])
+    }
+
+    func testAProposalOpensItsReviewOnceAndIsForgottenOnlyWhenItEnds() async throws {
+        let proposal = try makeProposal()
+        let id = try XCTUnwrap(proposal.shownId)
+        let host = FakeHost(answers: [[], []])
+        await host.set(proposals: [proposal])
+        let presenter = makePresenter(host)
+        let scene = readyScene()
+
+        var unshown = await presenter.unshownProposal(identity: identity)
+        XCTAssertEqual(unshown?.id, proposal.id)
+        store.requests.markShown(id, identity: identity)
+        unshown = await makePresenter(host).unshownProposal(identity: identity)
+        XCTAssertNil(unshown, "Nor after a relaunch")
+
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [], "It is no payment")
+        XCTAssertEqual(store.requests.load(identity), [id], "A check of the requests keeps it as shown")
+
+        await host.set(proposals: [])
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(store.requests.load(identity), [])
+    }
+
+    func testAProposalThatEndedDoesNotOpen() async throws {
+        let host = FakeHost(answers: [])
+        try await host.set(proposals: [makeProposal(expiresAtMs: 1), makeProposal(status: .cancelled)])
+
+        let unshown = await makePresenter(host).unshownProposal(identity: identity)
+
+        XCTAssertNil(unshown)
+    }
+
+    private func makeProposal(status: RecurringRequestStatus = .open, expiresAtMs: UInt64? = nil) throws -> PaykitSubscription {
+        let startMs = Date().paykitMs
+        return try XCTUnwrap(PaykitSubscription(RecurringRequest(
+            id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 7, count: 32)), record: Data([7]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: expiresAtMs,
+            acceptanceCreatedAtMs: nil, status: status,
+            recurrence: Recurrence(every: 1, unit: .month, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
+        ), payee: "payee"))
+    }
+
     func testASecondReadWithANewRequestPresentsItAndOneWithOnlyShownRequestsPresentsNothing() async {
         let host = FakeHost(answers: [[request], [request, otherRequest], [request, otherRequest], [request, otherRequest]])
         let presenter = makePresenter(host)
@@ -230,7 +299,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
 
     func testARequestThatCantBePaidYetOpensOnceItCanAndHoldsUpNoOther() async {
         let host = FakeHost(answers: [[request, otherRequest], [request, otherRequest]])
-        await host.setUnpayable([request.id])
+        await host.setUnpayable([request.requestId])
         let presenter = makePresenter(host)
         let scene = readyScene()
 
@@ -370,8 +439,12 @@ final class PaykitShownRequestsKeychainTests: XCTestCase {
     private let shown = PaykitShownRequests.keychain
     private let identity = try! PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
     private let otherIdentity = try! PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
-    private let first = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
-    private let second = RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: 4, count: 32))
+    private let first = PaykitIncomingRequest.ID(
+        request: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
+    )
+    private let second = PaykitIncomingRequest.ID(
+        request: RequestId(payee: Data(repeating: 3, count: 32), requestHash: Data(repeating: 4, count: 32)), periodStart: 5
+    )
 
     override func setUp() {
         super.setUp()

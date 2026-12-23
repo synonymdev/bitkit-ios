@@ -8,11 +8,11 @@ final class PaymentRequestsModel {
     private(set) var incoming: [PaykitIncomingRequest] = []
     private(set) var sent: [PaykitSentRequest] = []
     private(set) var legacy: [LegacyPaykitPayment] = []
-    /// Requests whose payment may already have been paid and needs checking.
-    private(set) var checked: Set<Data> = []
+    /// The payments that may already have gone out and need checking, whose requests are never offered again.
+    private(set) var checked: [PaykitPaymentCheck] = []
     private(set) var hasLoaded = false
     /// The requests that just expired while they could still be paid; `expirations` counts each time some did.
-    private(set) var expired: [RequestId] = []
+    private(set) var expired: [PaykitIncomingRequest.ID] = []
     private(set) var expirations = 0
     /// The request the user asked to pay, which the scene opens in Send.
     private(set) var opening: Opening?
@@ -27,8 +27,9 @@ final class PaymentRequestsModel {
     private let now: () -> Date
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
-    @ObservationIgnored private var reportedExpirations: Set<RequestId> = []
+    @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
     @ObservationIgnored private var nextExpiration: Task<Void, Never>?
+    @ObservationIgnored private var nextRenewal: Task<Void, Never>?
 
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
@@ -41,7 +42,12 @@ final class PaymentRequestsModel {
     }
 
     private var entries: [PaymentRequestEntry] {
-        incoming.map { .incoming($0, needsCheck: checked.contains($0.id.requestHash)) } + sent.map { .sent($0) } + legacy.map { .legacy($0) }
+        incoming.map { .incoming($0, needsCheck: needsCheck($0)) } + sent.filter { $0.frequency == nil }.map { .sent($0) }
+            + legacy.map { .legacy($0) }
+    }
+
+    private func needsCheck(_ request: PaykitIncomingRequest) -> Bool {
+        checked.contains { $0.isFor(request) }
     }
 
     /// The requests the user can pay or dismiss, newest first.
@@ -63,17 +69,34 @@ final class PaymentRequestsModel {
         entries.first { $0.id == id }
     }
 
+    /// A payment of one Billing Period; `isPending` while the payer's proof of it isn't confirmed.
+    typealias PeriodPayment = (period: BillingPeriod, entry: PaymentRequestEntry, isPending: Bool)
+
+    /// The payments of a subscription's Billing Periods, newest first: those the user made, or received for one they created.
+    func payments(of subscription: PaykitSubscription) -> [PeriodPayment] {
+        let payments: [PeriodPayment] = switch subscription.id {
+        case let .incoming(id):
+            incoming.filter { $0.requestId == id && $0.status == .paid && !needsCheck($0) }
+                .compactMap { request in request.period.map { ($0, .incoming(request, needsCheck: false), false) } }
+        case let .sent(id):
+            sent.first { $0.id == id }.map { order in
+                subscription.paidPeriods.map { ($0, .sent(order), false) } + subscription.submittedPeriods.map { ($0, .sent(order), true) }
+            } ?? []
+        }
+        return payments.sorted { $0.period.startsAt > $1.period.startsAt }
+    }
+
     private static func newestFirst(_ entries: [PaymentRequestEntry], undated: Date = .distantFuture) -> [PaymentRequestEntry] {
         entries.sorted { ($0.createdAt ?? undated) > ($1.createdAt ?? undated) }
     }
 
     /// Why the request can't be opened to pay now, nil when it can. The caller tells the user, so an expiry named here isn't
     /// told a second time.
-    func obstacle(toPaying id: RequestId) -> PaymentRequestObstacle? {
+    func obstacle(toPaying id: PaykitIncomingRequest.ID) -> PaymentRequestObstacle? {
         guard let request = incoming.first(where: { $0.id == id })?.shown(beingPaid: host.requestsBeingPaid, at: now()) else {
             return .unavailable
         }
-        if checked.contains(id.requestHash) {
+        if needsCheck(request) {
             return .beingPaid
         }
         switch request.status {
@@ -92,7 +115,7 @@ final class PaymentRequestsModel {
     }
 
     /// Whether the request can't be paid any more, so its review closes. A payment under way ends the review itself.
-    func isOver(_ id: RequestId) -> Bool {
+    func isOver(_ id: PaykitIncomingRequest.ID) -> Bool {
         switch incoming.first(where: { $0.id == id })?.status {
         case .handledElsewhere, .paid, .declined, .cancelled, .expired, .blocked, .unavailable: true
         case .payable, .held, .beingPaid, .mayBePaid, nil: false
@@ -117,9 +140,10 @@ final class PaymentRequestsModel {
             let incoming = try await host.incomingRequests()
             let sent = try await host.sentRequests()
             let legacy = await host.legacyPayments()
+            let subscriptions = await (try? host.subscriptions()) ?? []
             // A file read, so off the main actor, as `PaykitPaymentCheckRefresh` reads it.
             let checks = checks
-            let checked = await Task.detached { Set(checks.all().compactMap(\.requestHash)) }.value
+            let checked = await Task.detached { checks.all() }.value
             guard load == loads else { return }
             // Before the new list replaces the one that still had them payable.
             update()
@@ -130,6 +154,7 @@ final class PaymentRequestsModel {
             self.sent = sent
             self.legacy = legacy
             self.checked = checked
+            scheduleNextRenewal(of: subscriptions)
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
             // notification loads them once it opens.
@@ -148,7 +173,7 @@ final class PaymentRequestsModel {
     }
 
     func decline(_ request: PaykitIncomingRequest) async throws {
-        try await host.decline(request.id)
+        try await host.dismiss(request)
         // One dismissed as it expires needs no word about the expiry.
         reportedExpirations.insert(request.id)
         await load()
@@ -179,6 +204,21 @@ final class PaymentRequestsModel {
             guard !Task.isCancelled else { return }
             self?.update()
             self?.scheduleNextExpiration()
+        }
+    }
+
+    /// A Billing Period falls due as it starts, which changes nothing Paykit would tell of, so the requests load again then.
+    private func scheduleNextRenewal(of subscriptions: [PaykitSubscription]) {
+        nextRenewal?.cancel()
+        nextRenewal = nil
+        let date = now()
+        let periods = subscriptions.filter { $0.isPayer && $0.isActive(at: date) }.compactMap { $0.recurrence.nextPeriod(after: date) }
+        guard let next = periods.map(\.startDate).min() else { return }
+        nextRenewal = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSince(date))))
+            guard !Task.isCancelled else { return }
+            // In a task of its own, since the load cancels this one.
+            Task { await self?.load() }
         }
     }
 }

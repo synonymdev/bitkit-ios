@@ -157,29 +157,71 @@ final class PaykitWalletService: Sendable {
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
     /// here: the store and its enrollment marker stay, so the same identity opens its wallet again without enrolling anew.
     /// A sign-in through Pubky Ring that still waits ends too.
-    func shutdown() async {
-        await Self.shutDown(ringSignIn, lifecycle)
-        // The requests screens and the header's count reload, and show none once the wallet is gone.
+    ///
+    /// The identity's endpoints are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying them. That signs
+    /// with the Pubky session, so it runs before the session goes, and once no start can open another wallet. It gets the
+    /// time `remoteCleanup` has left; a wipe passes the one its other remote steps share.
+    func shutdown(remoteCleanup: RemoteCleanup? = nil) async {
+        let cleanup = if let remoteCleanup {
+            remoteCleanup
+        } else {
+            await RemoteCleanup()
+        }
+        // The wake unregistration of a wipe still has to reach its own server.
+        let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
+        await Self.shutDown(ringSignIn, lifecycle) { wallet in
+            await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
+        }
+        await Self.forgetIdentityState()
+    }
+
+    /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
+    /// count and the allowances reload, and show none once the wallet is gone.
+    private static func forgetIdentityState() async {
+        await forgetReminders()
+        PaykitWalletAllowances.shared.reset()
+        PaykitAutomaticPayments.shared.reset()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+    }
+
+    /// iOS shows a scheduled reminder whether or not Paykit is on, and a tap would open nothing. The next wallet's first feed
+    /// read schedules them again.
+    private static func forgetReminders() async {
+        await PaykitSubscriptionReminders.removeAll()
+        await MainActor.run { PaykitSubscriptionReminders.Tap.shared.due = nil }
     }
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
     /// of the identity signed in next.
-    static func shutDown(_ ringSignIn: PaykitRingSignIn, _ lifecycle: PaykitWalletLifecycle<some Sendable>) async {
+    static func shutDown<Wallet: Sendable>(
+        _ ringSignIn: PaykitRingSignIn,
+        _ lifecycle: PaykitWalletLifecycle<Wallet>,
+        teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil
+    ) async {
         async let ended: Void = ringSignIn.stop()
-        await lifecycle.shutdown()
+        await lifecycle.shutdown(teardown: teardown)
         await ended
     }
 
-    /// The wallet wipe: the enrollment marker goes with the keychain wipe.
+    /// The wallet wipe: the enrollment marker goes with the keychain wipe. The endpoints were withdrawn when the wipe
+    /// stopped the wallet, while the session was still there.
     func wipe() async throws {
         await ringSignIn.stop()
         try await lifecycle.wipe()
+        await Self.forgetIdentityState()
+    }
+
+    /// Publishes the public endpoints now, after something they show changed, rather than at the next `receive`.
+    func syncPublicEndpoints() async {
+        await PaykitPublicEndpoints.shared.markStale()
+        guard let (wallet, attempt) = await lifecycle.openWallet() else { return }
+        await PaykitPublicEndpoints.shared.sync(wallet, in: attempt)
     }
 
     private static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(
         open: { try await PaykitWalletService.openWallet($0) },
         close: { wallet in
+            PaykitAutomaticPayments.shared.stop()
             // Until the drain ends: a payment still waiting for its Lightning outcome stops waiting, so the close isn't held.
             PaykitPaymentWaits.setClosing(true)
             do {
@@ -188,12 +230,12 @@ final class PaykitWalletService: Sendable {
                 Logger.warn("Paykit wallet shutdown failed: \(PaykitWalletService.describe(error))", context: PaykitWalletService.context)
             }
         },
-        feed: { wallet in
+        feed: { wallet, attempt in
             async let restored: Void? = unfinishedRestore.withLock { finish in
                 defer { finish = nil }
                 return finish
             }?()
-            await PaykitWalletService.runFeed(wallet)
+            await PaykitWalletService.runFeed(wallet, attempt: attempt)
             _ = await restored
         },
         removeStore: { try PaykitWalletService.removeStore() },
@@ -202,6 +244,7 @@ final class PaykitWalletService: Sendable {
             // The stored requests are readable now, even before a receive brings anything new.
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         },
+        nothingToOpen: { await forgetReminders() },
         endFeedWait: { feedWaker.reset() },
         // A closed or wiped wallet's reads count for nothing.
         feedEnded: {
@@ -222,7 +265,14 @@ final class PaykitWalletService: Sendable {
         if FileManager.default.fileExists(atPath: Env.paykitStorage.path) {
             try FileManager.default.removeItem(at: Env.paykitStorage)
         }
+        storeRemoved()
+    }
+
+    /// What the app keeps in memory of a removed store's requests and Allowances goes with it.
+    static func storeRemoved() {
         PaykitWalletRequests.shared.storeRemoved()
+        PaykitWalletAllowances.shared.reset()
+        PaykitAutomaticPayments.shared.reset()
     }
 
     /// What opening must clear before it enrolls anew.
@@ -323,7 +373,9 @@ final class PaykitWalletService: Sendable {
                 onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) }
             ),
             declaration: PaykitWalletPaymentMethod.declaration,
-            endpoints: PaykitWalletPaymentMethod.endpoints
+            endpoints: PaykitWalletPaymentMethod.endpoints,
+            // Public endpoints are signed into the app record, which only a publishing app keeps on the Homeserver.
+            config: WalletConfig(publishesRecord: true)
         )
     }
 
@@ -427,18 +479,22 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    private static func runFeed(_ wallet: NativeWallet) async {
+    private static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
         do {
             try PaykitBackedUpRecords().restore()
         } catch {
             Logger.warn("The backed up Paykit records not restored: \(describe(error))", context: context)
         }
+        await PaykitPublicEndpoints.shared.resume(attempt)
+        guard !Task.isCancelled else { return }
+        await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
         var hasReconciled = false
         var hasResumedPayments = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled {
             do {
                 let report = try await wallet.readFeed()
+                guard !Task.isCancelled else { return }
                 let returnedAt = Date()
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
@@ -446,7 +502,11 @@ final class PaykitWalletService: Sendable {
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
                 }
-                try await acknowledgeHandled(wallet.unacknowledgedEvents(), wallet: wallet)
+                // Paykit calls don't stop for cancellation, so a feed that teardown cancelled meanwhile handles nothing more.
+                let pending = try await wallet.unacknowledgedEvents()
+                guard !Task.isCancelled else { return }
+                try await acknowledgeHandled(pending, wallet: wallet)
+                guard !Task.isCancelled else { return }
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
                 if step != .readAgain {
                     if !hasReconciled {
@@ -454,11 +514,26 @@ final class PaykitWalletService: Sendable {
                     }
                     if !hasResumedPayments {
                         hasResumedPayments = await resumePayments(wallet)
+                        guard !Task.isCancelled else { return }
                     }
                     await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
+                    guard !Task.isCancelled else { return }
+                    await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
+                    guard !Task.isCancelled else { return }
+                    await PaykitWalletAllowances.shared.afterReceive(wallet)
+                    guard !Task.isCancelled else { return }
+                    PaykitAutomaticPayments.shared.afterReceive(wallet)
+                    await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
+                    guard !Task.isCancelled else { return }
                 }
+                // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
+                await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
+                guard !Task.isCancelled else { return }
                 try await wallet.flush()
-                for notice in try await wallet.notices() {
+                guard !Task.isCancelled else { return }
+                let notices = try await wallet.notices()
+                guard !Task.isCancelled else { return }
+                for notice in notices {
                     Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
                 }
                 if step == .readAgain {
@@ -520,10 +595,12 @@ final class PaykitWalletService: Sendable {
     private static func resumePayments(_ wallet: NativeWallet) async -> Bool {
         do {
             let outcomes = try await wallet.resumePayments()
+            guard !Task.isCancelled else { return false }
             Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
             try await PaykitWalletRequests.shared.handleOutcomes(outcomes, wallet: wallet)
             return true
         } catch {
+            guard !Task.isCancelled else { return false }
             Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
             return false
         }

@@ -77,6 +77,23 @@ final class SparkExitReviewTests: XCTestCase {
         XCTAssertEqual(SparkExitManager.notificationOpen(opensProgress: true, showsResult: false, hasLoadedRecord: true), .drop)
     }
 
+    /// An exit started while Spark reconnected after a cancel keeps it off the rail; without one it goes back on.
+    @MainActor func testAnExitStartedDuringTheReconnectKeepsSparkOffTheRail() async {
+        var isExiting = false
+        var attached = 0
+        await SparkExitManager.reattach(
+            reconnect: { isExiting = true },
+            isExiting: { isExiting },
+            canAttach: { true },
+            attach: { attached += 1 }
+        )
+        XCTAssertEqual(attached, 0, "The new exit keeps Spark off the rail")
+
+        isExiting = false
+        await SparkExitManager.reattach(reconnect: {}, isExiting: { isExiting }, canAttach: { true }, attach: { attached += 1 })
+        XCTAssertEqual(attached, 1)
+    }
+
     /// A cancel of an exit that can no longer be cancelled says so, not that the address could not be read.
     @MainActor func testACancelOfAnExitNoLongerCancellableIsNotAFailedRead() async {
         let exit = SparkExitManager(walletIndex: 9999)

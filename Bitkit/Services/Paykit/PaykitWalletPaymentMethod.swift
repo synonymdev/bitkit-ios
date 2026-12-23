@@ -326,6 +326,8 @@ struct PaykitPaymentPlan: Equatable {
     var paysFor: String?
     /// That request, so its payment stops once it can't be paid any more.
     var request: PaykitReviewedRequest?
+    /// The record, in hex, of the Allowance the payment is made under; nil for one the user makes.
+    var allowance: String?
 
     /// The spending balance as the source: any Lightning endpoint, or an on-chain one for at most `onchainFeeCapSats`.
     static func spending(sats: UInt64, onchainFeeCapSats: UInt64?) -> PaykitPaymentPlan {
@@ -460,7 +462,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
     }
 
     private func answer(_ candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?) -> Answer {
-        guard isPayable(candidate, amount: amount, judgesAmount: true) else { return .notPaid }
+        guard isPayable(candidate, amount: amount, judgesAmount: true), candidate.identifier != PaykitUsdt.identifier || usdt.isTurnedOn()
+        else { return .notPaid }
         guard let plan else { return .notNow(Self.needsTheUser) }
         // For a price in another currency Paykit works out what the endpoint gets only after this, and then pays the reviewed
         // amount or nothing.
@@ -495,7 +498,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     /// Where a payment can go before the user chose how to pay: every endpoint this wallet pays, also one its balances
     /// don't cover, as a hardware wallet may pay it. Lightning comes first while spending covers it, then on-chain. USDT
-    /// comes last, unless the payment is priced in it, or in dollars, and its balance covers that.
+    /// comes last, unless the payment is priced in it, or in dollars, and its balance covers that. Turned off, it is offered
+    /// only where nothing else is, and the amount screen then asks to turn it on.
     private func endpoints(for preview: PaykitPreview, of candidates: [EndpointCandidate], amount: Amount?) -> [UInt32] {
         let sats = amount.flatMap { PaykitBitcoin.satsRoundedUp($0) ?? rails.estimatedSats($0) }
         let units = amount.flatMap { [PaykitUsdt.asset, PaykitUsdt.pegged].contains($0.asset) ? PaykitUsdt.units(ofValue: $0.value) : nil }
@@ -508,7 +512,9 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             default: 2
             }
         }
-        return candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
+        let payable = candidates.filter { isPayable($0, amount: amount, judgesAmount: preview.judgesAmount) }
+        let withoutUsdt = payable.filter { $0.identifier != PaykitUsdt.identifier }
+        return (usdt.isTurnedOn() || withoutUsdt.isEmpty ? payable : withoutUsdt)
             .sorted { (order($0), Self.rank($0.identifier)) < (order($1), Self.rank($1.identifier)) }
             .map(\.id)
     }
@@ -522,8 +528,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         let isBitcoin = amount?.asset == PaykitBitcoin.asset
         let isUsdt = amount?.asset == PaykitUsdt.asset
         if candidate.identifier == PaykitUsdt.identifier {
-            return !isBitcoin && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil)
-                && usdt.isTurnedOn() && PaykitUsdt.address(payload: candidate.payload) != nil
+            return !isBitcoin && (!isUsdt || amount.flatMap(PaykitUsdt.units) != nil) && PaykitUsdt.address(payload: candidate.payload) != nil
         }
         guard let rail = Self.rail(of: candidate.identifier), !isUsdt else { return false }
         if rail == .onchain {
@@ -575,6 +580,13 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             throw MethodError.NotSubmitted(reason: "amount differs from the review")
         }
         let plan = isReviewedAmount ? staged : nil
+        // Paykit holds a payment the user makes to what its review showed, but not one under an Allowance: details the payee
+        // changed since they were looked up get nothing.
+        if let plan, plan.allowance != nil,
+           plan.destination?.endpoint != payment.endpoint || plan.destination?.payload != payment.payload
+        {
+            throw MethodError.NotSubmitted(reason: "the payee's details changed")
+        }
         if let plan, plan.isSavingsOnly, rail != .onchain || plan.viaSpending {
             throw MethodError.NotSubmitted(reason: "not a savings payment")
         }
@@ -588,6 +600,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         )
         fresh.note = plan?.note.flatMap { $0.isEmpty ? nil : $0 }
         fresh.paysFor = plan?.paysFor
+        fresh.allowance = plan?.allowance
         fresh.lightningFeeCapMsats = plan?.lightningFeeCapMsats
         fresh.coins = plan?.coins?.map { OnchainSendInput(txid: $0.txid, vout: $0.vout) }
         fresh.sendMax = plan?.sendMax

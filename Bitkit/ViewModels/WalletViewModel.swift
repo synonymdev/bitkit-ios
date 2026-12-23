@@ -181,6 +181,10 @@ class WalletViewModel: ObservableObject {
     @Published private(set) var isNodeStartSlow = false
     private var nodeStartSlowTimer: Task<Void, Never>?
 
+    /// The public Paykit endpoints a received payment or a closed channel changes; tests pass their own.
+    var publicEndpoints = PaykitPublicEndpoints.shared
+    var publishPublicEndpoints: () async -> Void = { await PaykitWalletService.shared.syncPublicEndpoints() }
+
     /// App Status shows this for Electrum while the node is being built, before the node has tried to connect. A build
     /// that takes long, as a hung one does, no longer counts on the last start's result.
     var hasReachedCurrentElectrumServer: Bool {
@@ -258,6 +262,12 @@ class WalletViewModel: ObservableObject {
         }
         lightningService.onchainTransactionReceived = { await onchainObservation($0, false) }
         lightningService.onchainTransactionConfirmed = { await onchainObservation($0, true) }
+        // The public address may now be used: checked once the activity that says so is stored, so the check sees it.
+        lightningService.onchainActivityStored = { await PaykitPublicEndpoints.shared.markStale() }
+        // A sync stores receives whose event the app missed, such as one that arrived while it was closed.
+        CoreService.shared.activity.setOnchainActivitiesSynced { await PaykitPublicEndpoints.shared.markStale() }
+        // Only a running node's channels say where the public invoice goes, whether or not the rail is ready.
+        lightningService.nodeStarted = { PaykitPublicEndpoints.railBecameReady() }
         lightningService.channelFreeRailSupported = { await MainActor.run { SparkManager.shared.isSupported } }
         // Another device's reservations merged in: the shown request and any refresh still running may hold an address it
         // reserved, so both are dropped and the request is built again.
@@ -301,6 +311,9 @@ class WalletViewModel: ObservableObject {
                 guard let self else { return }
                 // The receive invoice made before Spark connected may lack it, so it is made again once Spark is ready.
                 if self.sparkReadiness.becameReady(SparkManager.shared.isReady) {
+                    // A ready rail can take the public Lightning invoice with no channel event, so one made off it is
+                    // replaced and the endpoints publish now.
+                    PaykitPublicEndpoints.railBecameReady()
                     await self.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
                     return
                 }
@@ -480,18 +493,21 @@ class WalletViewModel: ObservableObject {
                         shortChannelId: shortChannelId.map(String.init),
                         routeFeeMsat: routeFeeMsat
                     )
-                case .paymentReceived:
+                case let .paymentReceived(_, paymentHash, _, _):
                     self.invalidateReceiveInvoice()
                     Task {
-                        await self.refreshAfterPaymentReceived()
+                        await self.refreshAfterPaymentReceived(paymentHash: paymentHash)
                     }
                 case .channelReady:
                     self.invalidateReceiveInvoice()
                     Task {
+                        // The invoice is replaced once the channels are read again, so the next one carries their hints.
                         await self.refreshAfterChannelAvailabilityChanged()
+                        await PaykitPublicEndpoints.shared.dropInvoice()
                         try? await Task.sleep(nanoseconds: Self.channelUsabilityRefreshDelay)
                         guard !Task.isCancelled else { return }
                         await self.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
+                        await PaykitPublicEndpoints.shared.dropInvoice()
                     }
 
                 case let .channelClosed(channelId, _, _, reason):
@@ -1657,6 +1673,8 @@ class WalletViewModel: ObservableObject {
 
     /// Sync channels and peers only
     private func syncChannelsAndPeers() {
+        // Nil before the first read since launch, which sets the baseline: a kept invoice already has those channels' hints.
+        let hadChannels = channels
         let hadUsableChannels = channels?.contains(where: \.isUsable) ?? false
         peers = lightningService.peers
         channels = lightningService.channels
@@ -1669,6 +1687,9 @@ class WalletViewModel: ObservableObject {
         if hasUsableChannels, !hadUsableChannels {
             Task { [weak self] in
                 await self?.refreshAfterChannelAvailabilityChanged(forceRefreshLightning: true)
+                // Channels usable again after a reconnect send no `channelReady`; the public invoice takes their hints too.
+                guard hadChannels != nil else { return }
+                await PaykitPublicEndpoints.shared.dropInvoice()
             }
         }
     }
@@ -1987,9 +2008,14 @@ class WalletViewModel: ObservableObject {
         try? await refreshBip21(forceRefreshBolt11: forceRefreshLightning, reportsError: false)
     }
 
-    func refreshAfterPaymentReceived() async {
+    func refreshAfterPaymentReceived(paymentHash: String) async {
         await refreshAndSyncState()
         try? await refreshBip21(reportsError: false)
+        // A paid public invoice is dropped once the channels are read again, so the next one goes to the rail their
+        // capacity picks.
+        if await publicEndpoints.paymentReceived(paymentHash: paymentHash) {
+            await publishPublicEndpoints()
+        }
     }
 
     func refreshBip21(forceRefreshBolt11: Bool = false, reportsError: Bool = true) async throws {
@@ -2355,6 +2381,10 @@ class WalletViewModel: ObservableObject {
         await refreshAndSyncState()
         await handleChannelClosed(channelId: channelId, reason: reason)
         await refreshAfterChannelAvailabilityChanged()
+        let openChannels = (lightningService.channels ?? []).flatMap { [$0.shortChannelId, $0.inboundScidAlias] }
+        if await publicEndpoints.channelClosed(openChannels: Set(openChannels.compactMap { $0 })) {
+            await publishPublicEndpoints()
+        }
     }
 
     private func handleChannelClosed(channelId: LDKNode.ChannelId, reason: LDKNode.ClosureReason?) async {

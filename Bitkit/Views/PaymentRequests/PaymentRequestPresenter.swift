@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import Paykit
 
@@ -30,9 +31,19 @@ final class PaymentRequestPresenter {
     }
 
     /// The requests nothing has paid yet that weren't shown before. A request that may already be paid waits in the list,
-    /// where the user opens it on purpose.
-    static func unshown(_ requests: [PaykitIncomingRequest], shown: Set<RequestId>) -> [PaykitIncomingRequest] {
-        requests.filter { $0.status == .payable && !shown.contains($0.id) }
+    /// where the user opens it on purpose, as does one an Allowance may still pay.
+    static func unshown(_ requests: [PaykitIncomingRequest], shown: Set<PaykitIncomingRequest.ID>) -> [PaykitIncomingRequest] {
+        requests.filter { $0.status == .payable && !$0.awaitsAutomaticPayment && !shown.contains($0.id) }
+    }
+
+    /// A subscription a contact proposed that wasn't shown to `identity` before.
+    func unshownProposal(identity: String, now: Date = Date()) async -> PaykitSubscription? {
+        guard let subscriptions = try? await host.subscriptions() else { return nil }
+        let shown = shown.load(identity)
+        return subscriptions.first { subscription in
+            subscription.isPayer && subscription.isProposalVisible(at: now)
+                && subscription.shownId.map { !shown.contains($0) } == true
+        }
     }
 
     /// Runs a check, or one more after the running one. Returns the check that covers this trigger, for tests.
@@ -72,20 +83,21 @@ final class PaymentRequestPresenter {
         let identity = live.identity(session)
         guard PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity),
               let requests = try? await host.incomingRequests(),
+              let subscriptions = try? await host.subscriptions(),
               !Task.isCancelled,
               live.session() == session,
               PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
         else { return }
-        // Only requests the wallet still lists are kept, as master prunes them.
+        // Only requests and proposals the wallet still lists are kept, as master prunes them.
         let stored = shown.load(identity)
-        let kept = stored.intersection(requests.map(\.id))
+        let kept = stored.intersection(requests.map(\.id) + subscriptions.filter(\.isProposal).compactMap(\.shownId))
         if kept != stored {
             shown.save(kept, identity)
         }
         // Send marks its request shown once it appears, so one that never came up, or can't be paid yet, opens later.
         for request in Self.unshown(requests, shown: kept) {
             guard live.isReady() else { return }
-            let destinations = try? await host.destinations(of: request.id, held: nil)
+            let destinations = try? await host.destinations(of: request)
             guard !Task.isCancelled, live.session() == session else { return }
             guard let destinations, !destinations.isEmpty else { continue }
             guard live.isReady() else { return }

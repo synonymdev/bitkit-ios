@@ -1,4 +1,5 @@
 import Foundation
+import Paykit
 
 /// One payment Paykit asked the wallet's method to make, saved before anything is submitted so a lookup answers
 /// `Pending`, never nothing, from the moment `pay` starts and across restarts.
@@ -24,6 +25,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var state: State = .submitting
     /// The request, or the Billing Period of one, the payment is for; nil for a payment without a request.
     var paysFor: String?
+    /// The record, in hex, of the Allowance the payment is made under; nil for one the user makes.
+    var allowance: String?
     /// The invoice paid, once known: the endpoint's own, or the one an LNURL gave.
     var bolt11: String?
     var paymentHash: String?
@@ -75,6 +78,11 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var lightningSentOn: PaykitLightningRail?
     /// Why the attempt failed.
     var failureReason: String?
+
+    /// The bitcoin amount paid; nil for USDT.
+    var sats: UInt64? {
+        rail == .usdt ? nil : PaykitBitcoin.sats(Amount(asset: PaykitBitcoin.asset, value: amountValue))
+    }
 
     /// Why it failed, when the user is told more than that it did.
     var refusal: PaykitPaymentRefusal? {
