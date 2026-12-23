@@ -194,9 +194,11 @@ final class LegacyPaykitImport {
         try check()
 
         // Blocks first, so no import saves someone the user deleted on 3.2.
+        var toBlock: [String] = []
         if !old.isOutdated {
             let blocked = try await host.savedAndBlocked().blocked
-            for person in try old.state.blockedPublicKeys.map(Self.contactKey) where person != publicKey && !blocked.contains(person) {
+            toBlock = try old.state.blockedPublicKeys.map(Self.contactKey).filter { $0 != publicKey && !blocked.contains($0) }
+            for person in toBlock {
                 try check()
                 let isTakenOver: @Sendable () throws -> Bool = { [saved] in
                     try saved.current().legacyContactNames(of: identity)[person] != nil
@@ -223,6 +225,9 @@ final class LegacyPaykitImport {
             )
         }
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        if new.isEmpty, !toBlock.isEmpty {
+            await contactsSaved()
+        }
         for (index, contact) in new.enumerated() {
             try check()
             _ = try await host.saveContactUnlessBlocked(
