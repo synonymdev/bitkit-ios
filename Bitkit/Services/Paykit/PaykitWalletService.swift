@@ -62,7 +62,7 @@ final class PaykitWalletService: Sendable {
     private init() {
         let lifecycle = PaykitWalletLifecycle(operations: PaykitWalletService.operations)
         self.lifecycle = lifecycle
-        ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { await lifecycle.shutdown() }))
+        ringSignIn = PaykitRingSignIn(calls: .live(closeWallet: { try await lifecycle.shutdown(then: $0) }))
     }
 
     /// The open wallet, for hosts that call it directly (paykit-wake).
@@ -166,8 +166,7 @@ final class PaykitWalletService: Sendable {
         } else {
             await RemoteCleanup()
         }
-        await ringSignIn.stop()
-        await lifecycle.shutdown { wallet in
+        await Self.shutDown(ringSignIn, lifecycle) { wallet in
             await cleanup.run { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }
         await Self.forgetIdentityState()
@@ -185,6 +184,18 @@ final class PaykitWalletService: Sendable {
     private static func forgetReminders() async {
         await PaykitSubscriptionReminders.removeAll()
         await MainActor.run { PaykitSubscriptionReminders.Tap.shared.due = nil }
+    }
+
+    /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
+    /// of the identity signed in next.
+    static func shutDown<Wallet: Sendable>(
+        _ ringSignIn: PaykitRingSignIn,
+        _ lifecycle: PaykitWalletLifecycle<Wallet>,
+        teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil
+    ) async {
+        async let ended: Void = ringSignIn.stop()
+        await lifecycle.shutdown(teardown: teardown)
+        await ended
     }
 
     /// The wallet wipe: the enrollment marker goes with the keychain wipe. The endpoints were withdrawn when the wipe
@@ -558,8 +569,10 @@ final class PaykitWalletService: Sendable {
         case .clockSkew: ("clock_skew", false)
         case .peerEquivocation: ("peer_equivocation", false)
         case .denyListChangeRefused: ("deny_list_change_refused", false)
-        case .listsUnverified: ("lists_unverified", false)
-        case .listsDiffer: ("lists_differ", false)
+        case let .listsUnverified(kept, replies, contributed, leftOut):
+            ("lists_unverified kept=\(kept) replies=\(replies) contributed=\(contributed) left_out=\(leftOut)", true)
+        case let .listsDiffer(added, unverifiedKeptPeers, withdrawnCodes):
+            ("lists_differ added=\(added) unverified_kept_peers=\(unverifiedKeptPeers) withdrawn_codes=\(withdrawnCodes)", true)
         case .other: ("other", false)
         }
     }

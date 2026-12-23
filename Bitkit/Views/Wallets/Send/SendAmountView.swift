@@ -450,7 +450,7 @@ struct SendAmountView: View {
                 app.paykitPaymentTerms = terms
             } else if app.contactPaymentContext != nil {
                 let entered = try enteredPaykitAmount()
-                try await app.previewContactPayment(entered)
+                try await app.previewContactPayment(entered, hwSend: hwSend)
                 guard ownsVisit(), try enteredPaykitAmount() == entered else { return }
             }
             if app.contactPaymentContext != nil {

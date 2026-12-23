@@ -2477,6 +2477,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAnUnansweredSendStaysSendingWhileTheSentRequestsCantBeRead() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        let orders = try XCTUnwrap(orders)
+        await wallet.set(recordsOfSent: { [Self.record(of: $0, hash: hash)] })
+        await wallet.set(beforeActivity: { orders.set(loadError: CocoaError(.fileReadUnknown)) })
+        let host = host()
+
+        let sent = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+
+        XCTAssertEqual(sent.status, .sending)
+        XCTAssertEqual(orders.saved, [sent], "The request may be out, so the user isn't told to send it again")
+
+        orders.set(loadError: nil)
+        await wallet.set(beforeActivity: {})
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.map(\.requestHash), [hash])
+        XCTAssertEqual(orders.saved.map(\.status), [.requested])
+    }
+
     func testARequestWhoseSendTheAppWasClosedDuringIsDecidedByTheFeed() async throws {
         let payer = try key(2)
         func order(_ address: String) -> PaykitSentRequest {
@@ -2550,13 +2570,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testOnlyAReadOfTheWholeFeedSaysThatNoRequestIsMissing() {
         func end(
-            stopped: Bool = false, more: Bool = false, unlisted: String? = nil, events: [WalletEvent] = [], refused: PaymentRefusal? = nil
+            stopped: Bool = false, more: Bool = false, unlisted: String? = nil, events: [WalletEvent] = [], refused: PaymentRefusal? = nil,
+            scopeKeysAwaited: Bool = false, keyEpochsAwaited: [UInt64] = [], accountGone: Bool = false
         ) -> PaykitFeedReadEnd {
             PaykitFeedReadEnd(WalletReceiveReport(
                 generation: 1, sequence: 1, stopped: stopped, more: more, heldCursor: nil, events: events, applied: [],
                 heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-                certificateRefused: refused, recordsUnlisted: unlisted, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
-                divergent: [], appRecordOwed: nil
+                certificateRefused: refused, recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited,
+                keyEpochsAwaited: keyEpochsAwaited, accountGone: accountGone, divergent: [], appRecordOwed: nil
             ))
         }
         let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
@@ -2567,6 +2588,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(end(unlisted: "listing"), .incomplete)
         XCTAssertEqual(end(events: [waiting]), .incomplete, "A request this wallet kept may still go out")
         XCTAssertEqual(end(refused: PaykitFakeRefusal(.notFound)), .incomplete)
+        XCTAssertEqual(end(scopeKeysAwaited: true), .incomplete, "Records wait for the keys")
+        XCTAssertEqual(end(scopeKeysAwaited: true, keyEpochsAwaited: [2]), .incomplete)
+        XCTAssertEqual(end(more: true, scopeKeysAwaited: true, keyEpochsAwaited: [2]), .more, "The keys may come with the next read")
+        XCTAssertEqual(end(accountGone: true), .incomplete, "Nothing more is read there")
+        XCTAssertEqual(end(more: true, accountGone: true), .incomplete)
     }
 
     func testARequestToAKeyThatDoesntReadIsNeverSent() async {

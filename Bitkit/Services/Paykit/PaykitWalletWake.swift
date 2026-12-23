@@ -203,9 +203,9 @@ final class PaykitWakePaymentMethod: PaymentMethod, @unchecked Sendable {
 
     static func settlementId(endpoint: String, proofJson: Data) -> Data? {
         if endpoint == PaykitUsdt.identifier {
-            PaykitUsdt.Proof(json: proofJson)?.settlementId
-        } else {
-            PaykitBitcoin.Proof(json: proofJson)?.settlementId
+            return PaykitUsdt.Proof(json: proofJson)?.settlementId
         }
+        guard let proof = PaykitBitcoin.Proof(json: proofJson), proof.isForEndpoint(endpoint) else { return nil }
+        return proof.settlementId
     }
 }
