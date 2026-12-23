@@ -699,6 +699,40 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(try file.load().manualRequests.count, 1)
     }
 
+    func testWhatWaitsIsPaidOnceAnAllowanceChanged() async throws {
+        let paying = try OneTimeWallet(views: [view(1, consented: true)], payee: counterparty().bytes)
+        let answered = try XCTUnwrap(PaykitAllowance(view(2, status: .proposed, proposedHere: false)))
+        let changes: [(name: String, change: @Sendable (PaykitWalletAllowances) async throws -> Void)] = [
+            ("accepted", { try await $0.accept(answered) }),
+            ("resumed", { try await $0.resumeAutomaticPayments(PaykitPausedPayments(pause: .needsConfirmation)) }),
+            ("ended", { try await $0.end(answered) }),
+        ]
+        for (name, change) in changes {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+            addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+            let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
+            try file.mutate { $0.payingAllowances = [Data([1]).hex] }
+            let canPay = OSAllocatedUnfairLock(initialState: false)
+            let paid = expectation(description: name)
+            let automaticPayments = PaykitAutomaticPayments(
+                wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isEnabled: { true },
+                isAppActive: { true }, canPay: { _ in canPay.withLock { $0 } }, isBehind: { _ in false },
+                pay: { _, _, _, _ in
+                    paid.fulfill()
+                    return .refused(code: "payment_refused")
+                }, tell: { _ in }
+            )
+            await automaticPayments.afterReceive(paying).value
+            canPay.withLock { $0 = true }
+
+            try await change(PaykitWalletAllowances(
+                wallet: { [wallet] in wallet }, state: stateFile, automaticPayments: automaticPayments, tell: { _ in }
+            ))
+
+            await fulfillment(of: [paid], timeout: 5)
+        }
+    }
+
     func testARequestUnderAnAllowanceThatPaysNothingAnyMoreOpensLikeAnyOther() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
@@ -722,9 +756,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     /// One open request, and no Allowance unless it is given one.
-    private struct OneTimeWallet: PaykitAutomaticPaymentsWallet {
-        var views: [AllowanceView] = []
-        var payee = Data(repeating: 1, count: 32)
+    private final class OneTimeWallet: PaykitAutomaticPaymentsWallet, @unchecked Sendable {
+        private let views: [AllowanceView]
+        private let payee: Data
+
+        init(views: [AllowanceView] = [], payee: Data = Data(repeating: 1, count: 32)) {
+            self.views = views
+            self.payee = payee
+        }
 
         func allowances() async throws -> [AllowanceView] {
             views

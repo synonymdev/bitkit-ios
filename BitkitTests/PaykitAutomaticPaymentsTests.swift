@@ -319,7 +319,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             if name == "more waits after the read" {
                 await service.afterReceive(wallet).value
             } else {
-                await service.appBecameActive()?.value
+                await service.payWaiting()?.value
             }
             isBehind.withLock { $0 = false }
             // It was made before the Allowance, further on in the feed.
@@ -573,7 +573,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(covered, try .init(waiting: [request().id]))
 
         isAppActive.withLock { $0 = true }
-        await service.appBecameActive()?.value
+        await service.payWaiting()?.value
 
         XCTAssertEqual(payer.payments.count, 1)
     }
@@ -593,7 +593,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, 1)
 
         isAppActive.withLock { $0 = true }
-        await service.appBecameActive()?.value
+        await service.payWaiting()?.value
         XCTAssertEqual(payer.payments.count, 2)
     }
 
@@ -632,7 +632,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await wallet.set(allowances: [allowance()])
         try await wallet.set(requests: [request()])
 
-        let pass = await service().appBecameActive()
+        let pass = await service().payWaiting()
 
         XCTAssertNil(pass)
         XCTAssertEqual(payer.payments, [])
@@ -825,6 +825,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await wallet.set(allowances: [allowance(status: .ended)])
         let ended = await service.covered(among: [request])
         XCTAssertEqual(ended, .init(), "The Allowance ended")
+    }
+
+    func testTheListsLearnThatTheAllowanceOfAHiddenRequestEnded() async throws {
+        payer.answer(.success(.refused(code: "waiting_for_list")))
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await read([request], by: service)
+        try await wallet.set(allowances: [allowance(status: .ended)])
+
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+        await service.payWaiting()?.value
+
+        await fulfillment(of: [told], timeout: 5)
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered, .init())
     }
 
     func testEveryRequestOfAPassIsHiddenFromItsStart() async throws {

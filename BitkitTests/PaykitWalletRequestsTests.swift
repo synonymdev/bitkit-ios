@@ -4165,7 +4165,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             // The read right before the payment brings no more than the request.
             await wallet.set(requests: [request])
             await wallet.set(readEnds: [.more])
-            await automatic.appBecameActive()?.value
+            await automatic.payWaiting()?.value
             let early = await wallet.allowancePayCalls.count
             XCTAssertEqual(early, 0, "Its cancellation may be further on")
             let covered = await automatic.covered(among: [request])
@@ -4218,12 +4218,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(requests: [request])
         await wallet.set(readEnds: [.stopped])
 
-        await automatic.appBecameActive()?.value
+        await automatic.payWaiting()?.value
         let atFirst = await automatic.covered(among: [request])
         XCTAssertEqual(atFirst, .init(hidden: [request.id]))
 
         now.withLock { $0 += PaykitAutomaticPayments.hiddenWait }
-        await automatic.appBecameActive()?.value
+        await automatic.payWaiting()?.value
         let afterwards = await automatic.covered(among: [request])
         XCTAssertEqual(afterwards, .init(waiting: [request.id]), "The user can pay it")
         let early = await wallet.allowancePayCalls.count

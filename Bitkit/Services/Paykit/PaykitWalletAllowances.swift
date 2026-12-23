@@ -321,6 +321,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         if allowance.isAllower {
             await automaticPayments.leaveOlderRequests()
+            await automaticPayments.payWaiting()
         }
         notifyChanged()
     }
@@ -338,6 +339,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
             try await wallet.endAllowance(record: allowance.record)
         }
+        await automaticPayments.payWaiting()
         notifyChanged()
     }
 
@@ -408,6 +410,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             }
         }
         await automaticPayments.leaveOlderRequests()
+        await automaticPayments.payWaiting()
         notifyChanged()
         if let failure {
             throw failure

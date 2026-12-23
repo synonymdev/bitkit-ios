@@ -43,7 +43,9 @@ enum PaykitFeedReadEnd {
 
 extension NativeWallet: PaykitRequestsWallet {
     func catchUp() async throws -> PaykitFeedReadEnd {
-        try await PaykitFeedReadEnd(receive())
+        let end = try await PaykitFeedReadEnd(receive())
+        PaykitWalletRequests.shared.noteRead(self, end: end)
+        return end
     }
 }
 

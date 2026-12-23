@@ -166,10 +166,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
     }
 
-    /// The app is in front again: what waited for that is paid without waiting for the feed's next read. A wallet whose
-    /// first read isn't done yet pays after it.
+    /// The app is in front again, the node can pay again or an Allowance changed: what waited for that is paid without
+    /// waiting for the feed's next read. A wallet whose first read isn't done yet pays after it.
     @discardableResult
-    func appBecameActive() async -> Task<Void, Never>? {
+    func payWaiting() async -> Task<Void, Never>? {
         guard let wallet = await wallet(), lock.withLock({ reconciled === wallet as AnyObject }) else { return nil }
         return startPass(wallet)
     }
@@ -315,13 +315,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func startPaying(_ payable: [Candidate]) {
-        let hidesMore = lock.withLock {
+        let hidesOthers = lock.withLock {
+            let hidden = Set(deferred.keys)
             due = Set(payable.map(\.request.id.key))
-            // One that now waits for the node shows again.
+            // One that now waits for the node, or whose Allowance ended, shows again.
             deferred = deferred.filter { due.contains($0.key) }
-            return due != Set(deferred.keys)
+            return due != hidden
         }
-        if hidesMore {
+        if hidesOthers {
             Self.notifyRequestsChanged()
         }
     }
