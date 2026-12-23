@@ -3559,6 +3559,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testOnlyRunningSubscriptionsKeepAContact() async throws {
         let contact = try key(3)
         let end = Date(paykitMs: Date().paykitMs + 30 * dayMs)
+        let past = Date(paykitMs: Date().paykitMs - dayMs)
         func paid(_ status: RecurringRequestStatus, endsAt: Date? = nil) -> RecurringRequest {
             var request = recurring(status: status)
             request.id = RequestId(payee: contact.bytes, requestHash: requestId.requestHash)
@@ -3568,7 +3569,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(activity: [[]])
         let host = host()
         let cases: [(RecurringRequest, [Date?])] = [
-            (paid(.subscribed), [nil]), (paid(.subscribed, endsAt: end), [end]), (paid(.ended, endsAt: date(startMs + dayMs)), []),
+            (paid(.subscribed), [nil]), (paid(.subscribed, endsAt: end), [end]), (paid(.ended, endsAt: past), []),
             (paid(.cancelled), []), (paid(.open), []), (paid(.rejected), []),
         ]
         for (request, expected) in cases {
@@ -3580,15 +3581,40 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         await wallet.set(recurring: [])
-        for (status, isRecurring, expected) in [
-            (PayeeStatus.accepted, true, 1), (.cancelled, true, 0), (.requested, true, 0), (.accepted, false, 0),
+        for (status, frequency, expected) in [
+            (PaykitSentRequest.Status.accepted, SubscriptionFrequency.monthly, 1), (.proofReceived, .monthly, 1),
+            (.cancelled, .monthly, 0), (.requested, .monthly, 0), (.accepted, nil, 0),
         ] {
-            var sold = payee(3, hash: Data(repeating: 6, count: 32), status: status, recurring: isRecurring)
-            sold.payer = contact.bytes
-            await wallet.set(activity: [[sold]])
+            var order = sentOrder(to: contact.publicKey)
+            (order.status, order.frequency) = (status, frequency)
+            try orders.save([order])
             let ends = try await host.activeSubscriptionEnds(with: contact.publicKey)
-            XCTAssertEqual(ends.count, expected, "One the contact pays: \(status), recurring \(isRecurring)")
+            let name = frequency.map { "\($0)" } ?? "one-time"
+            XCTAssertEqual(ends.count, expected, "One the contact pays: \(status), \(name)")
         }
+    }
+
+    func testASubscriptionTheUserCantSeeKeepsNoContact() async throws {
+        let contact = try key(3)
+        var paid = recurring(status: .subscribed)
+        paid.id = RequestId(payee: contact.bytes, requestHash: requestId.requestHash)
+        // One another phone or a shop created has no order here.
+        var sold = payee(3, hash: Data(repeating: 6, count: 32), status: .accepted, recurring: true)
+        sold.payer = contact.bytes
+        await wallet.set(activity: [[sold]])
+        let host = host()
+        let withoutOrder = try await host.activeSubscriptionEnds(with: contact.publicKey)
+        XCTAssertEqual(withoutOrder, [])
+
+        var order = sentOrder(to: contact.publicKey)
+        (order.status, order.frequency) = (.accepted, .monthly)
+        try orders.save([order])
+        await wallet.set(recurring: [paid])
+        await wallet.set(blocked: [contact.bytes])
+        let shown = try await host.subscriptions()
+        XCTAssertEqual(shown.map(\.id), [])
+        let blocked = try await host.activeSubscriptionEnds(with: contact.publicKey)
+        XCTAssertEqual(blocked, [])
     }
 
     // MARK: Subscriptions the user created
