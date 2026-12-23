@@ -1,0 +1,30 @@
+<journey name="pubky that pubky ring manages">
+  <description>
+    Verifies that Bitkit asks Pubky Ring to approve it for a pubky Ring manages, signs in once Ring
+    approved it, and goes on with a request left open: when the same pubky is chosen again, and after
+    Bitkit was closed. For a pubky nobody manages yet, Bitkit signs in by itself and Ring never opens.
+
+    Precondition, outside the Capabilities table in journeys/README.md: a Pubky Ring that answers
+    Paykit requests, installed on the same simulator or device and signed by the same Apple team, so
+    it shares Bitkit's pubky.shared keychain group. It holds two disposable identities with a
+    published profile: &lt;managed-pubky&gt;, for which Ring already approved another app and so manages it,
+    and &lt;free-pubky&gt;, never used with a Paykit v0.2 app. Without Pubky Ring, run these steps as a
+    manual test and name the missing capability in the PR. Bitkit is an onboarded build with Paykit
+    UI enabled, a running node and no Pubky identity. Use the test simulator UDID for &lt;UDID&gt;. Both
+    are bare z32 keys without the "pubky" prefix.
+  </description>
+  <actions>
+    <action>Open the Pubky choice screen from the header profile button (id "ProfileButton"), tapping Continue (id "ProfileIntro-button") if the Profile intro appears</action>
+    <action>Tap the row for the managed pubky (id "PubkyChoiceRing_&lt;managed-pubky&gt;")</action>
+    <action>Verify Pubky Ring opens and asks to approve Bitkit for that pubky</action>
+    <action>Return to Bitkit without answering, then tap Back on the choice screen</action>
+    <action>Verify Bitkit shows no error and no Pubky identity is signed in</action>
+    <action>Open the choice screen and tap the same row again</action>
+    <action>Verify Pubky Ring opens with the same request</action>
+    <action>Run `xcrun simctl terminate &lt;UDID&gt; to.bitkit`, then approve Bitkit in Pubky Ring</action>
+    <action>Verify Bitkit opens and, within a minute, the header shows the profile name of the managed pubky, without choosing it again</action>
+    <action>Run `xcrun simctl terminate &lt;UDID&gt; to.bitkit`, then `xcrun simctl launch &lt;UDID&gt; to.bitkit`, and verify the same profile is signed in and Pubky Ring does not open</action>
+    <action>Unlink the pubky in Edit Profile, then open the choice screen and tap the row for the free pubky (id "PubkyChoiceRing_&lt;free-pubky&gt;")</action>
+    <action>Verify Pubky Ring does not open and the choice screen gives way to the contact import overview (id "ContactImportOverviewProfile") or Profile (id "ProfileEdit")</action>
+  </actions>
+</journey>

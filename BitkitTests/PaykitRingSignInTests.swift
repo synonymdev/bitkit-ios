@@ -43,6 +43,7 @@ final class PaykitRingSignInTests: XCTestCase {
         var installs = 0
         var walletCloses = 0
         var whileInstalling: () async -> Void = {}
+        var whileRevoking: () async -> Void = {}
         var acknowledged: [(receipt: DispatchApprovalReceipt, at: Date)] = []
         var acknowledgments: [DispatchAcknowledgment] = []
         var approvalFailures: [DispatchApprovalError] = []
@@ -216,11 +217,14 @@ final class PaykitRingSignInTests: XCTestCase {
                     throw PubkyError.Transport(reason: "not approved in time")
                 },
                 cancelGrant: { id in self.lock.withLock { _ = self.cancelledRequests.insert(id) } },
-                revoke: { session in self.lock.withLock {
-                    if launch.isAlive {
-                        self.revoked.append(session)
+                revoke: { session in
+                    self.lock.withLock {
+                        if launch.isAlive {
+                            self.revoked.append(session)
+                        }
                     }
-                } },
+                    await self.whileRevoking()
+                },
                 link: { url, _ in "\(url)&request=signed" },
                 awaitApproval: { link, seconds in
                     let approval = try self.lock.withLock { () throws -> DispatchApproval? in
@@ -616,6 +620,40 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.openedLinks.first, world.openedLinks.last)
         XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
         XCTAssertEqual(world.installs, 1)
+    }
+
+    func testLeavingBeforeTheWaitBeginsOpensNothingAndKeepsTheSavedRequest() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+        let saved = world.saved
+        let visit = PaykitOpenAttempt()
+        visit.end()
+
+        let same = await signIn.signIn(pubky: Self.pubky, visit: visit)
+        let other = await signIn.signIn(pubky: Self.otherPubky, visit: visit)
+
+        XCTAssertEqual([same, other], [.cancelled, .cancelled])
+        XCTAssertEqual(world.openedLinks.count, 1)
+        XCTAssertNotNil(saved)
+        XCTAssertEqual(world.saved, saved)
+    }
+
+    func testLeavingWhileAnEarlierSignInEndsOpensNothing() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky)
+        let visit = PaykitOpenAttempt()
+        world.whileRevoking = { visit.end() }
+
+        let ending = await signIn.signIn(pubky: Self.otherPubky, visit: visit)
+
+        XCTAssertEqual(ending, .cancelled)
+        XCTAssertEqual(world.revoked, ["session-s1"])
+        XCTAssertEqual(world.openedLinks.count, 1)
+        XCTAssertNil(world.saved)
     }
 
     func testAnApprovalAfterLeavingGoesOnAtRingsReturn() async throws {

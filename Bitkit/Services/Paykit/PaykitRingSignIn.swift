@@ -118,17 +118,24 @@ actor PaykitRingSignIn {
     }
 
     /// Asks Ring to approve Bitkit for `pubky` and waits for the answer. A sign-in for it that is still open goes on, and
-    /// Ring opens with the same link again unless it answered already.
-    func signIn(pubky: String) async -> Ending {
+    /// Ring opens with the same link again unless it answered already. `pause` can only end a wait that runs, so a `visit`
+    /// that ended before starts none.
+    func signIn(pubky: String, visit: PaykitOpenAttempt = PaykitOpenAttempt()) async -> Ending {
         repeat {
             await pause()
         } while run != nil
+        guard visit.isCurrent else {
+            return .cancelled
+        }
         if let state = openState(for: pubky) {
             return await start { attempt in try await self.reopen(state, attempt: attempt) }
         }
         repeat {
             await stop()
         } while run != nil
+        guard visit.isCurrent else {
+            return .cancelled
+        }
         return await start { attempt in try await self.request(pubky: pubky, attempt: attempt) }
     }
 

@@ -35,8 +35,16 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         self.operations = operations
     }
 
-    func start() async {
-        try? await run(.open(currentAttempt()))
+    /// Answers with what kept the wallet closed, which is logged already: nil when it is open, when there is nothing to open,
+    /// or when a shutdown or wipe overtook the start.
+    @discardableResult
+    func start() async -> Error? {
+        do {
+            try await run(.open(currentAttempt()))
+            return nil
+        } catch {
+            return error
+        }
     }
 
     /// The attempt the next start runs in, until shutdown or wipe ends it.
@@ -99,14 +107,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private func perform(_ step: Step) async throws {
         switch step {
         case let .open(attempt):
-            await open(attempt)
+            try await open(attempt)
         case let .close(body):
             await close()
             try body()
         }
     }
 
-    private func open(_ attempt: PaykitOpenAttempt) async {
+    private func open(_ attempt: PaykitOpenAttempt) async throws {
         guard attempt.isCurrent, wallet == nil else { return }
         do {
             guard let opened = try await operations.open(attempt) else { return }
@@ -121,6 +129,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         } catch {
             guard attempt.isCurrent else { return }
             Logger.error("Paykit wallet did not open: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
+            throw error
         }
     }
 
@@ -142,6 +151,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 }
 
+/// The one signer restore of a launch or a sign-in ran already, which says nothing about who signs for the identity.
+struct PaykitSignerRestoreUsed: Error {}
+
 /// One generation of starts. Shutdown and wipe end it; from then on its writes are refused, and `end` waits for a write
 /// in progress, so none lands after.
 final class PaykitOpenAttempt: @unchecked Sendable {
@@ -161,13 +173,26 @@ final class PaykitOpenAttempt: @unchecked Sendable {
         guard isCurrent else { throw CancellationError() }
     }
 
-    /// Uses up the one signer restore of a launch or a sign-in, and none once the attempt ended. Every start until then
-    /// shares it, a tap on Retry too, so none takes signing back from a device that took it over since.
-    func takeSignerRestore() throws {
+    /// Runs `restore` as the one signer restore of a launch or a sign-in, and none once the attempt ended. Every start until
+    /// then shares it, a tap on Retry too, so none takes signing back from a device that took it over since.
+    ///
+    /// After `NotSent`, `RetryLater` and `NotSigner` the next start may run it again. `NotSigner` changed nothing, and comes
+    /// again while another installation signs. The other two can come after the restore took effect, but that left its records
+    /// on this phone: the next start finishes it without a second one, or gets `NotSigner` if another installation took over.
+    func restoringSigner(_ restore: () async throws -> Data) async throws -> Data {
         try lock.withLock {
             guard !ended else { throw CancellationError() }
-            guard mayRestoreSigner else { throw WalletError.SignerRestoreRequired }
+            guard mayRestoreSigner else { throw PaykitSignerRestoreUsed() }
             mayRestoreSigner = false
+        }
+        do {
+            return try await restore()
+        } catch {
+            switch error as? WalletError {
+            case .NotSent, .RetryLater, .NotSigner: lock.withLock { mayRestoreSigner = true }
+            default: break
+            }
+            throw error
         }
     }
 
