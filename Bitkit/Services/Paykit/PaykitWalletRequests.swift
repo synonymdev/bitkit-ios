@@ -936,7 +936,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             .filter { [.cancelled, .declined, .paid].contains(PaykitIncomingRequest.status($0.status, receipted: $0.receipt != nil)) }
             .map { PaykitIncomingRequest.ID(request: $0.id) }
         let recurring = try await wallet.recurringRequests()
-        let stopped = Set(recurring.filter { [.cancelled, .rejected].contains($0.status) }.map(\.id))
+        let stopped = Set(recurring.filter { [.cancelled, .rejected].contains($0.status) || $0.isUnavailable }.map(\.id))
         let paidPeriods = recurring.flatMap { request in
             request.periods.filter(\.paid).map { PaykitIncomingRequest.ID(request: request.id, periodStart: $0.billingPeriod.startsAt) }
         }

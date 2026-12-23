@@ -4261,12 +4261,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(unanswered, [due.id, due.id], "The warning is the period's, not the whole subscription's")
     }
 
-    func testASubscriptionCancelledOrBlockedWhileAPeriodsPaymentIsPreparedStopsThePayment() async throws {
+    func testASubscriptionThatEndsWhileAPeriodsPaymentIsPreparedStopsThePayment() async throws {
         let wallet = try XCTUnwrap(wallet)
         let payee = try key(3).bytes
         let start = Date().paykitMs - dayMs / 2
         let subscribed = recurring(status: .subscribed, payee: payee, startsAt: start)
         let cancelled = recurring(status: .cancelled, payee: payee, startsAt: start)
+        var divergent = subscribed
+        divergent.divergent = true
         await wallet.set(recurring: [subscribed])
         let requests = try await host().incomingRequests()
         let request = try XCTUnwrap(requests.first)
@@ -4278,6 +4280,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ("cancelled here", { host in try await host.endSubscription(request.requestId) }),
             ("blocked", { host in
                 await wallet.set(blocked: [payee])
+                await host.afterReceive(wallet)
+            }),
+            ("divergent", { host in
+                await wallet.set(recurring: [divergent])
                 await host.afterReceive(wallet)
             }),
         ]

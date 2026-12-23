@@ -201,6 +201,26 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.expirations, 1, "One request's expiry is told once")
     }
 
+    func testARequestThatLeftTheListIsOver() async {
+        let request = received(1)
+        XCTAssertFalse(model.isOver(request.id), "Nothing was read yet")
+        host.incoming = [request]
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id))
+
+        host.incoming = []
+        host.failure = CocoaError(.fileReadUnknown)
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id), "A list that can't be read ends nothing")
+        host.failure = PaykitRequestsError.walletUnavailable
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id), "Nor does a wallet that closed")
+
+        host.failure = nil
+        await model.load()
+        XCTAssertTrue(model.isOver(request.id))
+    }
+
     /// A subscription renewed each day, next 0.2 seconds after `start`, whose first period is paid.
     private lazy var renewing: RecurringRequest = {
         let startsAt = start.addingTimeInterval(0.2).paykitMs - 86_400_000
