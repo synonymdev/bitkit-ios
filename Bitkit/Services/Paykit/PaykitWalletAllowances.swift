@@ -213,6 +213,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private let wallet: @Sendable () async -> PaykitAllowancesWallet?
     private let state: PaykitStateFile<PaykitAllowanceState>
+    private let walletBackup: PaykitWalletBackupStore
+    /// The public key of the identity whose wallet is open.
+    private let identity: @Sendable () -> Data?
     private let automaticPayments: PaykitAutomaticPayments
     private let isEnabled: @Sendable () -> Bool
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
@@ -223,10 +226,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
     private var announcedOffers: Set<String> = []
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
+    private let pendingProposals = PaykitPendingWork()
 
     init(
         wallet: @escaping @Sendable () async -> PaykitAllowancesWallet? = { await PaykitWalletService.shared.nativeWallet },
         state: PaykitStateFile<PaykitAllowanceState> = .live,
+        walletBackup: PaykitWalletBackupStore = .keychain,
+        identity: @escaping @Sendable () -> Data? = { PaykitWalletService.openWalletIdentity.flatMap { try? PaykitWalletContacts.peer($0) } },
         automaticPayments: PaykitAutomaticPayments = .shared,
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
@@ -234,6 +240,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     ) {
         self.wallet = wallet
         self.state = state
+        self.walletBackup = walletBackup
+        self.identity = identity
         self.automaticPayments = automaticPayments
         self.isEnabled = isEnabled
         self.tell = tell
@@ -248,7 +256,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let wallet = try await openWallet()
         let views = try await listedAllowances(wallet)
         let appId = try await wallet.appId()
-        let limits = storedState().limits
+        let limits = pickedLimits()
         return views.compactMap {
             PaykitAllowance(
                 $0, limits: limits[$0.record.hex], canPayHere: $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
@@ -264,14 +272,17 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
     /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
-    func propose(to publicKey: String, limits: PaykitAllowanceLimits) async throws {
+    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+        try await pendingProposals.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
+    }
+
+    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
+        let identity = identity()
         let sent: SentAllowance
         do {
-            sent = try await wallet.proposeExecutableAllowance(
-                to: peer, terms: Self.terms(perPaymentSats: limits.perPaymentSats, monthlySats: limits.monthlySats), userConfirmed: true
-            )
+            sent = try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true)
         } catch let error as WalletError {
             guard case .OutcomeUnknown = error else { throw error }
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -282,7 +293,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         storeChanged()
         do {
-            try mutateState { $0.limits[sent.record.hex] = limits }
+            if let identity {
+                try walletBackup.update { $0.setAllowanceLimits(limits, record: sent.record.hex, of: identity) }
+            }
         } catch {
             // The Allowance is sent all the same, and shows its bitcoin terms at today's rate.
             Logger.warn("Allowance limits not kept: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -290,17 +303,24 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         notifyChanged()
     }
 
+    /// Returns once no proposal is under way, whose limits would else be kept after the wallet closed.
+    func proposalsSettled() async {
+        await pendingProposals.settled()
+    }
+
     /// An Allowance a contact asks this wallet to pay under, whose review didn't open by itself yet.
     func proposalForPresentation() async throws -> PaykitAllowance? {
         guard isEnabled() else { return nil }
-        let allowances = try await allowances()
-        let presented = storedState().presentedProposals
-        return allowances.first { $0.isAnswerable && $0.isAllower && !presented.contains($0.record.hex) }
+        let proposals = try await allowances().filter { $0.isAnswerable && $0.isAllower }
+        guard !proposals.isEmpty, let identity = identity() else { return nil }
+        let presented = try walletBackup.current().presentedAllowances(of: identity)
+        return proposals.first { !presented.contains($0.record.hex) }
     }
 
     func markProposalPresented(_ allowance: PaykitAllowance) {
+        guard let identity = identity() else { return }
         do {
-            try mutateState { $0.presentedProposals.insert(allowance.record.hex) }
+            try walletBackup.update { $0.setAllowancePresented(record: allowance.record.hex, of: identity) }
         } catch {
             Logger.warn("Allowance proposal not marked as shown: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -562,13 +582,14 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         return wallet
     }
 
-    /// What the screens add to Paykit's records; without the file they show the records alone.
-    private func storedState() -> PaykitAllowanceState {
+    /// What the screens add to Paykit's records; when it can't be read they show the records alone.
+    private func pickedLimits() -> [String: PaykitAllowanceLimits] {
+        guard let identity = identity() else { return [:] }
         do {
-            return try lock.withLock { try state.load() }
+            return try walletBackup.current().allowanceLimits(of: identity)
         } catch {
-            Logger.warn("Allowance state not read: \(PaykitWalletService.describe(error))", context: Self.context)
-            return PaykitAllowanceState()
+            Logger.warn("Allowance limits not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            return [:]
         }
     }
 

@@ -178,6 +178,30 @@ final class PaykitWalletBackupTests: XCTestCase {
         XCTAssertTrue(try additions(both).isEmpty)
     }
 
+    func testWhatTheUserChoseOnEitherPhoneStaysChosen() throws {
+        let own = """
+        {"allowances":{"me":{"1":{"limits":{"perPaymentUsd":5,"monthlyUsd":50}}}},
+        "subscriptions":{"me":{"a":{"dismissed":{"10":true}},"b":{"presented":true}}}}
+        """
+        let stored = """
+        {"allowances":{"me":{"1":{"presented":true,"later":1},"2":{"presented":true}},"other":{"3":{"presented":true}}},
+        "subscriptions":{"me":{"a":{"presented":true,"dismissed":{"20":true}},"b":{}}}}
+        """
+        let both = """
+        {"allowances":{"me":{"1":{"limits":{"perPaymentUsd":5,"monthlyUsd":50},"presented":true,"later":1},"2":{"presented":true}},
+        "other":{"3":{"presented":true}}},
+        "subscriptions":{"me":{"a":{"presented":true,"dismissed":{"10":true,"20":true}},"b":{"presented":true}}}}
+        """
+        func backup(_ json: String) throws -> PaykitWalletBackup {
+            try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(json.utf8))
+        }
+        for (here, there) in [(own, stored), (stored, own), (both, own), (both, stored)] {
+            var merged = try backup(here)
+            try merged.add(backup(there))
+            XCTAssertEqual(merged, try backup(both))
+        }
+    }
+
     func testWhatEitherPhoneTookOverFrom32StaysTakenOver() throws {
         func backup(_ json: String) throws -> PaykitWalletBackup {
             try JSONDecoder().decode(PaykitWalletBackup.self, from: Data(json.utf8))

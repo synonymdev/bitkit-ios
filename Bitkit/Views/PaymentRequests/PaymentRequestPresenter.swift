@@ -36,16 +36,6 @@ final class PaymentRequestPresenter {
         requests.filter { $0.status == .payable && !$0.awaitsAutomaticPayment && !shown.contains($0.id) }
     }
 
-    /// A subscription a contact proposed that wasn't shown to `identity` before.
-    func unshownProposal(identity: String, now: Date = Date()) async -> PaykitSubscription? {
-        guard let subscriptions = try? await host.subscriptions() else { return nil }
-        let shown = shown.load(identity)
-        return subscriptions.first { subscription in
-            subscription.isPayer && subscription.isProposalVisible(at: now)
-                && subscription.shownId.map { !shown.contains($0) } == true
-        }
-    }
-
     /// Runs a check, or one more after the running one. Returns the check that covers this trigger, for tests.
     @discardableResult
     func presentIfReady(_ live: Live<some Equatable>) -> Task<Void, Never>? {
@@ -82,18 +72,17 @@ final class PaymentRequestPresenter {
         guard let session = live.session() else { return }
         let identity = live.identity(session)
         guard PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity),
-              let requests = try? await host.incomingRequests(),
-              let subscriptions = try? await host.subscriptions()
+              let requests = try? await host.incomingRequests()
         else { return }
         let listsEverything = await host.listsEverything()
         guard !Task.isCancelled,
               live.session() == session,
               PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
         else { return }
-        // Only requests and proposals the wallet still lists are kept, as master prunes them. One it can't read for now would
-        // open again once it can.
+        // Only requests the wallet still lists are kept, as master prunes them. One it can't read for now would open again once
+        // it can.
         let stored = shown.load(identity)
-        let kept = !listsEverything ? stored : stored.intersection(requests.map(\.id) + subscriptions.filter(\.isProposal).compactMap(\.shownId))
+        let kept = !listsEverything ? stored : stored.intersection(requests.map(\.id))
         if kept != stored {
             shown.save(kept, identity)
         }

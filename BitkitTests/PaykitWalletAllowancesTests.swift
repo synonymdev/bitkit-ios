@@ -81,6 +81,11 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         private var proposeError: Error?
+        private var proposalDelay: Duration?
+
+        func set(proposalDelay: Duration) {
+            self.proposalDelay = proposalDelay
+        }
 
         func failProposals(with error: Error) {
             proposeError = error
@@ -92,6 +97,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func proposeExecutableAllowance(to: Data, terms: AllowanceTerms, userConfirmed: Bool) async throws -> SentAllowance {
             proposals.append((to, terms, userConfirmed))
+            if let proposalDelay {
+                try await Task.sleep(for: proposalDelay)
+            }
             if let proposeError {
                 throw proposeError
             }
@@ -214,6 +222,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
     /// How often a backup of the store was asked for.
     private let storeChanges = OSAllocatedUnfairLock(initialState: 0)
+    private let identity = Data(repeating: 4, count: 32)
+    private let savedBackup = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    /// What the app keeps for the wallet backup, across launches.
+    private var walletBackup: PaykitWalletBackupStore {
+        PaykitWalletBackupStore(
+            load: { [savedBackup] in savedBackup.withLock { $0 } }, save: { [savedBackup] data in savedBackup.withLock { $0 = data } }
+        )
+    }
 
     override func setUp() {
         super.setUp()
@@ -230,10 +246,11 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         super.tearDown()
     }
 
-    private func host() -> PaykitWalletAllowances {
+    private func host(identity: Data? = nil) -> PaykitWalletAllowances {
         let (wallet, told, isEnabled, storeChanges) = (wallet, told, isEnabled, storeChanges)
+        let open = identity ?? self.identity
         return PaykitWalletAllowances(
-            wallet: { wallet }, state: stateFile,
+            wallet: { wallet }, state: stateFile, walletBackup: walletBackup, identity: { open },
             automaticPayments: PaykitAutomaticPayments(wallet: { nil }), isEnabled: { isEnabled.withLock { $0 } },
             tell: { event in told.withLock { $0.append(event) } },
             storeChanged: { storeChanges.withLock { $0 += 1 } }
@@ -274,7 +291,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     private static let now = Date(timeIntervalSince1970: 1_798_000_000)
-    private static let limits = PaykitAllowanceLimits(perPaymentUsd: 5, monthlyUsd: 50, perPaymentSats: 5000, monthlySats: 50000)
+    private static let terms = PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000)
+    private static let limits = PaykitAllowanceLimits(perPaymentUsd: 5, monthlyUsd: 50)
 
     func testAnAllowanceShowsItsLimitsAndWhoseAnswerItWaitsFor() throws {
         let mine = try XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: true)))
@@ -313,12 +331,49 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testTheLimitsPickedInDollarsStayWithTheAllowance() async throws {
-        try await host().propose(to: counterparty().publicKey, limits: Self.limits)
+        try await host().propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits)
         // The fake wallet answers the proposal with this record.
         try await wallet.set(views: [view(1, status: .proposed), view(2)])
 
         let allowances = try await host().allowances()
         XCTAssertEqual(allowances.map(\.limits), [Self.limits, nil], "Also after a relaunch, and only for the one the user set")
+        let others = try await host(identity: Data(repeating: 5, count: 32)).allowances()
+        XCTAssertEqual(others.map(\.limits), [nil, nil], "They are this identity's")
+        XCTAssertEqual(try walletBackup.current().parts, ["allowances": .object([identity.hex: .object([
+            "01": .object(["limits": .object(["perPaymentUsd": .int(5), "monthlyUsd": .int(50)])]),
+        ])])], "The wallet backup carries them")
+    }
+
+    func testAClosingWalletWaitsForAProposalUnderWay() async throws {
+        await wallet.set(proposalDelay: .milliseconds(100))
+        let (host, payer) = try (host(), counterparty().publicKey)
+        let proposing = Task { try await host.propose(to: payer, terms: Self.terms, limits: Self.limits) }
+        try await Task.sleep(for: .milliseconds(20))
+
+        await host.proposalsSettled()
+
+        let kept = try walletBackup.current().allowanceLimits(of: identity)
+        XCTAssertEqual(kept, ["01": Self.limits], "Written before a wipe clears them, and not into the next wallet's backup")
+        try await proposing.value
+    }
+
+    func testARestoredWalletShowsThePickedDollarsAndNeitherAsksNorDoesAnythingAgain() async throws {
+        let backup = Data(#"{"allowances":{"\#(identity.hex)":{"01":{"limits":{"perPaymentUsd":5,"monthlyUsd":50}},"02":{"presented":true}}}}"#.utf8)
+        let restored = try JSONDecoder().decode(PaykitWalletBackup.self, from: backup)
+        try walletBackup.update { $0.add(restored) }
+        var paused = try view(1)
+        paused.resumeNeeded = true
+        try await wallet.set(views: [paused, view(2, status: .proposed, proposedHere: false)])
+
+        await host().afterReceive(wallet)
+
+        let allowances = try await host().allowances()
+        XCTAssertEqual(allowances.map(\.limits), [Self.limits, nil])
+        let proposal = try await host().proposalForPresentation()
+        XCTAssertNil(proposal, "Its review opened before the restore")
+        let (calls, resumed) = await (wallet.calls, wallet.resumed)
+        XCTAssertEqual(calls, [])
+        XCTAssertEqual(resumed, [])
     }
 
     @MainActor
@@ -328,7 +383,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let model = PaykitAllowancesModel(host: host())
 
         // It ends without an error, which would leave the sheet open to be saved again.
-        try await model.propose(to: counterparty().publicKey, limits: Self.limits)
+        try await model.propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits)
 
         let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
         XCTAssertEqual(proposals, 1)
@@ -339,7 +394,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     func testAnAllowanceThatWasNotSentReportsWhy() async throws {
         await wallet.failProposals(with: WalletError.NotSent(failure: PaykitFakeFailure(code: "offline")))
         do {
-            try await host().propose(to: counterparty().publicKey, limits: Self.limits)
+            try await host().propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits)
             XCTFail("The user can save it again")
         } catch {
             XCTAssertEqual((error as? WalletError).flatMap(PaykitWalletRequests.failure)?.code(), "offline")
@@ -375,14 +430,14 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     func testProposingAndAnsweringCarryTheUsersYes() async throws {
         let key = try counterparty()
 
-        try await host().propose(to: key.publicKey, limits: Self.limits)
+        try await host().propose(to: key.publicKey, terms: Self.terms, limits: Self.limits)
         try await host().accept(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false))))
         try await host().accept(XCTUnwrap(PaykitAllowance(view(2, role: .allowee, status: .proposed, proposedHere: false))))
 
         let proposals = await wallet.proposals
         XCTAssertEqual(proposals.map(\.peer), [key.bytes])
         XCTAssertEqual(proposals.map(\.userConfirmed), [true])
-        XCTAssertEqual(proposals.map(\.terms), [PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000)])
+        XCTAssertEqual(proposals.map(\.terms), [Self.terms])
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["acceptExecutable 01 true", "accept 02"])
     }
@@ -398,7 +453,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await host.afterReceive(wallet)
         XCTAssertEqual(storeChanges.withLock { $0 }, 0, "The feed's own news moves its cursor")
 
-        try await asks("propose") { try await host.propose(to: counterparty().publicKey, limits: Self.limits) }
+        try await asks("propose") { try await host.propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits) }
         try await asks("accept") { try await host.accept(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false)))) }
         try await asks("reject") { try await host.reject(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false)))) }
         try await asks("end") { try await host.end(XCTUnwrap(PaykitAllowance(view(1)))) }

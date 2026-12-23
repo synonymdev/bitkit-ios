@@ -192,7 +192,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     private let wallet: @Sendable () async -> PaykitRequestsWallet?
     private let orders: PaykitSentRequestStoring
-    private let subscriptionStates: PaykitSubscriptionStates
     private let journal: PaykitMethodJournal
     private let ledger: PaykitOutcomeLedgerStoring
     private let plans: PaykitPaymentPlans
@@ -218,8 +217,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var outcomesTail: Task<Void, Error>?
     /// Payments, request sends and cancels under way, which a closing wallet waits for, so none writes its journals, outcomes
     /// or orders after a wipe.
-    private var orderWorkCount = 0
-    private var orderWorkWaiters: [CheckedContinuation<Void, Never>] = []
+    private let pendingOrders = PaykitPendingWork()
     /// Orders whose send hasn't returned yet: only the send sets their status, from its delivery, so the feed matching
     /// the payee's record meanwhile never reads them as requested before the payer's inbox has them.
     private var sendsInFlight: Set<UUID> = []
@@ -260,7 +258,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     init(
         wallet: @escaping @Sendable () async -> PaykitRequestsWallet? = { await PaykitWalletService.shared.nativeWallet },
         orders: PaykitSentRequestStoring = PaykitSentRequestFile.live,
-        subscriptionStates: PaykitSubscriptionStates = .live,
         journal: PaykitMethodJournal = .live,
         ledger: PaykitOutcomeLedgerStoring = PaykitOutcomeLedgerFile.live,
         plans: PaykitPaymentPlans = .shared,
@@ -302,7 +299,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.lnurl = lnurl
         self.wallet = wallet
         self.orders = orders
-        self.subscriptionStates = subscriptionStates
         self.uploadIcon = uploadIcon
         self.automaticPayments = automaticPayments
         self.reminders = reminders
@@ -372,8 +368,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func dismissedPeriods() -> [String: Set<UInt64>] {
+        guard let identity else { return [:] }
         do {
-            return try lock.withLock { try subscriptionStates.load() }.mapValues(\.dismissedPeriods)
+            return try walletBackup.current().dismissedPeriods(of: identity)
         } catch {
             Logger.warn("Can't read which subscription payments were dismissed: \(error)", context: Self.context)
             return [:]
@@ -387,6 +384,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
         }
         return try await paid + sentRequests().compactMap(PaykitSubscription.init)
+    }
+
+    /// A subscription a contact proposed whose review didn't open by itself yet.
+    func proposalForPresentation() async throws -> PaykitSubscription? {
+        let date = now()
+        let proposals = try await subscriptions().filter { $0.isPayer && $0.isProposalVisible(at: date) }
+        guard !proposals.isEmpty, let identity else { return nil }
+        let presented = try walletBackup.current().presentedSubscriptions(of: identity)
+        return proposals.first { $0.incomingRequest.map { !presented.contains($0.key) } == true }
+    }
+
+    func markProposalPresented(_ subscription: PaykitSubscription) {
+        guard let request = subscription.incomingRequest, let identity else { return }
+        do {
+            try walletBackup.update { $0.setSubscriptionPresented(request: request.key, of: identity) }
+        } catch {
+            Logger.warn("Subscription proposal not marked as shown: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
     /// When each subscription that runs with this contact ends, whichever side pays it; nil for one without an end.
@@ -445,14 +460,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func dismissPeriod(of request: PaykitIncomingRequest) async throws {
         try await orderWork {
             // One paid or cancelled since it was shown is no longer the user's to dismiss.
-            guard let start = request.period?.startsAt,
+            guard let identity, let start = request.period?.startsAt,
                   try await incomingRequests().contains(where: { $0.id == request.id && $0.isPayable })
             else { throw PaykitRequestsError.unknownRequest }
-            try lock.withLock {
-                var states = try subscriptionStates.load()
-                states[request.requestId.key, default: .init()].dismissedPeriods.insert(start)
-                try subscriptionStates.save(states)
-            }
+            try walletBackup.update { $0.dismissPeriod(startingAt: start, request: request.requestId.key, of: identity) }
             lock.withLock { reviewedRequests[request.id] }?()?.close()
         }
         notifyChanged()
@@ -1132,7 +1143,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func legacyPayments() async -> [LegacyPaykitPayment] {
-        guard let wallet = await wallet(), let identity = openIdentity().flatMap({ try? PaykitWalletContacts.peer($0) }) else { return [] }
+        guard let wallet = await wallet(), let identity else { return [] }
         do {
             let isHidden = try await hiddenPeers(wallet)
             return try walletBackup.current().legacyPayments(of: identity).filter { payment in
@@ -1351,16 +1362,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Returns once no payment, request send or cancel is under way.
     func ordersSettled() async {
-        await withCheckedContinuation { (settled: CheckedContinuation<Void, Never>) in
-            let isIdle = lock.withLock {
-                guard orderWorkCount > 0 else { return true }
-                orderWorkWaiters.append(settled)
-                return false
-            }
-            if isIdle {
-                settled.resume()
-            }
-        }
+        await pendingOrders.settled()
     }
 
     /// The people that Bitkit 3.2 left `seller` are in, which the readers of locked posts waited for.
@@ -1379,17 +1381,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func orderWork<T>(_ body: () async throws -> T) async rethrows -> T {
-        lock.withLock { orderWorkCount += 1 }
-        defer {
-            let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
-                orderWorkCount -= 1
-                guard orderWorkCount == 0 else { return [] }
-                defer { orderWorkWaiters = [] }
-                return orderWorkWaiters
-            }
-            waiters.forEach { $0.resume() }
-        }
-        return try await body()
+        try await pendingOrders.run(body)
     }
 
     /// Returns once every batch handed to `handleOutcomes` ended, a batch chained while it waits included, so a closing
@@ -1524,6 +1516,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
         }
         try mutateOrders { orders in
+            orders += Self.unlistedSubscriptions(in: current, orders: orders)
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
                 let wasSending = orders[index].status == .sending
                 if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
@@ -1543,6 +1536,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         try await keepMissedReceipts(of: records, wallet)
         try await followReceipts(wallet)
+    }
+
+    /// The subscriptions this wallet asked for that `orders` don't have. One whose send isn't linked to its record yet may be
+    /// the record's.
+    private static func unlistedSubscriptions(in records: [PayeeRequest], orders: [PaykitSentRequest]) -> [PaykitSentRequest] {
+        records.filter { record in
+            !orders.contains {
+                $0.requestHash == nil ? Self.record(of: $0, in: [record], orders: orders) != nil : $0.requestHash == record.requestHash
+            }
+        }.compactMap(PaykitSentRequest.init(subscription:))
     }
 
     /// Has Paykit check the payment the proof of `record` names, and keeps with its order what that found.
@@ -1704,6 +1707,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     // MARK: Helpers
+
+    /// The public key of the identity whose wallet is open.
+    private var identity: Data? {
+        openIdentity().flatMap { try? PaykitWalletContacts.peer($0) }
+    }
 
     private func order(_ id: UUID) throws -> PaykitSentRequest? {
         try lock.withLock { try orders.load() }.first { $0.id == id }

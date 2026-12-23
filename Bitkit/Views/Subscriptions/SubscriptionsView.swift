@@ -683,7 +683,6 @@ struct SubscriptionDetailView: View {
 
 struct SubscriptionSheet: View {
     @EnvironmentObject private var app: AppViewModel
-    @EnvironmentObject private var pubkyProfile: PubkyProfileManager
     @EnvironmentObject private var sheets: SheetViewModel
     @Environment(PaymentRequestsModel.self) private var paymentRequests
 
@@ -765,9 +764,7 @@ struct SubscriptionSheet: View {
         .task(id: route) {
             guard case let .review(subscription) = route else { return }
             now = Date()
-            if let shownId = subscription.shownId, let identity = pubkyProfile.publicKey {
-                PaykitShownRequests.keychain.markShown(shownId, identity: identity)
-            }
+            PaykitWalletRequests.shared.markProposalPresented(subscription)
             await closeEndedReview()
         }
         .task(id: reviewTransitionDate) {

@@ -101,10 +101,10 @@ struct PaykitSubscription: Identifiable, Hashable {
         return accepted.filter { PaykitDestinationKind(endpoint: $0) != nil }
     }
 
-    /// How `PaykitShownRequests` keeps that its proposal was shown; nil for one the user created.
-    var shownId: PaykitIncomingRequest.ID? {
+    /// The request a contact sent; nil for one the user created.
+    var incomingRequest: RequestId? {
         if case let .incoming(request) = id {
-            return PaykitIncomingRequest.ID(request: request)
+            return request
         }
         return nil
     }

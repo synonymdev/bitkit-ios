@@ -151,11 +151,9 @@ final class PaykitRingRemovalTests: XCTestCase {
         try journal(storage).save([paid])
         try checks(storage).save(open)
         try Data("sdk".utf8).write(to: PaykitWalletStore.databaseUrl(in: storage))
-        // What the user decided: a dismissed Billing Period, a request left to them and the limits of an Allowance.
-        let decisions = [
-            PaykitSubscriptionStates.live.url, PaykitStateFile<PaykitAutomaticPaymentState>.live.url,
-            PaykitStateFile<PaykitAllowanceState>.live.url,
-        ].map(\.lastPathComponent)
+        // Which requests are left to the user, and which accepted Allowances to tell about.
+        let decisions = [PaykitStateFile<PaykitAutomaticPaymentState>.live.url, PaykitStateFile<PaykitAllowanceState>.live.url]
+            .map(\.lastPathComponent)
         for file in decisions {
             try Data(file.utf8).write(to: storage.appendingPathComponent(file))
         }
