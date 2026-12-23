@@ -646,6 +646,97 @@ final class BackupMergeCoreTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testAnotherPhonesContactEditsAndRingContactsAreKnownHereAndStayInTheBackup() async throws {
+        let keys = [ContactEdits.key, ContactEdits.olderKey, RingContacts.key, DeletedContacts.key, "pubky_profile_identity"]
+        snapshotAppDefaults(keys)
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        UserDefaults.standard.set("pubkyme", forKey: "pubky_profile_identity")
+        let profile = { PubkyProfileData(name: $0, bio: "", image: nil, links: [], tags: []) }
+        ContactEdits().save(profile("Mine"), of: "pubkyalice", by: "pubkyme", now: Date(timeIntervalSince1970: 1))
+        let mine = try XCTUnwrap(ContactEdits().all["pubkyme"]?["pubkyalice"])
+        let theirs = PubkyContactEdit(profile: profile("Theirs"), updatedAt: 5)
+        let ringContacts = ["pubkyring": [RingContact(publicKey: "pubkybob", name: "Bob")]]
+        let server = DigestStore()
+        try await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: metadataCopy(
+            [], createdAt: 5, edits: ["pubkyme": ["pubkyalice": theirs], "pubkyring": ["pubkybob": theirs]], ringContacts: ringContacts
+        ))
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+
+        // The second write no longer merges the copy the first one did.
+        for _ in 0 ..< 2 {
+            let outcome = await service.triggerBackup(category: .metadata)
+            XCTAssertTrue(outcome == .completed)
+            let value = await server.value(BackupCategory.metadata.rawValue)
+            let written = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(value))
+            XCTAssertEqual(written.pubkyContactEdits, ["pubkyme": ["pubkyalice": mine], "pubkyring": ["pubkybob": theirs]])
+            XCTAssertEqual(written.pubkyContactProfileOverrides, ["pubkyalice": profile("Mine")])
+            XCTAssertEqual(written.pubkyRingContacts, ringContacts)
+        }
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testTheContactsOfBothPhonesHardwarePaymentsStayInTheBackup() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        for id in ["both", "assigned", "removed"] {
+            try await activity.insert(hardwarePayment(id))
+        }
+        try await activity.setContact("pubkyalice", forActivity: "both", walletId: hardwareWallet)
+        try await activity.setContact("pubkyalice", forActivity: "removed", walletId: hardwareWallet)
+        try await activity.setContact(nil, forActivity: "removed", walletId: hardwareWallet)
+        let theirs = ["both", "assigned", "removed", "waiting"].map { ("\(hardwareWallet):\($0)", "pubkybob") }
+        let server = DigestStore()
+        try await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: metadataCopy(
+            [], createdAt: 5, hwActivityContacts: Dictionary(uniqueKeysWithValues: theirs)
+        ))
+        let service = try digestService(defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true)
+
+        for _ in 0 ..< 2 {
+            let outcome = await service.triggerBackup(category: .metadata)
+            XCTAssertTrue(outcome == .completed)
+            let value = await server.value(BackupCategory.metadata.rawValue)
+            let written = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(value))
+            XCTAssertEqual(written.cache.hwActivityContacts, [
+                "\(hardwareWallet):both": "pubkyalice",
+                "\(hardwareWallet):assigned": "pubkybob",
+                "\(hardwareWallet):waiting": "pubkybob",
+            ])
+        }
+        let shown = try await contacts(of: ["both", "assigned", "removed"])
+        XCTAssertEqual(shown, ["pubkyalice", "pubkybob", nil])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAKeptContactIsSetOnceTheHardwareWalletShowsItsPayment() async throws {
+        snapshotAppDefaults(hwContactKeys)
+        hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        let activity = Bitkit.CoreService.shared.activity
+        try await activity.keepHardwareContacts(["jade:older:paid": "pubkyalice", "jade:older:cleared": "pubkyalice", "jade:other:paid": "pubkybob"])
+        try await activity.moveHardwareContacts(fromWalletId: "jade:older", toWalletId: hardwareWallet)
+        let show = {
+            try await activity.replaceHwSnapshot(
+                walletId: self.hardwareWallet, activities: [self.hardwarePayment("paid"), self.hardwarePayment("cleared")],
+                transactionDetails: [], pruneMissing: true
+            )
+        }
+
+        try await show()
+        try await activity.setContact(nil, forActivity: "cleared", walletId: hardwareWallet)
+        try await show()
+
+        let shown = try await contacts(of: ["paid", "cleared"])
+        XCTAssertEqual(shown, ["pubkyalice", nil])
+        let kept = try await activity.hardwareContacts()
+        XCTAssertEqual(kept, ["\(hardwareWallet):paid": "pubkyalice", "jade:other:paid": "pubkybob"])
+
+        try await activity.deleteByWalletId(hardwareWallet)
+        let left = try await activity.hardwareContacts()
+        XCTAssertEqual(left, ["jade:other:paid": "pubkybob"], "Removing a wallet drops its payments' contacts")
+    }
+
     func testTheShopImportReadsTheDeletionsStoredNow() async throws {
         snapshotAppDefaults(DeletedContacts.key)
         UserDefaults.standard.removeObject(forKey: DeletedContacts.key)
@@ -852,13 +943,39 @@ final class BackupMergeCoreTests: XCTestCase {
     }
 
     private func metadataCopy(
-        _ rows: [PreActivityMetadata], createdAt: UInt64, deletedContacts: [String: [String]]? = nil
+        _ rows: [PreActivityMetadata], createdAt: UInt64, deletedContacts: [String: [String]]? = nil, edits: PubkyContactEdits? = nil,
+        ringContacts: [String: [RingContact]]? = nil, hwActivityContacts: [String: String] = [:]
     ) throws -> Data {
-        let cache = try JSONDecoder().decode(AppCacheData.self, from: Data("{}".utf8))
+        var cache = try JSONDecoder().decode(AppCacheData.self, from: Data("{}".utf8))
+        cache.hwActivityContacts = hwActivityContacts
         return try JSONEncoder().encode(MetadataBackupV1(
             version: 1, createdAt: createdAt, tagMetadata: rows, cache: cache, pubkySession: nil, pubkyContactProfileOverrides: nil,
-            pubkyDeletedContacts: deletedContacts
+            pubkyContactEdits: edits, pubkyRingContacts: ringContacts, pubkyDeletedContacts: deletedContacts
         ))
+    }
+
+    private let hardwareWallet = "jade:wallet"
+    private let hwContactKeys = ["hwActivityContacts", "activityDetachedContacts"]
+
+    private func hardwarePayment(_ id: String) -> Activity {
+        .onchain(OnchainActivity(
+            walletId: hardwareWallet, id: id, txType: .received, txId: id, value: 1000, fee: 1, feeRate: 1,
+            address: "bc1qhw", confirmed: true, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
+            updatedAt: nil, seenAt: nil
+        ))
+    }
+
+    private func contacts(of hardwarePayments: [String]) async throws -> [String?] {
+        var contacts: [String?] = []
+        for id in hardwarePayments {
+            guard case let .onchain(payment) = try await Bitkit.CoreService.shared.activity.getActivity(id: id, walletId: hardwareWallet) else {
+                XCTFail("Missing payment \(id)")
+                continue
+            }
+            contacts.append(payment.contact)
+        }
+        return contacts
     }
 
     private func metadata(paymentId: String, tags: [String]) -> PreActivityMetadata {

@@ -1169,6 +1169,7 @@ class BackupService {
                 let payload = try JSONDecoder().decode(MetadataBackupV1.self, from: migration.data)
 
                 try await restoreAppCacheData(payload.cache)
+                try await CoreService.shared.activity.keepHardwareContacts(payload.cache.hwActivityContacts)
                 try await CoreService.shared.activity.upsertPreActivityMetadata(BackupMerge.withoutBlankTags(payload.tagMetadata))
                 // Core and the next payment sync also apply these rows, so a failed copy leaves the rest of the restore to run.
                 do {
@@ -1796,7 +1797,8 @@ class BackupService {
 
         case .metadata:
             let currentTime = UInt64(Date().timeIntervalSince1970 * 1000)
-            let cache = await SettingsViewModel.shared.getAppCacheData()
+            var cache = await SettingsViewModel.shared.getAppCacheData()
+            cache.hwActivityContacts = try await CoreService.shared.activity.hardwareContacts()
             let pubkySession = try PubkyProfileManager.snapshotSessionBackupState()
 
             // Neither read may fall back to an empty list: this envelope is the only copy of the
@@ -2060,8 +2062,9 @@ class BackupService {
             let deleted = DeletedContacts().merge(payload.pubkyDeletedContacts ?? [:])
             let edited = ContactEdits().merge(Self.contactEdits(of: payload), deleted: DeletedContacts().all)
             let ring = RingContacts().merge(payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all)
+            let assigned = try await CoreService.shared.activity.keepHardwareContacts(payload.cache.hwActivityContacts, notify: false)
             let cached = try await mergeCacheAndWalletNames(stored: data)
-            return merged.changed || marked || deleted || edited || ring || cached
+            return merged.changed || marked || deleted || edited || ring || assigned || cached
         case .activity:
             let migration = BackupFieldMigration.apply(data, fieldMigrations: [
                 "activities": migrateBackupActivitiesJson,

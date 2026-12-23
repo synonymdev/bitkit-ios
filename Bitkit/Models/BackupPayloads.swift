@@ -152,6 +152,9 @@ struct AppCacheData: Codable {
     let lastUsedTags: [String]
     let quickPayLedger: QuickPayLedger?
     let detachedActivityContacts: Set<String>
+    /// The contacts of hardware wallets' payments, keyed `<wallet id>:<activity id>`, as no backup holds their activities.
+    /// Shared with bitkit-android, which spells the key the same way.
+    var hwActivityContacts: [String: String] = [:]
     /// Imported cache addresses may have been public; local snapshots do not export the live receive address.
     let onchainAddress: String?
     /// The funding key index each wallet's next Spark exit takes, keyed `<network>/wallet<n>` as bitkit-android keys
@@ -221,6 +224,7 @@ struct AppCacheData: Codable {
         lastUsedTags = try c.decodeIfPresent([String].self, forKey: .lastUsedTags) ?? []
         quickPayLedger = try c.decodeIfPresent(QuickPayLedger.self, forKey: .quickPayLedger)
         detachedActivityContacts = try c.decodeIfPresent(Set<String>.self, forKey: .detachedActivityContacts) ?? []
+        hwActivityContacts = try c.decodeIfPresent([String: String].self, forKey: .hwActivityContacts) ?? [:]
         onchainAddress = try c.decodeIfPresent(String.self, forKey: .onchainAddress)
         sparkExitNextFundingIndexes = try c.decodeIfPresent([String: Int].self, forKey: .sparkExitNextFundingIndexes)
     }
@@ -232,7 +236,7 @@ struct AppCacheData: Codable {
         case appUpdateIgnoreTimestamp, backupIgnoreTimestamp, highBalanceIgnoreCount, highBalanceIgnoreTimestamp
         case dismissedSuggestions, lastUsedTags
         case quickPayLedger
-        case detachedActivityContacts
+        case detachedActivityContacts, hwActivityContacts
         case onchainAddress
         case sparkExitNextFundingIndexes
     }

@@ -1030,6 +1030,8 @@ final class HwWalletManagerVendorTests: XCTestCase {
             deleteActivities: deleteActivities,
             readTagMetadata: { _ in [] },
             writeTagMetadata: { _ in },
+            readPaymentContacts: { [:] },
+            keepPaymentContacts: { _ in },
             keptTagMoves: SnapshotPersistQueue(),
             retainedSends: .inMemory()
         )
