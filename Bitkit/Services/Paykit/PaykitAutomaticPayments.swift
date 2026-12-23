@@ -56,6 +56,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private static let waitingCodes: Set<String> = ["waiting_for_list", "record_read_owed", "read_again"]
     /// How long a request that waits for that stays out of the user's requests.
     static let hiddenWait: TimeInterval = 60
+    /// How far the clocks of a request's sender and of who accepted the Allowance may be apart, as in 3.2.
+    private static let acceptanceClockToleranceMs: UInt64 = 30000
 
     private struct Candidate {
         let request: OneTimeRequest
@@ -173,7 +175,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let allowances = try await payingAllowances(wallet)
         let requests = try await wallet.requests()
         guard !Task.isCancelled else { return }
-        try leaveOlderRequests(requests, allowances: allowances)
+        try leaveOlderRequests(requests, allowances: allowances, isNow: false)
         var payable: [Candidate] = []
         for candidate in try candidates(requests, allowances: allowances) {
             if candidate.allowances.isEmpty {
@@ -301,33 +303,47 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     func leaveOlderRequests() async {
         guard let wallet = await wallet() else { return }
         do {
-            try await leaveOlderRequests(wallet.requests(), allowances: payingAllowances(wallet))
+            try await leaveOlderRequests(wallet.requests(), allowances: payingAllowances(wallet), isNow: true)
         } catch {
             Logger.warn("Requests before an Allowance not noted: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
     /// A request that came before the Allowance, or while it was paused, may have been shown to the user for a decision, so
-    /// it stays theirs.
-    private func leaveOlderRequests(_ requests: [OneTimeRequest], allowances paying: [AllowanceView]) throws {
+    /// it stays theirs. When an Allowance takes effect just now, that is every open one of its contact.
+    private func leaveOlderRequests(_ requests: [OneTimeRequest], allowances paying: [AllowanceView], isNow: Bool) throws {
         try mutateState { state in
-            let covered = Set(paying.filter { state.payingAllowances.contains($0.record.hex) }.map(\.counterparty))
-            let uncovered = requests.filter { $0.status == .open && !covered.contains($0.id.payee) }
+            let paid = state.payingAllowances
+            // Those of a blocked contact are open again once it is unblocked.
+            let uncovered = requests.filter { request in
+                [.open, .blocked].contains(request.status)
+                    && !paying.contains { Self.covers($0, request, paid: paid, isNewCovered: !isNow) }
+            }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
             state.manualRequests.formIntersection(requests.map(\.id.key))
             state.payingAllowances = Set(paying.map(\.record.hex))
         }
     }
 
+    /// Whether `request` came after `allowance`: it is new since this wallet pays under it or, where `isNewCovered`, its
+    /// contact made it after the acceptance, as in 3.2. Both can arrive in one read, after the app was closed.
+    private static func covers(_ allowance: AllowanceView, _ request: OneTimeRequest, paid: Set<String>, isNewCovered: Bool = true) -> Bool {
+        guard allowance.counterparty == request.id.payee else { return false }
+        if paid.contains(allowance.record.hex) {
+            return true
+        }
+        guard isNewCovered, let acceptedAtMs = allowance.acceptanceCreatedAtMs else { return false }
+        return request.createdAtMs >= acceptedAtMs - min(acceptedAtMs, acceptanceClockToleranceMs)
+    }
+
     private func candidates(_ requests: [OneTimeRequest], allowances: [AllowanceView]) throws -> [Candidate] {
+        guard !allowances.isEmpty else { return [] }
         let (state, handedBackKeys) = try lock.withLock { try (file.load(), handedBack) }
-        let paying = allowances.filter { state.payingAllowances.contains($0.record.hex) }
-        guard !paying.isEmpty else { return [] }
         let records = Set(allowances.map(\.record.hex))
         // One a payment was ever started for isn't tried again, whatever became of it.
         let attempted = try Set(journal.attempts().compactMap(\.paysFor))
         return requests.compactMap { request in
-            let covering = paying.filter { $0.counterparty == request.id.payee }
+            let covering = allowances.filter { Self.covers($0, request, paid: state.payingAllowances) }
             guard !covering.isEmpty, request.status == .open, request.held == nil, !request.manualOnly,
                   !state.manualRequests.contains(request.id.key), handedBackKeys[request.id.key] != records,
                   !attempted.contains(PaykitIncomingRequest.ID(request: request.id).journalKey),

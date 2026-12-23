@@ -213,6 +213,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             allowanceViews = allowances
         }
 
+        func appId() async throws -> Data {
+            Data([7])
+        }
+
         func allowances() async throws -> [AllowanceView] {
             allowanceViews
         }
@@ -3951,6 +3955,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(plan.reviewedReference, "Coffee")
         let byHand = await wallet.payCalls
         XCTAssertTrue(byHand.isEmpty)
+        let all = await wallet.calls
+        XCTAssertEqual(all, ["receive", "pay"], "The feed is read first, as before a payment by hand")
     }
 
     func testAnAutomaticPaymentWithoutALightningDestinationPaysNothing() async throws {
