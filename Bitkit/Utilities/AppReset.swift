@@ -67,7 +67,8 @@ final class AppReset: WipeStepExecutor {
                 removeV01Endpoints: { [remoteCleanup] in
                     // The wake unregistration still has to reach its own server.
                     await remoteCleanup.run(leaving: .seconds(2)) { await PaykitV01Endpoints.removeBeforeSessionEnds(by: $0) }
-                }
+                },
+                stopPaykitWallet: { [remoteCleanup] in await PaykitWalletService.shared.shutdown(identityLeaves: true, remoteCleanup: remoteCleanup) }
             ) {
                 try await steps()
             }
@@ -93,7 +94,8 @@ final class AppReset: WipeStepExecutor {
 
     /// No Pubky session activates while `body` runs, and the hold ends before this returns, so a sign-in right after the
     /// wipe, or the next attempt's hold, never races it. As at a sign-out, the Paykit wallet stops first, so an open already
-    /// under way ends too; one that doesn't stop in time fails the attempt. Once it stopped, the Paykit v0.1 endpoints go
+    /// under way ends too; one that doesn't stop in time fails the attempt. The session goes only once the wallet stopped,
+    /// since stopping withdraws the public endpoints, which signs with it. Once it stopped, the Paykit v0.1 endpoints go
     /// under their own deadline, while the session that may delete them still exists; only the wipe passes that removal, so
     /// no test reaches a homeserver.
     static func withPubkySessionsHeld(
@@ -255,8 +257,8 @@ final class AppReset: WipeStepExecutor {
     }
 }
 
-/// The time the server gets in one wipe attempt, shared by all its remote steps, so a server that doesn't answer never holds
-/// the wipe for longer. What a step leaves behind is recoverable from the seed.
+/// The time the server gets in one wipe attempt or sign-out, shared by all its remote steps, so a server that doesn't answer
+/// never holds it for longer. What a step leaves behind is recoverable from the seed.
 @MainActor
 final class RemoteCleanup {
     private var timeLeft: Duration
@@ -270,14 +272,17 @@ final class RemoteCleanup {
         self.init(limit: isResumed ? .seconds(17) : .seconds(5))
     }
 
-    /// Runs `step` with the time the steps before it left, passing the moment that ends. `reserve` stays for the steps after
-    /// it, which may reach another server.
-    func run(leaving reserve: Duration = .zero, _ step: @escaping (ContinuousClock.Instant) async -> Void) async {
+    /// Runs `step` with the time the steps before it left, passing the moment that ends; nil once it passed. `reserve`
+    /// stays for the steps after it, which may reach another server.
+    @discardableResult
+    func run<T>(leaving reserve: Duration = .zero, _ step: @escaping (ContinuousClock.Instant) async -> T) async -> T? {
         let started = ContinuousClock.now
         let deadline = started.advanced(by: max(timeLeft - reserve, .zero))
-        if await withDeadline(deadline, { await step(deadline) }) == nil {
-            Logger.warn("Remote cleanup timed out, continuing the wipe", context: "AppReset")
+        let result = await withDeadline(deadline) { await step(deadline) }
+        if result == nil {
+            Logger.warn("Remote cleanup timed out, continuing without it", context: "AppReset")
         }
         timeLeft = max(timeLeft - (ContinuousClock.now - started), .zero)
+        return result
     }
 }

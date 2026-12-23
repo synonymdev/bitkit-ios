@@ -75,44 +75,52 @@ final class SparkContactWithdrawalTests: XCTestCase {
         )
     }
 
-    func testAFailedWithdrawalStaysOpenAfterASyncThatNeverReachedSpark() async {
+    func testAnUnlistedWithdrawalClosesOnlyAfterASyncThatReachedSparkPastItsExpiry() async {
+        let pending = SparkContactWithdrawal(address: address, amountSats: 20000, contact: "contact", startedAt: 1000)
+        let expiry = 1000 + SparkManager.contactWithdrawalExpirySecs
         var allowedClears: [Bool] = []
         // The sync call returns, but Spark keeps its failed sync in `lastSyncError`, so it never synced after the failure.
         await SparkManager.settleAfterFailedWithdrawal(
-            failedAt: 1000,
+            pending,
+            failedAt: 1001,
             syncWallet: {},
             hasSynced: { _ in false },
             settle: { allowedClears.append($0) }
         )
         XCTAssertEqual(allowedClears, [false], "A sync that never reached Spark can't show the withdrawal was never sent")
 
-        var syncedAfter: UInt64?
-        await SparkManager.settleAfterFailedWithdrawal(
-            failedAt: 1000,
-            syncWallet: {},
-            hasSynced: { syncedAfter = $0; return true },
-            settle: { allowedClears.append($0) }
-        )
-        XCTAssertEqual(syncedAfter, 1000)
-        XCTAssertEqual(allowedClears, [false, true])
+        var syncedAfter: [UInt64] = []
+        for failedAt in [1001, expiry + 5] {
+            await SparkManager.settleAfterFailedWithdrawal(
+                pending,
+                failedAt: failedAt,
+                syncWallet: {},
+                hasSynced: { syncedAfter.append($0); return true },
+                settle: { allowedClears.append($0) }
+            )
+        }
+        XCTAssertEqual(syncedAfter, [expiry, expiry + 5], "A sync before the expiry, or before the send call ended, may not list it yet")
+        XCTAssertEqual(allowedClears, [false, true, true])
 
         // Spark's `.synced` event also follows a sync that never reached it.
-        await SparkManager.settleAfterSync(since: 900, hasSynced: { syncedAfter = $0; return false }, settle: { allowedClears.append($0) })
-        XCTAssertEqual(syncedAfter, 900)
-        XCTAssertEqual(allowedClears, [false, true, false], "A synced event alone can't show the withdrawal was never sent")
+        await SparkManager.settleAfterSync(pending, hasSynced: { syncedAfter.append($0); return false }, settle: { allowedClears.append($0) })
+        XCTAssertEqual(syncedAfter.last, expiry)
+        XCTAssertEqual(allowedClears, [false, true, true, false], "A synced event alone can't show the withdrawal was never sent")
+    }
+
+    func testAWithdrawalTheBalanceCantCoverWithItsFeeIsRefused() throws {
+        let fee = SendOnchainSpeedFeeQuote(userFeeSat: 300, l1BroadcastFeeSat: 200)
+
+        XCTAssertNoThrow(try SparkManager.checkWithdrawalFits(amountSats: 20000, fee: fee, balanceSats: 20500))
+        XCTAssertThrowsError(try SparkManager.checkWithdrawalFits(amountSats: 20000, fee: fee, balanceSats: 20499)) { error in
+            let refusal = error as? Bitkit.ChannelFreeRailSendRefused
+            XCTAssertEqual(refusal?.reason, t("other__pay_insufficient_spending_description"))
+            XCTAssertTrue(refusal?.underlying.map(SparkManager.isShortBalance) == true, "\(error)")
+        }
     }
 
     func testADefiniteSparkRefusalClosesTheWithdrawalAtOnce() async {
         var steps: [String] = []
-        let refused = await SparkManager.withdrawalSendFailure(
-            SdkError.InsufficientFunds(tokenIdentifier: nil),
-            closeUnsent: { steps.append("closed") },
-            settleLater: { steps.append("settle later") }
-        )
-        XCTAssertTrue(refused is SparkWithdrawalNotSent, "Spark picks leaves before anything reaches the operators")
-        XCTAssertEqual(steps, ["closed"], "A refusal releases the journal at once instead of after the expiry")
-
-        steps = []
         let feeRose = await SparkManager.withdrawalSendFailure(
             SdkError.InvalidInput(
                 "The onchain fee rose to 900 sats at the slowest speed, above the 500 sats quoted for this payment. Please re-prepare the payment."
@@ -121,16 +129,21 @@ final class SparkContactWithdrawalTests: XCTestCase {
             settleLater: { steps.append("settle later") }
         )
         XCTAssertTrue(feeRose is SparkWithdrawalNotSent, "Spark checks a refreshed quote's fee before it withdraws")
-        XCTAssertEqual(steps, ["closed"])
+        XCTAssertEqual(steps, ["closed"], "A refusal releases the journal at once instead of after the expiry")
+    }
 
-        steps = []
-        let unknown = await SparkManager.withdrawalSendFailure(
-            SdkError.SparkError("operators"),
-            closeUnsent: { steps.append("closed") },
-            settleLater: { steps.append("settle later") }
-        )
-        XCTAssertFalse(unknown is SparkWithdrawalNotSent)
-        XCTAssertEqual(steps, ["settle later"], "An outcome that may have sent it settles from the sync after it")
+    func testAWithdrawalThatMayHaveGoneOutKeepsItsJournalOpen() async {
+        // Spark selects leaves again after an operator error, so the balance can be short as its transfer went out.
+        for error in [SdkError.InsufficientFunds(tokenIdentifier: nil), SdkError.SparkError("operators")] {
+            var steps: [String] = []
+            let unknown = await SparkManager.withdrawalSendFailure(
+                error,
+                closeUnsent: { steps.append("closed") },
+                settleLater: { steps.append("settle later") }
+            )
+            XCTAssertFalse(unknown is SparkWithdrawalNotSent, "\(error)")
+            XCTAssertEqual(steps, ["settle later"], "An outcome that may have sent it settles from the sync after it")
+        }
     }
 
     func testAContactWithdrawalIsRefusedOnceAnExitHoldsSpark() async {

@@ -2169,6 +2169,7 @@
 "subscriptions__allowances" = "Kontingente";
 "subscriptions__allowances_empty_headline" = "Kontingente\n<accent>einrichten</accent>";
 "subscriptions__allowances_paused_description" = "Deine Budgetdaten sind älter als Daten, die diese Wallet bereits verwendet hat. Anfragen warten auf deine Bestätigung, bis du fortsetzt.";
+"subscriptions__allowances_paused_ended_description" = "Möglicherweise hast du nach diesem Backup einige Budgets beendet. Prüfe die Liste, bevor du fortsetzt.";
 "subscriptions__allowances_paused_restore_description" = "Diese Wallet wurde aus einem Backup wiederhergestellt. Anfragen warten auf deine Bestätigung, bis du fortsetzt.";
 "subscriptions__allowances_paused_resume" = "Fortsetzen";
 "subscriptions__allowances_paused_title" = "Automatische Zahlungen pausiert";

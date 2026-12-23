@@ -324,14 +324,59 @@ extension PayeeRequest {
     init(
         record: Data, payer: Data, requestHash: Data?, paymentReference: String? = nil, destination: RequestDestination? = nil,
         amount: Amount?, label: String?, attemptId: String?, status: PayeeStatus, stopReason: String? = nil, divergent: Bool, recurring: Bool,
-        periods: [PeriodView]
+        periods: [PeriodView], paymentDeadlineMs: UInt64? = nil, conversion: RequestConversion? = nil
     ) {
         self.init(
             record: record, payer: payer, requestHash: requestHash, paymentReference: paymentReference, destination: destination,
             amount: amount, label: label, attemptId: attemptId, status: status, stopReason: stopReason, divergent: divergent,
             recurring: recurring, recurrence: nil, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
-            proposalExpiresAtMs: nil, paymentDeadlineMs: nil, periodDeadlineS: nil, acceptedEndpointIdentifiers: nil, conversion: nil,
-            metadataJson: nil, periods: periods
+            proposalExpiresAtMs: nil, paymentDeadlineMs: paymentDeadlineMs, periodDeadlineS: nil, acceptedEndpointIdentifiers: nil,
+            conversion: conversion, metadataJson: nil, periods: periods
+        )
+    }
+}
+
+extension RecurringRequest {
+    /// A subscription's request with only the terms this wallet reads.
+    init(
+        id: RequestId, record: Data = Data([3]), amount: Amount, paymentReference: String, label: String? = nil,
+        proposalExpiresAtMs: UInt64? = nil, acceptanceCreatedAtMs: UInt64?, periodDeadlineS: UInt64? = nil,
+        acceptedEndpointIdentifiers: [String]? = nil, metadataJson: Data? = nil, status: RecurringRequestStatus, stopReason: String? = nil,
+        held: PaymentRefusal? = nil, recurrence: Recurrence, periods: [PeriodView] = []
+    ) {
+        self.init(
+            id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
+            proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: 1_700_000_000_000, acceptanceCreatedAtMs: acceptanceCreatedAtMs,
+            periodDeadlineS: periodDeadlineS, acceptedEndpointIdentifiers: acceptedEndpointIdentifiers, conversion: nil,
+            metadataJson: metadataJson, status: status, stopReason: stopReason, held: held, manualOnly: true, divergent: false,
+            receipt: nil, recurrence: recurrence, destination: .any, perPeriodEndpoints: false, periods: periods
+        )
+    }
+}
+
+extension PeriodView {
+    /// A Billing Period without a payment that may be under way.
+    init(record: Data, billingPeriod: BillingPeriod, details: [PeriodDetailsView], paid: Bool, credited: Bool, receipt: Receipt?) {
+        self.init(
+            record: record, billingPeriod: billingPeriod, details: details, paid: paid, mayBePaid: false, credited: credited,
+            receipt: receipt, allowance: nil
+        )
+    }
+}
+
+extension AllowanceView {
+    /// An Allowance this wallet needs nothing more for.
+    init(
+        record: Data, counterparty: Data, allowanceId: String = "a1", role: AllowanceRole?, proposedHere: Bool = true, terms: AllowanceTerms?,
+        acceptanceCreatedAtMs: UInt64? = nil, status: AllowanceStatus, consented: Bool, confirmationNeeded: Bool = false,
+        resumeNeeded: Bool = false, paidSats: UInt64? = 0
+    ) {
+        self.init(
+            record: record, counterparty: counterparty, allowanceId: allowanceId, role: role, proposedHere: proposedHere, terms: terms,
+            acceptanceCreatedAtMs: acceptanceCreatedAtMs, status: status, executorAppId: nil, consented: consented,
+            confirmationNeeded: confirmationNeeded, hold: AllowanceHold(noPointer: .init()), resumeNeeded: resumeNeeded,
+            totals: paidSats.map { AllowanceTotals(paid: PaykitBitcoin.amount(sats: $0), reserved: PaykitBitcoin.amount(sats: 0)) },
+            blocked: false
         )
     }
 }

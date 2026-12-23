@@ -216,6 +216,58 @@ final class OnchainActivitySyncTests: XCTestCase {
         XCTAssertTrue(activity.isContactDetached(activityId: txid, walletId: WalletScope.default))
     }
 
+    func testOnlyASyncThatFirstStoresAnInboundOnchainPaymentRunsItsHook() async throws {
+        let txid = String(repeating: "5a", count: 32)
+        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        let runs = OSAllocatedUnfairLock(initialState: 0)
+        activity.setOnchainActivitiesSynced { runs.withLock { $0 += 1 } }
+        let timestamp = UInt64(Date().timeIntervalSince1970) + 10
+        let payment = LDKNode.PaymentDetails(
+            id: String(repeating: "5b", count: 32), kind: .onchain(txid: txid, status: .unconfirmed),
+            amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded,
+            latestUpdateTimestamp: timestamp
+        )
+
+        let sent = LDKNode.PaymentDetails(
+            id: String(repeating: "5c", count: 32), kind: .onchain(txid: String(repeating: "5d", count: 32), status: .unconfirmed),
+            amountMsat: 2_000_000, feePaidMsat: 209_000, direction: .outbound, status: .succeeded,
+            latestUpdateTimestamp: timestamp
+        )
+
+        try await activity.syncLdkNodePayments([sent])
+        XCTAssertEqual(runs.withLock { $0 }, 0, "An outbound payment uses no receive address")
+        try await activity.syncLdkNodePayments([payment])
+        try await activity.syncLdkNodePayments([payment, sent])
+        try await activity.syncLdkNodePayments([])
+
+        let rows = try await activity.get(filter: .onchain, walletId: WalletScope.default)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(runs.withLock { $0 }, 1, "Only the sync that first stores an inbound payment runs the hook")
+    }
+
+    func testASyncOfAMigratedOnchainPaymentRunsNoHook() async throws {
+        let txid = String(repeating: "6a", count: 32)
+        let activity = Bitkit.ActivityService(coreService: .shared, channelLookup: { _, _, _ in nil })
+        let runs = OSAllocatedUnfairLock(initialState: 0)
+        activity.setOnchainActivitiesSynced { runs.withLock { $0 += 1 } }
+        let timestamp = UInt64(Date().timeIntervalSince1970)
+        // Imported under another id than LDK's.
+        try await activity.insert(.onchain(OnchainActivity(
+            walletId: WalletScope.default, id: "migrated-\(txid)", txType: .received, txId: txid, value: 5000, fee: 0, feeRate: 1,
+            address: "bcrt1qmigrated", confirmed: true, timestamp: timestamp, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: timestamp, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
+            updatedAt: nil, seenAt: nil
+        )))
+        let payment = LDKNode.PaymentDetails(
+            id: String(repeating: "6b", count: 32), kind: .onchain(txid: txid, status: .unconfirmed),
+            amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded, latestUpdateTimestamp: timestamp + 10
+        )
+
+        try await activity.syncLdkNodePayments([payment])
+
+        XCTAssertEqual(runs.withLock { $0 }, 0, "A payment already stored under its txid uses no new address")
+    }
+
     func testSyncOverlappingSendKeepsOneAttributedActivityThroughConfirmation() async throws {
         let txid = String(repeating: "ab", count: 32)
         let contact = "pubky" + String(repeating: "y", count: 52)

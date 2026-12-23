@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import enum BreezSdkSpark.SdkError
 import LDKNode
 import os
 import struct Paykit.ListEndpoint
@@ -212,7 +213,7 @@ final class PaykitOnchainRailTests: XCTestCase {
                 journal: methodJournal
             )
             var plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 7, savingsFeeCapSats: 300)
-            plan.paysFor = payment.request.id.requestHash.hex
+            plan.paysFor = payment.request.id.journalKey
             plan.coins = [OutPoint(txid: coin.txid, vout: coin.vout)]
             node.result = .unknown(txid: original)
             let service = OnchainSendAttemptService(store: journal, localFollowup: NoFollowup())
@@ -379,7 +380,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         let payment = InterruptedPayment()
         let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
             attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
-            paysFor: payment.request.id.requestHash.hex
+            paysFor: payment.request.id.journalKey
         )]))
         node.result = .rejected(txid: node.txid, reason: "refused")
         await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
@@ -423,7 +424,7 @@ final class PaykitOnchainRailTests: XCTestCase {
             payment.reviewed = reviewed
             let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
                 attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
-                paysFor: payment.request.id.requestHash.hex
+                paysFor: payment.request.id.journalKey
             )]))
             node.result = .rejected(txid: original, reason: "refused")
             await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
@@ -469,7 +470,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertFalse(hasCheck, "Its payment is unknown")
         _ = try methodJournal.begin(PaykitMethodAttempt(
             attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
-            paysFor: payment.request.id.requestHash.hex
+            paysFor: payment.request.id.journalKey
         ))
         hasCheck = await isChecked()
         XCTAssertFalse(hasCheck, "Its request is unknown")
@@ -491,6 +492,30 @@ final class PaykitOnchainRailTests: XCTestCase {
                 savings: PaykitSavingsChoice(), tags: []
             )
         }
+    }
+
+    /// Spark selects leaves again after an operator error, so a short balance can follow a withdrawal that went out.
+    func testNoSwapPaysAWithdrawalSparkCallsShortOnceItsSendBegan() async {
+        let earlier = SparkManager.pendingContactWithdrawal
+        defer { SparkManager.pendingContactWithdrawal = earlier }
+        let withdrawal = SparkContactWithdrawal(address: address, amountSats: 1500, contact: nil, startedAt: 1)
+        SparkManager.pendingContactWithdrawal = withdrawal
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+
+        do {
+            try await SparkManager.sendJournaledWithdrawal(
+                spends: SparkSpends { false },
+                send: { throw SdkError.InsufficientFunds(tokenIdentifier: nil) },
+                closeUnsent: { SparkManager.closeUnsentWithdrawal(withdrawal) },
+                settleLater: {}
+            )
+            XCTFail("Spark called the balance short")
+        } catch {
+            XCTAssertNil(PaykitLivePaymentRails.sparkRefusal(error), "The payment stays in doubt")
+        }
+
+        await assertNotSent(PaykitPaymentRefusal.withdrawalSettling.rawValue, isRecorded: false) { _ = try await self.swap(swaps) }
+        XCTAssertEqual(swaps.steps, [])
     }
 
     func testASwapIsRecordedBeforeItIsCommittedAndWithItsIdBeforeItIsPaid() async throws {
@@ -669,6 +694,31 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(sent, .sent(txid: signed.txid))
     }
 
+    func testASignedTransactionAServerRefusedStaysInDoubtUntilTheChainShowsIt() async throws {
+        let signed = PaykitSignedTransaction.paying([(address, 1500)])
+        let refusals: [Error] = ["mempool min fee not met", "sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent"].map {
+            BroadcastError.ElectrumError(errorDetails: "broadcast failed: \($0)")
+        }
+
+        for refusal in refusals + refusals.map({ Bitkit.AppError(error: $0) as Error }) {
+            defaults.removeObject(forKey: PaykitRailOnchainSends.key)
+            chain.isOut = false
+            XCTAssertTrue(refusal.isHardwareBroadcastRefusal(), "\(refusal)")
+            chain.error = refusal
+            await assertInDoubt { _ = try await self.broadcast(signed) }
+
+            let unknown = try await rails().onchainSend(attemptId: "attempt-1")
+            XCTAssertEqual(unknown, .pending, "Another server may have taken it: \(refusal)")
+            await assertNotSent("transaction of another payment", attemptId: "attempt-2", isRecorded: false) {
+                _ = try await self.broadcast(signed, attemptId: "attempt-2")
+            }
+
+            chain.isOut = true
+            let sent = try await rails().onchainSend(attemptId: "attempt-1")
+            XCTAssertEqual(sent, .sent(txid: signed.txid))
+        }
+    }
+
     func testASignedPaymentStoppedBeforeItsBroadcastReadsAsNeverSent() async throws {
         let signed = PaykitSignedTransaction.paying([(address, 1500)])
         try sends.save("crashed", PaykitRailOnchainSend(route: .signed, address: address, sats: 1500, startedAt: 1))
@@ -798,6 +848,7 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
     }
 
     func decline(_: RequestId) async throws {}
+    func endSubscription(_: RequestId) async throws {}
 
     func sendRequest(to _: String, offer _: PaykitRequestOffer, note _: String, expiresAt _: Date?) async throws -> PaykitSentRequest {
         throw PaykitRequestsError.walletUnavailable

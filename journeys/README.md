@@ -174,6 +174,11 @@ On Paykit v0.2 the Payment Requests list matches Android: an incoming request is
 `PaymentRequestDismiss-<requestHash>`, and a sent one is `PaymentRequestRow-<id>`, its local request
 id. A one-off request has no billing-period suffix, and there is no payment request details screen.
 
+On Paykit v0.2 the rows of the Subscriptions overview keep `SubscriptionRow-<id>`: the request hash in
+hex for a subscription received, or the local request id for one created here. A paid period in the
+subscription detail (`SubscriptionDetail`) is `PaymentRequestRow-<requestHash>-<periodStart>`. Match on
+the prefix when a journey needs to work on both platforms.
+
 Everything else — `N0`–`N9`, `N000`, `NDecimal`, `NRemove`, `SpendingAmount*`, `TransferUnavailable*`, `Fund*`,
 `External*`, `Hardware*`, `Widget*` — matches Android exactly.
 
@@ -200,6 +205,7 @@ journey PR, which is what made this file conflict on every merge.
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
 | The OS notification-permission dialog | the one-shot `UNUserNotificationCenter` alert, reset with `xcrun simctl uninstall <device> to.bitkit` and a rebuild |
 | An incoming Payment Request from a contact | a second Bitkit instance saved as a contact, both built with Paykit UI enabled (`PaykitFeatureFlags.isUIAvailable`) — [payment-requests](payment-requests/README.md) |
+| Two Bitkit wallets for a subscription or allowance lifecycle | a second Bitkit instance saved as a contact, both built with Paykit UI enabled, so a proposal can be paid or answered — [subscriptions](subscriptions), [allowances](allowances/README.md) |
 | A Pubky identity and a two-wallet marketplace purchase | a Bitkit-generated Pubky profile, plus the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-auth](pubky-auth/README.md), [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, reached by a simulator app built with `E2E_BUILD`, whose default `E2E_BACKEND=local` targets the host at `127.0.0.1`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint |
 | Deep links handed to the app | `xcrun simctl openurl <device> "<uri>"`; only `bitkit://pubky-auth/setup` and `/signin`, `bitkit://contact?pubky=`, web URLs, Pubky callbacks and payment URIs route — there is no screen or sheet router — [pubky-auth](pubky-auth/README.md), [deeplinks](deeplinks), [Not ported](#not-ported) |
@@ -227,13 +233,17 @@ inset on the address-type toast, on both platforms.
 (`PaymentRequestConfirm`). These journeys describe v0.1 behaviour iOS v0.2 does not have, or need a
 fixture the environment lacks; [payment-requests](payment-requests/README.md#retired-on-paykit-v02) says why for each:
 `payment-requests/absolute-payment-deadline.xml`, `accepted-device-ownership.xml`,
-`definite-pre-broadcast-retry.xml`, `delete-contact-with-active-subscription.xml`,
-`fixed-price-bitcoin.xml`, `issuer-interoperability.xml`,
+`definite-pre-broadcast-retry.xml`, `fixed-price-bitcoin.xml`, `issuer-interoperability.xml`,
 `payment-deadline-history.xml`, `requested-resolution-failure.xml` and `unpayable-endpoint.xml`.
 
 **`subscriptions` Discover.** The subscriptions suite covers create, review, cancel/delete and
-the Payments tab, but not Discover — it is unimplemented on iOS. Two linked Bitkit instances are
-required to run the suite.
+the Payments tab, but not Discover — it is unimplemented on iOS. Two Bitkit instances that have each other saved as
+contacts are required to run the suite.
+
+**Subscriptions and Allowances on Paykit v0.2.** These journeys describe v0.1 behaviour iOS v0.2 does not have;
+[subscriptions](subscriptions/README.md#retired-on-paykit-v02) and [allowances](allowances/README.md#retired-on-paykit-v02)
+say why: `subscriptions/cancellation-during-confirmation.xml`, `fixed-onchain-destination.xml`,
+`foreground-due-no-banner.xml`, `request-payment-without-contacts.xml` and `allowances/restore-counts-stopped-payment.xml`.
 
 **Paykit journeys during the Paykit v0.2 move.** The Paykit v0.1 screens are removed and
 `PaykitFeatureFlags` keeps the v0.2 ones unreachable, so these journeys can't run until the v0.2 cutover
@@ -245,7 +255,8 @@ PR turns Paykit on. Each suite's flows come back in this stack:
   contact sends in `send` (`contact-reselect-after-back.xml`, `lightning-fee-review.xml`,
   `onchain-accepted-result.xml`, `onchain-single-activity.xml`): the requests PR
   ([bitkit-ios#1683](https://github.com/synonymdev/bitkit-ios/pull/1683)).
-- `allowances` and `subscriptions`: the allowances PR, stacked on the endpoints PR.
+- `subscriptions`: the subscriptions PR, stacked on the public endpoints PR.
+- `allowances`: the Allowances PR, stacked on the subscriptions PR.
 - The Paykit steps of `backup-restore/restore-waits-for-extra-wallets.xml` and
   `security/wallet-wipe-new-profile.xml`: the backup PR.
 

@@ -4,7 +4,7 @@ import SwiftUI
 /// A payment request as the request screens list it, received or sent, or a payment from Bitkit 3.2.
 enum PaymentRequestEntry: Identifiable {
     enum ID: Hashable {
-        case incoming(RequestId)
+        case incoming(PaykitIncomingRequest.ID)
         case sent(UUID)
         case legacy(String)
     }
@@ -28,7 +28,7 @@ enum PaymentRequestEntry: Identifiable {
 
     var accessibilityId: String {
         switch self {
-        case let .incoming(request, _): request.id.requestHash.hex
+        case let .incoming(request, _): request.requestId.requestHash.hex + (request.id.periodStart.map { "-\($0)" } ?? "")
         case let .sent(request): request.id.uuidString
         case let .legacy(payment): payment.id
         }
@@ -89,6 +89,21 @@ enum PaymentRequestEntry: Identifiable {
         case .incoming, .sent: true
         case .legacy: false
         }
+    }
+
+    /// Whether this wallet paid it under an Allowance.
+    var isAutoPaid: Bool {
+        if case let .incoming(request, _) = self {
+            return request.isAutoPaid
+        }
+        return false
+    }
+
+    var isBeingPaidAutomatically: Bool {
+        if case let .incoming(request, _) = self {
+            return request.isBeingPaidAutomatically
+        }
+        return false
     }
 
     /// The request the user can still pay or dismiss, nil when it can be neither.

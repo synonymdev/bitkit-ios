@@ -4,6 +4,17 @@ import os
 import Paykit
 import XCTest
 
+/// Changes of a user who stays signed in.
+extension PaykitContactsHost {
+    func saveContact(publicKey: String) async throws {
+        try await saveContact(publicKey: publicKey) { true }
+    }
+
+    func removeContact(publicKey: String) async throws {
+        try await removeContact(publicKey: publicKey) { true }
+    }
+}
+
 final class PaykitWalletContactsTests: XCTestCase {
     private enum Call: Equatable {
         case allowList, keep(Data), removeKept(Data), removeReply(Data), block(Data), unblock(Data), withdrawList(Data)
@@ -59,8 +70,8 @@ final class PaykitWalletContactsTests: XCTestCase {
         return try Key(publicKey: publicKey, bytes: BitkitCore.pubkyPublicKeyToBytes(value: publicKey))
     }
 
-    private func contacts(_ wallet: FakeWallet) -> PaykitWalletContacts {
-        PaykitWalletContacts(wallet: { wallet })
+    private func contacts(_ wallet: some PaykitContactsWallet, subscriptionEnds: [Date?] = []) -> PaykitWalletContacts {
+        PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in subscriptionEnds })
     }
 
     private let reply = ReplyGrant(origin: .app(appId: Data(repeating: 1, count: 16)), atMs: 1, lastUsedMs: nil)
@@ -80,27 +91,28 @@ final class PaykitWalletContactsTests: XCTestCase {
         ])
     }
 
-    func testABlockComesOnlyAfterASavedContactWasNoted() async throws {
+    func testASaveOrRemovalOverASignOutTouchesNoOtherWallet() async throws {
         let peer = try key(1)
-        let wallet = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: nil)])
-        let host = contacts(wallet)
-        let isNoted = OSAllocatedUnfairLock(initialState: false)
-        let asked = expectation(description: "The block came")
+        let other = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: reply)])
+        let isSignedIn = OSAllocatedUnfairLock(initialState: true)
+        let host = PaykitWalletContacts(wallet: {
+            isSignedIn.withLock { $0 = false }
+            return other
+        })
 
-        try await host.saveContact(publicKey: peer.publicKey) {
-            Task {
-                try? await host.blockContact(
-                    publicKey: peer.publicKey, evenIfSaved: { !isNoted.withLock { $0 } }, isStillCurrent: { true }
-                )
-                asked.fulfill()
-            }
-            try? await Task.sleep(for: .milliseconds(100))
-            isNoted.withLock { $0 = true }
+        for change in [
+            { try await host.saveContact(publicKey: peer.publicKey) { isSignedIn.withLock { $0 } } },
+            { try await host.removeContact(publicKey: peer.publicKey) { isSignedIn.withLock { $0 } } },
+        ] {
+            isSignedIn.withLock { $0 = true }
+            do {
+                try await change()
+                XCTFail("Another identity's wallet opened meanwhile")
+            } catch PubkyServiceError.identityChanged {}
         }
-        await fulfillment(of: [asked], timeout: 5)
 
-        let calls = await wallet.calls
-        XCTAssertEqual(calls, [.allowList, .keep(peer.bytes), .allowList], "The user's own contact isn't blocked")
+        let calls = await other.calls
+        XCTAssertEqual(calls, [])
     }
 
     func testASaveTheUserDidNotPickLeavesABlockedPeerBlocked() async throws {
@@ -243,7 +255,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws {
-        let isListed = try await PaykitWalletContacts(wallet: { wallet }).contacts().contains { $0.publicKey == peer.publicKey }
+        let isListed = try await contacts(wallet).contacts().contains { $0.publicKey == peer.publicKey }
         let isAdmitted = await wallet.admits(peer.bytes)
         XCTAssertEqual(isListed, expected, "listed: \(message)", file: file, line: line)
         XCTAssertEqual(isAdmitted, expected, "admitted: \(message)", file: file, line: line)
@@ -252,7 +264,7 @@ final class PaykitWalletContactsTests: XCTestCase {
     func testAContactIsAdmittedWheneverItIsListed() async throws {
         let peer = try key(1)
         let wallet = ListsWallet()
-        let host = PaykitWalletContacts(wallet: { wallet })
+        let host = contacts(wallet)
 
         try await host.saveContact(publicKey: peer.publicKey)
         try await assertContact(peer, isListedAndAdmitted: true, in: wallet, "saved")
@@ -266,7 +278,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         let peer = try key(1)
         let wallet = ListsWallet(denied: [peer.bytes])
 
-        let saved = try await PaykitWalletContacts(wallet: { wallet }).saveContactUnlessBlocked(
+        let saved = try await contacts(wallet).saveContactUnlessBlocked(
             publicKey: peer.publicKey,
             isDeleted: { false },
             isStillCurrent: { true }
@@ -274,7 +286,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         XCTAssertFalse(saved)
         try await assertContact(peer, isListedAndAdmitted: false, in: wallet, "blocked")
 
-        try await PaykitWalletContacts(wallet: { wallet }).saveContact(publicKey: peer.publicKey)
+        try await contacts(wallet).saveContact(publicKey: peer.publicKey)
         try await assertContact(peer, isListedAndAdmitted: true, in: wallet, "added")
     }
 
@@ -296,14 +308,14 @@ final class PaykitWalletContactsTests: XCTestCase {
         }
         try await assertContact(peer, isListedAndAdmitted: false, in: wallet, "saved before the wallet opened")
 
-        try await PaykitWalletContacts(wallet: { wallet }).saveContact(publicKey: peer.publicKey)
+        try await contacts(wallet).saveContact(publicKey: peer.publicKey)
         try await assertContact(peer, isListedAndAdmitted: true, in: wallet, "added once it opened")
     }
 
     func testASaveCutShortListsNoContactUntilItsRetryFinishesIt() async throws {
         let peer = try key(1)
         let wallet = ListsWallet(failsFirstKeep: true)
-        let host = PaykitWalletContacts(wallet: { wallet })
+        let host = contacts(wallet)
 
         do {
             try await host.saveContact(publicKey: peer.publicKey)
@@ -335,7 +347,7 @@ final class PaykitWalletContactsTests: XCTestCase {
         let (seller, owner) = try (key(1), key(2))
         for failsRemoval in [false, true] {
             let wallet = ListsWallet()
-            let host = PaykitWalletContacts(wallet: { wallet })
+            let host = contacts(wallet)
             let deleted = try DeletedContacts(defaults: makeIsolatedDefaults())
             let saving = expectation(description: "import saves the seller")
             await wallet.holdNextKeep { saving.fulfill() }
@@ -368,7 +380,7 @@ final class PaykitWalletContactsTests: XCTestCase {
     func testAContactAddedWhileTheirRemovalRunsIsAContactOnceBothEnded() async throws {
         let peer = try key(1)
         let wallet = ListsWallet(kept: [peer.bytes])
-        let host = PaykitWalletContacts(wallet: { wallet })
+        let host = contacts(wallet)
         let removing = expectation(description: "The removal reached the wallet")
         await wallet.holdNextRemoval { removing.fulfill() }
         let removal = Task { try await host.removeContact(publicKey: peer.publicKey) }
@@ -386,12 +398,36 @@ final class PaykitWalletContactsTests: XCTestCase {
     func testADeletedContactTheUserPaidCannotWriteAnyMore() async throws {
         let peer = try key(1)
         let wallet = ListsWallet()
-        let host = PaykitWalletContacts(wallet: { wallet })
+        let host = contacts(wallet)
         try await host.saveContact(publicKey: peer.publicKey)
         await wallet.send(to: peer.bytes)
 
         try await host.removeContact(publicKey: peer.publicKey)
         try await assertContact(peer, isListedAndAdmitted: false, in: wallet, "Neither the kept reason nor the reply grant is left")
+    }
+
+    func testActiveSubscriptionPreventsDeletionUntilItEnds() async throws {
+        let peer = try key(1)
+        let early = Date(timeIntervalSince1970: 4_070_908_800)
+        let late = early.addingTimeInterval(86400)
+        let cases: [(ends: [Date?], expected: Date?)] = [
+            ([nil], nil), ([late], late), ([early, nil], nil), ([early, late], late),
+        ]
+        for testCase in cases {
+            let wallet = FakeWallet(peers: [AllowedPeer(pubky: peer.bytes, kept: true, reply: reply)])
+            do {
+                try await contacts(wallet, subscriptionEnds: testCase.ends).removeContact(publicKey: peer.publicKey)
+                XCTFail("Expected active subscription to prevent deletion")
+            } catch {
+                XCTAssertEqual(error as? PaykitContactsError, .activeSubscription(endsAt: testCase.expected), "The date needs every end")
+            }
+            let refused = await wallet.calls
+            XCTAssertTrue(refused.isEmpty, "The contact is left as it is")
+
+            try await contacts(wallet).removeContact(publicKey: peer.publicKey)
+            let calls = await wallet.calls
+            XCTAssertEqual(calls, [.withdrawList(peer.bytes), .allowList, .removeReply(peer.bytes), .removeKept(peer.bytes)])
+        }
     }
 
     func testRemoveTakesTheListBackThenDropsTheReplyAndTheKeptPeerLastAndBlocksNobody() async throws {
@@ -473,11 +509,11 @@ final class PaykitWalletContactsTests: XCTestCase {
         let wallet = FailingReplyRemovalWallet(peer: AllowedPeer(pubky: peer.bytes, kept: true, reply: reply))
 
         do {
-            try await PaykitWalletContacts(wallet: { wallet }).removeContact(publicKey: peer.publicKey)
+            try await contacts(wallet).removeContact(publicKey: peer.publicKey)
             XCTFail("The failed reply removal is reported")
         } catch is FailingReplyRemovalWallet.Failed {}
 
-        let listed = try await PaykitWalletContacts(wallet: { wallet }).contacts().contains { $0.publicKey == peer.publicKey }
+        let listed = try await contacts(wallet).contacts().contains { $0.publicKey == peer.publicKey }
         XCTAssertTrue(listed, "The peer stays listed, so the delete can run again")
     }
 

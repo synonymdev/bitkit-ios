@@ -11,6 +11,7 @@ struct ContactsListView: View {
     @State private var loadGeneration = 0
     /// One showing of the screen, during which a retry may open Pubky Ring.
     @State private var visit = PaykitOpenAttempt()
+    @State private var isRetrying = false
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -27,9 +28,9 @@ struct ContactsListView: View {
                 .padding(.bottom, 8)
 
             Group {
-                if contactsManager.isAwaitingFirstLoad {
+                if contactsManager.isAwaitingFirstLoad || (isRetrying && contactsManager.contacts.isEmpty) {
                     loadingContent
-                } else if let errorMessage = contactsManager.listLoadError {
+                } else if !isRetrying, let errorMessage = contactsManager.listLoadError {
                     errorContent(message: errorMessage)
                 } else if contactsManager.contacts.isEmpty && !contactsManager.isLoading && !isSearching {
                     emptyContent
@@ -53,7 +54,10 @@ struct ContactsListView: View {
         .task(id: loadGeneration) {
             await loadContacts()
         }
-        .onAppear { visit = PaykitOpenAttempt() }
+        .onAppear {
+            visit = PaykitOpenAttempt()
+            isRetrying = false
+        }
         .onDisappear {
             visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.
@@ -259,9 +263,16 @@ struct ContactsListView: View {
 
     /// A failed start leaves the wallet closed, so a retry starts it again, or asks Pubky Ring when Ring manages the pubky.
     private func retry() {
+        guard !isRetrying else { return }
+        isRetrying = true
         // A shop that waits for an earlier sign-in doesn't come back with this one.
         PaykitRingShopApproval.shared.signInEnded()
         Task { [visit] in
+            defer {
+                if visit === self.visit {
+                    isRetrying = false
+                }
+            }
             do {
                 try await pubkyProfile.retryPaykitWallet(visit: visit)
             } catch is CancellationError {

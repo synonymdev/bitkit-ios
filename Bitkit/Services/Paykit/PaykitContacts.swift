@@ -16,22 +16,17 @@ struct PaykitContactEntry: Equatable, Sendable {
 protocol PaykitContactsHost: Sendable {
     /// Kept peers, blocked ones left out, in the allow list's order.
     func contacts() async throws -> [PaykitContactEntry]
-    /// Waits for a running block the user didn't pick, or that could block the contact right after. `onSaved` runs before
-    /// another one can.
-    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws
+    /// Waits for a running block the user didn't pick, or that could block the contact right after. Throws once
+    /// `isStillCurrent` no longer holds for the wallet it would save to.
+    func saveContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
     /// Saves a contact the user didn't pick, such as a Shop seller. A blocked one stays blocked and one the user deleted stays
     /// away, and it returns false. Throws once `isStillCurrent` no longer holds for the wallet it would save to.
     func saveContactUnlessBlocked(
         publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
     ) async throws -> Bool
-    /// Waits for a running save the user didn't pick, or it could find nothing to remove yet.
-    func removeContact(publicKey: String) async throws
-}
-
-extension PaykitContactsHost {
-    func saveContact(publicKey: String) async throws {
-        try await saveContact(publicKey: publicKey, onSaved: {})
-    }
+    /// Waits for a running save the user didn't pick, or it could find nothing to remove yet. Throws once `isStillCurrent` no
+    /// longer holds for the wallet it would remove from.
+    func removeContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws
 }
 
 enum PaykitContactsError: LocalizedError, Equatable {
@@ -39,6 +34,8 @@ enum PaykitContactsError: LocalizedError, Equatable {
     case walletUnavailable
     /// The key isn't a valid Pubky public key.
     case invalidPublicKey
+    /// A subscription still runs with this contact, paid by either side; `endsAt` is nil unless every one has an end.
+    case activeSubscription(endsAt: Date?)
 
     var errorDescription: String? {
         switch self {
@@ -46,6 +43,8 @@ enum PaykitContactsError: LocalizedError, Equatable {
             t("contacts__error_unavailable")
         case .invalidPublicKey:
             t("contacts__add_error_invalid_key")
+        case .activeSubscription:
+            t("contacts__delete_active_subscription")
         }
     }
 }

@@ -44,6 +44,23 @@ struct PaymentRequestActions: Layout {
     }
 }
 
+extension ContactsManager {
+    /// The contact's name, or the shortened key; while the first contacts load runs, a saved contact's key doesn't stand
+    /// in for its name. Offline no load runs, so the key shows.
+    func shownName(_ counterparty: String) -> String {
+        if let contact = contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, counterparty) }) {
+            return contact.displayName
+        }
+        return isAwaitingFirstLoad && !hasLoaded ? "" : PubkyPublicKeyFormat.displayTruncated(counterparty)
+    }
+
+    /// The name inside a sentence, which can't be left blank while the contacts load.
+    func nameInText(_ counterparty: String) -> String {
+        let name = shownName(counterparty)
+        return name.isEmpty ? PubkyPublicKeyFormat.displayTruncated(counterparty) : name
+    }
+}
+
 struct PaymentRequestCard: View {
     @EnvironmentObject private var contactsManager: ContactsManager
 
@@ -52,7 +69,7 @@ struct PaymentRequestCard: View {
     var subtitleOverride: String?
     var status: String?
     var isHighlighted = true
-    var showsPaymentDirection = false
+    var paymentDirection: PaymentRequestEntry.Direction?
     var amountStatus: String?
     var isActionDisabled = false
     var onOpen: (() -> Void)?
@@ -83,10 +100,6 @@ struct PaymentRequestCard: View {
 
     private var title: String {
         titleOverride ?? senderName
-    }
-
-    private var paymentDirection: PaymentRequestEntry.Direction? {
-        showsPaymentDirection ? request.paymentDirection : nil
     }
 
     var body: some View {
@@ -283,7 +296,7 @@ struct PaymentRequestsSheet: View {
 
                     CustomButton(title: t("wallet__payment_requests_see_all")) {
                         sheets.hideSheet(reason: "Opening all payment requests")
-                        navigation.navigate(.paymentRequests)
+                        navigation.navigate(.subscriptions(showPayments: true))
                     }
                     .accessibilityIdentifier("PaymentRequestsSeeAll")
                 }
@@ -427,7 +440,7 @@ struct PaymentRequestsView: View {
                                 request: request,
                                 subtitleOverride: historyDate(for: request),
                                 isHighlighted: false,
-                                showsPaymentDirection: true,
+                                paymentDirection: request.paymentDirection,
                                 amountStatus: request.amountStatus,
                                 onOpen: request.hasDetails ? { navigation.navigate(.paymentRequestDetail(request.id)) } : nil
                             )
@@ -504,7 +517,9 @@ struct PaymentRequestsView: View {
     }
 
     private func historyDate(for request: PaymentRequestEntry) -> String {
-        request.createdAt.map(Self.dateFormatter.string) ?? request.statusText
+        guard let createdAt = request.createdAt else { return request.statusText }
+        let date = Self.dateFormatter.string(from: createdAt)
+        return request.isAutoPaid ? date + " · " + t("subscriptions__allowance_auto_paid") : date
     }
 
     private static let dateFormatter: DateFormatter = {

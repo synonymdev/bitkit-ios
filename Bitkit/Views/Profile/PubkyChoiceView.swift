@@ -80,7 +80,8 @@ struct PubkyChoiceView: View {
         of adopted: PubkyProfile,
         pubkyProfile: PubkyProfileManager,
         contactsManager: ContactsManager,
-        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled,
+        isShown: () -> Bool = { true }
     ) async -> Route? {
         guard isContactsEnabled, !pubkyProfile.isProfileSetupPending else {
             return destinationAfterAdoption(pubkyProfile: pubkyProfile)
@@ -88,9 +89,9 @@ struct PubkyChoiceView: View {
         // The adoption's own session: a sign-out or re-adoption of the same key during discovery replaces it.
         guard let session = pubkyProfile.currentSession, !pubkyProfile.isDeletingProfile else { return nil }
         let preparation = await contactsManager.prepareImport(profile: pubkyProfile.profile, publicKey: adopted.publicKey)
-        // A new session, a profile deletion, Ring removing the adopted key, a removed profile or a later import during
-        // discovery leaves nothing to import or open.
-        guard preparation != .overtaken, pubkyProfile.isCurrent(session), !pubkyProfile.isDeletingProfile,
+        // A new session, a profile deletion, Ring removing the adopted key, a removed profile, a later import or the user going
+        // on to another screen during discovery leaves nothing to import or open.
+        guard isShown(), preparation != .overtaken, pubkyProfile.isCurrent(session), !pubkyProfile.isDeletingProfile,
               PubkyPublicKeyFormat.matches(pubkyProfile.publicKey, adopted.publicKey), !Task.isCancelled,
               !pubkyProfile.isProfileSetupPending
         else {
@@ -104,6 +105,54 @@ struct PubkyChoiceView: View {
             return .contactImportOverview
         }
         return .payContacts
+    }
+
+    /// Goes on from this screen as its own sign-in does, after one that finished while the screen didn't wait for it: a PIN
+    /// lock takes the screen away. Without a profile, Create Profile opens by itself.
+    @MainActor
+    static func leaveAfterResumedSignIn(
+        navigation: NavigationViewModel,
+        pubkyProfile: PubkyProfileManager,
+        contactsManager: ContactsManager,
+        hasSeenProfileIntro: Bool,
+        hasSeenContactsIntro: Bool,
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+    ) async {
+        let wasShown = switch navigation.currentRoute {
+        case .pubkyChoice: true
+        // Without an identity, these show this screen themselves.
+        case .profile: hasSeenProfileIntro
+        case .contacts: hasSeenProfileIntro && hasSeenContactsIntro
+        default: false
+        }
+        guard wasShown, let adopted = pubkyProfile.profile else { return }
+        await goOn(
+            after: adopted, shownAt: navigation.pathGeneration, navigation: navigation, pubkyProfile: pubkyProfile,
+            contactsManager: contactsManager, isContactsEnabled: isContactsEnabled
+        )
+    }
+
+    /// Opens what follows a sign-in, the profile's setup when `adopted` is nil. Nothing opens over where the user went since
+    /// `visit`, the path's generation when the sign-in had the screen.
+    @MainActor
+    static func goOn(
+        after adopted: PubkyProfile?,
+        shownAt visit: Int,
+        navigation: NavigationViewModel,
+        pubkyProfile: PubkyProfileManager,
+        contactsManager: ContactsManager,
+        isContactsEnabled: Bool = PaykitFeatureFlags.isUIEnabled
+    ) async {
+        guard navigation.pathGeneration == visit else { return }
+        guard let adopted else {
+            navigation.navigate(.createProfile)
+            return
+        }
+        guard let destination = await destinationAfterAdoption(
+            of: adopted, pubkyProfile: pubkyProfile, contactsManager: contactsManager, isContactsEnabled: isContactsEnabled,
+            isShown: { navigation.pathGeneration == visit }
+        ) else { return }
+        navigation.path = [destination]
     }
 
     var body: some View {
@@ -214,33 +263,25 @@ struct PubkyChoiceView: View {
         ) {
             startAdopting(pubky)
         }
-        .disabled(adoptingPubky != nil)
+        .disabled(adoptingPubky != nil || pubkyProfile.publicKey != nil)
     }
 
     private func startAdopting(_ pubky: String) {
         guard adoptingPubky == nil else { return }
         adoptingPubky = pubky
-        Task { [visit] in await adopt(pubky, visit: visit) }
+        Task { [visit, shownAt = navigation.pathGeneration] in await adopt(pubky, visit: visit, shownAt: shownAt) }
     }
 
-    private func adopt(_ pubky: String, visit: PaykitOpenAttempt) async {
+    private func adopt(_ pubky: String, visit: PaykitOpenAttempt, shownAt: Int) async {
         defer { adoptingPubky = nil }
 
         do {
-            guard let adopted = try await Self.adoptRingIdentity(
+            let adopted = try await Self.adoptRingIdentity(
                 pubky, visit: visit, pubkyProfile: pubkyProfile, reloadRows: reloadIdentities
-            ) else {
-                navigation.navigate(.createProfile)
-                return
-            }
-
-            if let destination = await Self.destinationAfterAdoption(
-                of: adopted,
-                pubkyProfile: pubkyProfile,
-                contactsManager: contactsManager
-            ) {
-                navigation.path = [destination]
-            }
+            )
+            await Self.goOn(
+                after: adopted, shownAt: shownAt, navigation: navigation, pubkyProfile: pubkyProfile, contactsManager: contactsManager
+            )
         } catch is CancellationError {
             return
         } catch {

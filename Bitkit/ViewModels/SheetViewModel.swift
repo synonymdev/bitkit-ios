@@ -14,6 +14,7 @@ enum SheetID: String, CaseIterable {
     case pubkyAuthApproval
     case notifications
     case paymentRequests
+    case subscription
     case quickpay
     case nfcIntro
     case usdtIntro
@@ -415,6 +416,21 @@ class SheetViewModel: ObservableObject {
         get {
             guard let config = activeSheetConfiguration, config.id == .paymentRequests else { return nil }
             return PaymentRequestsSheetItem()
+        }
+        set {
+            if newValue == nil {
+                activeSheetConfiguration = nil
+            }
+        }
+    }
+
+    var subscriptionSheetItem: SubscriptionSheetItem? {
+        get {
+            guard let config = activeSheetConfiguration, config.id == .subscription,
+                  var item = config.data as? SubscriptionSheetItem
+            else { return nil }
+            item.presentationID = config.presentationID
+            return item
         }
         set {
             if newValue == nil {

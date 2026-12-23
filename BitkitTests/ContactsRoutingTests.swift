@@ -315,6 +315,96 @@ final class ContactsRoutingTests: XCTestCase {
         XCTAssertEqual(contacts.preparedImports, 0)
     }
 
+    /// A PIN lock took the choice screen away while Ring was open.
+    func testASignInThatFinishedBehindThePinLeavesOnlyTheChoiceScreen() async {
+        clearAdoptionState()
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let navigation = NavigationViewModel()
+        func leave(_ path: [Route], hasSeenProfileIntro: Bool = true, hasSeenContactsIntro: Bool = true) async -> [Route] {
+            navigation.path = path
+            await PubkyChoiceView.leaveAfterResumedSignIn(
+                navigation: navigation, pubkyProfile: profile, contactsManager: DiscoveryCountingContactsManager(),
+                hasSeenProfileIntro: hasSeenProfileIntro, hasSeenContactsIntro: hasSeenContactsIntro, isContactsEnabled: true
+            )
+            return navigation.path
+        }
+
+        profile.profile = nil
+        let withoutProfile = await leave([.pubkyChoice])
+        XCTAssertEqual(withoutProfile, [.pubkyChoice], "Create Profile opens by itself")
+        profile.profile = makeContact(ownKey).profile
+        let waiting = await leave([.pubkyChoice])
+        XCTAssertEqual(waiting, [.payContacts], "As after a sign-in the screen waited for")
+        // Profile and Contacts show the choice screen themselves once their intros were seen.
+        for route in [Route.profile, .contacts] {
+            let embedded = await leave([route])
+            XCTAssertEqual(embedded, [.payContacts])
+            let profileIntro = await leave([route], hasSeenProfileIntro: false)
+            XCTAssertEqual(profileIntro, [route])
+        }
+        let contactsIntro = await leave([.contacts], hasSeenContactsIntro: false)
+        XCTAssertEqual(contactsIntro, [.contacts])
+        let elsewhere = await leave([.settings])
+        XCTAssertEqual(elsewhere, [.settings])
+        let home = await leave([])
+        XCTAssertEqual(home, [])
+    }
+
+    /// Back, or any other screen the user went on to, while the sign-in or its lookup of follows still ran.
+    func testASignInTheUserLeftOpensNothingOverWhereTheyWent() async {
+        clearAdoptionState()
+        let profile = PubkyProfileManager()
+        profile.publicKey = ownKey
+        profile.authState = .authenticated
+        let adopted = makeContact(ownKey).profile
+        profile.profile = adopted
+        let navigation = NavigationViewModel()
+        func goOn(after adopted: PubkyProfile?, _ contacts: ContactsManager, shownAt visit: Int) async {
+            await PubkyChoiceView.goOn(
+                after: adopted, shownAt: visit, navigation: navigation, pubkyProfile: profile, contactsManager: contacts,
+                isContactsEnabled: true
+            )
+        }
+
+        for place in [[], [Route.settings], [.settings, .pubkyChoice]] {
+            navigation.path = [.pubkyChoice]
+            let visit = navigation.pathGeneration
+            navigation.path = place
+            let contacts = scriptedImport()
+            await goOn(after: nil, contacts, shownAt: visit)
+            await goOn(after: adopted, contacts, shownAt: visit)
+            XCTAssertEqual(navigation.path, place)
+            XCTAssertFalse(contacts.hasPendingImport)
+
+            // They leave only during the lookup, after a sign-in here or one that finished behind the PIN.
+            for isResumed in [false, true] {
+                navigation.path = [.pubkyChoice]
+                let leaving = scriptedImport()
+                leaving.onPrepare = { navigation.path = place }
+                if isResumed {
+                    await PubkyChoiceView.leaveAfterResumedSignIn(
+                        navigation: navigation, pubkyProfile: profile, contactsManager: leaving, hasSeenProfileIntro: true,
+                        hasSeenContactsIntro: true, isContactsEnabled: true
+                    )
+                } else {
+                    await goOn(after: adopted, leaving, shownAt: navigation.pathGeneration)
+                }
+                XCTAssertEqual(leaving.preparedImports, 1)
+                XCTAssertEqual(navigation.path, place)
+                XCTAssertFalse(leaving.hasPendingImport, "The import this sign-in prepared goes with it")
+            }
+        }
+
+        navigation.path = [.pubkyChoice]
+        await goOn(after: nil, scriptedImport(), shownAt: navigation.pathGeneration)
+        XCTAssertEqual(navigation.path, [.pubkyChoice, .createProfile])
+        navigation.path = [.pubkyChoice]
+        await goOn(after: adopted, scriptedImport(), shownAt: navigation.pathGeneration)
+        XCTAssertEqual(navigation.path, [.contactImportOverview])
+    }
+
     func testAdoptionOfAKeyNoLongerSignedInAfterDiscoveryOpensNothing() async {
         clearAdoptionState()
         let profile = PubkyProfileManager()
@@ -471,8 +561,7 @@ final class ContactsRoutingTests: XCTestCase {
     }
 
     func testAdoptionOfARingIdentityOffersItsFollowsForImport() async {
-        let savedReference = AdoptedPubkyReference.current
-        defer { AdoptedPubkyReference.current = savedReference }
+        clearAdoptionState()
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, ownKey)
         let profile = PubkyProfileManager()
         profile.publicKey = ownKey

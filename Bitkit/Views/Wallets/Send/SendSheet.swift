@@ -26,7 +26,7 @@ struct SendFailureContext: Hashable {
     let failureType: String
     let paymentRequest: String?
     let routingCacheResetAttempted: Bool
-    let incomingPaymentRequestId: RequestId?
+    let incomingPaymentRequestId: PaykitIncomingRequest.ID?
 
     init(
         error: Error,
@@ -448,7 +448,7 @@ struct SendSheet: View {
     }
 
     /// How long the sync overlay may wait for channels to become usable before falling back
-    private static let syncTimeoutSeconds: TimeInterval = 20
+    static let syncTimeoutSeconds: TimeInterval = 20
 
     /// Show sync overlay when node is not ready for payments
     /// For lightning: need node running AND at least one usable channel (peer connected).
@@ -1859,7 +1859,7 @@ struct SendSheet: View {
         return app.paykitDestination?.units
     }
 
-    private func isCurrentIncomingRequest(_ requestId: RequestId) -> Bool {
+    private func isCurrentIncomingRequest(_ requestId: PaykitIncomingRequest.ID) -> Bool {
         !Task.isCancelled
             && sheets.activeSheetConfiguration?.id == .send
             && flow.incomingPaymentRequest?.id == requestId
@@ -1876,14 +1876,15 @@ struct SendSheet: View {
     }
 
     /// Whether a request Savings and the hardware wallets can't cover is rejected before Confirm. One Spark can carry
-    /// reaches Confirm, which routes it from Spending, as a pure on-chain payment's check does.
-    static func rejectsUnfundedOnchainRequest(route: PaykitRouteUi?) -> Bool {
-        route?.offersSparkLeg != true
+    /// reaches Confirm, which routes it from Spending, as a pure on-chain payment's check does. Before this start's first
+    /// sync Savings may hold more than it shows, so Confirm waits for that.
+    static func rejectsUnfundedOnchainRequest(route: PaykitRouteUi?, hasSyncedSavings: Bool) -> Bool {
+        hasSyncedSavings && route?.offersSparkLeg != true
     }
 
     private func selectHardwareFundingSourceIfNeeded(
         amountSats: UInt64,
-        requestId: RequestId
+        requestId: PaykitIncomingRequest.ID
     ) async -> Bool {
         guard isCurrentIncomingRequest(requestId) else { return false }
         guard app.selectedWalletToPayFrom == .onchain,
@@ -1977,7 +1978,9 @@ struct SendSheet: View {
 
         // A failed estimate is not proof of insufficient funds. Keep the sheet open so the normal
         // confirmation path can retry instead of rejecting a payable request.
-        guard !hasUnavailableSource, Self.rejectsUnfundedOnchainRequest(route: app.paykitRoute) else { return true }
+        guard !hasUnavailableSource, Self.rejectsUnfundedOnchainRequest(
+            route: app.paykitRoute, hasSyncedSavings: wallet.hasSyncedOnchainSinceStart
+        ) else { return true }
         let maximumAvailable = max(savingsAvailable ?? 0, hardwareSources.map(\.available).max() ?? 0)
         _ = validateOnchainBalanceAndDismissIfInsufficient(
             invoiceAmount: amountSats,
@@ -2329,7 +2332,7 @@ struct SendSheet: View {
     }
 
     /// Opens the request again with the ways to pay it now, unless it can't be paid any more.
-    private func retryIncomingPaymentRequest(_ requestId: RequestId) async {
+    private func retryIncomingPaymentRequest(_ requestId: PaykitIncomingRequest.ID) async {
         // The payment that failed can have changed it.
         await paymentRequests.load()
         guard isCurrentPresentation else { return }

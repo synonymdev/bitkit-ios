@@ -1,0 +1,650 @@
+import Combine
+import Foundation
+import Paykit
+
+/// The wallet calls Allowances need (Paykit host guide, "Allowances").
+protocol PaykitAllowancesWallet: Sendable {
+    func appId() async throws -> Data
+    func allowances() async throws -> [AllowanceView]
+    func proposeExecutableAllowance(to: Data, terms: AllowanceTerms, userConfirmed: Bool) async throws -> SentAllowance
+    func acceptExecutableAllowance(record: Data, userConfirmed: Bool) async throws -> String
+    func acceptAllowance(record: Data) async throws -> String
+    func rejectAllowance(record: Data) async throws -> String
+    func endAllowance(record: Data) async throws -> String
+    func confirmAllowanceExecutor(hold: AllowanceHold, userConfirmed: Bool) async throws
+    func resumeAllowanceExecutor(record: Data) async throws
+    func allowanceResume(record: Data) async throws -> AllowanceResume
+    func confirmAllowanceResume(token: AllowanceResumeToken, userConfirmed: Bool) async throws -> ResumeOutcome
+    func ledgerAlarm() async throws -> DispatchAlarm?
+    /// Reads the feed once, so a `record_read_owed` edit can go again.
+    @discardableResult
+    func catchUp() async throws -> PaykitFeedReadEnd
+}
+
+extension NativeWallet: PaykitAllowancesWallet {}
+
+/// An Allowance as the screens show it.
+struct PaykitAllowance: Identifiable, Hashable {
+    enum Status: Equatable {
+        case active
+        case notYetActive
+        case expired
+        case awaitingAnswer
+        case awaitingMyAnswer
+        case declined
+        case ended
+        /// It pays nothing until the user ends it: both sides hold another one, or this wallet can't pay under it any more.
+        case conflicted
+    }
+
+    let record: Data
+    let counterparty: String
+    let role: AllowanceRole
+    private let recordedStatus: Status
+    /// Accepted, and on hold while Paykit checks its record for a conflict, which may never settle.
+    private let isHeldForCheck: Bool
+    /// This wallet never pays under it again, as one that was restored: only a new one pays.
+    private let needsNewOne: Bool
+    let perPaymentMaxSats: UInt64?
+    let monthlyLimitSats: UInt64?
+    /// The dollar limits the user picked when setting it.
+    let limits: PaykitAllowanceLimits?
+    /// What was paid under it, nil where Paykit can't tell an amount it trusts.
+    let autoPaidSats: UInt64?
+    let activeFrom: Date?
+    let expiresAt: Date?
+
+    var id: Data {
+        record
+    }
+
+    /// This identity pays under it.
+    var isAllower: Bool {
+        role == .allower
+    }
+
+    var canEnd: Bool {
+        recordedStatus == .active || recordedStatus == .awaitingAnswer || isHeldForCheck
+    }
+
+    /// Proposed by this wallet and not answered yet.
+    var isAwaitingAnswer: Bool {
+        recordedStatus == .awaitingAnswer
+    }
+
+    var isAnswerable: Bool {
+        recordedStatus == .awaitingMyAnswer
+    }
+
+    /// A received proposal whose proposer pays. The money and the decision are theirs, so this wallet accepts it without
+    /// asking. One that makes this wallet pay waits for the user's decision.
+    var isOfferFromAllower: Bool {
+        isAnswerable && role == .allowee
+    }
+
+    func status(at now: Date) -> Status {
+        guard recordedStatus == .active else { return recordedStatus }
+        if let expiresAt, now >= expiresAt {
+            return .expired
+        }
+        if needsNewOne {
+            return .conflicted
+        }
+        if let activeFrom, now < activeFrom {
+            return .notYetActive
+        }
+        return .active
+    }
+
+    /// Nil for one Bitkit can't show truly: without bitcoin terms, or where this wallet would pay within other limits than
+    /// Bitkit's own. `canPayHere` unless another app of the identity pays under it or its payments can't resume.
+    init?(_ view: AllowanceView, limits picked: PaykitAllowanceLimits? = nil, canPayHere: Bool = true) {
+        guard let counterparty = try? PaykitWalletContacts.publicKey(view.counterparty), let role = view.role, role != .other,
+              let terms = view.terms, terms.asset == PaykitBitcoin.asset
+        else { return nil }
+        let bitkitLimits = Self.bitkitLimits(terms)
+        guard role == .allowee || bitkitLimits != nil else { return nil }
+        record = view.record
+        self.counterparty = counterparty
+        self.role = role
+        recordedStatus = Self.status(view.status, proposedHere: view.proposedHere)
+        isHeldForCheck = view.status == .awaitingConflictCheck && view.acceptanceCreatedAtMs != nil
+        needsNewOne = role == .allower && !canPayHere && !PaykitWalletAllowances.isPaused(view)
+        perPaymentMaxSats = bitkitLimits?.perPayment
+        monthlyLimitSats = bitkitLimits?.monthly
+        limits = picked
+        autoPaidSats = view.totals.flatMap { PaykitBitcoin.sats($0.paid) }
+        activeFrom = terms.activeFrom.flatMap(Self.date)
+        expiresAt = terms.expiresAt.flatMap(Self.date)
+    }
+
+    private static func date(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: value) {
+            return date
+        }
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        return formatter.date(from: value)
+    }
+
+    /// Nil for other terms than Bitkit's own: bitcoin, a whole-sat maximum for each payment and one limit for each calendar
+    /// month, nothing else capped.
+    static func bitkitLimits(_ terms: AllowanceTerms) -> (perPayment: UInt64, monthly: UInt64)? {
+        guard terms.asset == PaykitBitcoin.asset, terms.lifetimeAmountLimit == nil, terms.periodLimits.count == 1,
+              terms.activeFrom == nil, terms.expiresAt == nil, terms.allowedPaymentEndpointIdentifiers == nil,
+              terms.perPaymentAmount.flatMap({ PaykitBitcoin.sats($0.minimum) }) == 0,
+              let limit = terms.periodLimits.first, limit.paymentCountLimit == nil,
+              case let .anchored(every, unit, anchor) = limit.period, every == 1, unit == "month",
+              anchor == PaykitWalletAllowances.monthAnchor,
+              let monthly = limit.amountLimit.flatMap(PaykitBitcoin.sats),
+              let perPayment = terms.perPaymentAmount.flatMap({ PaykitBitcoin.sats($0.maximum) })
+        else { return nil }
+        return (perPayment, monthly)
+    }
+
+    static func status(_ status: AllowanceStatus, proposedHere: Bool) -> Status {
+        switch status {
+        case .proposed: proposedHere ? .awaitingAnswer : .awaitingMyAnswer
+        case .accepted: .active
+        case .rejected: .declined
+        case .ended: .ended
+        case .conflicted, .awaitingConflictCheck, .other: .conflicted
+        }
+    }
+}
+
+extension AllowanceView {
+    /// Accepted, and this wallet pays under it within Bitkit's own limits. Under others nothing is confirmed, resumed or paid.
+    var isPayable: Bool {
+        status == .accepted && role == .allower && terms.flatMap(PaykitAllowance.bitkitLimits) != nil
+    }
+
+    /// Whether the app `appId` pays under it, as each does before its first grant. A wallet that was restored or installed
+    /// anew is another app to Paykit than the one that set the Allowance.
+    func isExecuted(by appId: Data) -> Bool {
+        executorAppId == nil || executorAppId == appId
+    }
+}
+
+/// Why nothing is paid automatically although this wallet pays under an Allowance.
+enum PaykitAllowancePause: Equatable {
+    /// The wallet was restored from a backup, until the user resumes. `mayHaveEnded` where the backup may be older than the
+    /// end of an Allowance, which resuming would bring back.
+    case walletRestored(mayHaveEnded: Bool)
+    /// Paykit asks for the user's yes again, until the user resumes.
+    case needsConfirmation
+    /// Paykit offers no way to resume, or pays nothing at all while a ledger alarm stands.
+    case unavailable
+
+    var canResume: Bool {
+        switch self {
+        case .walletRestored, .needsConfirmation: true
+        case .unavailable: false
+        }
+    }
+}
+
+/// The automatic payments as the user sees them paused. A yes to that confirms the `offers` alone.
+struct PaykitPausedPayments {
+    enum Offer {
+        case resume(AllowanceResumeToken)
+        case confirm(AllowanceHold)
+        /// It couldn't be read, so the user wasn't told yet what resuming means.
+        case unread
+    }
+
+    let pause: PaykitAllowancePause
+    /// By the record of the Allowance each is for.
+    var offers: [(record: Data, offer: Offer)] = []
+}
+
+enum PaykitAllowanceError: LocalizedError {
+    case unavailable
+
+    var errorDescription: String? {
+        t("subscriptions__allowance_error_unavailable")
+    }
+}
+
+/// Allowances on the open Paykit wallet. `PaykitAutomaticPayments` pays under them.
+final class PaykitWalletAllowances: @unchecked Sendable {
+    static let shared = PaykitWalletAllowances()
+
+    /// Posted when an Allowance changed, so screens that show them reload.
+    static let changedNotification = Notification.Name("PaykitAllowancesChanged")
+    static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
+        .map { _ in }.receive(on: DispatchQueue.main).eraseToAnyPublisher()
+
+    /// Bitkit's terms: a per-payment range up to a maximum and a limit per anchored UTC calendar month.
+    static let monthAnchor = "2025-01-01T00:00:00Z"
+
+    private static let context = "PaykitWalletAllowances"
+
+    private static let events = PassthroughSubject<PaykitAllowanceEvent, Never>()
+    /// Received on the main thread. One publisher for all: a view that names a new one each time it updates subscribes anew,
+    /// and loses the event that is on its way to the main thread just then.
+    static let eventPublisher: AnyPublisher<PaykitAllowanceEvent, Never> = events.receive(on: DispatchQueue.main).eraseToAnyPublisher()
+
+    private let wallet: @Sendable () async -> PaykitAllowancesWallet?
+    private let state: PaykitStateFile<PaykitAllowanceState>
+    private let walletBackup: PaykitWalletBackupStore
+    /// The public key of the identity whose wallet is open.
+    private let identity: @Sendable () -> Data?
+    private let automaticPayments: PaykitAutomaticPayments
+    private let isEnabled: @Sendable () -> Bool
+    private let tell: @Sendable (PaykitAllowanceEvent) -> Void
+    /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
+    private let storeChanged: @Sendable () -> Void
+    private let lock = NSLock()
+    private var alarm: DispatchAlarm?
+    /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
+    private var announcedOffers: Set<String> = []
+    private let pendingProposals = PaykitPendingWork()
+
+    init(
+        wallet: @escaping @Sendable () async -> PaykitAllowancesWallet? = { await PaykitWalletService.shared.nativeWallet },
+        state: PaykitStateFile<PaykitAllowanceState> = .live,
+        walletBackup: PaykitWalletBackupStore = .keychain,
+        identity: @escaping @Sendable () -> Data? = { PaykitWalletService.openWalletIdentity.flatMap { try? PaykitWalletContacts.peer($0) } },
+        automaticPayments: PaykitAutomaticPayments = .shared,
+        isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
+        tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
+        storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() }
+    ) {
+        self.wallet = wallet
+        self.state = state
+        self.walletBackup = walletBackup
+        self.identity = identity
+        self.automaticPayments = automaticPayments
+        self.isEnabled = isEnabled
+        self.tell = tell
+        self.storeChanged = storeChanged
+    }
+
+    static func tell(_ event: PaykitAllowanceEvent) {
+        events.send(event)
+    }
+
+    func allowances() async throws -> [PaykitAllowance] {
+        let wallet = try await openWallet()
+        let views = try await wallet.allowances()
+        let appId = try await wallet.appId()
+        let limits = pickedLimits()
+        return views.compactMap {
+            PaykitAllowance(
+                $0, limits: limits[$0.record.hex], canPayHere: $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
+            )
+        }
+    }
+
+    /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
+    /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
+    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+        try await pendingProposals.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
+    }
+
+    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+        let peer = try PaykitWalletContacts.peer(publicKey)
+        let wallet = try await openWallet()
+        let identity = identity()
+        let sent: SentAllowance
+        do {
+            sent = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true)
+            }
+        } catch let error as WalletError {
+            guard case .OutcomeUnknown = error else { throw error }
+            Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
+            _ = try? await wallet.catchUp()
+            storeChanged()
+            notifyChanged()
+            return
+        }
+        storeChanged()
+        do {
+            if let identity {
+                try walletBackup.update { $0.setAllowanceLimits(limits, record: sent.record.hex, of: identity) }
+            }
+        } catch {
+            // The Allowance is sent all the same, and shows its bitcoin terms at today's rate.
+            Logger.warn("Allowance limits not kept: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        notifyChanged()
+    }
+
+    /// Returns once no proposal is under way, whose limits would else be kept after the wallet closed.
+    func proposalsSettled() async {
+        await pendingProposals.settled()
+    }
+
+    /// An Allowance a contact asks this wallet to pay under, whose review didn't open by itself yet.
+    func proposalForPresentation() async throws -> PaykitAllowance? {
+        guard isEnabled() else { return nil }
+        let proposals = try await allowances().filter { $0.isAnswerable && $0.isAllower }
+        guard !proposals.isEmpty, let identity = identity() else { return nil }
+        let presented = try walletBackup.current().presentedAllowances(of: identity)
+        return proposals.first { !presented.contains($0.record.hex) }
+    }
+
+    func markProposalPresented(_ allowance: PaykitAllowance) {
+        guard let identity = identity() else { return }
+        do {
+            try walletBackup.update { $0.setAllowancePresented(record: allowance.record.hex, of: identity) }
+        } catch {
+            Logger.warn("Allowance proposal not marked as shown: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
+    /// Accepting as the payer grants this wallet's executor, on the user's yes.
+    func accept(_ allowance: PaykitAllowance) async throws {
+        let wallet = try await openWallet()
+        if allowance.isAllower {
+            try await automaticPayments.leaveOpenRequests(under: allowance.record)
+        }
+        _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+            if allowance.isAllower {
+                try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true)
+            } else {
+                try await wallet.acceptAllowance(record: allowance.record)
+            }
+        }
+        storeChanged()
+        if allowance.isAllower {
+            await automaticPayments.payWaiting()
+        }
+        notifyChanged()
+    }
+
+    func reject(_ allowance: PaykitAllowance) async throws {
+        let wallet = try await openWallet()
+        _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+            try await wallet.rejectAllowance(record: allowance.record)
+        }
+        storeChanged()
+        notifyChanged()
+    }
+
+    func end(_ allowance: PaykitAllowance) async throws {
+        let wallet = try await openWallet()
+        _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+            try await wallet.endAllowance(record: allowance.record)
+        }
+        storeChanged()
+        await automaticPayments.payWaiting()
+        notifyChanged()
+    }
+
+    /// Why automatic payments are paused, or nil when none are. While one Allowance can be resumed that is what counts, since
+    /// the user resumes all of them at once. One whose resume can't be read, as without a connection, is paused all the same.
+    func pausedPayments() async throws -> PaykitPausedPayments? {
+        let wallet = try await openWallet()
+        guard lock.withLock({ alarm == nil }) else { return PaykitPausedPayments(pause: .unavailable) }
+        var pauses: [PaykitAllowancePause] = []
+        var offers: [(record: Data, offer: PaykitPausedPayments.Offer)] = []
+        for allowance in try await wallet.allowances() where Self.isPaused(allowance) {
+            var resume: AllowanceResume?
+            do {
+                resume = try await wallet.allowanceResume(record: allowance.record)
+            } catch {
+                try Task.checkCancellation()
+                Logger.warn("An Allowance's resume not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+            pauses.append(Self.pause(of: allowance, resume: resume))
+            switch resume {
+            case let .offered(offer): offers.append((allowance.record, .resume(offer.token)))
+            case .notOffered(.notHeld) where allowance.confirmationNeeded:
+                offers.append((allowance.record, .confirm(allowance.hold)))
+            case .notOffered: break
+            case nil: offers.append((allowance.record, .unread))
+            }
+        }
+        let bySignificance: [PaykitAllowancePause] = [
+            .walletRestored(mayHaveEnded: true), .walletRestored(mayHaveEnded: false), .needsConfirmation, .unavailable,
+        ]
+        return bySignificance.first(where: pauses.contains).map { PaykitPausedPayments(pause: $0, offers: offers) }
+    }
+
+    private static func pause(of allowance: AllowanceView, resume: AllowanceResume?) -> PaykitAllowancePause {
+        var mayHaveEnded = false
+        switch resume {
+        case let .offered(offer): mayHaveEnded = offer.confirmsAllowance
+        case .notOffered(.notHeld) where allowance.confirmationNeeded: break
+        case .notOffered: return .unavailable
+        case nil: break
+        }
+        return allowance.resumeNeeded ? .walletRestored(mayHaveEnded: mayHaveEnded) : .needsConfirmation
+    }
+
+    /// Turns automatic payments on again for every Allowance the user saw as `paused`, on their yes to that. One that
+    /// can't go on doesn't stop the others, and what Paykit says of it stays on the screen, as does one that changed
+    /// since: the screen reads it again, and the user can tap again.
+    func resumeAutomaticPayments(_ paused: PaykitPausedPayments) async throws {
+        let wallet = try await openWallet()
+        var failure: Error?
+        for (record, offer) in paused.offers {
+            do {
+                try await automaticPayments.leaveOpenRequests(under: record, isResumed: true)
+                let isResumed = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                    // A feed read in between can end it.
+                    let isPaused = try await wallet.allowances().contains { $0.record == record && Self.isPaused($0) }
+                    guard isPaused else { return false }
+                    return try await confirm(offer, of: record, wallet: wallet)
+                }
+                if isResumed {
+                    automaticPayments.clearNotResumed(record)
+                } else {
+                    Logger.info("An Allowance isn't resumed as the user saw it", context: Self.context)
+                }
+            } catch {
+                Logger.warn("Automatic payments not resumed: \(PaykitWalletService.describe(error))", context: Self.context)
+                failure = failure ?? error
+            }
+        }
+        storeChanged()
+        await automaticPayments.payWaiting()
+        notifyChanged()
+        if let failure {
+            throw failure
+        }
+    }
+
+    /// Whether Paykit took the user's yes. It takes none for an offer that changed since they saw it.
+    private func confirm(
+        _ offer: PaykitPausedPayments.Offer, of record: Data, wallet: PaykitAllowancesWallet
+    ) async throws -> Bool {
+        switch offer {
+        case let .resume(token):
+            switch try await wallet.confirmAllowanceResume(token: token, userConfirmed: true) {
+            case .resumed: return true
+            case .changed: return false
+            }
+        case let .confirm(hold):
+            do {
+                try await wallet.confirmAllowanceExecutor(hold: hold, userConfirmed: true)
+                return true
+            } catch let error as WalletError {
+                let code = PaykitWalletRequests.failure(of: error)?.code()
+                guard code == "allowance_confirmation_needed" else { throw error }
+                // It is held for something newer.
+                return false
+            }
+        case .unread:
+            // Asked again only so the user hears why it still can't be read.
+            _ = try await wallet.allowanceResume(record: record)
+            return false
+        }
+    }
+
+    fileprivate static func isPaused(_ allowance: AllowanceView) -> Bool {
+        allowance.isPayable && (allowance.resumeNeeded || allowance.confirmationNeeded)
+    }
+
+    /// A sign-out or wipe ends this identity's Allowances on the device: what was held for them goes, and screens reload.
+    func reset() {
+        automaticPayments.clearNotResumed()
+        lock.withLock {
+            alarm = nil
+            announcedOffers.removeAll()
+        }
+        notifyChanged()
+    }
+
+    // MARK: Feed
+
+    /// After each `receive`: resumes the executor of each accepted Allowance this wallet pays under, until it answers, and
+    /// accepts the Allowances contacts offer this wallet. One refused for good stops; any other failure goes again after the
+    /// next `receive`.
+    func afterReceive(_ wallet: PaykitAllowancesWallet) async {
+        let allowances: [AllowanceView]
+        let appId: Data
+        do {
+            allowances = try await wallet.allowances()
+            appId = try await wallet.appId()
+        } catch {
+            Logger.warn("Allowances not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            return
+        }
+        let unresumed = allowances.filter {
+            Self.needsResume($0) && $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
+        }
+        for allowance in unresumed {
+            // A feed that teardown cancelled resumes nothing more on the closing wallet.
+            guard !Task.isCancelled else { return }
+            do {
+                try await wallet.resumeAllowanceExecutor(record: allowance.record)
+                storeChanged()
+            } catch {
+                if Self.isNotResumed(error) {
+                    automaticPayments.setNotResumed(allowance.record)
+                }
+                Logger.warn("Allowance executor not resumed: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+        }
+        await acceptOffers(allowances, wallet: wallet)
+        guard !Task.isCancelled else { return }
+        notifyChanged()
+    }
+
+    /// An Allowance a contact offers to pay under costs this wallet nothing, so it is accepted without asking and the user
+    /// is told. Each is marked before it is accepted, so one accepted by a call that was cut short is still told, once. One
+    /// that isn't listed stays unanswered.
+    private func acceptOffers(_ allowances: [AllowanceView], wallet: PaykitAllowancesWallet) async {
+        for offer in allowances where PaykitAllowance(offer)?.isOfferFromAllower == true {
+            guard !Task.isCancelled, isEnabled() else { return }
+            do {
+                try mutateState { $0.unannouncedOffers.insert(offer.record.hex) }
+                _ = try await PaykitRecordReadOwed.retrying(receive: { try await wallet.catchUp() }) {
+                    try await wallet.acceptAllowance(record: offer.record)
+                }
+                storeChanged()
+            } catch {
+                Logger.warn("Offered Allowance not accepted: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        do {
+            try await announceOffers(wallet)
+        } catch {
+            Logger.warn("Accepted Allowances not announced: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
+    private func announceOffers(_ wallet: PaykitAllowancesWallet) async throws {
+        let marked = try lock.withLock { try state.load() }.unannouncedOffers
+        guard !marked.isEmpty else { return }
+        let allowances = try await wallet.allowances()
+        guard !Task.isCancelled else { return }
+        let accepted = allowances.filter { $0.status == .accepted && $0.role == .allowee && marked.contains($0.record.hex) }
+        let isNew = lock.withLock {
+            accepted.map { announcedOffers.insert($0.record.hex).inserted }
+        }
+        let counterparties = zip(accepted, isNew).filter(\.1).compactMap { try? PaykitWalletContacts.publicKey($0.0.counterparty) }
+        if !counterparties.isEmpty {
+            tell(.offersAccepted(counterparties: counterparties))
+        }
+        // One still unanswered keeps its mark; one ended or withdrawn meanwhile is never told.
+        let unanswered = Set(allowances.filter { $0.status == .proposed }.map(\.record.hex))
+        try mutateState { $0.unannouncedOffers.formIntersection(unanswered) }
+    }
+
+    /// Reads whether a ledger alarm stands, which stops every new payment, manual ones too (host guide, "Allowances"). One
+    /// that can't be read now leaves what is known.
+    func readLedgerAlarm(_ wallet: PaykitAllowancesWallet) async {
+        do {
+            let current = try await wallet.ledgerAlarm()
+            guard !Task.isCancelled else { return }
+            let hasChanged = lock.withLock {
+                defer { alarm = current }
+                return current != alarm
+            }
+            guard hasChanged else { return }
+            if let current {
+                Logger.error("Paykit ledger alarm: \(current)", context: Self.context)
+            }
+            notifyChanged()
+        } catch {
+            Logger.warn("Paykit ledger alarm not read: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
+    /// Until consent is held: a freshly accepted executable Allowance stays unconsented until the resume lands its first
+    /// grant, which the host retries until it succeeds (Paykit host guide, "Allowances"). One that needs confirming waits
+    /// for the user.
+    static func needsResume(_ allowance: AllowanceView) -> Bool {
+        allowance.isPayable && !allowance.consented && !allowance.confirmationNeeded && !allowance.resumeNeeded
+    }
+
+    /// Whether no wait lets this wallet pay under an Allowance whose executor answered `error`.
+    static func isNotResumed(_ error: Error) -> Bool {
+        switch error as? WalletError {
+        case .Permanent:
+            true
+        case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure):
+            ["allowance_not_resumed", "allowance_not_resumed_after_restore"].contains(failure.code())
+        default:
+            false
+        }
+    }
+
+    static func terms(perPaymentSats: UInt64, monthlySats: UInt64) -> AllowanceTerms {
+        AllowanceTerms(
+            asset: PaykitBitcoin.asset,
+            perPaymentAmount: PerPaymentRange(minimum: PaykitBitcoin.amount(sats: 0), maximum: PaykitBitcoin.amount(sats: perPaymentSats)),
+            periodLimits: [
+                PeriodLimit(
+                    amountLimit: PaykitBitcoin.amount(sats: monthlySats),
+                    paymentCountLimit: nil,
+                    period: .anchored(every: 1, unit: "month", anchor: monthAnchor)
+                ),
+            ],
+            lifetimeAmountLimit: nil,
+            activeFrom: nil,
+            expiresAt: nil,
+            allowedPaymentEndpointIdentifiers: nil
+        )
+    }
+
+    private func openWallet() async throws -> PaykitAllowancesWallet {
+        guard let wallet = await wallet() else { throw PaykitRequestsError.walletUnavailable }
+        return wallet
+    }
+
+    /// What the screens add to Paykit's records; when it can't be read they show the records alone.
+    private func pickedLimits() -> [String: PaykitAllowanceLimits] {
+        guard let identity = identity() else { return [:] }
+        do {
+            return try walletBackup.current().allowanceLimits(of: identity)
+        } catch {
+            Logger.warn("Allowance limits not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            return [:]
+        }
+    }
+
+    private func mutateState(_ change: (inout PaykitAllowanceState) -> Void) throws {
+        try lock.withLock { try state.mutate(change) }
+    }
+
+    private func notifyChanged() {
+        NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+    }
+}

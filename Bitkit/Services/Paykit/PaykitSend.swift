@@ -84,7 +84,7 @@ struct PaykitSend {
         let payment: PaykitPayment
         do {
             payment = if let request = context.incomingPaymentRequest {
-                try await host.pay(request.id, plan: plan)
+                try await host.pay(request, plan: plan)
             } else {
                 try await host.payContact(context.publicKey, plan: plan)
             }
@@ -164,9 +164,7 @@ struct PaykitSend {
         case .failed:
             // An invoice may be tried twice, so only this attempt's own failure ends it. A swap's hold invoice is paid once.
             if let attempt = payment.attempt, attempt.rail == .lightning {
-                guard let sentOn = attempt.lightningSentOn, await rails.isOwnLightningFailure(
-                    paymentHash: paymentHash, on: sentOn, sparkAttemptsBefore: attempt.sparkAttemptsBefore
-                ) else { return nil }
+                guard await rails.isLightningSendOver(attempt) else { return nil }
             }
             let reason = await rails.lightningFailureReason(paymentHash: paymentHash)
             return SendSheetPendingResolution(paymentHash: paymentHash, success: false, failureReason: reason)

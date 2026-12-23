@@ -157,6 +157,19 @@ final class WakeIdentityResolverTests: XCTestCase {
         XCTAssertEqual(WakeIdentityResolver.select(profilePublicKey: pubky), .lightningOnly)
     }
 
+    func testAKeyLeftBesideAPubkyAnotherAppHoldsRegistersNoWake() throws {
+        let previous = AdoptedPubkyReference.current
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: pubkySecret)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(pubkySecret.utf8))
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, pubky)
+        defer {
+            AdoptedPubkyReference.current = previous
+            try? Keychain.delete(key: .pubkySecretKey)
+        }
+
+        XCTAssertEqual(WakeIdentityResolver.select(profilePublicKey: pubky), .lightningOnly)
+    }
+
     func testIdentitiesAreCanonical() {
         XCTAssertEqual(
             WakeIdentityResolver.identities(nodeId: "02ABCDEF", selection: .lightningOnly),

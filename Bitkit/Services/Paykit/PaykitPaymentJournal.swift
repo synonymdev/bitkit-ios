@@ -1,4 +1,5 @@
 import Foundation
+import Paykit
 
 /// One payment Paykit asked the wallet's method to make, saved before anything is submitted so a lookup answers
 /// `Pending`, never nothing, from the moment `pay` starts and across restarts.
@@ -24,6 +25,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var state: State = .submitting
     /// The request, or the Billing Period of one, the payment is for; nil for a payment without a request.
     var paysFor: String?
+    /// The record, in hex, of the Allowance the payment is made under; nil for one the user makes.
+    var allowance: String?
     /// The invoice paid, once known: the endpoint's own, or the one an LNURL gave.
     var bolt11: String?
     var paymentHash: String?
@@ -71,10 +74,18 @@ struct PaykitMethodAttempt: Codable, Equatable {
     /// How many attempts of the invoice Spark listed just before this attempt's send, nil when Spark couldn't be read:
     /// a Spark failure is this send's only once Spark lists more.
     var sparkAttemptsBefore: Int?
-    /// The rail this attempt's send went out on, saved once the send returned.
+    /// When the node last changed its record of the invoice before this attempt's send, 0 without a record and once the
+    /// send returned, nil when the node couldn't be read: a node failure is this send's only once the record changed.
+    var nodeRecordMsBefore: UInt64?
+    /// The rail that admitted this attempt's send, saved just before the send goes out on it.
     var lightningSentOn: PaykitLightningRail?
     /// Why the attempt failed.
     var failureReason: String?
+
+    /// The bitcoin amount paid; nil for USDT.
+    var sats: UInt64? {
+        rail == .usdt ? nil : PaykitBitcoin.sats(Amount(asset: PaykitBitcoin.asset, value: amountValue))
+    }
 
     /// Why it failed, when the user is told more than that it did.
     var refusal: PaykitPaymentRefusal? {
@@ -152,7 +163,8 @@ final class PaykitMethodJournal: @unchecked Sendable {
         _ attemptId: String,
         bolt11: String,
         paymentHash: String,
-        sparkAttemptsBefore: Int?
+        sparkAttemptsBefore: Int?,
+        nodeRecordMsBefore: UInt64?
     ) throws -> PaykitMethodAttempt? {
         try lock.withLock {
             var attempts = try store.load()
@@ -171,6 +183,7 @@ final class PaykitMethodJournal: @unchecked Sendable {
             attempts[index].paymentHash = paymentHash
             attempts[index].lightningSendOrder = latest.map { $0 + 1 } ?? 0
             attempts[index].sparkAttemptsBefore = sparkAttemptsBefore
+            attempts[index].nodeRecordMsBefore = nodeRecordMsBefore
             attempts[index].awaitsLightningAdmission = true
             attempts[index].lightningSentOn = nil
             try store.save(attempts)
@@ -178,12 +191,13 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
-    /// Saves that a rail admitted `attemptId`'s send. Throws, so nothing goes out, when that can't be saved or the attempt
+    /// Saves that `rail` admitted `attemptId`'s send. Throws, so nothing goes out, when that can't be saved or the attempt
     /// was closed or removed meanwhile.
-    func admitLightningSend(_ attemptId: String) throws {
+    func admitLightningSend(_ attemptId: String, on rail: PaykitLightningRail) throws {
         let admitted = try update(attemptId) {
             if $0.state == .submitting {
                 $0.awaitsLightningAdmission = nil
+                $0.lightningSentOn = rail
             }
         }
         guard admitted?.state == .submitting else { throw PaykitRailError.notSent("attempt closed") }
@@ -235,9 +249,11 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
-    /// Whether `attempt` is the latest to send its invoice: no attempt sent the invoice after it.
+    /// Whether `attempt` is the latest to send its invoice: a rail admitted it, and no attempt sent the invoice after it.
     func isLatestLightningSender(_ attempt: PaykitMethodAttempt) throws -> Bool {
-        guard let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else { return false }
+        guard attempt.lightningSentOn != nil, let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else {
+            return false
+        }
         return try attempts().allSatisfy { !Self.isSameHash($0.paymentHash, hash) || ($0.lightningSendOrder ?? 0) <= order }
     }
 

@@ -858,6 +858,7 @@ final class PaykitShopConnectionTests: XCTestCase {
     func testApprovalPaykitKeptAfterAnErrorFinishesTheSetup() async throws {
         let manager = makeManager()
         let shop = FakeShopApproval(manager: manager, outcome: .failure(WalletError.Storage(failure: .Full)))
+        await shop.approval.resume()
         shop.host.resumed = [ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: .completed)]
 
         let outcome = try await shop.connect(shopTestAuthUrl())
@@ -1018,6 +1019,216 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertEqual(sent, 1)
         XCTAssertEqual(ring.opened.count, 1, "Ring isn't asked again")
         XCTAssertEqual(manager.accounts.map(\.setupState), [.active])
+    }
+
+    /// The first call can end while the second one still waits for the wallet.
+    @MainActor
+    func testACallThatWaitsWhileAnotherUsesUpRingsApprovalDoesntAskRingAgain() async throws {
+        let (manager, ring) = (makeManager(), FakeRing())
+        var sent = 0
+        let shop = makeShop(manager, ring) { _ in sent += 1 }
+        _ = try await shop.connect(shopTestAuthUrl())
+        _ = try shop.ring.receive(ring.returnLink("x-success"))
+        let (reached, atWallet) = AsyncStream<Void>.makeStream()
+        let (firstEnded, endFirst) = AsyncStream<Void>.makeStream()
+        var waiting = shop
+        waiting.beforeWallet = {
+            atWallet.finish()
+            for await _ in firstEnded {}
+        }
+
+        let second = Task { [waiting] in try await waiting.connect(shopTestAuthUrl()) }
+        for await _ in reached {}
+        let outcome = try await shop.connect(shopTestAuthUrl())
+        endFirst.finish()
+        let again = try await second.value
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(again, .completed)
+        XCTAssertEqual(sent, 1)
+        XCTAssertEqual(ring.opened.count, 1, "Ring isn't asked again")
+    }
+
+    /// The shop may have the new link's account, but nobody approved the shop with it.
+    @MainActor
+    func testAnEarlierApprovalFinishesNoSetupOfANewLinkThatFailed() async throws {
+        let manager = makeManager()
+        try await FakeShopApproval(manager: manager).connect(shopTestAuthUrl())
+        let account = try XCTUnwrap(manager.accounts.first)
+        var shop = FakeShopApproval(manager: manager, outcome: .success(.pending))
+        await shop.approval.resume()
+        try await shop.connect(shopTestAuthUrl(), accountId: account.id)
+        shop.host.resumed = [ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: .completed)]
+        shop.outcome = .failure(WalletError.Storage(failure: .Full))
+
+        do {
+            try await shop.connect(shopTestAuthUrl(secret: otherSecret))
+            XCTFail("Expected the new approval to fail")
+        } catch WalletError.Storage(failure: .Full) {}
+
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.active, .authorizing])
+    }
+
+    /// Neither the approval nor the resume after it could be saved, so only the next resume tells of both.
+    @MainActor
+    func testAnApprovalPaykitMayHaveKeptIsTheNewestForTheAccounts() async throws {
+        let manager = makeManager()
+        var shop = FakeShopApproval(manager: manager)
+        await shop.approval.resume()
+        try await shop.connect(shopTestAuthUrl())
+        let used = try XCTUnwrap(manager.accounts.first?.id)
+        shop.outcome = .success(.pending)
+        try await shop.connect(shopTestAuthUrl(secret: otherSecret), accountId: used)
+        shop.outcome = .failure(WalletError.Storage(failure: .Full))
+        shop.host.resumeErrors = [WalletError.Storage(failure: .Full)]
+        do {
+            try await shop.connect(shopTestAuthUrl(secret: thirdSecret))
+            XCTFail("Expected the new approval to fail")
+        } catch WalletError.Storage(failure: .Full) {}
+
+        for (named, state) in [
+            ([AppApprovalOutcome.completed, .pending], Bitkit.WatchOnlyAccountSetupState.authorizing), ([.completed], .active),
+        ] {
+            shop.host.resumed = named.map { ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: $0) }
+            await shop.approval.resume()
+            XCTAssertEqual(manager.accounts.map(\.setupState), [.active, state])
+        }
+    }
+
+    /// However the new link's call and the resumes after it went, nobody approved the shop with its account.
+    @MainActor
+    func testAnEarlierApprovalThatEndsLaterFinishesNoSetupOfANewLinkThatFailed() async throws {
+        let full = WalletError.Storage(failure: .Full)
+        let cases: [(error: WalletError, resumeErrors: [WalletError], resumes: [[AppApprovalOutcome]])] = [
+            (full, [full], [[.completed]]),
+            (full, [full], [[.pending], [.completed]]),
+            (full, [], [[.pending], [.completed]]),
+            (.ApprovalRefused, [], [[.completed]]),
+        ]
+        for (index, (error, resumeErrors, resumes)) in cases.enumerated() {
+            let manager = makeManager()
+            var shop = FakeShopApproval(manager: manager)
+            await shop.approval.resume()
+            try await shop.connect(shopTestAuthUrl())
+            let used = try XCTUnwrap(manager.accounts.first?.id)
+            shop.outcome = .success(.pending)
+            try await shop.connect(shopTestAuthUrl(secret: otherSecret), accountId: used)
+            shop.outcome = .failure(error)
+            shop.host.resumeErrors = resumeErrors
+            shop.host.resumed = resumes[0].map { ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: $0) }
+            _ = try? await shop.connect(shopTestAuthUrl(secret: thirdSecret))
+
+            for named in resumes {
+                shop.host.resumed = named.map { ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: $0) }
+                await shop.approval.resume()
+                XCTAssertEqual(manager.accounts.map(\.setupState), [.active, .authorizing], "case \(index) \(named)")
+            }
+            Bitkit.WatchOnlyAccountStore.clear(defaults: defaults)
+        }
+    }
+
+    /// The shop may have the new link's account, but was never approved with it.
+    @MainActor
+    func testAnEarlierApprovalFinishesNoSetupOfAnAccountThatMayNotHaveArrived() async throws {
+        let manager = makeManager()
+        var isOnline = true
+        var shop = FakeShopApproval(manager: manager) { _ in
+            if !isOnline {
+                throw URLError(.timedOut)
+            }
+        }
+        try await shop.connect(shopTestAuthUrl())
+        let used = try XCTUnwrap(manager.accounts.first?.id)
+        shop.outcome = .success(.pending)
+        try await shop.connect(shopTestAuthUrl(secret: otherSecret), accountId: used)
+        isOnline = false
+        _ = try? await shop.connect(shopTestAuthUrl(secret: thirdSecret))
+        shop.host.resumed = [ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: .completed)]
+
+        await shop.approval.resume()
+
+        XCTAssertEqual(manager.accounts.map(\.setupState), [.active, .authorizing])
+    }
+
+    /// With the newest approval over, those Paykit names are an earlier one's, and the new link's only if there is one more.
+    @MainActor
+    func testAnApprovalPaykitMayHaveKeptFinishesItsSetupOnlyOnceItIsSure() async throws {
+        let cases: [(resumes: [[AppApprovalOutcome]], state: Bitkit.WatchOnlyAccountSetupState)] = [
+            ([[.completed]], .authorizing),
+            ([[.completed, .pending]], .authorizing),
+            ([[.pending, .pending], [.completed, .pending]], .authorizing),
+            ([[.pending, .pending], [.completed, .pending], [.completed]], .active),
+        ]
+        for (resumes, state) in cases {
+            let manager = makeManager()
+            var shop = FakeShopApproval(manager: manager)
+            await shop.approval.resume()
+            try await shop.connect(shopTestAuthUrl())
+            let used = try XCTUnwrap(manager.accounts.first?.id)
+            for (secret, outcome) in [(otherSecret, AppApprovalOutcome.pending), (thirdSecret, .completed)] {
+                shop.outcome = .success(outcome)
+                try await shop.connect(shopTestAuthUrl(secret: secret), accountId: used)
+            }
+            shop.outcome = .failure(WalletError.Storage(failure: .Full))
+            shop.host.resumeErrors = [WalletError.Storage(failure: .Full)]
+            _ = try? await shop.connect(shopTestAuthUrl(secret: fourthSecret))
+
+            for named in resumes {
+                shop.host.resumed = named.map { ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: $0) }
+                await shop.approval.resume()
+            }
+
+            XCTAssertEqual(manager.accounts.map(\.setupState), [.active, state], "\(resumes)")
+            Bitkit.WatchOnlyAccountStore.clear(defaults: defaults)
+        }
+    }
+
+    /// The earlier approval ends in the resume after the failed second try, which says nothing about the link's own account.
+    @MainActor
+    func testAnEarlierApprovalFinishesNoSetupOfALinkThatIsTriedAgain() async throws {
+        for (named, expected) in [
+            ([AppApprovalOutcome.completed, .pending], AppApprovalOutcome.pending), ([.completed], nil),
+        ] {
+            let manager = makeManager()
+            var shop = FakeShopApproval(manager: manager)
+            await shop.approval.resume()
+            try await shop.connect(shopTestAuthUrl())
+            let used = try XCTUnwrap(manager.accounts.first?.id)
+            shop.outcome = .success(.pending)
+            try await shop.connect(shopTestAuthUrl(secret: otherSecret), accountId: used)
+            try await shop.connect(shopTestAuthUrl(secret: thirdSecret))
+            shop.outcome = .failure(WalletError.Storage(failure: .Full))
+            shop.host.resumed = named.map { ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: $0) }
+
+            let outcome = try? await shop.connect(shopTestAuthUrl(secret: thirdSecret))
+
+            XCTAssertEqual(outcome, expected)
+            XCTAssertEqual(manager.accounts.map(\.setupState), [.active, .authorizing], "\(named)")
+            Bitkit.WatchOnlyAccountStore.clear(defaults: defaults)
+        }
+    }
+
+    /// The account waits for the link that took it over, not for the one it was set up for.
+    @MainActor
+    func testAnAccountOfALinkThatFailedWaitsForTheNextLinksApproval() async throws {
+        let manager = makeManager()
+        var shop = FakeShopApproval(manager: manager)
+        try await shop.connect(shopTestAuthUrl())
+        let used = try XCTUnwrap(manager.accounts.first?.id)
+        shop.outcome = .success(.pending)
+        try await shop.connect(shopTestAuthUrl(secret: otherSecret), accountId: used)
+        shop.outcome = .failure(WalletError.ApprovalRefused)
+        _ = try? await shop.connect(shopTestAuthUrl(secret: thirdSecret))
+        shop.outcome = .success(.pending)
+        try await shop.connect(shopTestAuthUrl(secret: fourthSecret))
+
+        for (named, state) in [
+            ([AppApprovalOutcome.completed, .pending], Bitkit.WatchOnlyAccountSetupState.authorizing), ([.completed], .active),
+        ] {
+            shop.host.resumed = named.map { ResumedAppApproval(appId: Data(repeating: 7, count: 16), outcome: $0) }
+            await shop.approval.resume()
+            XCTAssertEqual(manager.accounts.map(\.setupState), [.active, state])
+        }
     }
 
     /// Paykit names an approval that completed only once, whatever comes of the call that learns it.
@@ -1218,6 +1429,7 @@ final class PaykitShopConnectionTests: XCTestCase {
 
     private let otherSecret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     private let thirdSecret = "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    private let fourthSecret = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     private let otherSellerSecretKeyHex = String(repeating: "22", count: 32)
 
     @MainActor
@@ -1361,6 +1573,8 @@ struct FakeShopApproval {
     var currentUsdtAddress: () async throws -> String
     var isUsdtEnabled: () -> Bool = { true }
     var sign: @MainActor (_ label: String, _ fields: [Data]) -> Data = { Data(SHA512.hash(data: signedBytes($0, $1))) }
+    /// Runs before each look for the open wallet.
+    var beforeWallet: @Sendable () async -> Void = {}
     let host = FakeAppHost()
     static let recordsSuite = "FakeShopApproval"
     let records = PaykitAppRecords(defaults: UserDefaults(suiteName: recordsSuite) ?? .standard)
@@ -1395,6 +1609,10 @@ struct FakeShopApproval {
     var approval: PaykitAppApproval {
         var approval = host.approval(secretKeyHex: secretKeyHex)
         approval.onResumed = { [manager] in try await manager.finishSetup(shop: $0, exceptFor: $1) }
+        approval.wallet = { [wallet = approval.wallet, beforeWallet] in
+            await beforeWallet()
+            return await wallet()
+        }
         return approval
     }
 

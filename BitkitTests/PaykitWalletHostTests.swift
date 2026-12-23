@@ -811,6 +811,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             let kept = await open(ring, failure: failure)
             XCTAssertEqual(kept, changed, "\(failure) doesn't say that another installation signs")
         }
+        let endedBefore = await open(ring, failure: WalletError.NotSigner, attempt: ended)
+        XCTAssertEqual(endedBefore, changed, "Signed in again since: the entry is the later sign-in's")
         let passedOn = await open(ring, failure: WalletError.NotSigner)
         XCTAssertNil(passedOn)
     }
@@ -936,7 +938,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             try await self.open(self.flow(steps, stateStore, backup), attempt: attempt)
         }
         return (steps, PaykitWalletLifecycle(operations: .init(
-            open: { try await openWallet($0) }, close: { _ in }, feed: { _ in }, removeStore: {}
+            open: { try await openWallet($0) }, close: { _ in }, feed: { _, _ in }, removeStore: {}
         )))
     }
 
@@ -1227,7 +1229,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
     }
 
     private func makeLifecycle(
-        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false, installed: String? = nil, holdLeaving: Bool = false
+        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false, holdLeaving: Bool = false
     ) -> PaykitWalletLifecycle<String> {
         PaykitWalletLifecycle(operations: .init(
             open: { attempt in
@@ -1247,8 +1249,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                     try? await Task.sleep(nanoseconds: 1_000_000)
                 }
             },
-            openForTeardown: { installed },
-            feed: { wallet in
+            feed: { wallet, _ in
                 recorder.record("feed \(wallet)")
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000)
@@ -1359,7 +1360,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in "wallet" },
             close: { _ in },
-            feed: { _ in
+            feed: { _, _ in
                 while !Task.isCancelled {
                     // A wallet call that ignores cancellation and never answers.
                     _ = try? await waker.wait {
@@ -1386,7 +1387,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in nil },
             close: { _ in },
-            feed: { _ in },
+            feed: { _, _ in },
             removeStore: {},
             endFeedWait: { recorder.record("end wait") },
             feedEnded: { recorder.record("feed ended") }
@@ -1402,7 +1403,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in "wallet" },
             close: { _ in recorder.record("close") },
-            feed: { _ in },
+            feed: { _, _ in },
             removeStore: { recorder.record("remove store") },
             drain: {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -1414,6 +1415,126 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         try await lifecycle.wipe()
 
         XCTAssertEqual(recorder.events, ["close", "outcome handled", "remove store"])
+    }
+
+    func testATeardownDuringOpenNeverSeesTheLateWalletAndStartsNoFeed() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, holdOpen: true)
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+
+        let shutdown = Task { await lifecycle.shutdown { recorder.record("teardown \($0)") } }
+        await waitUntil { recorder.attempt?.isCurrent == false }
+        recorder.release()
+        _ = await start.value
+        await shutdown.value
+
+        XCTAssertEqual(recorder.events, ["marker refused", "close wallet1"], "The late open closes what it opened and starts no feed")
+    }
+
+    func testATeardownWithNoWalletOpenRunsOnTheInstalledOneAndClosesItBeforeAStart() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+
+        let shutdown = Task {
+            await lifecycle.shutdown(teardown: {
+                recorder.record("teardown \($0)")
+                while !recorder.released {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+            }, installed: { "installed" })
+        }
+        await waitUntil { recorder.events.contains("teardown installed") }
+        let open = await lifecycle.wallet
+        XCTAssertNil(open, "It never counts as the running wallet")
+        let start = Task { await lifecycle.start() }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertNil(recorder.attempt, "A start waits for it, so the store never has two")
+        recorder.release()
+        await shutdown.value
+        _ = await start.value
+
+        await waitUntil { recorder.events.contains("feed wallet1") }
+        XCTAssertEqual(Array(recorder.events.prefix(3)), ["teardown installed", "close installed", "marker wallet1"])
+
+        // The open wallet makes its own last calls, and a stop without a teardown opens none.
+        await lifecycle.shutdown(teardown: { recorder.record("teardown \($0)") }, installed: { "installed" })
+        try await lifecycle.wipe()
+        XCTAssertEqual(recorder.events.filter { $0.hasPrefix("teardown") }, ["teardown installed", "teardown wallet1"])
+        XCTAssertEqual(recorder.events.filter { $0 == "close installed" }.count, 1)
+    }
+
+    func testATeardownThatOvertakesAStartRunsOnTheInstalledWallet() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, holdOpen: true)
+        let start = Task { await lifecycle.start() }
+        await waitUntil { recorder.attempt != nil }
+
+        let shutdown = Task {
+            await lifecycle.shutdown(teardown: { recorder.record("teardown \($0)") }, installed: { "installed" })
+        }
+        await waitUntil { recorder.attempt?.isCurrent == false }
+        recorder.release()
+        _ = await start.value
+        await shutdown.value
+
+        XCTAssertEqual(recorder.events, ["marker refused", "close wallet1", "teardown installed", "close installed"])
+    }
+
+    func testTheFeedStopsBeforeTheTeardownMakesItsLastCalls() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        await lifecycle.shutdown { wallet in
+            for _ in 0 ..< 2000 where !recorder.events.contains("feed ended \(wallet)") {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+            recorder.record("teardown \(wallet)")
+        }
+
+        let events = recorder.events
+        XCTAssertLessThan(
+            events.firstIndex(of: "feed ended wallet1") ?? .max, events.firstIndex(of: "teardown wallet1") ?? -1,
+            "No receive runs while the teardown withdraws"
+        )
+    }
+
+    func testNothingElseGetsTheWalletWhileATeardownRuns() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        await lifecycle.shutdown { wallet in
+            XCTAssertEqual(wallet, "wallet1")
+            // A start asked for meanwhile makes the next start's attempt, which the closing wallet must not come with.
+            _ = await lifecycle.currentAttempt()
+            let open = await lifecycle.openWallet()
+            XCTAssertNil(open)
+        }
+
+        let closed = await lifecycle.openWallet()
+        XCTAssertNil(closed)
+    }
+
+    func testOverlappingShutdownsTearTheWalletDownOnceBeforeItCloses() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        await waitUntil { recorder.events.contains("feed wallet1") }
+
+        async let first: Void = lifecycle.shutdown { recorder.record("teardown \($0)") }
+        async let second: Void = lifecycle.shutdown { recorder.record("teardown \($0)") }
+        _ = await (first, second)
+
+        let events = recorder.events
+        XCTAssertEqual(events.filter { $0.hasPrefix("teardown") }, ["teardown wallet1"])
+        XCTAssertLessThan(
+            events.firstIndex(of: "teardown wallet1") ?? .max, events.firstIndex(of: "close wallet1") ?? -1,
+            "The wallet closes only after its teardown"
+        )
     }
 
     func testWipeRemovesTheStoreOnlyAfterTheFeedEnded() async throws {
@@ -1469,12 +1590,25 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let nothing = PaykitWalletLifecycle<String>(operations: .init(
             open: { _ in nil },
             close: { _ in },
-            feed: { _ in },
+            feed: { _, _ in },
             removeStore: {},
-            opened: { empty.record("opened") }
+            opened: { empty.record("opened") },
+            nothingToOpen: { empty.record("nothing to open") }
         ))
         await nothing.start()
-        XCTAssertEqual(empty.events, [])
+        XCTAssertEqual(empty.events, ["nothing to open"])
+    }
+
+    /// Paykit is off in the tests, as after an update that switches it off: no wallet was open to close.
+    @MainActor
+    func testAStartWithPaykitOffForgetsTheSubscriptionReminders() async {
+        let tap = PaykitSubscriptionReminders.Tap.shared
+        tap.due = .init(requestHash: Data(repeating: 1, count: 32), periodStart: 1000)
+        defer { tap.due = nil }
+
+        await PaykitWalletService.shared.start()
+
+        XCTAssertNil(tap.due, "It would wait for a wallet that never opens")
     }
 
     func testAStartQueuedBeforeAShutdownOpensNothingAfterIt() async {
@@ -1506,7 +1640,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                     return wallet
                 },
                 close: { _ in },
-                feed: { _ in },
+                feed: { _, _ in },
                 removeStore: {}
             ))
 
@@ -1529,7 +1663,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 return nil
             },
             close: { _ in },
-            feed: { _ in },
+            feed: { _, _ in },
             removeStore: {}
         ))
 
@@ -1560,31 +1694,21 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(wiped, ["identity leaves wallet3", "close wallet3"])
     }
 
-    func testAnIdentityThatLeavesWithNoWalletOpenUsesTheInstalledOneWhichClosesBeforeAStart() async throws {
+    func testAnIdentityThatLeavesWithNoWalletOpenTakesItsListsAndEndpointsBackThroughTheInstalledOneAtOnce() async {
         let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder, installed: "installed", holdLeaving: true)
+        let lifecycle = makeLifecycle(recorder, holdLeaving: true)
 
-        let shutdown = Task { await lifecycle.shutdown(identityLeaves: true) }
-        await waitUntil { recorder.events.contains("identity leaves installed") }
-        let open = await lifecycle.wallet
-        XCTAssertNil(open, "It never counts as the running wallet")
-        let start = Task { await lifecycle.start() }
-        try? await Task.sleep(nanoseconds: 20_000_000)
-        XCTAssertNil(recorder.attempt, "A start waits for it, so the store never has two")
+        let shutdown = Task {
+            await lifecycle.shutdown(
+                identityLeaves: true, teardown: { recorder.record("teardown \($0)") }, installed: { "installed" }
+            )
+        }
+        await waitUntil { recorder.events.count == 2 }
+        XCTAssertEqual(Set(recorder.events), ["identity leaves installed", "teardown installed"])
         recorder.release()
         await shutdown.value
-        _ = await start.value
 
-        await waitUntil { recorder.events.contains("feed wallet1") }
-        XCTAssertEqual(Array(recorder.events.prefix(3)), ["identity leaves installed", "close installed", "marker wallet1"])
-
-        // The open wallet makes its own last calls. A close that isn't the identity's end opens none, nor does the removal of
-        // the store, after which the session is gone.
-        await lifecycle.shutdown(identityLeaves: true)
-        await lifecycle.shutdown()
-        try await lifecycle.wipe()
-        XCTAssertEqual(recorder.events.filter { $0.contains("leaves") }, ["identity leaves installed", "identity leaves wallet1"])
-        XCTAssertEqual(recorder.events.filter { $0 == "close installed" }.count, 1)
+        XCTAssertEqual(Array(recorder.events.dropFirst(2)), ["close installed"])
     }
 
     func testAShutdownKeepsTheStoreAndOnlyAWipeRemovesIt() async throws {
@@ -1601,27 +1725,9 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 }
 
 final class PaykitWalletServiceTests: XCTestCase {
-    /// As when A signs out offline, B signs in and the wallet is wiped before B's opens: A's enrollment is still the one kept.
-    func testOnlyTheIdentityThatLeavesHasItsListsTakenBack() throws {
-        let secret = String(repeating: "01", count: 32)
-        let own = try PubkyProfileManager.publicKeyFromSecretKey(secret)
-        let another = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
-        XCTAssertEqual(PaykitWalletService.heldIdentity(adopted: nil, storedKey: { secret }), own)
-        XCTAssertEqual(PaykitWalletService.heldIdentity(adopted: ("ring", String(another.dropFirst(5))), storedKey: { secret }), another)
-        XCTAssertNil(PaykitWalletService.heldIdentity(adopted: nil, storedKey: { nil }), "Signed out")
-
-        var state = try PaykitEnrollmentState.fresh(identity: own, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
-        state.ringSession = "ring"
-        var records = PaykitContactListRecords(identity: own)
-        XCTAssertFalse(PaykitWalletService.hasListsToWithdraw(records, state, leaving: own))
-        records.withdrawing = [another]
-        XCTAssertTrue(PaykitWalletService.hasListsToWithdraw(records, state, leaving: own))
-        XCTAssertFalse(PaykitWalletService.hasListsToWithdraw(records, state, leaving: another))
-    }
-
     /// A start is busy: the scene redraws many times between the wallet's news and the main thread's next turn.
     @MainActor
-    func testAViewThatRedrawsMeanwhileStillLearnsOfTheOpenedWalletAndItsFeedRead() async {
+    func testAViewThatRedrawsMeanwhileStillLearnsOfTheOpenedWalletItsFeedReadAndItsNewReaders() async {
         final class Model: ObservableObject {
             @Published var redraws = 0
             var received: [String] = []
@@ -1633,6 +1739,7 @@ final class PaykitWalletServiceTests: XCTestCase {
                 Text("\(model.redraws)")
                     .onReceive(PaykitWalletService.walletOpenedPublisher) { model.received.append("opened") }
                     .onReceive(PaykitWalletService.feedReadPublisher) { model.received.append("read") }
+                    .onReceive(PaykitLocksReaders.savedPublisher) { model.received.append("saved") }
             }
         }
         let model = Model()
@@ -1642,18 +1749,104 @@ final class PaykitWalletServiceTests: XCTestCase {
         window.layoutIfNeeded()
         defer { window.isHidden = true }
 
-        for name in [PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification] {
+        let names = [PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification, PaykitLocksReaders.savedNotification]
+        for name in names {
             NotificationCenter.default.post(name: name, object: nil)
         }
         model.redraws += 1
         window.rootViewController?.view.setNeedsLayout()
         window.layoutIfNeeded()
         CATransaction.flush()
-        for _ in 0 ..< 100 where model.received.count < 2 {
+        for _ in 0 ..< 100 where model.received.count < names.count {
             try? await Task.sleep(for: .milliseconds(20))
         }
 
-        XCTAssertEqual(model.received.sorted(), ["opened", "read"])
+        XCTAssertEqual(model.received.sorted(), ["opened", "read", "saved"])
+    }
+
+    func testAFeedReadShowsItsRequestsWhileThePublicEndpointsStillWaitForTheHomeserver() async {
+        let wallet = FeedWallet()
+        let attempt = PaykitOpenAttempt()
+        let read = expectation(forNotification: PaykitWalletService.feedReadNotification, object: nil)
+
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+        await fulfillment(of: [read, wallet.noticesRead], timeout: 5)
+
+        attempt.end()
+        feed.cancel()
+        wallet.release()
+        await feed.value
+    }
+
+    func testAFeedReadSendsItsMessagesBeforeItPublishesAndPublishesAlsoWhenThatFails() async {
+        for flushError in [nil, URLError(.notConnectedToInternet)] {
+            let wallet = FeedWallet(flushError: flushError)
+            let attempt = PaykitOpenAttempt()
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+
+            XCTAssertEqual(wallet.flushCount, 1, "failed: \(flushError != nil)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
+    }
+
+    /// What waits behind the event could cancel a request.
+    func testAFeedReadShowsItsRequestsWhileAnAllowanceStillResumes() async {
+        let wallet = FeedWallet(allowance: AllowanceView(
+            record: Data([1]), counterparty: Data(repeating: 1, count: 32), role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .accepted, consented: false
+        ))
+        let attempt = PaykitOpenAttempt()
+        let read = expectation(forNotification: PaykitWalletService.feedReadNotification, object: nil)
+
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+        await fulfillment(of: [read, wallet.allowanceResumes], timeout: 5)
+
+        attempt.end()
+        feed.cancel()
+        wallet.release()
+        await feed.value
+    }
+
+    func testAutomaticPaymentsStartOnlyAfterAReadThatReachedTheEndOfTheFeed() async throws {
+        for (isStopped, passes) in [(false, 1), (true, 0)] {
+            let wallet = FeedWallet(isStopped: isStopped, hasMore: isStopped)
+            let attempt = PaykitOpenAttempt()
+            // Also when it stopped, so what it brought is listed.
+            let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [told, wallet.noticesRead], timeout: 5)
+            // A pass runs beside the feed, so give one the time to start.
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(wallet.passCount, passes, "stopped: \(isStopped)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
+    }
+
+    func testTheFeedNotesWhetherAReadLeftMore() async {
+        for (isStopped, hasMore, isBehind) in [(false, false, false), (true, false, true), (false, true, true)] {
+            let wallet = FeedWallet(isStopped: isStopped, hasMore: hasMore)
+            let attempt = PaykitOpenAttempt()
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+
+            let noted = PaykitWalletRequests.shared.isBehind(wallet)
+            XCTAssertEqual(noted, isBehind, "stopped: \(isStopped), more: \(hasMore)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
     }
 
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
@@ -1975,5 +2168,140 @@ final class PaykitWalletServiceTests: XCTestCase {
         let overLimit = PubkyError.InvalidInput(reason: "fetch Pubky file: response exceeds 5242880 bytes")
         guard case .TooLarge = PaykitHomeserver.readError(overLimit) else { return XCTFail("over-limit read") }
         guard case .Refused = PaykitHomeserver.readError(PubkyError.InvalidInput(reason: "bad path")) else { return XCTFail("invalid read") }
+    }
+}
+
+/// A wallet with no Rust object behind it, whose feed holds nothing new. The notices, which the public endpoints read
+/// first, come only once released.
+private final class FeedWallet: NativeWallet, @unchecked Sendable {
+    let noticesRead: XCTestExpectation = {
+        let expectation = XCTestExpectation(description: "The endpoints are being brought up to date")
+        expectation.assertForOverFulfill = false
+        return expectation
+    }()
+
+    let allowanceResumes = XCTestExpectation(description: "The Allowance resumes, which ends only with the release")
+
+    private let released = AsyncStream<Void>.makeStream()
+    private let flushes = OSAllocatedUnfairLock(initialState: 0)
+    private let passes = OSAllocatedUnfairLock(initialState: 0)
+    private let isStopped: Bool
+    private let hasMore: Bool
+    private let flushError: Error?
+    private let allowance: AllowanceView?
+
+    var flushCount: Int {
+        flushes.withLock { $0 }
+    }
+
+    /// The passes of automatic payments, each of which first settles what a restore left open, as the feed does once itself.
+    var passCount: Int {
+        passes.withLock { $0 - 1 }
+    }
+
+    init(isStopped: Bool = false, hasMore: Bool = false, flushError: Error? = nil, allowance: AllowanceView? = nil) {
+        self.isStopped = isStopped
+        self.hasMore = hasMore
+        self.flushError = flushError
+        self.allowance = allowance
+        super.init(noPointer: NoPointer())
+    }
+
+    required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+        fatalError("fakes have no pointer")
+    }
+
+    func release() {
+        released.continuation.finish()
+    }
+
+    override func receive() async throws -> WalletReceiveReport {
+        WalletReceiveReport(
+            generation: 1, sequence: 1, stopped: isStopped, more: hasMore, heldCursor: nil, events: [], applied: [],
+            heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
+            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
+            accountGone: false, divergent: [], appRecordOwed: nil
+        )
+    }
+
+    override func notices() async throws -> [WalletNotice] {
+        noticesRead.fulfill()
+        await waitForRelease()
+        return []
+    }
+
+    /// Like a Paykit call, this ignores cancellation.
+    private func waitForRelease() async {
+        await Task { [released] in for await _ in released.stream {} }.value
+    }
+
+    override func unacknowledgedEvents() async throws -> [WalletEvent] {
+        []
+    }
+
+    override func resumePayments() async throws -> [PaymentOutcome] {
+        []
+    }
+
+    override func payments() async throws -> [PaymentEntry] {
+        []
+    }
+
+    override func paymentOutcomes() async throws -> [PaymentOutcome] {
+        []
+    }
+
+    override func requests() async throws -> [OneTimeRequest] {
+        []
+    }
+
+    override func payeeActivity() async throws -> [PayeeRequest] {
+        []
+    }
+
+    override func payeeActivityLeftOut() async throws -> UInt64 {
+        0
+    }
+
+    override func blockedCounterparties() async throws -> [Data] {
+        []
+    }
+
+    override func recurringRequests() async throws -> [RecurringRequest] {
+        []
+    }
+
+    override func appId() async throws -> Data {
+        Data(repeating: 7, count: 16)
+    }
+
+    override func allowances() async throws -> [AllowanceView] {
+        allowance.map { [$0] } ?? []
+    }
+
+    override func resumeAllowanceExecutor(record _: Data) async throws {
+        allowanceResumes.fulfill()
+        await waitForRelease()
+    }
+
+    override func ledgerAlarm() async throws -> DispatchAlarm? {
+        nil
+    }
+
+    override func finishReconciliation() async throws -> ReconciliationFinish {
+        passes.withLock { $0 += 1 }
+        return .done(report: nil)
+    }
+
+    override func flush() async throws {
+        flushes.withLock { $0 += 1 }
+        if let flushError {
+            throw flushError
+        }
+    }
+
+    override func feedWait(seconds _: UInt32) async throws -> FeedWake {
+        try await Task.sleep(for: .seconds(3600))
+        return .quiet
     }
 }

@@ -20,13 +20,15 @@ typealias PubkyContactEdits = [String: [String: PubkyContactEdit]]
 
 extension PubkyContactEdits {
     /// Adds the edits of `other`, another device's or a backup's: the later edit of a contact stays, this one's at equal
-    /// times. One for a contact without an edit here is left out if its identity `deleted` the contact, and one of no known
-    /// identity once an identity has the same edit.
-    func merged(with other: Self, deleted: [String: [String]] = [:]) -> Self {
+    /// times. One for a contact without an edit here is left out if its identity `deleted` the contact. One of no known
+    /// identity is left out if any but `ownIdentity`, whose edits are known, deleted the contact, and once an identity has
+    /// the same edit.
+    func merged(with other: Self, deleted: [String: [String]] = [:], ownIdentity: String? = nil) -> Self {
         var merged = self
         for (identity, edits) in other {
             let own = self[identity] ?? [:]
-            let gone = identity == ContactEdits.unknownIdentity ? deleted.values.flatMap { $0 } : deleted[identity] ?? []
+            let gone = identity == ContactEdits.unknownIdentity
+                ? deleted.filter { $0.key != ownIdentity }.values.flatMap { $0 } : deleted[identity] ?? []
             let taken = edits.filter { contact, edit in
                 own[contact].map { edit.updatedAt > $0.updatedAt } ?? !gone.contains(contact)
             }
