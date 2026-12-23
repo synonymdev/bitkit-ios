@@ -1381,7 +1381,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
     }
 
     private func makeLifecycle(
-        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false, installed: String? = nil
+        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false
     ) -> PaykitWalletLifecycle<String> {
         PaykitWalletLifecycle(operations: .init(
             open: { attempt in
@@ -1410,7 +1410,6 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                     throw CocoaError(.fileWriteNoPermission)
                 }
             },
-            openForTeardown: { installed },
             opened: { recorder.record("opened") }
         ))
     }
@@ -1583,15 +1582,15 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
     func testATeardownWithNoWalletOpenRunsOnTheInstalledOneAndClosesItBeforeAStart() async throws {
         let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder, installed: "installed")
+        let lifecycle = makeLifecycle(recorder)
 
         let shutdown = Task {
-            await lifecycle.shutdown {
+            await lifecycle.shutdown(teardown: {
                 recorder.record("teardown \($0)")
                 while !recorder.released {
                     try? await Task.sleep(nanoseconds: 1_000_000)
                 }
-            }
+            }, installed: { "installed" })
         }
         await waitUntil { recorder.events.contains("teardown installed") }
         let open = await lifecycle.wallet
@@ -1607,7 +1606,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(Array(recorder.events.prefix(3)), ["teardown installed", "close installed", "marker wallet1"])
 
         // The open wallet makes its own last calls, and a stop without a teardown opens none.
-        await lifecycle.shutdown { recorder.record("teardown \($0)") }
+        await lifecycle.shutdown(teardown: { recorder.record("teardown \($0)") }, installed: { "installed" })
         try await lifecycle.wipe()
         XCTAssertEqual(recorder.events.filter { $0.hasPrefix("teardown") }, ["teardown installed", "teardown wallet1"])
         XCTAssertEqual(recorder.events.filter { $0 == "close installed" }.count, 1)
@@ -1615,11 +1614,13 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
     func testATeardownThatOvertakesAStartRunsOnTheInstalledWallet() async {
         let recorder = Recorder()
-        let lifecycle = makeLifecycle(recorder, holdOpen: true, installed: "installed")
+        let lifecycle = makeLifecycle(recorder, holdOpen: true)
         let start = Task { await lifecycle.start() }
         await waitUntil { recorder.attempt != nil }
 
-        let shutdown = Task { await lifecycle.shutdown { recorder.record("teardown \($0)") } }
+        let shutdown = Task {
+            await lifecycle.shutdown(teardown: { recorder.record("teardown \($0)") }, installed: { "installed" })
+        }
         await waitUntil { recorder.attempt?.isCurrent == false }
         recorder.release()
         _ = await start.value

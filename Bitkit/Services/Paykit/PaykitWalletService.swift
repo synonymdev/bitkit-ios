@@ -195,9 +195,9 @@ final class PaykitWalletService: Sendable {
     /// contacts keep them.
     ///
     /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying
-    /// them. With no wallet open the installed one opens for that alone. That signs with the Pubky session, so it runs before
-    /// the session goes, and once no start can open another wallet. It gets the time `remoteCleanup` has left; a wipe passes
-    /// the one its other remote steps share.
+    /// them. With no wallet open the one installed for it opens for that alone. That signs with the Pubky session, so it runs
+    /// before the session goes, and once no start can open another wallet. It gets the time `remoteCleanup` has left; a wipe
+    /// passes the one its other remote steps share.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
         await shutdown(identityLeaves: identityLeaves, appLeaves: false, remoteCleanup: remoteCleanup)
     }
@@ -214,6 +214,8 @@ final class PaykitWalletService: Sendable {
     }
 
     private func shutdown(identityLeaves: Bool, appLeaves: Bool, remoteCleanup: RemoteCleanup?) async {
+        // Read before anything waits: another identity can be signed in once a slow stop gets to the wallet.
+        let identity = Self.heldIdentity()
         let cleanup = if let remoteCleanup {
             remoteCleanup
         } else {
@@ -223,6 +225,12 @@ final class PaykitWalletService: Sendable {
         let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
         await Self.shutDown(ringSignIn, .shared, lifecycle, identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: { wallet in
             await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
+        }, installed: {
+            await Self.openForWithdrawal(of: identity) { enrollment in
+                await cleanup.run(leaving: reserve) { _ in
+                    await Self.homeserverSession(of: enrollment, PubkySessionService.shared)
+                } ?? nil
+            }
         }, then: {
             if appLeaves {
                 try Self.removeLeftStore()
@@ -256,12 +264,14 @@ final class PaykitWalletService: Sendable {
         identityLeaves: Bool = false,
         appLeaves: Bool = false,
         teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil,
+        installed: @escaping PaykitWalletLifecycle<Wallet>.Installed = { nil },
         then body: @escaping @Sendable () throws -> Void = {}
     ) async {
         async let ended: Void = ringSignIn.stop()
         do {
             try await lifecycle.shutdown(
-                identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: identityLeaves ? teardown : nil, then: body
+                identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: identityLeaves ? teardown : nil, installed: installed,
+                then: body
             )
         } catch {
             Logger.error("The store of a deleted profile's Paykit wallet not removed: \(describe(error))", context: context)
@@ -333,7 +343,6 @@ final class PaykitWalletService: Sendable {
             // A sign-in through Pubky Ring removes its own as it ends, but can't say that it failed.
             try PaykitWalletService.remove(PaykitRingWallet.pendingStorage)
         },
-        openForTeardown: { await PaykitWalletService.openForWithdrawal() },
         opened: {
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
@@ -377,18 +386,17 @@ final class PaykitWalletService: Sendable {
     /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.
     static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
 
-    /// The installed wallet, opened only to withdraw the public endpoints while none is open, as before the node
-    /// started. It pays nothing. Nil when they are down already, no wallet is installed or no session is left to write
-    /// with.
-    private static func openForWithdrawal() async -> NativeWallet? {
-        guard await !PaykitPublicEndpoints.shared.isTakenDown,
-              let state = try? KeychainPaykitEnrollmentStateStore().load(),
-              let appId = state.appId, let identity = state.identity,
-              state.matches(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey),
-              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
+    /// The wallet installed for `identity`, opened only to withdraw its public endpoints while none is open, as before
+    /// the node started. It pays nothing. Nil when they are down already, no wallet is installed for the identity or no
+    /// session is left to write with.
+    private static func openForWithdrawal(
+        of identity: String?, session: (PaykitEnrollmentState) async -> String?
+    ) async -> NativeWallet? {
+        guard let identity, let enrollment = Self.enrollment(of: identity), let appId = enrollment.appId,
+              await !PaykitPublicEndpoints.shared.isTakenDown(identity: identity, appId: appId),
+              FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
+              let session = await session(enrollment)
         else { return nil }
-        let ownSession = await PubkySessionService.shared.sessionSecret(for: identity)
-        guard let session = state.ringSession ?? ownSession else { return nil }
         do {
             try await PubkySessionService.shared.configureClient()
             let homeserver = PaykitHomeserver(sessionSecret: {
@@ -402,6 +410,28 @@ final class PaykitWalletService: Sendable {
             Logger.warn("Paykit wallet not opened to withdraw its endpoints: \(describe(error))", context: context)
             return nil
         }
+    }
+
+    /// The enrollment kept on this phone when it is `identity`'s. A sign-out leaves it here, so it can also be that of
+    /// an identity that left before, whose endpoints are not for the next one to withdraw.
+    static func enrollment(of identity: String) -> PaykitEnrollmentState? {
+        guard let state = try? KeychainPaykitEnrollmentStateStore().load(),
+              PubkyPublicKeyFormat.matches(state.identity, identity),
+              state.scopes == PaykitSdkEnrollmentSteps.scopes.recordKey
+        else { return nil }
+        return state
+    }
+
+    /// The session an installed wallet writes with: the one Ring granted it, else the identity's own. A wipe before
+    /// this launch restored the session, as from the PIN screen, uses the stored one.
+    static func homeserverSession(of state: PaykitEnrollmentState, _ sessions: PubkySessionService) async -> String? {
+        if let ringSession = state.ringSession {
+            return ringSession
+        }
+        let session = try? await sessions.currentOrStoredSession()
+        // The session names the raw key, the enrollment the prefixed one.
+        guard let session, PubkyPublicKeyFormat.matches(session.publicKey, state.identity) else { return nil }
+        return session.sessionSecret
     }
 
     private static func removeStore() throws {
@@ -506,6 +536,14 @@ final class PaykitWalletService: Sendable {
         guard adopted == nil else { return nil }
         guard let key = try storedKey(), !key.isEmpty else { throw CancellationError() }
         return key
+    }
+
+    /// The identity signed in on this phone: the pubky linked from Pubky Ring, else the one whose key Bitkit holds.
+    static func heldIdentity() -> String? {
+        if let adopted = AdoptedPubkyReference.current {
+            return PubkyPublicKeyFormat.normalized(adopted.pubky)
+        }
+        return heldSecretKeyHex().flatMap { try? PubkyProfileManager.publicKeyFromSecretKey($0) }
     }
 
     /// Shares the signer ID of a pubky linked from Pubky Ring with Ring once `open` opened its wallet, and takes it back once

@@ -6,6 +6,7 @@ import Paykit
 /// The wallet calls public endpoints need (Paykit host guide, "Publish a public endpoint").
 protocol PaykitPublicEndpointsWallet: Sendable {
     func identity() async throws -> Data
+    func appId() async throws -> Data
     func ownPublicEndpoints() async throws -> [PublicEndpoint]
     func setPublicEndpoints(endpoints: [PublicEndpoint], expiresAtMs: UInt64?) async throws -> PublicationState
     func removePublicEndpoint(identifier: String) async throws -> PublicationState
@@ -99,8 +100,8 @@ actor PaykitPublicEndpoints {
     private var generation = PaykitOpenAttempt()
     /// Set from a withdrawal until the feed of a wallet opened later resumes: the closing wallet's feed publishes nothing.
     private var isStopped = false
-    /// Whether the homeserver took the last withdrawal and nothing was published since.
-    private(set) var isTakenDown = false
+    /// The app record whose withdrawal the homeserver took last, while nothing was published since.
+    private var takenDown: (identity: String, appId: Data)?
 
     init(sources: Sources = .live, defaults: UserDefaults = .standard) {
         self.sources = sources
@@ -240,7 +241,7 @@ actor PaykitPublicEndpoints {
     func resume(_ attempt: PaykitOpenAttempt) {
         guard attempt.isCurrent else { return }
         isStopped = false
-        isTakenDown = false
+        takenDown = nil
         // The first receive checks the kept invoice, which may have been paid while the wallet was closed. A sync that
         // finds nothing changed writes nothing.
         markStale()
@@ -335,7 +336,7 @@ actor PaykitPublicEndpoints {
         let generation = PaykitOpenAttempt()
         self.generation = generation
         isStopped = true
-        isTakenDown = false
+        takenDown = nil
         for task in queuedTasks.values {
             task.cancel()
         }
@@ -346,6 +347,12 @@ actor PaykitPublicEndpoints {
         await queued(releasingOnCancel: true) { await self.withdrawNow(wallet, generation: generation) }
     }
 
+    /// Whether the endpoints this app of `identity` published are down, so nothing is left to withdraw.
+    func isTakenDown(identity: String, appId: Data) -> Bool {
+        guard let takenDown else { return false }
+        return takenDown.appId == appId && PubkyPublicKeyFormat.matches(takenDown.identity, identity)
+    }
+
     private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
         while (try? Self.check(generation)) != nil {
             do {
@@ -354,8 +361,11 @@ actor PaykitPublicEndpoints {
                 let state = try await wallet.setPublicEndpoints(endpoints: [], expiresAtMs: nil)
                 Logger.info("Asked to withdraw the public Paykit endpoints: \(state)", context: Self.context)
                 if state == .published {
-                    // Not for a withdrawal that a later one overtook.
-                    isTakenDown = generation.isCurrent
+                    let record = try? await (identity: sources.publicKey(wallet.identity()), appId: wallet.appId())
+                    // A withdrawal that a later one overtook says nothing about it.
+                    if generation.isCurrent {
+                        takenDown = record
+                    }
                     return
                 }
             } catch {
