@@ -11,9 +11,9 @@ final class PaykitLocksReaders: @unchecked Sendable {
     /// Posted when readers were saved, so the contacts are read again.
     static let savedNotification = Notification.Name("PaykitLocksReadersSaved")
 
-    static var savedPublisher: AnyPublisher<Void, Never> {
+    /// One publisher for good, as `PaykitWalletService.walletOpenedPublisher`.
+    static let savedPublisher: AnyPublisher<Void, Never> =
         NotificationCenter.default.publisher(for: savedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
-    }
 
     /// What a Locks service's Payment References start with; a shop's never do.
     static let referencePrefix = "locks-"
