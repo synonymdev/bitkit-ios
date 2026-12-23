@@ -2393,8 +2393,7 @@ class WalletViewModel: ObservableObject {
         await refreshAndSyncState()
         await handleChannelClosed(channelId: channelId, reason: reason)
         await refreshAfterChannelAvailabilityChanged()
-        let openChannels = (lightningService.channels ?? []).flatMap { [$0.shortChannelId, $0.inboundScidAlias] }
-        if await publicEndpoints.channelClosed(openChannels: Set(openChannels.compactMap { $0 })) {
+        if await publicEndpoints.channelClosed(openChannels: lightningService.runningNodesChannelIds() ?? []) {
             await publishPublicEndpoints()
         }
     }

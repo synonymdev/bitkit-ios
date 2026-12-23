@@ -1494,6 +1494,13 @@ class LightningService: NodeLifecycleService {
         return amountMsats % 1000 == 0 ? .rail(amountSats: amountMsats / 1000) : .refused
     }
 
+    /// What route hints call the node's channels; nil while the node isn't running, as its channels aren't read yet.
+    @MainActor
+    func runningNodesChannelIds() -> Set<UInt64>? {
+        guard node != nil, status?.isRunning == true, let channels else { return nil }
+        return Set(channels.flatMap { [$0.shortChannelId, $0.inboundScidAlias] }.compactMap(\.self))
+    }
+
     /// Whether a public Paykit invoice made now goes to the channel-free rail (`paykitEndpointGoesToRail(isNodeRunning:...)`).
     @MainActor
     func paykitEndpointGoesToRail() -> Bool? {
