@@ -446,11 +446,18 @@ final class PaykitWalletService: Sendable {
                     // Before the steps that can wait for the network, so the requests this read brought show at once.
                     feedReads.read()
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
+                }
+                var flushError: Error?
+                do { try await wallet.flush() } catch { flushError = error }
+                guard !Task.isCancelled else { return }
+                if step != .readAgain {
+                    // Last, but also after a flush that failed: a withdrawal may be owed.
                     await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
                     guard !Task.isCancelled else { return }
                 }
-                try await wallet.flush()
-                guard !Task.isCancelled else { return }
+                if let flushError {
+                    throw flushError
+                }
                 let notices = try await wallet.notices()
                 guard !Task.isCancelled else { return }
                 for notice in notices {

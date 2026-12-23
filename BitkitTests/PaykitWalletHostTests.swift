@@ -1328,13 +1328,28 @@ final class PaykitWalletServiceTests: XCTestCase {
         let read = expectation(forNotification: PaykitWalletService.feedReadNotification, object: nil)
 
         let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
-        await fulfillment(of: [read], timeout: 5)
+        await fulfillment(of: [read, wallet.noticesRead], timeout: 5)
 
         attempt.end()
         feed.cancel()
         wallet.release()
         await feed.value
-        XCTAssertTrue(wallet.hasReadNotices, "The endpoints were being brought up to date")
+    }
+
+    func testAFeedReadSendsItsMessagesBeforeItPublishesAndPublishesAlsoWhenThatFails() async {
+        for flushError in [nil, URLError(.notConnectedToInternet)] {
+            let wallet = FeedWallet(flushError: flushError)
+            let attempt = PaykitOpenAttempt()
+
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+
+            XCTAssertEqual(wallet.flushCount, 1, "failed: \(flushError != nil)")
+            attempt.end()
+            feed.cancel()
+            wallet.release()
+            await feed.value
+        }
     }
 
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
@@ -1617,14 +1632,22 @@ final class PaykitWalletServiceTests: XCTestCase {
 /// A wallet with no Rust object behind it, whose feed holds nothing new. The notices, which the public endpoints read
 /// first, come only once released.
 private final class FeedWallet: NativeWallet, @unchecked Sendable {
-    private let released = AsyncStream<Void>.makeStream()
-    private let readNotices = OSAllocatedUnfairLock(initialState: false)
+    let noticesRead: XCTestExpectation = {
+        let expectation = XCTestExpectation(description: "The endpoints are being brought up to date")
+        expectation.assertForOverFulfill = false
+        return expectation
+    }()
 
-    var hasReadNotices: Bool {
-        readNotices.withLock { $0 }
+    private let released = AsyncStream<Void>.makeStream()
+    private let flushes = OSAllocatedUnfairLock(initialState: 0)
+    private let flushError: Error?
+
+    var flushCount: Int {
+        flushes.withLock { $0 }
     }
 
-    init() {
+    init(flushError: Error? = nil) {
+        self.flushError = flushError
         super.init(noPointer: NoPointer())
     }
 
@@ -1646,7 +1669,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func notices() async throws -> [WalletNotice] {
-        readNotices.withLock { $0 = true }
+        noticesRead.fulfill()
         // Like a Paykit call, this ignores cancellation.
         await Task { [released] in for await _ in released.stream {} }.value
         return []
@@ -1684,7 +1707,12 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         []
     }
 
-    override func flush() async throws {}
+    override func flush() async throws {
+        flushes.withLock { $0 += 1 }
+        if let flushError {
+            throw flushError
+        }
+    }
 
     override func feedWait(seconds _: UInt32) async throws -> FeedWake {
         try await Task.sleep(for: .seconds(3600))
