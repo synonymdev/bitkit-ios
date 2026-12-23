@@ -29,6 +29,7 @@ struct PaykitIncomingRequest: Identifiable {
     let usdtUnits: UInt64?
     /// The payee's note, carried as the request's payment reference.
     let note: String
+    /// When it can't be paid any more, by its expiry or its payment deadline.
     let expiresAt: Date?
     private(set) var status: Status
     /// Whether a shop sent it, which Bitkit's own requests say by carrying no label.
@@ -40,6 +41,12 @@ struct PaykitIncomingRequest: Identifiable {
     /// Paid only by hand, never automatically.
     let manualOnly: Bool
 
+    /// When the payee made the request, by its own clock.
+    let createdAt: Date
+    /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
+    /// the request was paid.
+    let stopReason: String?
+
     /// What a restore left open about the request. The Pay screen says so, and Paykit gets it back when the user pays.
     let held: PaymentRefusal?
 
@@ -50,17 +57,6 @@ struct PaykitIncomingRequest: Identifiable {
     /// Whether the user can decline it. A blocked payee's request can only be declined.
     var isDeclinable: Bool {
         isPayable || status == .blocked
-    }
-
-    /// When the payee sent the request. Paykit doesn't tell yet, so the screens leave the date and time out.
-    var createdAt: Date? {
-        nil
-    }
-
-    /// Why the payee cancelled the request, in the payee's own words, so it is shown as such and says nothing about whether
-    /// the request was paid. Paykit doesn't tell yet.
-    var stopReason: String? {
-        nil
     }
 
     /// The request as shown while `ids` are being paid: Paykit answers no read during a payment, and its record can still
@@ -109,9 +105,11 @@ struct PaykitIncomingRequest: Identifiable {
         sats = PaykitBitcoin.sats(request.amount)
         usdtUnits = PaykitUsdt.units(request.amount)
         note = PaykitPaymentReference.note(request.paymentReference)
-        expiresAt = request.proposalExpiresAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
+        expiresAt = request.payableUntilMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
         isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
+        createdAt = Date(timeIntervalSince1970: TimeInterval(request.createdAtMs) / 1000)
+        stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
         status = Self.status(request.status, receipted: request.receipt != nil)
     }
@@ -136,25 +134,44 @@ struct PaykitIncomingRequest: Identifiable {
     }
 }
 
+extension OneTimeRequest {
+    /// The last moment a payment of it may go out, in Unix milliseconds: the earlier of its expiry and its payment deadline.
+    var payableUntilMs: UInt64? {
+        [proposalExpiresAtMs, paymentDeadlineMs].compactMap(\.self).min()
+    }
+}
+
 /// A request's `paymentReference` carries the payee's note, but Paykit requires 1-256 characters, so a request without a
 /// note carries `bitkit-` and the order ID's first 8 hex digits, which both apps read back as no note.
 enum PaykitPaymentReference {
     /// Paykit counts code points, of which one emoji can have several.
     static func fits(_ note: String) -> Bool {
-        note.unicodeScalars.count <= 256
+        note.unicodeScalars.count <= maxLength
     }
+
+    private static let maxLength = 256
 
     /// Paykit takes no control characters, so a line break becomes a space.
     static func make(note: String, orderId: UUID) -> String {
-        guard note.isEmpty else {
-            return String(String.UnicodeScalarView(note.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
-        }
+        guard note.isEmpty else { return withoutControls(note) }
         let hex = orderId.uuidString.lowercased().replacingOccurrences(of: "-", with: "")
         return "bitkit-\(hex.prefix(8))"
     }
 
     static func note(_ reference: String) -> String {
         isGenerated(reference) ? "" : reference
+    }
+
+    /// Why the other side stopped a request, no longer than a note and without control characters either; nil when it says
+    /// nothing.
+    static func stopReason(_ reason: String?) -> String? {
+        guard let reason else { return nil }
+        let text = withoutControls(String(reason.unicodeScalars.prefix(maxLength))).trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
+    private static func withoutControls(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { $0.properties.generalCategory == .control ? " " : $0 }))
     }
 
     private static func isGenerated(_ reference: String) -> Bool {

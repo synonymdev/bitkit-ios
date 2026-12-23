@@ -148,23 +148,67 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
-    func testAContactIsPaidTheAmountTheUserEnteredAtTheEndpointShown() async throws {
+    func testAContactIsPaidOnlyWhatWasPreviewed() async throws {
         let destination = try XCTUnwrap(contact.destination(.onchain))
         host.answer = .success(PaykitPayment(result: .unknown, attempt: nil))
 
-        let plan = try send(contact).plan(rail: .onchain, sats: 4000, destination: destination)
+        let plan = try send(contact).plan(rail: .onchain, sats: 1500, destination: destination)
         _ = try await send(contact).pay(plan, isShown: { true })
 
-        XCTAssertEqual(plan.destination?.payload, address)
-        XCTAssertEqual(plan.destination?.units, 4000)
+        XCTAssertEqual(plan.destination, destination)
         XCTAssertEqual(host.paid.map(\.recipient), ["contact"])
         XCTAssertEqual(host.paid.map(\.plan), [plan])
+        XCTAssertThrowsError(try send(contact).plan(rail: .onchain, sats: 4000, destination: destination)) {
+            XCTAssertEqual($0 as? PaykitDestinationChanged, PaykitDestinationChanged(), "Another amount is previewed first")
+        }
+        XCTAssertThrowsError(try send(contact).plan(rail: .onchain, sats: 1500, destination: nil)) {
+            XCTAssertTrue($0 is PaykitSendRefused)
+        }
+    }
+
+    func testAPaymentWhoseDestinationChangedAsksForANewReviewAndShowsNoFailure() async throws {
+        let cases: [(context: ContactPaymentContext, code: String, asksForReview: Bool)] = [
+            (request, "destination_changed", true), (contact, "destination_changed", true),
+            (request, "public_endpoint_changed", true), (contact, "public_endpoint_changed", true),
+            (contact, "no_destination", true), (request, "no_destination", false), (contact, "identity_unconfirmed", false),
+        ]
+        for (context, code, asksForReview) in cases {
+            host.answer = .success(PaykitPayment(result: .refused(code: code), attempt: nil))
+            let send = send(context)
+            let plan = try send.plan(rail: .onchain, sats: 1500, destination: context.destination(.onchain))
+            do {
+                let payment = try await send.pay(plan, isShown: { true })
+                XCTAssertFalse(asksForReview, code)
+                XCTAssertTrue(payment.flatMap(send.failure) is PaykitSendRefused, code)
+            } catch is PaykitDestinationChanged {
+                XCTAssertTrue(asksForReview, code)
+            }
+            let gone = try await send.pay(plan, isShown: { false })
+            XCTAssertNil(gone, "Without its screen there is no review to show again")
+        }
+        XCTAssertEqual(host.paid.count, cases.count * 2, "Nothing is paid again by itself")
+        XCTAssertEqual(notices.withLock { $0 }, [])
+    }
+
+    func testAHardwarePaymentWhoseDestinationChangedIsNotKeptForItsOldAddress() async {
+        host.answer = .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil))
+        let transaction = PaykitSignedTransaction.paying([(address, 1500)])
+        let signed = HwFundingSignedTx(serializedTx: transaction.bytes, miningFeeSats: 200, feeRate: 2, totalSpent: 1700)
+        do {
+            _ = try await HwSendSignView.pay(
+                signed, with: send(contact), walletId: "hw", sats: 1500, satsPerVbyte: 2,
+                destination: contact.destination(.onchain), tags: [], isShown: { true }, onOpen: { _ in XCTFail("Nothing is under way") }
+            )
+            XCTFail("Nothing was paid")
+        } catch {
+            XCTAssertTrue((error as? PreparedOnchainSendNotSubmitted)?.underlying is PaykitDestinationChanged)
+        }
     }
 
     func testAnLnurlIsPaidWithTheCommentAndTheTagsTheUserGaveIt() throws {
         let lnurl = PaykitDestination(
             appId: Data([4]), endpoint: PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz", payloadHash: Data([5]),
-            amount: PaykitBitcoin.amount(sats: 1500)
+            amount: PaykitBitcoin.amount(sats: 4000)
         )
         let send = send(ContactPaymentContext(publicKey: "contact", destinations: [lnurl]))
 
@@ -273,25 +317,65 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Paying a contact without a request
 
-    func testAContactWhoseListWaitsOnTheClockIsNeverAskedForItsPublicDetails() async throws {
-        host.refusal = .RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list_clock_behind"))
-
-        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
-
-        XCTAssertEqual(payment, .failure(messageKey: "wallet__contact_pay_clock_behind"))
-        XCTAssertEqual(host.askedPublic, [false])
-    }
-
-    func testAContactWithoutPrivateDetailsIsAskedForItsPublicOnes() async throws {
+    func testOnlyAContactThatSharedNoDetailsIsAskedForItsPublicOnes() async throws {
         for code in ["waiting_for_list", "no_destination"] {
-            host.refusal = .RetryLater(failure: PaykitFakeFailure(code: code))
-            host.askedPublic = []
+            host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: code)) }
+            host.contactAsks = []
 
-            let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+            let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, canPayPublicEndpoints: true, host: host)
 
             XCTAssertEqual(payment, .failure(messageKey: "slashtags__error_pay_empty_msg"), code)
-            XCTAssertEqual(host.askedPublic, [false, true], code)
+            XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, true], code)
         }
+
+        let failure = { (code: String) in PaykitFakeFailure(code: code) }
+        let others: [(error: WalletError, messageKey: String)] = [
+            (.RetryLater(failure: failure("waiting_for_list_clock_behind")), "wallet__contact_pay_clock_behind"),
+            (.RetryLater(failure: failure("transport")), "other__try_again"),
+            (.RetryLater(failure: failure("homeserver")), "other__try_again"),
+            (.NeedsUser(failure: failure("identity_unconfirmed")), "wallet__payment_request_identity_unconfirmed"),
+            (.NotSent(failure: failure("unsupported_endpoint")), "slashtags__error_pay_not_opened_msg"),
+            (.Permanent(failure: failure("anything_else")), "wallet__contact_pay_refused"),
+        ]
+        for (error, messageKey) in others {
+            host.contactAnswer = { _, _ in throw error }
+            host.contactAsks = []
+
+            let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, canPayPublicEndpoints: true, host: host)
+
+            XCTAssertEqual(payment, .failure(messageKey: messageKey), "\(error)")
+            XCTAssertEqual(host.contactAsks.map(\.isPublic), [false], "\(error)")
+        }
+    }
+
+    func testAContactIsNotAskedForItsPublicDetailsWhenOneReadFailed() async throws {
+        host.contactAnswer = { amount, _ in
+            throw WalletError.RetryLater(failure: PaykitFakeFailure(code: amount.asset == PaykitBitcoin.asset ? "transport" : "no_destination"))
+        }
+
+        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: true, canPayPublicEndpoints: true, host: host)
+
+        XCTAssertEqual(payment, .failure(messageKey: "other__try_again"))
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false])
+    }
+
+    func testAContactIsPaidAtItsPublicDetailsOnlyOnceThatIsOn() async throws {
+        let shown = destinations[0]
+        host.contactAnswer = { _, isPublic in
+            guard isPublic else { throw WalletError.NotSent(failure: PaykitFakeFailure(code: "no_destination")) }
+            return [shown]
+        }
+
+        let off = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+        XCTAssertEqual(off, .failure(messageKey: "slashtags__error_pay_empty_msg"))
+        var isListed = try await PaykitContactPayment.hasPublicDestinations("contact", includesUsdt: false, host: host)
+        XCTAssertFalse(isListed)
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false], "Its public details aren't even read")
+
+        let on = try await PaykitContactPayment.resolve("contact", includesUsdt: false, canPayPublicEndpoints: true, host: host)
+        XCTAssertEqual(on, .open([shown]))
+        isListed = try await PaykitContactPayment.hasPublicDestinations("contact", includesUsdt: false, canPayPublicEndpoints: true, host: host)
+        XCTAssertTrue(isListed)
     }
 
     // MARK: Retry
@@ -313,13 +397,20 @@ final class PaykitSendTests: XCTestCase {
         let swap = swapRoute(sats: 20000, swapFeeSats: 100)
         XCTAssertEqual(swap.reviewedFeeSats, 351, "100 for the swap, 201 and 50 to route its hold invoice")
 
-        let plan = try send(contact).plan(swap: swap, sats: 20000)
+        let asked = PaykitDestination(
+            appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: address, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 20000)
+        )
+        let plan = try send(ContactPaymentContext(publicKey: "contact", destinations: [asked])).plan(swap: swap, sats: 20000)
 
         XCTAssertEqual(plan.rail, .onchain)
         XCTAssertEqual(plan.amountSats, 20000)
         XCTAssertTrue(plan.viaSpending)
         XCTAssertEqual(plan.spendingFeeCapSats, 351)
         XCTAssertEqual(plan.swapProvider, "provider")
+        XCTAssertEqual(plan.destination, asked)
+        XCTAssertThrowsError(try send(contact).plan(swap: swap, sats: 20000), "The contact was asked for another amount") {
+            XCTAssertTrue($0 is PaykitDestinationChanged)
+        }
     }
 
     func testOnlyAPaymentThatSentNothingAsReviewedIsReviewedAgain() {
@@ -515,18 +606,21 @@ final class PaykitSendTests: XCTestCase {
 }
 
 /// Answers every payment the same and keeps what it was asked to pay.
-private final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
+final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var answer: Result<PaykitPayment, Error> = .failure(PaykitRequestsError.walletUnavailable)
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
-    var refusal: WalletError?
-    var askedPublic: [Bool] = []
+    var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
+    var contactAsks: [ContactAsk] = []
 
-    func destinations(ofContact _: String, amount _: Amount, isPublic: Bool) async throws -> [PaykitDestination] {
-        askedPublic.append(isPublic)
-        if let refusal {
-            throw refusal
-        }
-        return []
+    struct ContactAsk: Equatable {
+        let amount: Amount
+        let isEntered: Bool
+        let isPublic: Bool
+    }
+
+    func destinations(ofContact _: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination] {
+        contactAsks.append(ContactAsk(amount: amount, isEntered: isEntered, isPublic: isPublic))
+        return try contactAnswer(amount, isPublic)
     }
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {

@@ -17,6 +17,8 @@ struct LnurlPayConfirm: View {
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
+    /// Shows the review of where the payment goes now, once the payee's details changed since this one.
+    var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -24,6 +26,7 @@ struct LnurlPayConfirm: View {
     @State private var biometricErrorMessage = ""
     @State private var comment = ""
     @State private var swipeLock = ConfirmSwipeLock()
+    @State private var isPreviewingContact = false
     @FocusState private var isCommentFocused: Bool
 
     var body: some View {
@@ -54,6 +57,7 @@ struct LnurlPayConfirm: View {
         } message: {
             Text(biometricErrorMessage)
         }
+        .task { await previewContactAmount() }
         .confirmSwipeLock(swipeLock, isSubmittingPayment: isSubmittingPayment, onLockChange: onLockChange, onRunChange: onRunChange)
     }
 
@@ -141,6 +145,7 @@ struct LnurlPayConfirm: View {
             SwipeButton(
                 title: t("wallet__send_swipe"),
                 accentColor: .greenAccent,
+                isDisabled: isPreviewingContact,
                 isLoading: isSubmittingPayment,
                 resetCount: swipeLock.idleReturns
             ) {
@@ -167,12 +172,38 @@ struct LnurlPayConfirm: View {
     }
 
     private func submitPayment() async throws {
-        try await Self.withSubmissionLock(isSubmitting: $isSubmittingPayment) {
-            try await authorizeAndPerformPayment()
+        do {
+            try await Self.withSubmissionLock(isSubmitting: $isSubmittingPayment) {
+                try await authorizeAndPerformPayment()
+            }
+        } catch is PaykitDestinationChanged {
+            if let context = app.contactPaymentContext {
+                await onDestinationChanged(context)
+            }
+            // Resets the swipe, so the details now shown get their own swipe.
+            throw CancellationError()
+        }
+    }
+
+    /// An LNURL for one amount opens here without an amount screen, so where it goes is asked for that amount now.
+    private func previewContactAmount() async {
+        guard let sats = wallet.sendAmountSats ?? app.lnurlPayData?.minSendableSat else { return }
+        if let context = app.contactPaymentContext, context.incomingPaymentRequest == nil {
+            // Also what the contact's new review starts from, when it no longer takes an LNURL.
+            wallet.sendAmountSats = sats
+        }
+        isPreviewingContact = true
+        defer { isPreviewingContact = false }
+        do {
+            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats))
+        } catch is CancellationError {
+        } catch {
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
         }
     }
 
     private func authorizeAndPerformPayment() async throws {
+        let reviewedDestination = app.paykitDestination
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100, Self.isOver100Usd(app: app, wallet: wallet, currency: currency) {
             showWarningAlert = true
@@ -207,6 +238,7 @@ struct LnurlPayConfirm: View {
             }
         }
 
+        try app.ensurePaysReviewed(reviewedDestination)
         try await performPayment()
     }
 
@@ -240,7 +272,7 @@ struct LnurlPayConfirm: View {
         // Pending and Sent read the amount from here; a fixed request reaches this review without setting it
         wallet.sendAmountSats = reviewedAmount
         if let context = app.contactPaymentContext {
-            await payContact(context, sats: reviewedAmount, uri: lnurlPayData.uri)
+            try await payContact(context, sats: reviewedAmount, uri: lnurlPayData.uri)
             return
         }
         let amountMsats = lnurlPayData.callbackAmountMsats(userSats: reviewedAmount)
@@ -288,8 +320,8 @@ struct LnurlPayConfirm: View {
         }
     }
 
-    /// Paykit's rail asks the LNURL for its invoice, with the comment, once the payment begins.
-    private func payContact(_ context: ContactPaymentContext, sats: UInt64, uri: String) async {
+    /// The LNURL is asked for its invoice, with the comment, before Paykit pays.
+    private func payContact(_ context: ContactPaymentContext, sats: UInt64, uri: String) async throws {
         let send = PaykitSend(context: context)
         do {
             let plan = try send.plan(lnurlSats: sats, comment: comment, tags: tagManager.selectedTagsArray)
@@ -301,6 +333,8 @@ struct LnurlPayConfirm: View {
             navigationPath.append(route)
         } catch is CancellationError {
             return
+        } catch let error as PaykitDestinationChanged {
+            throw error
         } catch {
             Logger.error("Paykit LNURL payment not sent: \(error)")
             navigationPath.append(.failure(SendFailureContext(

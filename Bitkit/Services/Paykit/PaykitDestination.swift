@@ -30,7 +30,7 @@ struct PaykitDestination {
     let endpoint: String
     let payload: String
     let payloadHash: Data
-    var amount: Amount
+    let amount: Amount
     /// One of the contact's public endpoints, which the review says.
     var isPublic = false
     /// What Paykit wants the user to have seen before it pays this, such as the price a rate made.
@@ -56,21 +56,9 @@ struct PaykitDestination {
         units.map { PaykitAmount(asset: kind == .usdt ? .usdt : .btc, atomic: $0) }
     }
 
-    /// The same destination for the amount the user entered.
-    func paying(_ amount: Amount) -> PaykitDestination {
-        var destination = self
-        destination.amount = amount
-        return destination
-    }
-
     func isAmount(_ other: Amount) -> Bool {
         guard amount.asset == other.asset else { return false }
         return kind == .usdt ? PaykitUsdt.units(amount) == PaykitUsdt.units(other) : PaykitBitcoin.msats(amount) == PaykitBitcoin.msats(other)
-    }
-
-    /// Whether `payment` is this destination's.
-    func isPaid(by payment: MethodPayment) -> Bool {
-        payment.endpoint == endpoint && payment.payload == payload
     }
 
     /// The payment request the scanner reads the destinations from: an address with its invoice, else the first one.

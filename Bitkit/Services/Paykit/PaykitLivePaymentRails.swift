@@ -25,13 +25,10 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
     private let onchainReads: PaykitOnchainReads
     private let signedSends: PaykitSignedSends
     private let swaps: PaykitSwaps
-    private let lnurlPay: PaykitLnurlPay
     private let paymentTags: PaykitPaymentTags
     /// The savings wallet's journal of sends, and the node that makes them.
     private let savingsSends: OnchainSendAttemptService
     private let savingsNode: any OnchainSending
-    /// What each LNURL-pay endpoint asked since launch takes, so an amount it refused isn't tried on it again.
-    private let knownLnurlLimits = OSAllocatedUnfairLock<[String: PaykitLnurlLimits]>(initialState: [:])
 
     init(
         lightning: LightningService = .shared,
@@ -41,7 +38,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         onchainReads: PaykitOnchainReads? = nil,
         signedSends: PaykitSignedSends = .live,
         swaps: PaykitSwaps? = nil,
-        lnurlPay: PaykitLnurlPay = .live,
         paymentTags: PaykitPaymentTags = .live,
         savingsSends: OnchainSendAttemptService = .shared,
         savingsNode: (any OnchainSending)? = nil
@@ -53,7 +49,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         self.onchainReads = onchainReads ?? .live(lightning)
         self.signedSends = signedSends
         self.swaps = swaps ?? .live(lightning)
-        self.lnurlPay = lnurlPay
         self.paymentTags = paymentTags
         self.savingsSends = savingsSends
         self.savingsNode = savingsNode ?? lightning
@@ -76,8 +71,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         plans.began(attemptId: attemptId)
     }
 
-    func isPreviewing() -> Bool {
-        plans.isPreviewing
+    func preview() -> PaykitPreview? {
+        plans.preview
+    }
+
+    func offers(_ endpoints: [PaykitPreview.Endpoint]) {
+        plans.offers(endpoints)
     }
 
     func estimatedSats(_ amount: Amount) -> UInt64? {
@@ -108,26 +107,6 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         }
         let expiresAt = invoice.secondsSinceEpoch().saturatingAdd(invoice.expiryTimeSeconds())
         return Double(expiresAt) <= now.timeIntervalSince1970 ? .invoiceExpired : nil
-    }
-
-    func lnurlLimits(_ lnurl: String) -> PaykitLnurlLimits? {
-        knownLnurlLimits.withLock { $0[lnurl] }
-    }
-
-    func invoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String {
-        guard case let .lnurlPay(data) = try await lnurlPay.decode(lnurl) else {
-            throw PaykitRailError.notSent("not an LNURL-pay endpoint")
-        }
-        let limits = PaykitLnurlLimits(minMsats: data.minSendable, maxMsats: data.maxSendable)
-        knownLnurlLimits.withLock { $0[lnurl] = limits }
-        if let refusal = limits.refusal(amountMsats: amountMsats) {
-            throw PaykitRailError.notSent(refusal.rawValue)
-        }
-        let bolt11 = try await lnurlPay.invoice(data, amountMsats, comment)
-        guard Self.invoiceMsats(bolt11) == amountMsats else {
-            throw PaykitRailError.notSent(PaykitPaymentRefusal.invoiceAmountDiffers.rawValue)
-        }
-        return bolt11
     }
 
     /// `LightningService` keys a send by its payment hash on both rails, so the journal's hash is the attempt's key.
@@ -957,7 +936,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         value.count == 64 && value.allSatisfy(\.isHexDigit)
     }
 
-    private static func invoiceMsats(_ bolt11: String) -> UInt64? {
+    static func invoiceMsats(_ bolt11: String) -> UInt64? {
         (try? LDKNode.Bolt11Invoice.fromStr(invoiceStr: bolt11)).flatMap { $0.amountMilliSatoshis() }
     }
 
@@ -1248,6 +1227,8 @@ struct PaykitOnchainReads: Sendable {
 
 /// How `PaykitLivePaymentRails.invoice` asks an LNURL-pay endpoint.
 struct PaykitLnurlPay: Sendable {
+    struct NotPayable: Error {}
+
     var decode: @Sendable (_ lnurl: String) async throws -> BitkitCore.Scanner
     var invoice: @Sendable (_ data: LnurlPayData, _ amountMsats: UInt64, _ comment: String?) async throws -> String
 
@@ -1255,6 +1236,23 @@ struct PaykitLnurlPay: Sendable {
         decode: { try await BitkitCore.decode(invoice: $0) },
         invoice: { try await getLnurlInvoiceForPayData(data: $0, amountMsats: $1, comment: $2) }
     )
+
+    func limits(_ lnurl: String) async throws -> PaykitLnurlLimits {
+        guard case let .lnurlPay(data) = try await decode(lnurl) else { throw NotPayable() }
+        return PaykitLnurlLimits(minMsats: data.minSendable, maxMsats: data.maxSendable)
+    }
+
+    /// The invoice `lnurl` gives for exactly `amountMsats`, sent `comment`. An amount outside its limits asks for none.
+    func invoice(lnurl: String, amountMsats: UInt64, comment: String?) async throws -> String {
+        guard case let .lnurlPay(data) = try await decode(lnurl) else { throw NotPayable() }
+        let limits = PaykitLnurlLimits(minMsats: data.minSendable, maxMsats: data.maxSendable)
+        if let refusal = limits.refusal(amountMsats: amountMsats) {
+            throw PaykitSendRefused(refusal, minimumSats: limits.minimumSats)
+        }
+        let bolt11 = try await invoice(data, amountMsats, comment)
+        guard PaykitLivePaymentRails.invoiceMsats(bolt11) == amountMsats else { throw PaykitSendRefused(.invoiceAmountDiffers) }
+        return bolt11
+    }
 }
 
 /// How `PaykitLivePaymentRails` keeps the tags of a Lightning payment until the activity lists it.

@@ -1,0 +1,369 @@
+@testable import Bitkit
+import BitkitCore
+import Paykit
+import XCTest
+
+/// Where a contact's payment goes for the amount the user entered, and the review once the contact changed that.
+@MainActor
+final class PaykitContactPreviewTests: XCTestCase {
+    private let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+    private let otherAddress = "bcrt1qg7ns03apr9xn4w7r29l8dczgqrwmg27w8sq9fn"
+    private let host = AnsweringHost()
+    private var app: AppViewModel!
+
+    override func setUp() {
+        super.setUp()
+        app = AppViewModel()
+    }
+
+    func testTheReviewAsksForTheEnteredAmountOnceInTheModeItOpenedIn() async throws {
+        for isPublic in [false, true] {
+            host.contactAsks = []
+            open([way(.onchain, address, sats: 1, isPublic: isPublic)])
+            host.contactAnswer = { [way = way(.onchain, address, sats: 1500, isPublic: isPublic)] _, _ in [way] }
+
+            let isUnchanged = try await preview(1500)
+            _ = try await preview(1500)
+
+            XCTAssertTrue(isUnchanged)
+            XCTAssertEqual(app.paykitDestination?.units, 1500)
+            XCTAssertEqual(host.contactAsks, [.init(amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: isPublic)])
+
+            _ = try await preview(1500, again: true)
+            _ = try await preview(1600)
+            XCTAssertEqual(host.contactAsks.count, 3, "A changed destination and another amount are asked for again")
+        }
+    }
+
+    func testARequestKeepsThePriceItNamed() async throws {
+        let request = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
+                held: nil, manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "payee"
+        )
+        app.contactPaymentContext = ContactPaymentContext(
+            publicKey: "payee", incomingPaymentRequest: request, destinations: [way(.onchain, address, sats: 1500)]
+        )
+
+        let isUnchanged = try await preview(4000, again: true)
+
+        XCTAssertTrue(isUnchanged)
+        XCTAssertEqual(app.paykitDestination?.units, 1500)
+        XCTAssertEqual(host.contactAsks, [])
+    }
+
+    func testAReplacedAddressIsShownInPlaceOfTheOldOne() async throws {
+        let endpoint = PaykitEndpoint(methodId: PaykitDestinationKind.onchain.testEndpoint, value: address)
+        let leg = ServiceRouteLeg(
+            service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(1500), debit: .sats(1700), atomicity: "trusted",
+            validUntilUnix: .max
+        )
+        open([way(.onchain, address, sats: 1500)])
+        app.selectedWalletToPayFrom = .lightning
+        app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true, serviceLeg: leg)
+        host.contactAnswer = { [way = way(.onchain, otherAddress, sats: 1500)] _, _ in [way] }
+
+        let isUnchanged = try await preview(1500, again: true)
+
+        XCTAssertFalse(isUnchanged)
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, otherAddress)
+        XCTAssertEqual(app.paykitDestination?.value, otherAddress)
+        XCTAssertNil(app.paykitRoute?.serviceLeg, "The service's quote was for the old address")
+        XCTAssertEqual(app.paykitRoute?.endpoints.map(\.value), [otherAddress])
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning, "Spark still reaches an address")
+    }
+
+    func testAContactThatDroppedItsInvoiceIsPaidFromSavings() async throws {
+        open([way(.bolt11, "invoice", sats: 1), way(.onchain, address, sats: 1)])
+        app.scannedLightningInvoice = invoice("invoice")
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [way = way(.onchain, address, sats: 1500)] _, _ in [way] }
+
+        let isUnchanged = try await preview(1500)
+
+        XCTAssertFalse(isUnchanged)
+        XCTAssertNil(app.scannedLightningInvoice)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+        XCTAssertEqual(app.paykitDestination?.value, address)
+    }
+
+    func testAContactThatOffersNoneOfTheShownDetailsIsPaidAtTheOnesItHasNow() async throws {
+        open([way(.onchain, address, sats: 1)])
+        host.contactAnswer = { [way = way(.bolt11, "invoice", sats: 1500)] _, _ in [way] }
+
+        let isUnchanged = try await preview(1500)
+
+        XCTAssertFalse(isUnchanged)
+        XCTAssertNil(app.scannedOnchainInvoice)
+        XCTAssertEqual(app.scannedLightningInvoice?.bolt11, "invoice")
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+    }
+
+    func testAnLnurlThatRefusesTheAmountStaysToNameItsLimitsButIsNotPaid() async throws {
+        open([way(.lnurl, "lnurl", sats: 1), way(.onchain, address, sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 2000)
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [way = way(.onchain, address, sats: 1500)] _, _ in [way] }
+
+        _ = try await preview(1500)
+
+        XCTAssertEqual(app.lnurlPayData?.minSendableSat, 2000)
+        XCTAssertFalse(app.validateRoutedLnurlAmount(amountSats: 1500))
+        XCTAssertNil(app.paykitDestination(for: .lnurl))
+        XCTAssertEqual(app.paykitDestination(for: .onchain)?.units, 1500)
+    }
+
+    func testTheLnurlShownIsTheOnePaidWhenTheContactListsAnotherBeforeIt() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 1, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [ways = [way(.lnurl, "lnurl-a", sats: 1500), way(.lnurl, "lnurl-b", sats: 1500)]] _, _ in ways }
+
+        let isUnchanged = try await preview(1500)
+
+        XCTAssertTrue(isUnchanged)
+        XCTAssertEqual(app.lnurlPayData?.uri, "lnurl-b")
+        let context = try XCTUnwrap(app.contactPaymentContext)
+        let plan = try PaykitSend(context: context).plan(lnurlSats: 1500, comment: "For B", tags: [])
+        XCTAssertEqual(plan.destination?.payload, "lnurl-b")
+    }
+
+    func testAReplacedLnurlIsPaidAtTheOneShownInItsPlace() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 1, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        // The first one listed doesn't open as an LNURL to pay.
+        host.contactAnswer = { [ways = [way(.lnurl, address, sats: 1500), way(.lnurl, "lnurl-c", sats: 1500)]] _, _ in ways }
+
+        let isUnchanged = try await preview(1500)
+
+        XCTAssertFalse(isUnchanged)
+        XCTAssertEqual(app.lnurlPayData?.uri, "lnurl-c")
+        XCTAssertEqual(app.paykitDestination(for: .lnurl)?.payload, "lnurl-c")
+    }
+
+    func testAnLnurlReplacedWhileItRefusedTheAmountIsNotShownForTheOnePaid() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1), way(.onchain, address, sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 2000, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [ways = [way(.lnurl, "lnurl-c", sats: 1500), way(.onchain, address, sats: 1500)]] _, _ in ways }
+        _ = try await preview(1500)
+        XCTAssertEqual(app.lnurlPayData?.uri, "lnurl-b", "It stays to name its limits")
+
+        host.contactAnswer = { [ways = [way(.lnurl, "lnurl-c", sats: 2500), way(.onchain, address, sats: 2500)]] _, _ in ways }
+        _ = try await preview(2500)
+
+        let shown = try XCTUnwrap(app.lnurlPayData?.uri)
+        let context = try XCTUnwrap(app.contactPaymentContext)
+        let plan = try PaykitSend(context: context).plan(lnurlSats: 2500, comment: "For the one shown", tags: [])
+        XCTAssertEqual(plan.destination?.payload, shown)
+    }
+
+    func testAContactThatReplacedItsLnurlByAnAddressIsPaidThereFromTheAmount() async throws {
+        open([way(.lnurl, "lnurl-b", sats: 1)])
+        app.lnurlPayData = lnurl(minimumSats: 1, uri: "lnurl-b")
+        app.selectedWalletToPayFrom = .lightning
+        host.contactAnswer = { [way = way(.onchain, address, sats: 1500)] _, _ in [way] }
+
+        _ = try await preview(1500)
+
+        XCTAssertNil(app.lnurlPayData)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+        let currency = CurrencyViewModel(currencyService: OfflineCurrencyService())
+        XCTAssertEqual(SendSheet.routeWithoutLnurl(app: app, currency: currency, settings: .shared), .amount)
+
+        app.resetSendState()
+        XCTAssertNil(SendSheet.routeWithoutLnurl(app: app, currency: currency, settings: .shared), "Nothing is left to pay")
+    }
+
+    func testADestinationThatCameDuringTheWarningsOrTheAuthenticationIsNotPaid() async throws {
+        let cases: [(shown: PaykitDestination, now: PaykitDestination)] = [
+            (way(.onchain, address, sats: 1), way(.onchain, otherAddress, sats: 1500)),
+            (way(.onchain, address, sats: 1), way(.bolt11, "invoice", sats: 1500)),
+            (way(.lnurl, "lnurl-a", sats: 1), way(.lnurl, "lnurl-b", sats: 1500)),
+            (way(.lnurl, "lnurl-a", sats: 1), way(.onchain, address, sats: 1500)),
+        ]
+        for (shown, now) in cases {
+            open([shown])
+            if shown.kind == .lnurl {
+                app.lnurlPayData = lnurl(minimumSats: 1, uri: shown.payload)
+                app.selectedWalletToPayFrom = .lightning
+            }
+            let reviewed = try XCTUnwrap(app.paykitDestination)
+
+            host.contactAnswer = { _, _ in [now] }
+            _ = try await preview(1500)
+
+            XCTAssertThrowsError(try app.ensurePaysReviewed(reviewed), "\(shown.payload) \(now.payload)") {
+                XCTAssertTrue($0 is CancellationError, "It resets the swipe, and the one now shown gets its own")
+            }
+            XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination))
+        }
+    }
+
+    func testTheReviewedDestinationIsPaidOnceItHasThePriceOfTheAmount() async throws {
+        open([way(.onchain, address, sats: 1)])
+        let reviewed = app.paykitDestination
+        host.contactAnswer = { [way = way(.onchain, address, sats: 1500)] _, _ in [way] }
+
+        _ = try await preview(1500)
+
+        XCTAssertNoThrow(try app.ensurePaysReviewed(reviewed))
+        app.resetSendState()
+        XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination), "A payment to no contact")
+    }
+
+    func testAHardwareWalletIsNoLongerTheSourceOnceTheContactTakesOnlyLightning() async throws {
+        let hwSend = HwSendCoordinator(walletId: "hw", retainedSends: .inMemory())
+        open([way(.onchain, address, sats: 1)])
+        host.contactAnswer = { [way = way(.onchain, otherAddress, sats: 1500)] _, _ in [way] }
+        _ = try await preview(1500, hwSend: hwSend)
+        XCTAssertEqual(hwSend.walletId, "hw", "It pays any address")
+
+        host.contactAnswer = { [way = way(.bolt11, "invoice", sats: 1600)] _, _ in [way] }
+        _ = try await preview(1600, hwSend: hwSend)
+
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+        XCTAssertFalse(hwSend.isActive)
+    }
+
+    func testUsdtIsAskedForByItselfAndLeavesTheBitcoinDetails() async throws {
+        open([way(.onchain, address, sats: 1), usdt("0x1111111111111111111111111111111111111111", units: 1)])
+        app.paykitUsesUsdt = true
+        host.contactAnswer = { [way = usdt("0x2222222222222222222222222222222222222222", units: 2_000_000)] _, _ in [way] }
+
+        let isUnchanged = try await app.previewContactPayment(PaykitAmount(asset: .usdt, atomic: 2_000_000), host: host, decodeInvoice: decoded)
+
+        XCTAssertFalse(isUnchanged)
+        XCTAssertEqual(host.contactAsks.map(\.amount), [PaykitUsdt.amount(units: 2_000_000)])
+        XCTAssertEqual(app.paykitDestination?.units, 2_000_000)
+        XCTAssertEqual(app.paykitDestination(for: .onchain)?.value, address)
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, address)
+    }
+
+    func testARefusedPreviewLeavesTheReviewAndSaysWhy() async throws {
+        open([way(.onchain, address, sats: 1)])
+        let shown = app.contactPaymentContext
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")) }
+
+        do {
+            _ = try await preview(1500)
+            XCTFail("Nothing says where this amount goes")
+        } catch {
+            XCTAssertEqual(error as? PaykitSendRefused, PaykitSendRefused(reason: "transport", message: t("other__try_again")))
+        }
+        XCTAssertEqual(app.contactPaymentContext, shown)
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, address)
+    }
+
+    func testAnAnswerForASendThatWasReplacedIsDropped() async throws {
+        open([way(.onchain, address, sats: 1)])
+        host.contactAnswer = { [app = app!, way = way(.onchain, otherAddress, sats: 1500)] _, _ in
+            DispatchQueue.main.sync { MainActor.assumeIsolated { app.resetSendState() } }
+            return [way]
+        }
+
+        do {
+            _ = try await preview(1500)
+            XCTFail("The send is gone")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertNil(app.contactPaymentContext)
+        XCTAssertNil(app.scannedOnchainInvoice)
+    }
+
+    func testTheNewReviewTakesThePlaceOfTheOneThatWasApproved() {
+        let usdt = SendRoute.usdt(recipient: "old", amount: "2")
+        let newUsdt = SendRoute.usdt(recipient: "new", amount: "2")
+        let cases: [(root: SendRoute, path: [SendRoute], route: SendRoute, newRoot: SendRoute, newPath: [SendRoute])] = [
+            (.amount, [.confirm], .confirm, .amount, [.confirm]),
+            (.options, [.contact, .amount, .confirm, .hardwareSign], .confirm, .options, [.contact, .amount, .confirm]),
+            (.options, [.contact, .amount, .confirm], .amount, .options, [.contact, .amount]),
+            (.amount, [.lnurlPayConfirm], .amount, .amount, []),
+            (.lnurlPayAmount, [.lnurlPayConfirm], .lnurlPayConfirm, .lnurlPayAmount, [.lnurlPayConfirm]),
+            (.lnurlPayAmount, [.lnurlPayConfirm], .amount, .amount, []),
+            (.lnurlPayAmount, [], .amount, .amount, []),
+            (.options, [.contact, .lnurlPayAmount], .amount, .options, [.contact, .amount]),
+            (.confirm, [], .confirm, .confirm, []),
+            (.confirm, [.hardwareSign], .confirm, .confirm, []),
+            (.lnurlPayConfirm, [], .confirm, .confirm, []),
+            (.amount, [usdt], newUsdt, .amount, [newUsdt]),
+        ]
+        for (root, path, route, newRoot, newPath) in cases {
+            let next = PaymentNavigationHelper.replacingReview(in: path, root: root, with: route)
+            XCTAssertEqual(next.root, newRoot, "\(root) \(path) \(route)")
+            XCTAssertEqual(next.path, newPath, "\(root) \(path) \(route)")
+        }
+    }
+
+    // MARK: Helpers
+
+    private func open(_ destinations: [PaykitDestination]) {
+        app.resetSendState()
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "contact", destinations: destinations)
+        if let onchain = destinations.first(where: { $0.kind == .onchain }) {
+            app.scannedOnchainInvoice = onchainInvoice(onchain.value)
+        }
+    }
+
+    private func preview(_ sats: UInt64, again: Bool = false, hwSend: HwSendCoordinator? = nil) async throws -> Bool {
+        try await app.previewContactPayment(
+            PaykitAmount(asset: .btc, atomic: sats), again: again, hwSend: hwSend, host: host, decodeInvoice: decoded
+        )
+    }
+
+    private func decoded(_ value: String) async throws -> BitkitCore.Scanner {
+        switch value {
+        case "invoice": .lightning(invoice: invoice(value))
+        case let uri where uri.hasPrefix("lnurl"): .lnurlPay(data: lnurl(minimumSats: 1, uri: uri))
+        default: .onChain(invoice: onchainInvoice(value))
+        }
+    }
+
+    private func onchainInvoice(_ address: String) -> OnChainInvoice {
+        OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil)
+    }
+
+    private func invoice(_ bolt11: String) -> LightningInvoice {
+        LightningInvoice(
+            bolt11: bolt11, paymentHash: Data([1]), amountSatoshis: 0, timestampSeconds: 1, expirySeconds: 3600, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+    }
+
+    private func lnurl(minimumSats: UInt64, uri: String = "lnurl") -> LnurlPayData {
+        LnurlPayData(
+            uri: uri, callback: "https://example.com/callback", minSendable: minimumSats * 1000, maxSendable: 100_000_000,
+            metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+        )
+    }
+
+    private func way(_ kind: PaykitDestinationKind, _ payload: String, sats: UInt64, isPublic: Bool = false) -> PaykitDestination {
+        PaykitDestination(
+            appId: Data([4]), endpoint: kind.testEndpoint, payload: payload, payloadHash: Data(payload.utf8),
+            amount: PaykitBitcoin.amount(sats: sats), isPublic: isPublic
+        )
+    }
+
+    private func usdt(_ address: String, units: UInt64) -> PaykitDestination {
+        PaykitDestination(
+            appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: address, payloadHash: Data(address.utf8),
+            amount: PaykitUsdt.amount(units: units)
+        )
+    }
+}
+
+private extension PaykitDestinationKind {
+    var testEndpoint: String {
+        switch self {
+        case .bolt11: PaykitBitcoin.lightningBolt11
+        case .lnurl: PaykitBitcoin.lightningLnurl
+        case .onchain: "btc-regtest-p2wpkh"
+        case .usdt: PaykitUsdt.identifier
+        }
+    }
+}

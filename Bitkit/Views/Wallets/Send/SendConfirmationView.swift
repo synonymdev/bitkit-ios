@@ -32,6 +32,8 @@ struct SendConfirmationView: View {
     var onRunChange: (Bool) -> Void = { _ in }
     /// The contact payment's route and funding source are settled, so the sheet may hold a Savings route for its sync.
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
+    /// Shows the review of where the payment goes now, once the payee's details changed since this one.
+    var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: RequestId?
@@ -51,6 +53,7 @@ struct SendConfirmationView: View {
     @State private var walletSwitchRun: WalletSwitchRun?
     @State private var manualCoinsRequestedContext: ConfirmationContext?
     @State private var isPreparingDirectOnchainSend = false
+    @State private var isPreviewingContact = false
     /// The hardware wallet Confirm switched to because Savings could not pay the fixed amount.
     @State private var savingsFallbackWalletId: String?
     @State private var onchainFeeCalculationId: Int?
@@ -527,14 +530,7 @@ struct SendConfirmationView: View {
                     presentationID = sheets.activeSheetConfiguration?.presentationID
                 }
                 guard preparingRequest == nil, !isRequestSetupPending, !returnToAmountReviewIfNeeded() else { return }
-                ensureSendAmountFromScannedInvoicesIfNeeded()
-                await routeContactPaymentOnConfirm()
-                if prepareRequestCoinsIfNeeded() {
-                    return
-                }
-                await selectCoinsForDirectOnchainSendIfNeeded()
-                await calculateTransactionFee()
-                await calculateRoutingFee()
+                await prepareReview()
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -579,6 +575,32 @@ struct SendConfirmationView: View {
                 guard preparingRequest == nil, previous.last == .amount, path.isEmpty, requiresAmountReview, !amountIsRoot else { return }
                 _ = returnToAmountReviewIfNeeded()
             }
+    }
+
+    private func prepareReview() async {
+        ensureSendAmountFromScannedInvoicesIfNeeded()
+        await previewContactAmount()
+        await routeContactPaymentOnConfirm()
+        if prepareRequestCoinsIfNeeded() {
+            return
+        }
+        await selectCoinsForDirectOnchainSendIfNeeded()
+        await calculateTransactionFee()
+        await calculateRoutingFee()
+    }
+
+    /// An invoice for one amount opens here without an amount screen, and a fee approved anew can lower the most a contact is
+    /// sent, so where the payment goes is asked for the amount shown.
+    private func previewContactAmount() async {
+        guard let sats = wallet.sendAmountSats, !app.paykitUsesUsdt else { return }
+        isPreviewingContact = true
+        defer { isPreviewingContact = false }
+        do {
+            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: sats), hwSend: hwSend)
+        } catch is CancellationError {
+        } catch {
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: error.localizedDescription)
+        }
     }
 
     private var confirmationContent: some View {
@@ -1047,6 +1069,7 @@ struct SendConfirmationView: View {
         guard !isSubmittingPayment else { return }
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
+        let reviewedDestination = app.paykitDestination
         guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,
               refusedRouteSource != app.selectedWalletToPayFrom,
               !prepareRequestCoinsIfNeeded(), !isPreparingOnchainSend else { throw CancellationError() }
@@ -1099,6 +1122,7 @@ struct SendConfirmationView: View {
                 }
             }
         }
+        try app.ensurePaysReviewed(reviewedDestination)
 
         if hwSend.isActive {
             let consentedToNewSignature = warnings.contains(.retainedHardwarePayment)
@@ -1122,7 +1146,16 @@ struct SendConfirmationView: View {
             }
             navigationPath.append(.hardwareSign)
         } else if let context = app.contactPaymentContext {
-            try await payContact(context, reviewedFeeSats: reviewedFeeSats)
+            do {
+                try await payContact(context, reviewedFeeSats: reviewedFeeSats)
+            } catch is PaykitDestinationChanged {
+                await onDestinationChanged(context)
+                if app.ownsContactPaymentContext(context), !screenVisit.isLeft {
+                    await prepareReview()
+                }
+                // Resets the swipe, so the details now shown get their own swipe.
+                throw CancellationError()
+            }
         } else {
             try await performPayment(reviewedFeeSats: reviewedFeeSats)
         }
@@ -1147,6 +1180,7 @@ struct SendConfirmationView: View {
                     miningFeeSats: feeSats, address: address, amountSats: sats, isMaxAmount: plan.sendMax, feeRate: feeRate,
                     utxos: wallet.selectedUtxos
                 ))
+                await previewContactAmount()
                 // Resets the swipe, so the actual fee gets its own swipe, warnings and authentication.
                 throw CancellationError()
             }
@@ -1162,6 +1196,8 @@ struct SendConfirmationView: View {
             await send.follow(payment, to: route, in: app)
             navigationPath.append(route)
         } catch let error as CancellationError {
+            throw error
+        } catch let error as PaykitDestinationChanged {
             throw error
         } catch {
             Logger.error("Paykit payment not sent: \(error)", context: "SendConfirmation")
@@ -1379,10 +1415,11 @@ struct SendConfirmationView: View {
         isAmountReviewRequired: Bool = false,
         isPreparingOnchainSend: Bool = false,
         isRouteRefused: Bool = false,
-        isAwaitingSavingsSync: Bool = false
+        isAwaitingSavingsSync: Bool = false,
+        isPreviewingContact: Bool = false
     ) -> Bool {
         isAwaitingSavingsSync || isAmountReviewRequired || isPreparingRequest || isSetupPending || isPreparingWallet || isPreparingOnchainSend ||
-            isRouteRefused
+            isRouteRefused || isPreviewingContact
             || isHardwareConfirmationUnavailable
             || isFeeRateMissing(walletType: walletType, isHardwarePayment: isHardwarePayment, feeRate: feeRate)
     }
@@ -1413,7 +1450,8 @@ struct SendConfirmationView: View {
                     hasSavingsHistory: wallet.hasSavingsHistory,
                     hasSyncedOnchain: wallet.hasSyncedOnchainSinceStart,
                     transactionFee: transactionFee
-                )
+                ),
+            isPreviewingContact: isPreviewingContact
         )
     }
 

@@ -6,7 +6,17 @@ import os
 import Paykit
 import XCTest
 
+private extension PaykitWalletRequests {
+    /// After a receive that just read the feed to its end.
+    func afterReceive(_ wallet: PaykitRequestsWallet) async {
+        await afterReceive(wallet, end: .complete, returnedAt: Date())
+    }
+}
+
 final class PaykitWalletRequestsTests: XCTestCase {
+    /// An invoice for 20 sats.
+    private static let invoice = ChannelFreeRailTests.invoice
+
     private struct SendFailed: Error {}
 
     private actor FakeWallet: PaykitRequestsWallet, PaykitContactsWallet {
@@ -159,6 +169,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func payRequest(id: RequestId, options: PaymentOptions) async throws -> PaymentResult {
             await beforePaying?()
+            calls.append("pay")
             payCalls.append(PayCall(id: id, options: options, stagedPlan: plans.current))
             if let begins {
                 plans.began(attemptId: begins)
@@ -205,6 +216,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return try sendResult.get()
         }
 
+        /// What the feed holds of the last request sent, though its send had no answer.
+        private var recordsOfSent: (@Sendable ((peer: Data, draft: RequestDraft)) -> [PayeeRequest])?
+
+        func set(recordsOfSent: @escaping @Sendable ((peer: Data, draft: RequestDraft)) -> [PayeeRequest]) {
+            self.recordsOfSent = recordsOfSent
+        }
+
         /// Runs before each read of the activity, which fails as this does.
         private var beforeActivity: (@Sendable () throws -> Void)?
 
@@ -214,6 +232,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func payeeActivity() async throws -> [PayeeRequest] {
             try beforeActivity?()
+            if let recordsOfSent {
+                return drafts.last.map { recordsOfSent(($0.peer, $0.draft)) } ?? []
+            }
             return activity.count > 1 ? activity.removeFirst() : activity.first ?? []
         }
 
@@ -279,7 +300,36 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return outcomes
         }
 
-        func catchUp() async throws {}
+        /// The feed reads and payments, in the order they came.
+        private(set) var calls: [String] = []
+        private var catchUpError: Error?
+
+        func set(catchUpError: Error?) {
+            self.catchUpError = catchUpError
+        }
+
+        /// Where the feed reads end, in turn; the last one repeats.
+        private var readEnds: [PaykitFeedReadEnd] = [.complete]
+
+        func set(readEnds: [PaykitFeedReadEnd]) {
+            self.readEnds = readEnds
+        }
+
+        /// Runs while a send's outcome is looked up, as a feed read that lands meanwhile would.
+        private var duringCatchUp: (@Sendable () async -> Void)?
+
+        func set(duringCatchUp: @escaping @Sendable () async -> Void) {
+            self.duringCatchUp = duringCatchUp
+        }
+
+        func catchUp() async throws -> PaykitFeedReadEnd {
+            calls.append("receive")
+            await duringCatchUp?()
+            if let catchUpError {
+                throw catchUpError
+            }
+            return readEnds.count > 1 ? readEnds.removeFirst() : readEnds[0]
+        }
 
         func allowList() async throws -> AllowList {
             AllowList(peers: [], deny: Array(blocked), flagged: [], inviteCodes: [])
@@ -348,6 +398,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         walletAvailable: Bool = true,
         received: PaykitReceivedPayments = PaykitReceivedPayments { _ in nil },
         destinations: PaykitDestinationWallet? = nil,
+        canPayWithoutRequest: Bool = false,
+        lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> PaykitWalletRequests {
@@ -362,13 +414,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
             plans: plans,
             effects: { effects },
             destinationWallet: { destinations },
+            canPayWithoutRequest: { canPayWithoutRequest },
+            lnurl: lnurl,
             received: received,
             now: now
         )
     }
 
     private let requestId = RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 1, count: 32))
-    private let lightningPlan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500)
+    private let lightningPlan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, destination: PaykitDestination(
+        appId: Data([4]), endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", payloadHash: Data([6]),
+        amount: PaykitBitcoin.amount(sats: 1500)
+    ))
+
+    /// `plan` as a review stages it, with where the payment goes.
+    private func named(_ plan: PaykitPaymentPlan) -> PaykitPaymentPlan {
+        var plan = plan
+        plan.destination = destination(plan.rail == .onchain ? "btc-regtest-p2wpkh" : PaykitBitcoin.lightningBolt11)
+        return plan
+    }
 
     private func refusing(_ refusal: PaymentRefusal, code: String = "payment_refused") -> PaymentResult {
         PaymentResult(decision: .error(error: .NeedsUser(failure: PaykitFakeFailure(code: code, refusal: refusal))), publicFailures: [])
@@ -403,6 +467,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         PayeeRequest(
             record: Data([record]), payer: Data(repeating: 4, count: 32), requestHash: hash, amount: nil, label: nil, attemptId: attemptId,
             status: status, divergent: false, recurring: recurring, periods: []
+        )
+    }
+
+    private static let ownEndpoints = [
+        ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1own"),
+        ListEndpoint(identifier: "btc-regtest-p2wpkh", payload: "bcrt1qown"),
+    ]
+
+    /// The payee's record of a request sent as `sent`, or of one that differs from it.
+    private static func record(
+        of sent: (peer: Data, draft: RequestDraft), hash: Data, payer: Data? = nil, reference: String? = nil, amount: Amount? = nil,
+        endpoints: [ListEndpoint]? = nil, label: String? = nil, status: PayeeStatus = .requested, attemptId: String? = nil
+    ) -> PayeeRequest {
+        PayeeRequest(
+            record: hash, payer: payer ?? sent.peer, requestHash: hash, paymentReference: reference ?? sent.draft.paymentReference,
+            destination: endpoints.map { .endpoints(endpoints: $0) } ?? sent.draft.destination, amount: amount ?? sent.draft.amount, label: label,
+            attemptId: attemptId, status: status, divergent: false, recurring: false, periods: []
         )
     }
 
@@ -911,6 +992,39 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAPaymentDeadlineThatPassesWhileTheSendWaitsStopsThePayment() async throws {
+        let seller = try key(5)
+        let (deadline, later): (UInt64, UInt64) = (2_000_000_000_000, 2_000_000_060_000)
+        // The proposal's expiry and the payment deadline, of which the earlier one counts.
+        let ends: [(expiry: UInt64?, deadline: UInt64?)] = [(nil, deadline), (later, deadline), (deadline, later), (deadline, nil)]
+        for end in ends {
+            let request = OneTimeRequest(
+                id: RequestId(payee: seller.bytes, requestHash: Data(repeating: 1, count: 32)), record: Data([1]),
+                amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: end.expiry,
+                paymentDeadlineMs: end.deadline, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+            )
+            await wallet.set(requests: [request])
+            let clock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 2_000_000_000))
+            let sends = OSAllocatedUnfairLock(initialState: [Bool]())
+            let plans = try XCTUnwrap(plans)
+            await wallet.set(beforePaying: {
+                let check = PaykitRailCancellation.$request.withValue(plans.current?.request) { PaykitRailCancellation.submissionCheck() }
+                for passed in [0, 0.001] {
+                    clock.withLock { $0 = Date(timeIntervalSince1970: 2_000_000_000 + passed) }
+                    let goesOut = (try? check()) != nil
+                    sends.withLock { $0.append(goesOut) }
+                }
+            })
+
+            _ = try await host(now: { clock.withLock { $0 } }).pay(request.id, plan: lightningPlan)
+
+            XCTAssertEqual(sends.withLock { $0 }, [true, false], "\(end)")
+            let shown = PaykitIncomingRequest(request, payee: seller.publicKey)
+            XCTAssertEqual(shown.expiresAt, Date(timeIntervalSince1970: 2_000_000_000), "\(end)")
+            XCTAssertEqual(shown.shown(beingPaid: [], at: Date(timeIntervalSince1970: 2_000_000_001)).status, .expired, "\(end)")
+        }
+    }
+
     func testARequestThatEndsBeforeItsPaymentIsSentAgainStopsThat() async throws {
         let wallet = try XCTUnwrap(wallet)
         let seller = try key(5)
@@ -1026,9 +1140,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             EndpointCandidate(id: 2, identifier: "btc-regtest-p2wpkh", payload: "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"),
         ]
         let choices: [(plan: PaykitPaymentPlan, endpoint: UInt32)] = [
-            (.spending(sats: 1500, onchainFeeCapSats: nil), 1),
-            (PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 5, savingsFeeCapSats: 700), 2),
-            (PaykitPaymentPlan(rail: .onchain, amountSats: 1500, viaSpending: true, spendingFeeCapSats: 300), 2),
+            (named(.spending(sats: 1500, onchainFeeCapSats: nil)), 1),
+            (named(PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 5, savingsFeeCapSats: 700)), 2),
+            (named(PaykitPaymentPlan(rail: .onchain, amountSats: 1500, viaSpending: true, spendingFeeCapSats: 300)), 2),
         ]
 
         for choice in choices {
@@ -1065,45 +1179,84 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     // MARK: Destinations
 
-    /// The wallet calls Paykit's next releases add, which refuse a price made by a rate until the review showed it.
+    /// Shows destinations as Paykit does: one at a time, the first the payment method answers that isn't refused.
     private actor FakeDestinations: PaykitDestinationWallet {
         private(set) var asked: [PaymentOptions] = []
+        private(set) var amounts: [Amount] = []
         private(set) var paid: [(payee: Data, amount: Amount, options: PaymentOptions)] = []
-        private let destinations: [PaykitDestination]
+        private(set) var previews: [PaykitPreview?] = []
+        private(set) var hadPlan = false
+        private var destinations: [PaykitDestination]
         private let price: PaykitFakeRefusal?
+        /// The endpoints refused whatever the user confirmed.
+        private let refused: Set<String>
         private let plans: PaykitPaymentPlans
-        private(set) var previewed: [Bool] = []
 
-        init(_ destinations: [PaykitDestination], price: PaykitFakeRefusal? = nil, plans: PaykitPaymentPlans) {
+        init(_ destinations: [PaykitDestination], price: PaykitFakeRefusal? = nil, refused: Set<String> = [], plans: PaykitPaymentPlans) {
             self.destinations = destinations
             self.price = price
+            self.refused = refused
             self.plans = plans
         }
 
-        func requestDestinations(id _: RequestId, options: PaymentOptions) async throws -> [PaykitDestination] {
+        /// What the payee lists from now on.
+        func set(destinations: [PaykitDestination]) {
+            self.destinations = destinations
+        }
+
+        /// How a payment that names a listed destination ends.
+        private var answer: Result<PaymentResult, Error> = .success(
+            PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: [])
+        )
+
+        func set(answer: Result<PaymentResult, Error>) {
+            self.answer = answer
+        }
+
+        func requestDestinationPreview(id _: RequestId, options: PaymentOptions) async throws -> ShownDestination {
+            try preview(options)
+        }
+
+        func contactDestinationPreview(payee _: Data, amount: Amount, options: PaymentOptions) async throws -> ShownDestination {
+            amounts.append(amount)
+            return try preview(options)
+        }
+
+        private func preview(_ options: PaymentOptions) throws -> ShownDestination {
             asked.append(options)
-            previewed.append(plans.isPreviewing && plans.current == nil)
+            previews.append(plans.preview)
+            hadPlan = hadPlan || plans.current != nil
+            plans.offers(destinations.map { PaykitPreview.Endpoint(identifier: $0.endpoint, payload: $0.payload) })
+            let only = plans.preview?.only
+            let answered = destinations.filter { only == nil || (only?.identifier == $0.endpoint && only?.payload == $0.payload) }
+            guard let shown = answered.first(where: { !refused.contains($0.endpoint) }) else {
+                throw WalletError.NotSent(failure: PaykitFakeFailure(code: "unsupported"))
+            }
             if let price, !options.confirmedRefusals.contains(where: { $0 === price }) {
                 throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "priced_by_rate", refusal: price))
             }
-            return destinations
-        }
-
-        func contactDestinations(payee _: Data, amount _: Amount, options: PaymentOptions) async throws -> [PaykitDestination] {
-            asked.append(options)
-            return destinations
+            return ShownDestination(
+                appId: shown.appId, identifier: shown.endpoint, payload: shown.payload, payloadHash: shown.payloadHash, amount: shown.amount
+            )
         }
 
         func payWithoutRequest(payee: Data, amount: Amount, options: PaymentOptions) async throws -> PaymentResult {
+            let isListed = destinations.contains {
+                $0.endpoint == options.endpoint && $0.payloadHash == options.expectedPayloadHash && $0.amount == options.expectedAmount
+            }
+            guard isListed else {
+                let changed = PaykitFakeFailure(code: "destination_changed")
+                return PaymentResult(decision: .error(error: .NeedsUser(failure: changed)), publicFailures: [])
+            }
             paid.append((payee, amount, options))
-            return PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: [])
+            return try answer.get()
         }
     }
 
-    private func destination(_ endpoint: String, amount: Amount = PaykitBitcoin.amount(sats: 1500), appId: UInt8 = 4) -> PaykitDestination {
-        PaykitDestination(
-            appId: Data([appId]), endpoint: endpoint, payload: "payload", payloadHash: Data([5]), amount: amount
-        )
+    private func destination(
+        _ endpoint: String, amount: Amount = PaykitBitcoin.amount(sats: 1500), payload: String = "payload"
+    ) -> PaykitDestination {
+        PaykitDestination(appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: amount)
     }
 
     func testPayingAReviewedRequestNamesItsDestinationAndWhatTheReviewShowed() async throws {
@@ -1126,11 +1279,263 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(calls.count, 2)
         XCTAssertEqual(calls.first?.options.endpoint, "btc-regtest-p2wpkh")
         XCTAssertEqual(calls.first?.options.listApp, Data([4]))
+        XCTAssertEqual(calls.first?.options.expectedPayloadHash, Data([5]), "A payload that replaced it is never paid")
+        XCTAssertEqual(calls.first?.options.expectedAmount, PaykitBitcoin.amount(sats: 1500))
         XCTAssertEqual(calls.first?.options.confirmedRefusals.count, 1)
         XCTAssertTrue(calls.first?.options.confirmedRefusals.first === held)
         XCTAssertEqual(calls.last?.options.confirmedRefusals.isEmpty, true)
-        let previewed = await destinations.previewed
-        XCTAssertEqual(previewed, [true], "Nothing could be paid while the review was made")
+        let (previews, hadPlan, asked) = await (destinations.previews, destinations.hadPlan, destinations.asked)
+        XCTAssertEqual(previews, [PaykitPreview()])
+        XCTAssertFalse(hadPlan, "Nothing could be paid while the review was made")
+        XCTAssertTrue(asked.allSatisfy { $0.endpoint == nil && $0.expectedPayloadHash == nil }, "Paykit takes no such name in a preview")
+    }
+
+    func testEachWayToPayIsPreviewedByItselfAndARefusedOneIsLeftOut() async throws {
+        let bolt11 = PaykitBitcoin.lightningBolt11
+        let shown = [
+            destination("refused", payload: "none"), destination(bolt11, payload: "lnbcrt1"), destination("btc-regtest-p2wpkh"),
+        ]
+        let destinations = FakeDestinations(shown, refused: ["refused"], plans: plans)
+
+        let offered = try await host(destinations: destinations).destinations(of: requestId, held: nil)
+
+        XCTAssertEqual(offered, [shown[1], shown[2]])
+        let previews = await destinations.previews
+        XCTAssertEqual(previews.map { $0?.only?.payload }, [nil, "none", "payload"])
+    }
+
+    func testAnLnurlThatRefusesTheAmountGivesWayToAnotherWayToPay() async throws {
+        let onchain = destination("btc-regtest-p2wpkh")
+        let msats = 1_500_000 as UInt64
+        let cases: [(limits: (min: UInt64, max: UInt64)?, isLeftOut: Bool)] = [
+            ((1000, msats), false), ((msats + 1, 9_000_000), true), ((1000, msats - 1), true), (nil, true),
+        ]
+        for (limits, isLeftOut) in cases {
+            let lnurl = destination(PaykitBitcoin.lightningLnurl, payload: "lnurl1xyz")
+            let pay = PaykitLnurlPay.fake(limits: limits)
+            let both = host(destinations: FakeDestinations([lnurl, onchain], plans: plans), lnurl: pay)
+            let alone = host(destinations: FakeDestinations([lnurl], plans: plans), lnurl: pay)
+
+            let offered = try await both.destinations(of: requestId, held: nil)
+            let only = try await alone.destinations(of: requestId, held: nil)
+
+            XCTAssertEqual(offered, isLeftOut ? [onchain] : [lnurl, onchain], "\(String(describing: limits))")
+            XCTAssertEqual(only, [lnurl], "Without another way its own screen says why")
+        }
+    }
+
+    func testAContactsWaysToPayAreFoundWithoutJudgingAnAmountNobodyEntered() async throws {
+        let contact = try key(1)
+        let sat = PaykitBitcoin.amount(sats: 1)
+        let shown = [
+            destination(PaykitBitcoin.lightningLnurl, amount: sat, payload: "lnurl1xyz"), destination("btc-regtest-p2wpkh", amount: sat),
+        ]
+        let destinations = FakeDestinations(shown, plans: plans)
+        let host = host(destinations: destinations, canPayWithoutRequest: true, lnurl: .fake(limits: (2000, 9_000_000)))
+
+        let found = try await host.destinations(ofContact: contact.publicKey, amount: sat, isEntered: false, isPublic: false)
+        let entered = try await host.destinations(ofContact: contact.publicKey, amount: sat, isEntered: true, isPublic: false)
+
+        XCTAssertEqual(found, shown)
+        XCTAssertEqual(entered, [shown[1]], "The entered amount counts")
+        let previews = await destinations.previews
+        XCTAssertEqual(previews.map { $0?.judgesAmount }, [false, false, true, true])
+    }
+
+    func testPayingAContactNamesTheDestinationShownInItsMode() async throws {
+        let contact = try key(1)
+        for isPublic in [false, true] {
+            let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+            let host = host(destinations: destinations, canPayWithoutRequest: true)
+            let offered = try await host.destinations(
+                ofContact: contact.publicKey, amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: isPublic
+            )
+
+            _ = try await host.payContact(contact.publicKey, plan: PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: offered[0]))
+
+            let (asked, paid) = await (destinations.asked, destinations.paid)
+            XCTAssertEqual(asked.map(\.publicEndpointsConfirmed), [isPublic])
+            XCTAssertEqual(paid.map(\.payee), [contact.bytes])
+            XCTAssertEqual(paid.map(\.amount), [PaykitBitcoin.amount(sats: 1500)])
+            XCTAssertEqual(paid.map(\.options.endpoint), ["btc-regtest-p2wpkh"])
+            XCTAssertEqual(paid.map(\.options.listApp), [Data([4])])
+            XCTAssertEqual(paid.map(\.options.expectedPayloadHash), [Data([5])])
+            XCTAssertEqual(paid.map(\.options.expectedAmount), [PaykitBitcoin.amount(sats: 1500)])
+            XCTAssertEqual(paid.map(\.options.publicEndpointsConfirmed), [isPublic])
+        }
+    }
+
+    func testAnLnurlIsAskedForItsInvoiceOnceBeforeTheRequestIsPaid() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let asked = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let host = host(lnurl: .fake(limits: (1000, 9_000_000)) { msats, comment in
+            asked.withLock { $0.append("\(msats) \(comment ?? "")") }
+            return Self.invoice
+        })
+        var plan = PaykitPaymentPlan(rail: .lightning, amountSats: 20)
+        plan.destination = destination(PaykitBitcoin.lightningLnurl, amount: PaykitBitcoin.amount(sats: 20), payload: "lnurl1xyz")
+        plan.lnurlComment = "For rent"
+        let invoicesBeforePaying = OSAllocatedUnfairLock(initialState: 0)
+        await wallet.set(beforePaying: { invoicesBeforePaying.withLock { $0 = asked.withLock(\.count) } })
+
+        _ = try await host.pay(requestId, plan: plan)
+
+        XCTAssertEqual(asked.withLock { $0 }, ["20000 For rent"])
+        XCTAssertEqual(invoicesBeforePaying.withLock { $0 }, 1)
+        let (calls, payCalls) = await (wallet.calls, wallet.payCalls)
+        XCTAssertEqual(calls, ["receive", "pay"], "The feed is read once the slow work is done")
+        XCTAssertEqual(payCalls.first?.stagedPlan?.lnurlInvoice, Self.invoice)
+    }
+
+    func testAnLnurlThatGivesNoInvoiceForTheAmountPaysNothing() async throws {
+        let onlyMore = PaykitLnurlPay.fake(limits: (20001, 9_000_000)) { _, _ in Self.invoice }
+        let onlyLess = PaykitLnurlPay.fake(limits: (1, 19999)) { _, _ in Self.invoice }
+        let another = PaykitLnurlPay.fake(limits: (1, 9_000_000)) { _, _ in Self.invoice }
+        let cases: [(lnurl: PaykitLnurlPay, sats: UInt64, reason: String?)] = [
+            (onlyMore, 20, PaykitPaymentRefusal.belowMinimum.rawValue), (onlyLess, 20, PaykitPaymentRefusal.aboveMaximum.rawValue),
+            (another, 21, PaykitPaymentRefusal.invoiceAmountDiffers.rawValue), (.fake(limits: nil), 20, nil),
+        ]
+        for (lnurl, sats, reason) in cases {
+            var plan = PaykitPaymentPlan(rail: .lightning, amountSats: sats)
+            plan.destination = destination(PaykitBitcoin.lightningLnurl, amount: PaykitBitcoin.amount(sats: sats), payload: "lnurl1xyz")
+            do {
+                _ = try await host(lnurl: lnurl).pay(requestId, plan: plan)
+                XCTFail("\(reason ?? "No invoice")")
+            } catch {
+                XCTAssertEqual((error as? PaykitSendRefused)?.reason, reason)
+            }
+        }
+        let calls = await wallet.payCalls
+        XCTAssertTrue(calls.isEmpty, "A refused invoice uses up no attempt")
+    }
+
+    func testAPaymentReadsTheFeedFirstUnlessItWasJustRead() async throws {
+        let now = Date(timeIntervalSince1970: 1000)
+        let host = host(now: { now })
+        let wallet = try XCTUnwrap(wallet)
+        let cases: [(age: TimeInterval?, reads: Bool)] = [(nil, true), (0, false), (4, false), (5, true), (-1, true)]
+        for (age, reads) in cases {
+            if let age {
+                // What runs after the receive can take a while, which its age counts too.
+                await host.afterReceive(wallet, end: .complete, returnedAt: now.addingTimeInterval(-age))
+            }
+            let before = await wallet.calls.count
+
+            _ = try await host.pay(requestId, plan: lightningPlan)
+
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), reads ? ["receive", "pay"] : ["pay"], "\(String(describing: age))")
+        }
+    }
+
+    func testAFeedNotReadToItsEndIsReadBeforeAPayment() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        for end in [PaykitFeedReadEnd.incomplete, .more] {
+            let host = host()
+            await host.afterReceive(wallet, end: end, returnedAt: Date())
+            let before = await wallet.calls.count
+
+            _ = try await host.pay(requestId, plan: lightningPlan)
+
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), ["receive", "pay"], "\(end)")
+        }
+    }
+
+    func testAFeedThatCantBeReadDoesntStopAPayment() async throws {
+        await wallet.set(catchUpError: URLError(.timedOut))
+
+        let result = try await host().pay(requestId, plan: lightningPlan).result
+
+        XCTAssertEqual(result, .outcome(.pending(attemptId: "a1")))
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["receive", "pay"])
+    }
+
+    @MainActor
+    func testAnAddressReplacedBetweenReviewAndTapIsReviewedAgainBeforeAnythingIsPaid() async throws {
+        let contact = try key(1)
+        func listed(_ address: String, _ sats: UInt64) -> PaykitDestination {
+            PaykitDestination(
+                appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: address, payloadHash: Data(address.utf8),
+                amount: PaykitBitcoin.amount(sats: sats)
+            )
+        }
+        let destinations = FakeDestinations([listed("bcrt1qold", 1500)], plans: plans)
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let app = AppViewModel()
+        app.contactPaymentContext = ContactPaymentContext(publicKey: contact.publicKey, destinations: [listed("bcrt1qold", 1)])
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qold", amountSatoshis: 0, label: nil, message: nil, params: nil)
+        func preview(again: Bool) async throws {
+            try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: 1500), again: again, host: host) {
+                .onChain(invoice: OnChainInvoice(address: $0, amountSatoshis: 0, label: nil, message: nil, params: nil))
+            }
+        }
+        func pay() async throws -> PaykitPayment? {
+            let send = try PaykitSend(context: XCTUnwrap(app.contactPaymentContext), host: host)
+            return try await send.pay(send.plan(rail: .onchain, sats: 1500, destination: app.paykitDestination), isShown: { true })
+        }
+        try await preview(again: false)
+
+        await destinations.set(destinations: [listed("bcrt1qnew", 1500)])
+        do {
+            _ = try await pay()
+            XCTFail("The review showed another address")
+        } catch is PaykitDestinationChanged {}
+        var paid = await destinations.paid
+        XCTAssertEqual(paid.count, 0)
+
+        try await preview(again: true)
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, "bcrt1qnew")
+        paid = await destinations.paid
+        XCTAssertEqual(paid.count, 0, "The new review pays nothing by itself")
+
+        let payment = try await pay()
+        paid = await destinations.paid
+        XCTAssertEqual(payment?.result, .outcome(.pending(attemptId: "a1")))
+        XCTAssertEqual(paid.map(\.options.expectedPayloadHash), [Data("bcrt1qnew".utf8)])
+    }
+
+    func testAContactsPaymentPaykitCantTellTheOutcomeOfIsNeverRefused() async throws {
+        let contact = try key(1)
+        let shown = destination("btc-regtest-p2wpkh")
+        let destinations = FakeDestinations([shown], plans: plans)
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let errors: [WalletError] = [
+            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Recovery(failure: PaykitFakeFailure(code: "recovery")),
+            .Storage(failure: .Unknown), .RestoreQuestionOpen,
+        ]
+        for error in errors {
+            let answers: [Result<PaymentResult, Error>] = [
+                .failure(error), .success(PaymentResult(decision: .error(error: error), publicFailures: [])),
+            ]
+            for answer in answers {
+                await destinations.set(answer: answer)
+
+                let plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: shown)
+                let result = try await host.payContact(contact.publicKey, plan: plan).result
+
+                XCTAssertEqual(result, .unknown, "\(answer)")
+            }
+        }
+    }
+
+    func testAPaymentThatNamesNoDestinationIsNotMade() async throws {
+        let contact = try key(1)
+        let destinations = FakeDestinations([], plans: plans)
+        let host = host(destinations: destinations, canPayWithoutRequest: true)
+        let unnamed = PaykitPaymentPlan(rail: .lightning, amountSats: 1500)
+
+        for pay in [{ try await host.pay(self.requestId, plan: unnamed) }, { try await host.payContact(contact.publicKey, plan: unnamed) }] {
+            do {
+                _ = try await pay()
+                XCTFail("Paykit would pick where it goes")
+            } catch {
+                XCTAssertEqual(error as? PaykitRequestsError, .unnamedDestination)
+            }
+        }
+        let (calls, paid) = await (wallet.payCalls, destinations.paid)
+        XCTAssertTrue(calls.isEmpty && paid.isEmpty)
     }
 
     func testAPriceARateMadeIsConfirmedOnlyByTheReviewThatShowsIt() async throws {
@@ -1148,13 +1553,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(offered.first?.confirmations.count, 1)
         XCTAssertTrue(offered.first?.confirmations.first === price)
         let asked = await destinations.asked
-        XCTAssertEqual(asked.map(\.confirmedRefusals.count), [0, 1])
+        XCTAssertEqual(asked.map(\.confirmedRefusals.count), [0, 1, 0, 1], "Each way to pay has its own price")
     }
 
-    func testARequestCantBeReviewedUntilPaykitSaysWhereItGoes() async throws {
+    func testARequestCantBeReviewedWithoutAnOpenWallet() async throws {
         do {
             _ = try await host().destinations(of: requestId, held: nil)
-            XCTFail("No Paykit release shows the destinations yet")
+            XCTFail("Nothing says where it goes")
         } catch {
             XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
         }
@@ -1183,7 +1588,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let savings = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 5, savingsFeeCapSats: 700)
 
         for plan in [lightningPlan, savings, .spending(sats: 1500, onchainFeeCapSats: 300)] {
-            _ = try await host().pay(requestId, plan: plan)
+            _ = try await host().pay(requestId, plan: named(plan))
         }
 
         let options = await wallet.payCalls.map(\.options)
@@ -1210,11 +1615,22 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(calls.allSatisfy(\.options.confirmedRefusals.isEmpty))
     }
 
+    func testDetailsReplacedAtTheLastCheckAreReviewedAgain() async throws {
+        await wallet.set(payResult: refusing(
+            PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.destination)), code: "attempt_failed"
+        ))
+
+        let result = try await host().pay(requestId, plan: lightningPlan).result
+
+        XCTAssertEqual(result, .refused(code: "destination_changed"))
+    }
+
     func testAnyOtherRefusalPaysNothingAndIsNeverConfirmed() async throws {
         let refusals: [(PaymentRefusal, String)] = [
             (PaykitFakeRefusal(.blocked(payee: Data([7]), request: requestId, period: nil, amount: PaykitBitcoin.amount(sats: 1500))), "blocked"),
             (PaykitFakeRefusal(.heldAfterRestore(record: Data([3]))), "held_after_restore"),
             (PaykitFakeRefusal(.attemptFailed), "attempt_failed"),
+            (PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.notFound)), "attempt_failed"),
             (PaykitFakeRefusal(.notFound), "not_found"),
         ]
         for (refusal, code) in refusals {
@@ -1679,15 +2095,213 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved, [])
     }
 
-    func testAnUnansweredSendKeepsItsOrder() async throws {
+    func testAnUnansweredSendWhoseRequestTheFeedHoldsIsSent() async throws {
         let payer = try key(2)
+        await wallet.set(readEnds: [.more, .complete])
+        let errors: [WalletError] = [
+            .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Recovery(failure: PaykitFakeFailure(code: "recovery")),
+            .Storage(failure: .Unknown), .RestoreQuestionOpen,
+        ]
+        for (index, error) in errors.enumerated() {
+            let note = index == 0 ? "" : "Coffee\nand cake"
+            let hash = Data(repeating: UInt8(index + 5), count: 32)
+            await wallet.set(recordsOfSent: { [Self.record(of: $0, hash: hash)] })
+            await wallet.set(sendResult: .failure(error))
+
+            let sent = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: note, expiresAt: nil, endpoints: Self.ownEndpoints)
+
+            XCTAssertEqual(sent.requestHash, hash)
+            XCTAssertEqual(sent.status, .requested)
+            XCTAssertEqual(orders.saved.last, sent)
+        }
+        let drafts = await wallet.drafts
+        XCTAssertEqual(drafts.count, errors.count, "The payer never gets a second one")
+    }
+
+    func testARequestPaykitRefusedToSendIsNotKept() async throws {
+        let payer = try key(2)
+        let refusals: [WalletError] = [
+            .RetryLater(failure: PaykitFakeFailure(code: "transport_no_connection")), .NeedsUser(failure: PaykitFakeFailure(code: "blocked")),
+            .Permanent(failure: PaykitFakeFailure(code: "unknown")), .NotSigner,
+        ]
+        for refusal in refusals {
+            await wallet.set(sendResult: .failure(refusal))
+            do {
+                _ = try await host().sendRequest(
+                    to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints
+                )
+                XCTFail("The user sees that it wasn't sent")
+            } catch is WalletError {}
+
+            XCTAssertEqual(orders.saved, [])
+        }
+        let calls = await wallet.calls
+        XCTAssertFalse(calls.contains("receive"), "Nothing went out, so there is nothing to look up")
+    }
+
+    func testAnUnansweredSendWhoseRequestTheFeedLacksWasNotSent() async throws {
+        let payer = try key(2)
+        let own = Self.ownEndpoints
+        let others: [@Sendable (Data, RequestDraft) -> PayeeRequest] = [
+            { Self.record(of: ($0, $1), hash: Data([5]), payer: Data(repeating: 9, count: 32)) },
+            { Self.record(of: ($0, $1), hash: Data([5]), reference: "Tea") },
+            { Self.record(of: ($0, $1), hash: Data([5]), amount: PaykitBitcoin.amount(sats: 1600)) },
+            { Self.record(of: ($0, $1), hash: Data([5]), endpoints: [own[0], ListEndpoint(identifier: own[1].identifier, payload: "bcrt1qother")]) },
+            { Self.record(of: ($0, $1), hash: Data([5]), label: "shop") },
+        ]
+        await wallet.set(recordsOfSent: { sent in others.map { $0(sent.peer, sent.draft) } })
 
         do {
-            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: [])
+            _ = try await host().sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: own)
             XCTFail("The send error reaches the caller")
         } catch is SendFailed {}
 
-        XCTAssertEqual(orders.saved.map(\.status), [.sending], "A send that may have landed is matched by the feed later")
+        XCTAssertEqual(orders.saved, [], "The user can send it again")
+    }
+
+    func testAnUnansweredSendStaysSendingUntilTheFeedCanBeRead() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        await wallet.set(recordsOfSent: { [Self.record(of: $0, hash: hash)] })
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+
+        for isOffline in [true, false] {
+            await wallet.set(catchUpError: isOffline ? URLError(.notConnectedToInternet) : nil)
+            await wallet.set(readEnds: [.incomplete])
+            let sent = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+            await host.afterReceive(wallet)
+
+            XCTAssertEqual(sent.status, .sending)
+            XCTAssertNil(sent.requestHash)
+            XCTAssertEqual(orders.saved, [sent], "Neither sent nor failed while something may still be missing")
+
+            await wallet.set(catchUpError: nil)
+            await wallet.set(readEnds: [.complete])
+            await host.afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.map(\.status), [.requested])
+            XCTAssertEqual(orders.saved.map(\.requestHash), [hash])
+            try orders.save([])
+        }
+    }
+
+    func testAnUnansweredSendStaysSendingWhileTheSentRequestsCantBeRead() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        let orders = try XCTUnwrap(orders)
+        await wallet.set(recordsOfSent: { [Self.record(of: $0, hash: hash)] })
+        await wallet.set(beforeActivity: { orders.set(loadError: CocoaError(.fileReadUnknown)) })
+        let host = host()
+
+        let sent = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+
+        XCTAssertEqual(sent.status, .sending)
+        XCTAssertEqual(orders.saved, [sent], "The request may be out, so the user isn't told to send it again")
+
+        orders.set(loadError: nil)
+        await wallet.set(beforeActivity: {})
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.map(\.requestHash), [hash])
+        XCTAssertEqual(orders.saved.map(\.status), [.requested])
+    }
+
+    func testARequestWhoseSendTheAppWasClosedDuringIsDecidedByTheFeed() async throws {
+        let payer = try key(2)
+        func order(_ address: String) -> PaykitSentRequest {
+            PaykitSentRequest(
+                id: UUID(), payer: payer.publicKey, sats: 1500, note: "Coffee", createdAt: Date(), expiresAt: nil, invoice: nil, address: address
+            )
+        }
+        let sent = order("bcrt1qsent")
+        let never = order("bcrt1qnever")
+        orders = PaykitMemorySentRequests([never, sent])
+        wallet = FakeWallet(plans: plans, orders: orders)
+        let hash = Data(repeating: 5, count: 32)
+        let draft = RequestDraft(
+            amount: PaykitBitcoin.amount(sats: 1500),
+            destination: .endpoints(endpoints: [ListEndpoint(identifier: "btc-regtest-p2wpkh", payload: "bcrt1qsent")]), paymentReference: "Coffee",
+            proposalExpiresAtMs: nil, paymentDeadlineMs: nil, acceptedEndpointIdentifiers: nil, conversion: nil, recurrence: nil,
+            periodDeadlineS: nil, perPeriodEndpoints: false, metadataJson: nil, inviteCode: nil
+        )
+        await wallet.set(activity: [[Self.record(of: (payer.bytes, draft), hash: hash)]])
+
+        await host().afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.map(\.status), [.failed, .requested], "The same note to the same payer is told apart by its address")
+        XCTAssertEqual(orders.saved.map(\.requestHash), [nil, hash])
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["receive"])
+    }
+
+    func testOfTwoUnclearSendsToOnePayerForOneAmountOnlyTheOneWithARecordWasSent() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        // The note, and the invoice and address of the two: without a note only their references differ.
+        let cases: [(note: String, first: (String, String), second: (String, String))] = [
+            ("", ("lnbcrt1same", "bcrt1qsame"), ("lnbcrt1same", "bcrt1qsame")),
+            ("Coffee", ("lnbcrt1first", "bcrt1qsame"), ("lnbcrt1second", "bcrt1qsame")),
+            ("Coffee", ("lnbcrt1same", "bcrt1qfirst"), ("lnbcrt1same", "bcrt1qsecond")),
+        ]
+        for (note, first, second) in cases {
+            for sentIndex in 0 ..< 2 {
+                let unclear = [first, second].map { invoice, address in
+                    PaykitSentRequest(
+                        id: UUID(), payer: payer.publicKey, sats: 1500, note: note, createdAt: Date(), expiresAt: nil, invoice: invoice,
+                        address: address
+                    )
+                }
+                let sent = unclear[sentIndex]
+                orders = PaykitMemorySentRequests(unclear)
+                wallet = FakeWallet(plans: plans, orders: orders)
+                let draft = try RequestDraft(
+                    amount: PaykitBitcoin.amount(sats: 1500),
+                    destination: .endpoints(endpoints: [
+                        ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: XCTUnwrap(sent.invoice)),
+                        ListEndpoint(identifier: "btc-regtest-p2wpkh", payload: XCTUnwrap(sent.address)),
+                    ]),
+                    paymentReference: PaykitPaymentReference.make(note: note, orderId: sent.id), proposalExpiresAtMs: nil,
+                    paymentDeadlineMs: nil, acceptedEndpointIdentifiers: nil, conversion: nil, recurrence: nil, periodDeadlineS: nil,
+                    perPeriodEndpoints: false, metadataJson: nil, inviteCode: nil
+                )
+                await wallet.set(activity: [[Self.record(of: (payer.bytes, draft), hash: hash)]])
+
+                await host().afterReceive(wallet)
+
+                let other = 1 - sentIndex
+                XCTAssertEqual(orders.saved[sentIndex].status, .requested, "\(note) \(first) \(second)")
+                XCTAssertEqual(orders.saved[sentIndex].requestHash, hash)
+                XCTAssertEqual(orders.saved[other].status, .failed, "\(note) \(first) \(second)")
+                XCTAssertNil(orders.saved[other].requestHash)
+            }
+        }
+    }
+
+    func testOnlyAReadOfTheWholeFeedSaysThatNoRequestIsMissing() {
+        func end(
+            stopped: Bool = false, more: Bool = false, unlisted: String? = nil, events: [WalletEvent] = [], refused: PaymentRefusal? = nil,
+            scopeKeysAwaited: Bool = false, keyEpochsAwaited: [UInt64] = [], accountGone: Bool = false
+        ) -> PaykitFeedReadEnd {
+            PaykitFeedReadEnd(WalletReceiveReport(
+                generation: 1, sequence: 1, stopped: stopped, more: more, heldCursor: nil, events: events, applied: [],
+                heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
+                certificateRefused: refused, recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited,
+                keyEpochsAwaited: keyEpochsAwaited, accountGone: accountGone, divergent: [], appRecordOwed: nil
+            ))
+        }
+        let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+
+        XCTAssertEqual(end(), .complete)
+        XCTAssertEqual(end(more: true), .more)
+        XCTAssertEqual(end(stopped: true, more: true), .incomplete)
+        XCTAssertEqual(end(unlisted: "listing"), .incomplete)
+        XCTAssertEqual(end(events: [waiting]), .incomplete, "A request this wallet kept may still go out")
+        XCTAssertEqual(end(refused: PaykitFakeRefusal(.notFound)), .incomplete)
+        XCTAssertEqual(end(scopeKeysAwaited: true), .incomplete, "Records wait for the keys")
+        XCTAssertEqual(end(scopeKeysAwaited: true, keyEpochsAwaited: [2]), .incomplete)
+        XCTAssertEqual(end(more: true, scopeKeysAwaited: true, keyEpochsAwaited: [2]), .more, "The keys may come with the next read")
+        XCTAssertEqual(end(accountGone: true), .incomplete, "Nothing more is read there")
+        XCTAssertEqual(end(more: true, accountGone: true), .incomplete)
     }
 
     func testARequestToAKeyThatDoesntReadIsNeverSent() async {
@@ -1736,7 +2350,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let cancelled = await wallet.cancelledRecords
         XCTAssertEqual(cancelled, [Data([8])])
-        XCTAssertEqual(orders.saved.map(\.status), [.cancelled, .sending])
+        XCTAssertEqual(orders.saved.map(\.status), [.cancelled, .failed], "The feed holds no record of it, so it was never sent")
         do {
             try await host().cancelSentRequest(UUID())
             XCTFail("An unknown order can't be cancelled")
@@ -1983,6 +2597,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed.count, 2, "A receipt once kept isn't asked for again")
     }
 
+    func testAReceiptThatCameWhileItsSendWasLookedUpIsKeptOnALaterPass() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        let confirms = Counter()
+        await wallet.set(recordsOfSent: {
+            [Self.record(of: $0, hash: hash, status: confirms.count < 1 ? .proofReceived : .receipted, attemptId: "a1")]
+        })
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: {
+            _ = confirms.next()
+            host.paymentVerified(attemptId: "a1", payments: ["txid"])
+        })
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "receipt")
+        await wallet.set(duringCatchUp: { await host.afterReceive(wallet) })
+
+        let sent = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        XCTAssertEqual(sent.requestHash, hash)
+        XCTAssertEqual(confirms.count, 1, "Its payment was credited before the order had its record")
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.first?.status, .paid)
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+
+        await host.afterReceive(wallet)
+        XCTAssertEqual(confirms.count, 2, "A receipt once kept isn't asked for again")
+    }
+
     /// The feed carries what every app of the identity sold, and a shop credits its own payments.
     func testAShopsPaymentIsNeitherConfirmedNorTakenForThisWalletsOwn() async throws {
         let payer = try key(2)
@@ -2000,34 +2642,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let confirmed = await wallet.confirmedRecords
         XCTAssertTrue(confirmed.isEmpty)
         XCTAssertNil(orders.saved.first?.requestHash)
-        XCTAssertEqual(orders.saved.first?.status, .sending)
-    }
-
-    func testTwoUnansweredOrdersToOnePayerForOneAmountStayUnlinked() throws {
-        let payer = try key(2)
-        func order(_ sats: UInt64) -> PaykitSentRequest {
-            PaykitSentRequest(
-                id: UUID(), payer: payer.publicKey, sats: sats, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
-            )
-        }
-        func record(_ id: UInt8) -> PayeeRequest {
-            PayeeRequest(
-                record: Data([id]), payer: payer.bytes, requestHash: Data(repeating: id, count: 32),
-                amount: PaykitBitcoin.amount(sats: 1500), label: nil, attemptId: nil, status: .requested, divergent: false,
-                recurring: false, periods: []
-            )
-        }
-        let first = order(1500)
-        let second = order(1500)
-
-        // Only one record has landed: it may be either order's, so neither takes it and neither can cancel the other's.
-        XCTAssertNil(PaykitWalletRequests.unlinkedRecord(of: first, in: [record(7)], orders: [first, second]))
-        XCTAssertNil(PaykitWalletRequests.unlinkedRecord(of: second, in: [record(7), record(8)], orders: [first, second]))
-        XCTAssertEqual(
-            PaykitWalletRequests.unlinkedRecord(of: first, in: [record(7)], orders: [first, order(2100)]),
-            Data(repeating: 7, count: 32),
-            "An order alone with its payer and amount still takes the one record"
-        )
+        XCTAssertEqual(orders.saved.first?.status, .failed)
     }
 
     @MainActor
@@ -2116,6 +2731,26 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(order.shownStatus(at: expiry), .expired)
     }
 
+    func testASentRequestKeepsWhyThePayerStoppedIt() async throws {
+        let hash = Data(repeating: 5, count: 32)
+        var order = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+        )
+        (order.requestHash, order.status) = (hash, .requested)
+        orders = PaykitMemorySentRequests([order])
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(activity: [[PayeeRequest(
+            record: Data([8]), payer: Data(repeating: 4, count: 32), requestHash: hash, amount: nil, label: nil, attemptId: nil,
+            status: .rejected, stopReason: "Already\npaid you", divergent: false, recurring: false, periods: []
+        )]])
+
+        await host().afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.map(\.status), [.declined])
+        XCTAssertEqual(orders.saved.map(\.stopReason), ["Already paid you"])
+        XCTAssertEqual(try PaymentRequestEntry.sent(XCTUnwrap(orders.saved.first)).stopReason, "Already paid you")
+    }
+
     func testPayeeStatusMapsOntoTheOrder() {
         let cases: [(PayeeStatus, PaykitSentRequest.Status, PaykitSentRequest.Status)] = [
             (.requested, .requested, .requested),
@@ -2160,11 +2795,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(resumes, 1, "Only an open payment needs a resume")
     }
 
-    func testPayingAContactWithoutARequestWaitsForTheBinding() async throws {
+    func testPayingAContactWithoutARequestIsOff() async throws {
         let payee = try key(3)
         do {
             _ = try await host().payContact(payee.publicKey, plan: PaykitPaymentPlan(rail: .lightning, amountSats: 1500))
-            XCTFail("Paying without a request is off until a Paykit release has it")
+            XCTFail("Paying without a request is off")
         } catch {
             XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
         }

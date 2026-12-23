@@ -270,9 +270,10 @@ final class PaykitWalletService: Sendable {
         )
         var identitySecret = secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
-        let flow = PaykitEnrollmentFlow(
+        let flow = try PaykitEnrollmentFlow(
             steps: PaykitSdkEnrollmentSteps(enrollment: WalletEnrollment(store: store), host: host),
             stateStore: stateStore,
+            signerIds: .backedUp(attempt, identity: PaykitWalletContacts.peer(identity)),
             clientId: PubkySessionService.clientID,
             identity: identity
         )
@@ -291,6 +292,7 @@ final class PaykitWalletService: Sendable {
         while !Task.isCancelled {
             do {
                 let report = try await wallet.receive()
+                let returnedAt = Date()
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
                 }
@@ -303,7 +305,7 @@ final class PaykitWalletService: Sendable {
                     if !hasResumedPayments {
                         hasResumedPayments = await resumePayments(wallet)
                     }
-                    await PaykitWalletRequests.shared.afterReceive(wallet)
+                    await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
                 }
                 try await wallet.flush()
                 for notice in try await wallet.notices() {
@@ -462,11 +464,10 @@ final class PaykitWalletService: Sendable {
         case .settlementCreditedTwice: "settlement_credited_twice"
         case .settlementCreditedElsewhere: "settlement_credited_elsewhere"
         case .droppedMessagesLost: "dropped_messages_lost"
-        case .blockFloorHeld: "block_floor_held"
         case .floorRaiseWaiting: "floor_raise_waiting"
-        case .automaticPaymentsHeld: "automatic_payments_held"
         case .stopNotRecorded: "stop_not_recorded"
         case .publicEndpointChangeNotPublished: "public_endpoint_change_not_published"
+        case .requestsNotRecorded: "requests_not_recorded"
         case .other: "other"
         }
     }
@@ -521,12 +522,12 @@ final class PaykitWalletService: Sendable {
         }
         switch error {
         case let .InvalidInput(field): return "invalid_input field=\(field)"
-        case .SourceDeviceUnaccountedFor: return "source_device_unaccounted_for"
         case .NotJoined: return "not_joined"
         case .RestoreQuestionOpen: return "restore_question_open"
         case .EnrollmentUnavailable: return "enrollment_unavailable"
         case .EnrollmentConflict: return "enrollment_conflict"
         case .SignerRestoreRequired: return "signer_restore_required"
+        case .NotSigner: return "not_signer"
         case .ApprovalRefused: return "approval_refused"
         case .RandomUnavailable: return "random_unavailable"
         case let .Storage(failure): return "storage \(failure)"

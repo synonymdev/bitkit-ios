@@ -445,18 +445,16 @@ struct SendAmountView: View {
         do {
             if app.contactPaymentContext?.incomingPaymentRequest != nil {
                 guard let terms = app.paykitDestination, let expected = terms.price else { throw PaykitAmountError.rateUnavailable }
-                let entered = app.paykitUsesUsdt ? try parsePaykitAmountInput(asset: .usdt, value: usdtAmount) : PaykitAmount(
-                    asset: .btc,
-                    atomic: amountSats
-                )
+                let entered = try enteredPaykitAmount()
                 guard expected == entered else { updateRequestAmount(); return }
                 app.paykitPaymentTerms = terms
+            } else if app.contactPaymentContext != nil {
+                let entered = try enteredPaykitAmount()
+                try await app.previewContactPayment(entered, hwSend: hwSend)
+                guard ownsVisit(), try enteredPaykitAmount() == entered else { return }
             }
             if app.contactPaymentContext != nil {
-                app.paykitReviewedAmount = app.paykitUsesUsdt ? try parsePaykitAmountInput(asset: .usdt, value: usdtAmount) : PaykitAmount(
-                    asset: .btc,
-                    atomic: amountSats
-                )
+                app.paykitReviewedAmount = try enteredPaykitAmount()
             }
             if app.paykitUsesUsdt {
                 guard let recipient = app.contactPaymentContext?.destination(.usdt)?.value else { return }
@@ -610,6 +608,10 @@ struct SendAmountView: View {
             guard !(error is CancellationError), ownsVisit() else { return }
             app.toast(type: .error, title: "Send Error", description: error.localizedDescription)
         }
+    }
+
+    private func enteredPaykitAmount() throws -> PaykitAmount {
+        try app.paykitUsesUsdt ? parsePaykitAmountInput(asset: .usdt, value: usdtAmount) : PaykitAmount(asset: .btc, atomic: amountSats)
     }
 
     /// Available filled in this amount, rather than the payer typing the same number.

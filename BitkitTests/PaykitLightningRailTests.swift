@@ -71,43 +71,6 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertEqual(refusal("lnbcrt1broken", msats: Self.sats * 1000), .invoiceInvalid)
     }
 
-    func testAnLnurlOutsideItsLimitsIsAskedForNoInvoiceAndRemembered() async throws {
-        let asked = OSAllocatedUnfairLock<[String?]>(initialState: [])
-        let bolt11 = Self.invoice
-        let data = LnurlPayData(
-            uri: "", callback: "", minSendable: 20000, maxSendable: 30000, metadataStr: "", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
-        )
-        let rails = PaykitLivePaymentRails(plans: plans, lnurlPay: PaykitLnurlPay(
-            decode: { _ in .lnurlPay(data: data) },
-            invoice: { _, _, comment in
-                asked.withLock { $0.append(comment) }
-                return bolt11
-            }
-        ))
-        XCTAssertNil(rails.lnurlLimits("lnurl1xyz"))
-
-        for (msats, refusal) in [(UInt64(19999), PaykitPaymentRefusal.belowMinimum), (30001, .aboveMaximum), (0, .belowMinimum)] {
-            do {
-                _ = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: msats, comment: nil)
-                XCTFail("\(msats) is outside its limits")
-            } catch {
-                XCTAssertEqual(error as? PaykitRailError, .notSent(refusal.rawValue))
-            }
-        }
-        XCTAssertEqual(asked.withLock { $0 }, [])
-        XCTAssertEqual(rails.lnurlLimits("lnurl1xyz"), PaykitLnurlLimits(minMsats: 20000, maxMsats: 30000))
-
-        let invoice = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: 20000, comment: "For rent")
-        XCTAssertEqual(invoice, bolt11)
-        XCTAssertEqual(asked.withLock { $0 }, ["For rent"])
-        do {
-            _ = try await rails.invoice(lnurl: "lnurl1xyz", amountMsats: 21000, comment: nil)
-            XCTFail("Its invoice asks for another amount than the one paid")
-        } catch {
-            XCTAssertEqual(error as? PaykitRailError, .notSent(PaykitPaymentRefusal.invoiceAmountDiffers.rawValue))
-        }
-    }
-
     func testAnInvoiceAnEarlierPaymentPaidEndsTheAttemptAsNotMade() async throws {
         spark.payments = [Bitkit.ChannelFreeRailPayment(
             paymentHash: invoiceHash, direction: .outbound, status: .succeeded, preimage: String(repeating: "11", count: 32)

@@ -190,3 +190,20 @@ struct PaykitAttemptStateStore: PaykitEnrollmentStateStore {
         try attempt.write { try base.save(state) }
     }
 }
+
+/// Which signer of one identity this wallet is, as its wallet backup keeps it, so a restored wallet still knows.
+struct PaykitSignerIdStore {
+    /// Nil when nothing tells.
+    var load: () throws -> Data?
+    var save: (Data) throws -> Void
+
+    /// The one of `identity`, never another's. Saves stop once `attempt` ended.
+    static func backedUp(
+        _ attempt: PaykitOpenAttempt, identity: Data, in backup: PaykitWalletBackupStore = .keychain
+    ) -> PaykitSignerIdStore {
+        PaykitSignerIdStore(
+            load: { try backup.current().signerId(of: identity) },
+            save: { signerId in try attempt.write { try backup.update { $0.setSignerId(signerId, of: identity) } } }
+        )
+    }
+}

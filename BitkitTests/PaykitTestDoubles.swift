@@ -138,8 +138,20 @@ final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Senda
         lock.withLock { self.saveError = saveError }
     }
 
+    /// What `load` throws from now on instead of answering.
+    private var loadError: Error?
+
+    func set(loadError: Error?) {
+        lock.withLock { self.loadError = loadError }
+    }
+
     func load() throws -> [PaykitSentRequest] {
-        lock.withLock { requests }
+        try lock.withLock {
+            if let loadError {
+                throw loadError
+            }
+            return requests
+        }
     }
 
     func save(_ requests: [PaykitSentRequest]) throws {
@@ -279,6 +291,67 @@ final class MemoryPaymentTags: @unchecked Sendable {
                 return lock.withLock { _saved.updateValue(metadata, forKey: hash) }
             },
             restore: { [self] earlier, hash in lock.withLock { _saved[hash] = earlier } }
+        )
+    }
+}
+
+extension OneTimeRequest {
+    /// A request with none of the terms this wallet only shows.
+    init(
+        id: RequestId, record: Data, amount: Amount, paymentReference: String, label: String?, proposalExpiresAtMs: UInt64?,
+        createdAtMs: UInt64 = 1_700_000_000_000, paymentDeadlineMs: UInt64? = nil, status: OneTimeRequestStatus, stopReason: String? = nil,
+        held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
+    ) {
+        self.init(
+            id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
+            proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: createdAtMs, paymentDeadlineMs: paymentDeadlineMs,
+            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: nil, status: status, stopReason: stopReason, held: held,
+            manualOnly: manualOnly, divergent: divergent, receipt: receipt
+        )
+    }
+}
+
+extension PayeeRequest {
+    /// A sold request with only the terms this wallet reads.
+    init(
+        record: Data, payer: Data, requestHash: Data?, paymentReference: String? = nil, destination: RequestDestination? = nil,
+        amount: Amount?, label: String?, attemptId: String?, status: PayeeStatus, stopReason: String? = nil, divergent: Bool, recurring: Bool,
+        periods: [PeriodView]
+    ) {
+        self.init(
+            record: record, payer: payer, requestHash: requestHash, paymentReference: paymentReference, destination: destination,
+            amount: amount, label: label, attemptId: attemptId, status: status, stopReason: stopReason, divergent: divergent,
+            recurring: recurring, recurrence: nil, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
+            proposalExpiresAtMs: nil, paymentDeadlineMs: nil, periodDeadlineS: nil, acceptedEndpointIdentifiers: nil, conversion: nil,
+            metadataJson: nil, periods: periods
+        )
+    }
+}
+
+extension MethodPayment {
+    /// A payment the user started.
+    init(endpoint: String, payload: String, amount: Amount, attemptId: String, paymentReference: String?) {
+        self.init(
+            endpoint: endpoint, payload: payload, amount: amount, attemptId: attemptId, paymentReference: paymentReference,
+            userStarted: true, allowanceRecordKey: nil
+        )
+    }
+}
+
+extension PaykitLnurlPay {
+    /// Takes `limits` in millisats, or can't be read without any.
+    static func fake(limits: (min: UInt64, max: UInt64)?, invoice: @escaping @Sendable (UInt64, String?) throws -> String = { _, _ in
+        throw URLError(.badServerResponse)
+    }) -> PaykitLnurlPay {
+        PaykitLnurlPay(
+            decode: { lnurl in
+                guard let limits else { throw URLError(.badServerResponse) }
+                return .lnurlPay(data: LnurlPayData(
+                    uri: lnurl, callback: "", minSendable: limits.min, maxSendable: limits.max, metadataStr: "", commentAllowed: 100,
+                    allowsNostr: false, nostrPubkey: nil
+                ))
+            },
+            invoice: { _, msats, comment in try invoice(msats, comment) }
         )
     }
 }
