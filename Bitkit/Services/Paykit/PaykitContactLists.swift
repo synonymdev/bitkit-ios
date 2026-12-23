@@ -313,6 +313,7 @@ actor PaykitContactLists {
         wallet = nil
         isPassOwed = false
         removed = []
+        endedRemovals = []
         retries = [:]
         isUnreachable = false
         contactsChanged()
@@ -516,7 +517,7 @@ actor PaykitContactLists {
     }
 
     private func sendLists(to contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
-        for contact in contacts {
+        for contact in contacts where !removed.contains(contact) {
             guard let list = try file.load().lists[contact], !list.isSent else { continue }
             // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since.
             let isTheirs = await sources.startSending(list.address, contact, list.isBackedUp)
