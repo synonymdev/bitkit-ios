@@ -2166,6 +2166,41 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(applied.isEmpty)
     }
 
+    /// As when iOS ends the background time while Paykit still prepares the payment.
+    func testAPaymentWhoseStoreWasTakenBeforeItBeganCanBeMadeAgain() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        await wallet.set(requests: [request])
+        for failure in [StorageError.Unavailable, .NotOwner] {
+            await wallet.set(payResult: PaymentResult(decision: .error(error: .Storage(failure: failure)), publicFailures: []))
+            let host = host(destinations: destinations)
+
+            _ = try? await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
+
+            let listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.payable], "\(failure): nothing was sent, so it isn't being paid")
+            await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: []))
+            let again = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
+            XCTAssertEqual(again, .outcome(.pending(attemptId: "a1")), "\(failure): the open wallet pays it")
+        }
+    }
+
+    func testAPaymentWhoseStoreWasTakenAfterItBeganStaysBeingPaid() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(begins: "a1")
+        for failure in [StorageError.Unavailable, .NotOwner] {
+            await wallet.set(payResult: PaymentResult(decision: .error(error: .Storage(failure: failure)), publicFailures: []))
+            let host = host()
+
+            let result = try await host.pay(request.id, plan: lightningPlan).result
+
+            XCTAssertEqual(result, .unknown, "\(failure)")
+            let listed = try await host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.beingPaid], "\(failure): it may have gone out")
+        }
+    }
+
     func testAPaymentPaykitCantTellTheOutcomeOfIsNeverRefusedOrOfferedAgain() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])

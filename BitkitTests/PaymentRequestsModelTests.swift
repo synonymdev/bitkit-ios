@@ -498,6 +498,27 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertNil(tap.due)
     }
 
+    /// One of them can be a payment of this request, so it could be paid twice.
+    func testWithoutThePaymentsToCheckOnlyTheUserOpensARequest() async throws {
+        try tapRenewal()
+        let due = tap.due
+        try Data("unreadable".utf8).write(to: checks.url)
+
+        await model.openDue(of: tap, canOpen: { true }, onEnded: { XCTFail("Nothing ended") })
+
+        XCTAssertNil(model.opening)
+        XCTAssertEqual(tap.due, due, "It opens once they can be read")
+        let request = try XCTUnwrap(model.pending.first?.actionable, "The list still shows it")
+        XCTAssertNotNil(model.obstacle(toPaying: request.id, opensByItself: true))
+        XCTAssertNil(model.obstacle(toPaying: request.id))
+
+        try FileManager.default.removeItem(at: checks.url)
+        await model.openDue(of: tap, canOpen: { true }, onEnded: { XCTFail("It can be paid") })
+
+        XCTAssertNotNil(model.opening)
+        XCTAssertNil(model.obstacle(toPaying: request.id, opensByItself: true))
+    }
+
     func testATappedReminderOfAPaymentThatEndedOpensNothing() async throws {
         try tapRenewal()
         host.incoming = []

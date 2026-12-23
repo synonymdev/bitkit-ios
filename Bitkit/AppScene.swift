@@ -1638,7 +1638,7 @@ struct AppScene: View {
         destinations: [PaykitDestination]? = nil
     ) -> Bool {
         guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return false }
-        if let obstacle = paymentRequests.obstacle(toPaying: request.id) {
+        if let obstacle = paymentRequests.obstacle(toPaying: request.id, opensByItself: destinations != nil) {
             if destinations == nil {
                 obstacle.toast(in: app)
             }
