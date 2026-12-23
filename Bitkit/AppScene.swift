@@ -90,6 +90,8 @@ struct AppScene: View {
     @ObservedObject private var connectionRecovery = ConnectionRecoveryService.shared
     @State private var connectionEditor: ConnectionRecoveryService.Editor?
     @State private var isPinVerified: Bool = false
+    /// What Pubky Ring answered about a shop behind the lock screen, which would hide the messages about it.
+    @State private var ringAnswerBehindLock: (link: String, ending: PaykitRingShopApproval.Ending)?
     @State private var showRecoveryScreen = false
     /// Lets only a return from the background retry a failed node start, not a brief inactive phase.
     @State private var foregroundReturnTracker = ForegroundReturnTracker()
@@ -281,6 +283,8 @@ struct AppScene: View {
             .onChange(of: isPinVerified) { _, verified in
                 updateHwQrOverlay()
                 if verified {
+                    continueRingShopApproval(ringAnswerBehindLock, afterLock: true)
+                    ringAnswerBehindLock = nil
                     showPendingExpiryToast()
                     showPendingProfileUpdateToast()
                     presentIfReady()
@@ -500,9 +504,13 @@ struct AppScene: View {
         }
     }
 
-    private func continueRingShopApproval(_ answer: (link: String, ending: PaykitRingShopApproval.Ending)?) {
+    private func continueRingShopApproval(_ answer: (link: String, ending: PaykitRingShopApproval.Ending)?, afterLock: Bool = false) {
         guard let answer else { return }
-        app.continueShopApproval(link: answer.link, after: answer.ending, whileLocked: isLockedForDeepLinks)
+        guard !isLockedForDeepLinks else {
+            ringAnswerBehindLock = answer
+            return
+        }
+        app.continueShopApproval(link: answer.link, after: answer.ending, afterLock: afterLock)
     }
 
     private func resumeRingSignIn() async {
@@ -764,7 +772,7 @@ struct AppScene: View {
 
             let initializePubkyTask = Task {
                 await pubkyProfile.initialize()
-                continueRingShopApproval(PaykitRingShopApproval.shared.resume())
+                await continueRingShopApproval(PaykitRingShopApproval.shared.resume())
                 await resumeRingSignIn()
             }
 

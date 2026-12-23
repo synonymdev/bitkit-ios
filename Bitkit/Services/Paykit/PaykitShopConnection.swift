@@ -79,7 +79,6 @@ struct PaykitShopConnection {
         let seller = try Seller(secretKeyHex: signer.secretKeyHex)
         // Before anything is shared, so a link Paykit refuses gets nothing.
         let approver = try await approver(of: request.rawUrl, shop: shop, seller: seller, signer: signer)
-        try await signer.wallet.run { _ in records.setName(request.clientID, of: shop.appId, identity: signer.wallet.publicKey) }
         let owner = seller.shop(appId: shop.appId)
         let made = answer(for: request, in: signer.wallet)
 
@@ -89,11 +88,15 @@ struct PaykitShopConnection {
             guard sharedAddress == approvedAddress else { throw PubkyAuthRequestError.invalidPaymentDetails }
         }
         if case .ring(nil) = approver {
-            guard visit.isCurrent else { throw PaykitRingShopApproval.Ending.failed }
+            try visit.check()
             try await ring.ask(link: request.rawUrl, pubky: seller.pubky, choice: choice)
             return nil
         }
-        guard let claim = request.bitkitClaim else { return try await approve(request.rawUrl, of: shop, by: approver, signer: signer) }
+        guard let claim = request.bitkitClaim else {
+            let outcome = try await approve(shop, of: request, by: approver, signer: signer)
+            ring.end(request.rawUrl)
+            return outcome
+        }
 
         // From here on in the wallet of the approval: once it closed, nothing is set up, signed or sent.
         let account = try await signer.wallet.run { _ in
@@ -147,7 +150,7 @@ struct PaykitShopConnection {
             throw error
         }
 
-        let outcome = try await approve(request.rawUrl, of: shop, by: approver, signer: signer)
+        let outcome = try await approve(shop, of: request, by: approver, signer: signer)
         // Ring finishes its own approval, so there the account is all that was left.
         let isFinished = if case .ring = approver {
             true
@@ -157,6 +160,7 @@ struct PaykitShopConnection {
         if isNew, isFinished {
             try await accountManager.markSetupActive(attempt: attempt)
         }
+        ring.end(request.rawUrl)
         return outcome
     }
 
@@ -176,15 +180,15 @@ struct PaykitShopConnection {
         }
     }
 
+    /// Keeps what the shop calls itself, as Paykit doesn't. Only now: a link nobody approves changes no connected shop's name.
     private func approve(
-        _ link: String, of shop: PaykitShopRequest, by approver: Approver, signer: PaykitAppSigner
+        _ shop: PaykitShopRequest, of request: PubkyAuthRequest, by approver: Approver, signer: PaykitAppSigner
     ) async throws -> AppApprovalOutcome? {
-        switch approver {
-        case let .bitkit(app):
-            return try await approval.approve(app, of: shop, signer: signer)
-        case let .ring(outcome):
-            ring.end(link)
-            return outcome
+        try await signer.wallet.run { _ in records.setName(request.clientID, of: shop.appId, identity: signer.wallet.publicKey) }
+        defer { NotificationCenter.default.post(name: PaykitAuthorizedApps.changedNotification, object: nil) }
+        return switch approver {
+        case let .bitkit(app): try await approval.approve(app, of: shop, signer: signer)
+        case let .ring(outcome): outcome
         }
     }
 

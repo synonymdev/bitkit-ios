@@ -112,7 +112,13 @@ final class PaykitShopConnectionTests: XCTestCase {
                 shop.visit.end()
             }
 
-            await assertThrows(PaykitRingShopApproval.Ending.failed) { try await shop.connect(shopTestAuthUrl()) }
+            do {
+                try await shop.connect(shopTestAuthUrl())
+                XCTFail("Expected the approval to end")
+            } catch {
+                // Someone who left hears nothing of it.
+                XCTAssertTrue(isMissing ? error as? PaykitRingShopApproval.Ending == .failed : error is CancellationError, "\(error)")
+            }
 
             XCTAssertEqual(ring.opened.count, isMissing ? 1 : 0)
             XCTAssertNil(try ring.state())
@@ -177,6 +183,40 @@ final class PaykitShopConnectionTests: XCTestCase {
     }
 
     /// Bitkit was closed while Ring had the link: the choice made before counts, whatever the new sheet has.
+    /// Ring approved Bitkit itself behind the lock screen, and then Bitkit signs for the pubky.
+    @MainActor
+    func testShopBitkitApprovesItselfLeavesNothingWaitingForRing() async throws {
+        let ring = FakeRing()
+        try ring.save(.init(
+            link: shopTestAuthUrl(), pubky: ring.pubky, returnNonce: "n", expiresAt: ring.now + 1,
+            choice: .init(accountName: "paykit account"), step: .signingIn
+        ))
+        let shop = FakeShopApproval(manager: makeManager(), ring: ring)
+        XCTAssertEqual(shop.ring.signedIn()?.ending, .signedIn)
+
+        let outcome = try await shop.connect(shopTestAuthUrl())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertNil(shop.ring.approvedLink)
+        XCTAssertNil(try ring.state())
+    }
+
+    @MainActor
+    func testRingsApprovalIsKeptUntilTheSetupIsFinished() async throws {
+        let ring = FakeRing()
+        // The saved account is gone once the shop has it.
+        let shop = makeShop(makeManager(), ring) { [defaults] _ in Bitkit.WatchOnlyAccountStore.clear(defaults: defaults) }
+        _ = try await shop.connect(shopTestAuthUrl())
+        _ = try shop.ring.receive(ring.returnLink("x-success"))
+
+        do {
+            try await shop.connect(shopTestAuthUrl())
+            XCTFail("Expected the setup to fail")
+        } catch {}
+
+        XCTAssertEqual(try ring.state()?.step, .approved)
+    }
+
     @MainActor
     func testRelaunchedAppSharesWhatTheUserChose() async throws {
         let choices: [(String?, Bool)] = [(usdtAddress, false), (nil, true)]
@@ -580,6 +620,24 @@ final class PaykitShopConnectionTests: XCTestCase {
         let shop = FakeShopApproval(manager: makeManager())
         try await shop.connect(shopTestAuthUrl())
         XCTAssertEqual(shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey), "shop.test")
+    }
+
+    @MainActor
+    func testShopGetsItsNameOnlyOnceItIsApproved() async throws {
+        UserDefaults.standard.removePersistentDomain(forName: FakeShopApproval.recordsSuite)
+        let ring = FakeRing()
+        let shop = makeShop(makeManager(), ring) { _ in }
+        let name = { shop.records.name(of: Data(repeating: 7, count: 16), identity: FakeAppHost.publicKey) }
+        let changes = countAppListChanges()
+
+        _ = try await shop.connect(shopTestAuthUrl())
+        XCTAssertNil(name(), "Ring only has the link")
+        XCTAssertEqual(changes(), 0)
+
+        _ = try shop.ring.receive(ring.returnLink("x-success"))
+        try await shop.connect(shopTestAuthUrl())
+        XCTAssertEqual(name(), "shop.test")
+        XCTAssertEqual(changes(), 1, "An open list shows it")
     }
 
     private func connectedShop(_ shop: UInt8, label: String, _ standing: AppStandingView = .listed) -> AppSummaryView {

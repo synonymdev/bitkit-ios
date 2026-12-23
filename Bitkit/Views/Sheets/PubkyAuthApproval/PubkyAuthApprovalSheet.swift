@@ -80,7 +80,8 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
 func pubkyAuthEndsShopLink(_ error: Error) -> Bool {
     switch error {
     case PaykitAppApprovalError.dropped, PaykitAppApprovalError.unconfirmed, PaykitAppApprovalError.labelTaken,
-         WalletError.ApprovalRefused, PaykitRingShopApproval.Ending.timedOut, PaykitRingShopApproval.Ending.unusable: true
+         WalletError.ApprovalRefused, PaykitRingShopApproval.Ending.refused, PaykitRingShopApproval.Ending.timedOut,
+         PaykitRingShopApproval.Ending.unusable: true
     default: pubkyAuthIsUnusableShopLink(error) || PaykitShopConnection.isBeforeSending(error)
     }
 }
@@ -154,6 +155,8 @@ struct PubkyAuthShopAuthorization {
     let approve: @MainActor () async throws -> AppApprovalOutcome?
     /// Has Pubky Ring approve Bitkit itself; nil for a pubky that isn't linked from Ring.
     var signIn: (@MainActor () async throws -> Void)?
+    /// Whether Pubky Ring approved the shop before `approve` returned.
+    var isApprovedByRing: @MainActor () -> Bool = { false }
     let show: (PubkyAuthApprovalSheet.ApprovalState) -> Void
 
     func run() async throws {
@@ -179,7 +182,9 @@ struct PubkyAuthShopAuthorization {
         switch outcome {
         case .completed: show(.success)
         case .pending: show(.finishing)
-        case nil: show(.authorize)
+        case nil:
+            guard isApprovedByRing() else { return show(.authorize) }
+            try await authorize()
         case .unconfirmed: throw PaykitAppApprovalError.unconfirmed
         case .dropped: throw PaykitAppApprovalError.dropped
         }
@@ -340,7 +345,7 @@ struct PubkyAuthApprovalSheet: View {
             // Whatever the sheet shows by now: the user has authorized the shop here and in Ring.
             guard isApproved, state.canDismiss, !showsOutcome, let choice = ring.approvedChoice(for: config.request.rawUrl) else { return }
             state = .authorizing
-            let tap = AuthorizeTap(publicKey: shownPublicKey, isStillUnlocked: app.lockCheck())
+            let tap = AuthorizeTap(publicKey: ring.approvedPubky(for: config.request.rawUrl), isStillUnlocked: app.lockCheck())
             Task { await authorizeShop(tap, approvedChoice: choice) }
         }
         .onDisappear {
@@ -925,6 +930,7 @@ struct PubkyAuthApprovalSheet: View {
                     )
                 },
                 signIn: ringSignIn(tap, link: link, choice: choice, visit: visit),
+                isApprovedByRing: { isApprovedByRing },
                 show: {
                     loadAnswer()
                     state = $0 == .authorize ? authorizeAgain(approvedChoice) : $0
@@ -935,11 +941,16 @@ struct PubkyAuthApprovalSheet: View {
                     }
                 }
             ).run()
-        } catch is CancellationError {
-            loadAnswer()
-            state = authorizeAgain(approvedChoice)
         } catch {
+            // The shop had its turn, so a later sign-in through Ring doesn't bring it back.
+            if tap.isStillUnlocked() {
+                ring.signInEnded(of: link)
+            }
             loadAnswer()
+            guard !(error is CancellationError) else {
+                state = authorizeAgain(approvedChoice)
+                return
+            }
             Logger.error("Failed to approve a shop: \(PaykitWalletService.describe(error))", context: "PubkyAuthApprovalSheet")
             app.toastShopApprovalFailure(error)
             if pubkyAuthEndsShopLink(error) {
@@ -973,7 +984,7 @@ struct PubkyAuthApprovalSheet: View {
     private func leaveRing() {
         visit.end()
         if state == .signingIn {
-            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
     }
 

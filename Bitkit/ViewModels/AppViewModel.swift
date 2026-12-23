@@ -1680,13 +1680,14 @@ extension AppViewModel {
 
     /// Goes on with a shop's link Pubky Ring had. One that isn't finished needs its sheet, which asks Ring for the shop or
     /// shares what the user chose.
-    func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, whileLocked: Bool) {
+    /// - Parameter afterLock: Whether the app was locked when Ring answered.
+    func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, afterLock: Bool) {
         let openSheet = sheetViewModel.pubkyAuthApprovalSheetItem.flatMap { $0.request.rawUrl == link ? $0 : nil }
         switch ending {
         case .approved, .unconfirmed, .signedIn:
             // A lock may have closed the sheet.
-            guard openSheet == nil || whileLocked, let url = URL(string: link) else { return }
-            retainDeepLink(url, whileLocked: whileLocked)
+            guard openSheet == nil || afterLock, let url = URL(string: link) else { return }
+            retainDeepLink(url)
         case .cancelled:
             return
         case .refused, .failed, .timedOut, .unusable:

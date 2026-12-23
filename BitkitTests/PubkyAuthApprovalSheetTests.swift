@@ -872,6 +872,18 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertEqual(states, [.authorize])
     }
 
+    @MainActor
+    func testShopRingApprovesWhileTheSheetStillWorksGoesOn() async throws {
+        var answers: [AppApprovalOutcome?] = [nil, .completed]
+        var states: [PubkyAuthApprovalSheet.ApprovalState] = []
+
+        try await PubkyAuthShopAuthorization(
+            approve: { answers.removeFirst() }, isApprovedByRing: { true }, show: { states.append($0) }
+        ).run()
+
+        XCTAssertEqual(states, [.success])
+    }
+
     /// A Bitkit Ring hasn't approved asks for that first, and only once.
     @MainActor
     func testRingApprovesBitkitItselfFirst() async throws {
@@ -929,7 +941,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         let request = try parseShopTestUrl(link)
         let answers: [(PaykitRingShopApproval.Ending, toast: String?, closes: Bool, opens: Bool)] = [
             (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.signedIn, nil, false, true), (.cancelled, nil, false, false),
-            (.refused, "pubky_auth__service_sign_in_again", false, false), (.failed, "other__try_again", false, false),
+            (.refused, "pubky_auth__service_sign_in_again", true, false), (.failed, "other__try_again", false, false),
             (.timedOut, "pubky_auth__service_sign_in_again", true, false),
             (.unusable, "pubky_auth__service_sign_in_again", true, false),
         ]
@@ -942,7 +954,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
                     sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
                 }
 
-                app.continueShopApproval(link: link, after: ending, whileLocked: isLocked)
+                app.continueShopApproval(link: link, after: ending, afterLock: isLocked)
 
                 XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, toast.map { t($0) }, "\(ending)")
                 XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem != nil, isOpen && !closes, "\(ending)")
