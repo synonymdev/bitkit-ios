@@ -48,7 +48,7 @@ final class PaykitReceiptsTests: XCTestCase {
             defaults: defaults,
             orders: PaykitMemorySentRequests([order(receipt: .sent, payments: ["sent"]), order(receipt: .sending, payments: ["waiting"])])
         )
-        let backup = try before.all()
+        let backup = try before.all(with: before.orders.load())
         XCTAssertEqual(backup, ["sent"], "Paykit withdraws a receipt still on its way at a restore")
 
         let here = PaykitMemorySentRequests([order(receipt: .failed, payments: ["here"])])
@@ -64,7 +64,7 @@ final class PaykitReceiptsTests: XCTestCase {
         XCTAssertEqual(receipts.state("here"), .failed)
         isOn = false
         XCTAssertNil(receipts.state("other"), "Switched off, no payment shows its receipt")
-        XCTAssertEqual(try after.all(), ["here", "other", "sent"], "The next backup carries the restored ones on")
+        XCTAssertEqual(try after.all(with: here.load()), ["here", "other", "sent"], "The next backup carries the restored ones on")
     }
 
     // MARK: When the money arrived

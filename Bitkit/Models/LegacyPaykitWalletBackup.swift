@@ -275,8 +275,11 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
 
     /// The fields kept on this device. A wallet that never restored, as after an update from a version that still wrote
     /// them, takes them once from its remote wallet backup and adds what that version recorded here, so its first upload
-    /// drops neither. A failed or unreadable read throws, which defers that upload.
-    static func retained(storage: Storage = .keychain, fetchRemote: () async throws -> Data?) async throws -> Self {
+    /// drops neither. A failed or unreadable read throws, which defers that upload. `whileCurrent` runs the write, or throws once
+    /// the wallet was wiped.
+    static func retained(
+        storage: Storage = .keychain, whileCurrent: (() throws -> Void) throws -> Void = { try $0() }, fetchRemote: () async throws -> Data?
+    ) async throws -> Self {
         if let data = try storage.load() {
             return try JSONDecoder().decode(Self.self, from: data)
         }
@@ -294,7 +297,7 @@ struct LegacyPaykitWalletBackup: Codable, Equatable {
             if let data = try storage.load() {
                 return try JSONDecoder().decode(Self.self, from: data)
             }
-            try retained.save(to: storage)
+            try whileCurrent { try retained.save(to: storage) }
             return retained
         }
     }

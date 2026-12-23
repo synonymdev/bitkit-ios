@@ -947,7 +947,6 @@ class BackupService {
             additions.reservedReceiveIndexCeilings,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
-        try paykitWallet.update { $0.add(additions.paykitWallet) }
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
             try LegacyPaykitWalletBackup.add(additions.legacyPaykitState, sdkState: additions.legacyPaykitSdkState, to: legacyPaykit)
         }
@@ -956,6 +955,20 @@ class BackupService {
             // UserDefaults is thread safe; the main actor serializes this write with the account manager's own.
             nonisolated(unsafe) let watchOnlyDefaults = defaults
             try await MainActor.run { try WatchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes, defaults: watchOnlyDefaults) }
+        }
+        // Last, as the wallet it may open reads the rest.
+        var hasNewSignerId = false
+        try paykitWallet.update {
+            let own = $0
+            $0.add(additions.paykitWallet)
+            hasNewSignerId = !$0.hasSignerIds(of: own)
+        }
+        try PaykitBackedUpRecords(
+            saved: paykitWallet, usdtContacts: PaykitUsdtContacts(defaults: defaults), receipts: PaykitRestoredReceipts(defaults: defaults)
+        ).restorePayments()
+        if hasNewSignerId {
+            // A second phone's first open lacks the signer ID until now. An open wallet stays as it is.
+            await PubkyProfileManager.startPaykitWalletIfNodeRunning()
         }
         Logger.info("Merged another device's wallet backup: \(additions.transfers.count) transfers", context: "BackupService")
     }
@@ -1112,6 +1125,7 @@ class BackupService {
                 try LegacyPaykitWalletBackup(payload, recoveredUsdtPayments: legacyUsdtPayments).save()
                 if let paykitWallet = payload.paykitWallet {
                     try PaykitWalletBackupStore.keychain.update { $0.add(paykitWallet) }
+                    try PaykitBackedUpRecords().restorePayments()
                 }
                 try TransferStorage.shared.upsertList(payload.transfers)
                 await ReceiveAddressReservationStore.shared.restoreBackup(
@@ -2048,14 +2062,17 @@ class BackupService {
 
     /// The Paykit v0.1 fields every wallet backup carries on, taken from the stored backup the first time. Throws while a wallet
     /// restore still has to finish.
-    func legacyPaykitWalletBackup() async throws -> LegacyPaykitWalletBackup {
+    func legacyPaykitWalletBackup(storage: LegacyPaykitWalletBackup.Storage = .keychain) async throws -> LegacyPaykitWalletBackup {
         try walletRestoreGate.requireReplacementBackupAllowed()
         let wipeGeneration = try captureWipeGeneration()
-        return try await LegacyPaykitWalletBackup.retained {
-            let stored = try await self.fetchBackup(BackupCategory.wallet.rawValue)
-            // A wiped wallet's fields are never kept for the next one.
-            try self.requireWipeGeneration(wipeGeneration)
-            return stored
+        return try await LegacyPaykitWalletBackup.retained(storage: storage, whileCurrent: { write in
+            // Written together with the check, so nothing of a wiped wallet is kept for the next one.
+            try self.stateQueue.sync {
+                guard !self.isWiping, self.wipeGeneration == wipeGeneration else { throw CancellationError() }
+                try write()
+            }
+        }) {
+            try await self.fetchBackup(BackupCategory.wallet.rawValue)
         }
     }
 

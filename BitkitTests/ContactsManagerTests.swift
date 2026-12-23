@@ -1864,6 +1864,7 @@ final class ContactsManagerTests: XCTestCase {
             currentIdentity: { identity },
             currentDate: { clock.now() },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
+            legacyPaykitImport: LegacyPaykitImport(saved: PaykitWalletBackupStore(load: { nil }, save: { _ in })),
             walletStarts: walletStarts ?? PaykitWalletStarts(),
             currentSignIn: { signIn.current },
             isPaykitUIEnabled: isPaykitUIEnabled
@@ -2063,7 +2064,10 @@ private actor FakeContactsHost: PaykitContactsHost {
         }
     }
 
-    func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
+    func saveContactUnlessBlocked(
+        publicKey: String, isDeleted: @escaping @Sendable () -> Bool, isStillCurrent: @escaping @Sendable () async -> Bool
+    ) async throws -> Bool {
+        guard await isStillCurrent() else { throw PubkyServiceError.identityChanged }
         guard !isDeleted(), !blockedKeys.contains(publicKey) else { return false }
         try await saveContact(publicKey: publicKey)
         return true

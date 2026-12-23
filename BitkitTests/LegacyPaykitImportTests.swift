@@ -15,6 +15,8 @@ final class LegacyPaykitImportTests: XCTestCase {
     private static let blocked = "p37b3zjjsn5a9wj46uniud9x6uz1ifaspa6kphzr9x6c5ynomxao"
     private static let seller = "3kj4afafdba8diu5oxd96dz6orrqt5nfgbmi473go6ju8s64z36y"
 
+    private static let overridesKey = "pubkyContactProfileOverrides"
+
     private struct Dropped: Error {}
 
     private enum Write: Equatable {
@@ -99,11 +101,14 @@ final class LegacyPaykitImportTests: XCTestCase {
     private var openIdentity: String? = "pubky\(owner)"
     private var now = Date(timeIntervalSince1970: 1_800_000_000)
     private var isSignedIn = true
+    private var running: LegacyPaykitImport?
     private var reloads = 0
 
     override func setUpWithError() throws {
         try super.setUpWithError()
         defaults = try makeIsolatedDefaults()
+        snapshotAppDefaults(Self.overridesKey)
+        UserDefaults.standard.removeObject(forKey: Self.overridesKey)
     }
 
     /// What 3.2 had uploaded, and what it had on the homeserver after the user deleted Robin and renamed Alex.
@@ -169,7 +174,7 @@ final class LegacyPaykitImportTests: XCTestCase {
     }
 
     /// The import as a start of the app has it.
-    private func start() -> LegacyPaykitImport {
+    private func start(host: PaykitWalletContacts? = nil) -> LegacyPaykitImport {
         var source = LegacyPaykitImport.Source()
         source.walletBackup = { try self.walletBackup.get() }
         source.readCopy = { state, publicKey in
@@ -184,7 +189,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
         source.keyGeneration = { _ in self.savedGeneration }
         return LegacyPaykitImport(
-            host: contacts, deleted: DeletedContacts(defaults: defaults),
+            host: host ?? contacts, deleted: DeletedContacts(defaults: defaults),
             readDeletions: {
                 if let error = self.deletionsError {
                     throw error
@@ -280,6 +285,17 @@ final class LegacyPaykitImportTests: XCTestCase {
         )
     }
 
+    func testTheUserIsNeitherBlockedNorAContact() async throws {
+        state = .success(old([contact(Self.owner, "Me"), contact(Self.alex, "Alex")], blocked: [Self.owner, Self.blocked]))
+
+        try await run(start())
+
+        let writes = await wallet.writes
+        XCTAssertEqual(writes, [.block(Self.blocked), .keep(Self.alex)])
+        XCTAssertEqual(try names, [Self.alex: "Alex"])
+        XCTAssertTrue(try isDone)
+    }
+
     func testUsdtPaymentsGetTheirContactOnceAndOnlyThisIdentitys() async {
         PaykitUsdtContacts(defaults: defaults).set("pubky\(Self.seller)", forTransfer: "0xhere:1")
         func attempt(_ id: String, _ identity: String) -> JSONValue {
@@ -288,7 +304,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         walletBackup = backupWithCopy(["usdt": .object([
             "attempts": .array([attempt("0xsent:1", "pubky\(Self.owner)"), attempt("0xhere:1", Self.owner), attempt("0xother:1", Self.robin)]),
             "receipts": .array([.object([
-                "transferId": .string("0xreceived:1"), "identity": .string(Self.owner),
+                "transferId": .string("0xReceived:1"), "identity": .string(Self.owner),
                 "requestId": .object(["paymentRequestId": .string("r"), "counterparty": .string(Self.robin)]),
             ])]),
         ])])
@@ -492,10 +508,49 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     // MARK: - What can't be read
 
-    func testWithoutTheHomeserverTheBackupsCopyComesInAndTheHomeserverIsAskedAgainNextStart() async throws {
+    func testWithoutTheHomeserverTheBackupsContactsComeInAndItIsAskedAgainBeforeAnyoneIsBlocked() async throws {
         walletBackup = backupWithCopy()
         copy = .success(uploaded)
-        for error in [LegacyPaykitBackupError.StateUnavailable, .InvalidBackup, .IdentityMismatch, .UnsupportedVersion] {
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        let legacyImport = start()
+        for _ in 0 ..< 2 {
+            let isIn = try await run(legacyImport)
+            XCTAssertFalse(isIn, "Whom the user deleted since that copy isn't known, so the Shop's sellers wait")
+        }
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [], "The user can have added the blocked one back since")
+        XCTAssertFalse(try isDone)
+        XCTAssertEqual(fetches.count, 1)
+
+        // 3.2 deleted Robin after that copy was uploaded, which only the homeserver tells.
+        state = .success(current)
+        now += 61
+        let isIn = try await run(legacyImport)
+
+        XCTAssertTrue(isIn)
+        await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
+        XCTAssertEqual(try names, [Self.alex: "Alex"])
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAContactAddedBackOn32AfterTheBackupsCopyComesOver() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        let legacyImport = start()
+        try await run(legacyImport)
+
+        state = .success(old([contact(Self.alex, "Alex"), contact(Self.robin, "Robin"), contact(Self.blocked, "Back")]))
+        now += 61
+        try await run(legacyImport)
+
+        await assertLists(saved: [Self.alex, Self.robin, Self.blocked], blocked: [])
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAHomeserverStateNoLaterTryReadsLeavesTheBackupsCopyAsTheLastWord() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        for error in [LegacyPaykitBackupError.InvalidBackup, .IdentityMismatch, .UnsupportedVersion] {
             state = .failure(error)
             let legacyImport = start()
             for _ in 0 ..< 2 {
@@ -505,14 +560,21 @@ final class LegacyPaykitImportTests: XCTestCase {
             await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
             XCTAssertFalse(try isDone)
         }
-        XCTAssertEqual(fetches.count, 4, "Once in each start")
+        XCTAssertEqual(fetches.count, 3, "Once in each start")
+    }
 
-        // 3.2 deleted Robin after that copy was uploaded, which only the homeserver tells.
+    func testUnreadBackupFieldsAreAskedForAgainInTheSameStart() async throws {
         state = .success(current)
-        try await run(start())
+        walletBackup = .failure(Dropped())
+        let legacyImport = start()
+        let isIn = try await run(legacyImport)
+        XCTAssertTrue(isIn, "The blocks are in")
+        XCTAssertFalse(try isDone)
 
-        await assertLists(saved: [Self.alex], blocked: [Self.robin, Self.blocked])
-        XCTAssertEqual(try names, [Self.alex: "Alex"])
+        walletBackup = .success(LegacyPaykitWalletBackup())
+        now += 61
+        try await run(legacyImport)
+
         XCTAssertTrue(try isDone)
     }
 
@@ -623,6 +685,34 @@ final class LegacyPaykitImportTests: XCTestCase {
         isSignedIn = false
     }
 
+    func testAnotherIdentitysWalletThatOpensMeanwhileGetsNothing() async {
+        state = .success(current)
+        for call in 1 ... 4 {
+            openIdentity = Self.owner
+            let other = FakeWallet()
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let host = PaykitWalletContacts(wallet: { [wallet] in
+                let isOpen = calls.withLock { calls in
+                    calls += 1
+                    return calls < call
+                }
+                guard !isOpen else { return wallet }
+                await self.open(Self.seller)
+                return other
+            }, denyListRead: { _, _ in })
+
+            await assertRunFails(start(host: host))
+
+            let writes = await other.writes
+            XCTAssertEqual(writes, [], "Opened at call \(call)")
+        }
+        await assertLists(saved: [], blocked: [Self.robin, Self.blocked], "The last one opened when Alex was to be saved")
+    }
+
+    private func open(_ identity: String) {
+        openIdentity = identity
+    }
+
     // MARK: - What the user did here stands
 
     func testWhomTheUserAddedOrDeletedHereStaysSo() async throws {
@@ -663,6 +753,56 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
     }
 
+    func testWhomTheUserAddsBackInContactsIsNotBlockedAgain() async throws {
+        state = .success(uploaded)
+        await wallet.fail([Self.alex])
+        let manager = manager()
+        do {
+            try await manager.importSavedContacts(for: Self.owner) { true }
+            XCTFail("The failed contact is reported")
+        } catch {}
+        await assertLists(saved: [Self.robin], blocked: [Self.blocked])
+        // The user deletes Robin and adds Robin back, before a run got through.
+        try await manager.removeContact(publicKey: Self.robin)
+        try await manager.addContact(publicKey: Self.robin, ownPublicKey: Self.owner)
+
+        await wallet.fail([])
+        state = .success(current)
+        now += 61
+        try await manager.importSavedContacts(for: Self.owner) { true }
+
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
+        XCTAssertTrue(try isDone)
+    }
+
+    func testAContactAddedBackRightBeforeItWouldBeBlockedStays() async throws {
+        walletBackup = backupWithCopy()
+        copy = .success(uploaded)
+        state = .failure(LegacyPaykitBackupError.StateUnavailable)
+        try await run(start())
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [])
+        state = .success(current)
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let host = PaykitWalletContacts(wallet: { [wallet] in
+            if calls.withLock({ $0 += 1; return $0 }) == 2 {
+                await self.addBack(Self.robin)
+            }
+            return wallet
+        }, denyListRead: { _, _ in })
+        let legacyImport = start(host: host)
+        running = legacyImport
+
+        try await run(legacyImport)
+
+        await assertLists(saved: [Self.robin, Self.alex], blocked: [Self.blocked])
+        XCTAssertEqual(try names, [Self.alex: "Alex"])
+    }
+
+    private func addBack(_ contact: String) async {
+        running?.forget(contact, of: Self.owner)
+        try? await contacts.saveContact(publicKey: contact)
+    }
+
     func testAContactAddedWhileItIsBeingBlockedStays() async throws {
         state = .success(old([], blocked: [Self.robin]))
         let contacts = contacts
@@ -694,22 +834,52 @@ final class LegacyPaykitImportTests: XCTestCase {
 
     // MARK: - The names on screen and the Shop
 
-    private func manager(_ profiles: [String: Bitkit.PubkyProfile] = [:], shop: ShopContactImporter? = nil) -> ContactsManager {
-        ContactsManager(
-            contactsHost: contacts, deletedContacts: DeletedContacts(defaults: defaults), fetchRemoteProfile: { profiles[$0] },
+    private func manager(
+        _ profiles: [String: Bitkit.PubkyProfile] = [:], waitingFor held: (key: String, lookup: Task<Void, Never>)? = nil,
+        shop: ShopContactImporter? = nil
+    ) -> ContactsManager {
+        let owner = "pubky\(Self.owner)"
+        return ContactsManager(
+            contactsHost: contacts, deletedContacts: DeletedContacts(defaults: defaults), fetchFollows: { _ in [] },
+            fetchRemoteProfile: {
+                if $0 == held?.key {
+                    await held?.lookup.value
+                }
+                return profiles[$0]
+            }, hasDispatchApp: { _ in false }, currentIdentity: { owner },
             shopContactImporter: shop ?? ShopContactImporter(
                 listPage: { _, _, _ in [] },
                 fetchFile: { _, _ in Data() },
                 saveContacts: { _, _, _ in false }
             ),
-            legacyPaykitImport: start()
+            legacyPaykitImport: start(), isPaykitUIEnabled: { false }
         )
     }
 
+    private func profile(_ key: String, name: String) -> Bitkit.PubkyProfile {
+        Bitkit.PubkyProfile(publicKey: "pubky\(key)", name: name, bio: "Bio", imageUrl: nil, links: [], status: nil)
+    }
+
+    func testAnOldNameThatComesWhileProfilesAreLookedUpStays() async throws {
+        try await contacts.saveContact(publicKey: Self.alex)
+        try await contacts.saveContact(publicKey: Self.robin)
+        let held = Task<Void, Never> { try? await Task.sleep(for: .seconds(60)) }
+        defer { held.cancel() }
+        let manager = manager(["pubky\(Self.alex)": profile(Self.alex, name: " ")], waitingFor: ("pubky\(Self.robin)", held))
+        try await manager.refreshContacts(for: Self.owner)
+        try await Task.sleep(for: .milliseconds(100))
+
+        let identity = try PaykitWalletContacts.peer(Self.owner)
+        try store.update { $0.addLegacyContacts(["pubky\(Self.alex)": "Alex"], except: [], of: identity) }
+        try await manager.refreshContacts(for: Self.owner)
+        try await Task.sleep(for: .milliseconds(500))
+
+        let alex = manager.contacts.first { $0.publicKey == "pubky\(Self.alex)" }
+        XCTAssertEqual(alex?.displayName, "Alex")
+        XCTAssertEqual(alex?.profile.bio, "Bio")
+    }
+
     func testAContactWithoutAPublicNameShowsItsOldOne() async throws {
-        func profile(_ key: String, name: String) -> Bitkit.PubkyProfile {
-            Bitkit.PubkyProfile(publicKey: "pubky\(key)", name: name, bio: "Bio", imageUrl: nil, links: [], status: nil)
-        }
         state = .success(old([contact(Self.alex, "Alex"), contact(Self.robin, "Robin"), contact(Self.seller, "Sal"), contact(Self.blocked, nil)]))
         let manager = manager(["pubky\(Self.robin)": profile(Self.robin, name: " "), "pubky\(Self.seller)": profile(Self.seller, name: "Public")])
 

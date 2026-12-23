@@ -81,8 +81,16 @@ final class PaykitWalletContactsTests: XCTestCase {
         let other = try key(2)
         let wallet = FakeWallet(deny: [denied.bytes])
 
-        let savedDenied = try await contacts(wallet).saveContactUnlessBlocked(publicKey: denied.publicKey) { false }
-        let savedOther = try await contacts(wallet).saveContactUnlessBlocked(publicKey: other.publicKey) { false }
+        let savedDenied = try await contacts(wallet).saveContactUnlessBlocked(
+            publicKey: denied.publicKey,
+            isDeleted: { false },
+            isStillCurrent: { true }
+        )
+        let savedOther = try await contacts(wallet).saveContactUnlessBlocked(
+            publicKey: other.publicKey,
+            isDeleted: { false },
+            isStillCurrent: { true }
+        )
 
         XCTAssertFalse(savedDenied)
         XCTAssertTrue(savedOther)
@@ -210,7 +218,11 @@ final class PaykitWalletContactsTests: XCTestCase {
         let peer = try key(1)
         let wallet = ListsWallet(denied: [peer.bytes])
 
-        let saved = try await PaykitWalletContacts(wallet: { wallet }).saveContactUnlessBlocked(publicKey: peer.publicKey) { false }
+        let saved = try await PaykitWalletContacts(wallet: { wallet }).saveContactUnlessBlocked(
+            publicKey: peer.publicKey,
+            isDeleted: { false },
+            isStillCurrent: { true }
+        )
         XCTAssertFalse(saved)
         try await assertContact(peer, isListedAndAdmitted: false, in: wallet, "blocked")
 
@@ -332,9 +344,9 @@ final class PaykitWalletContactsTests: XCTestCase {
         let host = PaykitWalletContacts(wallet: { wallet }, denyListRead: { list, _ in read.withLock { $0.append(list) } })
 
         for person in [blocked, saved, replyOnly, unknown] {
-            try await host.blockContact(publicKey: person.publicKey, evenIfSaved: false)
+            try await host.blockContact(publicKey: person.publicKey, evenIfSaved: { false }, isStillCurrent: { true })
         }
-        try await host.blockContact(publicKey: saved.publicKey, evenIfSaved: true)
+        try await host.blockContact(publicKey: saved.publicKey, evenIfSaved: { true }, isStillCurrent: { true })
 
         let calls = await wallet.calls
         XCTAssertEqual(calls.filter { $0 != .allowList }, [.block(replyOnly.bytes), .block(unknown.bytes), .block(saved.bytes)])

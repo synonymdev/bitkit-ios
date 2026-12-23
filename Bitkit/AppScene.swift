@@ -831,6 +831,8 @@ struct AppScene: View {
 
     @Sendable
     private func setupTask() async {
+        // Not in the view model's init: SwiftUI builds view models it then drops, and one of those would take over.
+        BackupService.shared.usdtWallet = wallet.usdtWallet
         AppReset.register(app: app, wallet: wallet, session: session, hardwareWallets: hwWalletManager, contacts: contactsManager)
 
         // Ahead of the orphaned keychain check, migration and wallet state: a pending wipe resumes here, even after a
@@ -1245,7 +1247,7 @@ struct AppScene: View {
             } catch is CancellationError {
                 return
             } catch {
-                Logger.warn("Failed to import contacts: \(error)", context: "AppScene")
+                Logger.warn("Failed to import contacts: \(PaykitWalletService.describe(error))", context: "AppScene")
             }
         }
         contactImport = (id, task)

@@ -268,6 +268,8 @@ struct PaykitPaymentChecks: Sendable {
 struct PaykitUsdtContacts: @unchecked Sendable {
     let defaults: UserDefaults
     static let key = "paykitUsdtContacts"
+    /// Held from the read to the write, as payments, a restore and an import can save at the same time.
+    private static let lock = NSLock()
 
     static var live: PaykitUsdtContacts {
         PaykitUsdtContacts(defaults: .standard)
@@ -284,9 +286,7 @@ struct PaykitUsdtContacts: @unchecked Sendable {
     }
 
     func set(_ publicKey: String, forTransfer transferId: String) {
-        var contacts = all()
-        guard contacts.updateValue(publicKey, forKey: transferId) != publicKey else { return }
-        defaults.set(contacts, forKey: Self.key)
+        guard update({ $0[transferId] = publicKey }) else { return }
         PaykitWalletBackupStore.recordsChanged()
     }
 
@@ -297,6 +297,19 @@ struct PaykitUsdtContacts: @unchecked Sendable {
 
     /// Adds a backup's contacts and keeps the one a transfer already has here.
     func restore(_ contacts: [String: String]) {
-        defaults.set(contacts.merging(all()) { _, here in here }, forKey: Self.key)
+        update { $0.merge(contacts) { here, _ in here } }
+    }
+
+    /// Returns whether `change` changed anything, which alone is saved.
+    @discardableResult
+    private func update(_ change: (inout [String: String]) -> Void) -> Bool {
+        Self.lock.withLock {
+            let saved = all()
+            var contacts = saved
+            change(&contacts)
+            guard contacts != saved else { return false }
+            defaults.set(contacts, forKey: Self.key)
+            return true
+        }
     }
 }
