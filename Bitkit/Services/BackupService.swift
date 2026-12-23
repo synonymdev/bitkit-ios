@@ -782,11 +782,10 @@ class BackupService {
     /// The Paykit app the wallet backup keeps for `identity`, nil when it keeps none that can be read. Throws when the backup
     /// can't be reached, which says nothing about what it holds.
     func storedPaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
-        guard let stored = try await fetchBackup(BackupCategory.paykitStore.rawValue) else { return nil }
         do {
-            return try PaykitStoreBackup(stored: stored).store(of: identity)
-        } catch {
-            Logger.warn("Paykit's store not read from the backup: \(error)", context: "BackupService")
+            return try await storedPaykitStores().store(of: identity)
+        } catch let refusal as PaykitStoreBackup.Refusal {
+            Logger.warn("Paykit's store not read from the backup: \(refusal)", context: "BackupService")
             return nil
         }
     }
@@ -821,6 +820,8 @@ class BackupService {
         do {
             return try await fetchBackup(BackupCategory.paykitStore.rawValue).map(PaykitStoreBackup.init(stored:)) ?? PaykitStoreBackup()
         } catch VssError.GetError {
+            // The client gives this error only for a copy that doesn't decrypt.
+            Logger.warn("Paykit's store in the backup can't be decrypted", context: "BackupService")
             return PaykitStoreBackup()
         }
     }
