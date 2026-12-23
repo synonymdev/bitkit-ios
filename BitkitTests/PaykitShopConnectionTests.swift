@@ -587,7 +587,7 @@ struct FakeShopApproval {
     func connect(_ url: String, accountId: UUID? = nil) async throws -> AppApprovalOutcome {
         host.answers = [outcome]
         return try await connection.connect(
-            parseShopTestUrl(url, requestHash: requestHash),
+            parseShopTestUrl(url, requestHash: requestHash), shownPublicKey: FakeAppHost.publicKey(secretKeyHex),
             choice: .init(accountName: "paykit account", accountId: accountId, usdtAddress: usdtAddress),
             usdtAddress: currentUsdtAddress, isUsdtEnabled: isUsdtEnabled
         )

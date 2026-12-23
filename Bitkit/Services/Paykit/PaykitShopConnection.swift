@@ -62,16 +62,19 @@ struct PaykitShopConnection {
 
     func connect(
         _ request: PubkyAuthRequest,
+        shownPublicKey: String?,
         choice: Choice,
         usdtAddress: () async throws -> String,
         isUsdtEnabled: () -> Bool
     ) async throws -> AppApprovalOutcome {
         guard let shop = request.shop else { throw PubkyAuthRequestError.unsupportedAppRequest }
-        guard let claim = request.bitkitClaim else { return try await approval.approve(shop, link: request.rawUrl) }
-        let secretKeyHex = try await approval.open(link: request.rawUrl)
+        guard let claim = request.bitkitClaim else {
+            return try await approval.approve(shop, link: request.rawUrl, shownPublicKey: shownPublicKey)
+        }
+        let signer = try await approval.open(link: request.rawUrl, shownPublicKey: shownPublicKey)
         // Before anything is shared, so a link Paykit refuses gets nothing.
-        let app = try await approval.review(link: request.rawUrl, secretKeyHex: secretKeyHex)
-        let seller = try Seller(secretKeyHex: secretKeyHex)
+        let app = try await approval.review(link: request.rawUrl, signer: signer)
+        let seller = try Seller(secretKeyHex: signer.secretKeyHex)
         let owner = seller.shop(appId: shop.appId)
         let made = answer(for: shop)
 
@@ -114,7 +117,7 @@ struct PaykitShopConnection {
             throw error
         }
 
-        let outcome = try await approval.approve(app, of: shop, secretKeyHex: secretKeyHex)
+        let outcome = try await approval.approve(app, of: shop, signer: signer)
         if isNew, outcome == .completed {
             try await accountManager.markSetupActive(attempt: attempt)
         }
