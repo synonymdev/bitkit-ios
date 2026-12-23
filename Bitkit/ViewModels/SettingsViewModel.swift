@@ -578,11 +578,25 @@ class SettingsViewModel: NSObject, ObservableObject {
         }
     }
 
+    func ensureMonitoring(_ addressTypes: Set<AddressScriptType>) {
+        addressTypes.forEach(ensureMonitoring)
+    }
+
+    /// Has the running node watch types `ensureMonitoring` just added. One that isn't running does from its next start.
+    func monitorOnRunningNode(_ addressTypes: Set<AddressScriptType>) async {
+        for addressType in addressTypes where !lightningService.listMonitoredAddressTypes().contains(addressType) {
+            do {
+                try await lightningService.addAddressTypeToMonitor(addressType)
+            } catch {
+                guard !Self.nodeAlreadyInDesiredState(error, enabled: true) else { continue }
+                Logger.warn("\(addressType) is monitored only from the node's next start: \(error)", context: "SettingsViewModel")
+            }
+        }
+    }
+
     /// After a restore, watches every type with an address someone else holds, whatever the backed up settings say.
     func monitorReservedAddressTypes(reservations: ReceiveAddressReservationStore = .shared) async {
-        for addressType in await reservations.reservedAddressTypes() {
-            ensureMonitoring(addressType)
-        }
+        await ensureMonitoring(reservations.reservedAddressTypes())
     }
 
     func monitorAllAddressTypes() {

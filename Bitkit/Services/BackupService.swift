@@ -850,16 +850,17 @@ class BackupService {
 
     /// Backs up the wallet before an address just recorded as a contact's is sent to them, so a restore still knows whose it
     /// is. Waits no longer than `timeout`: while the backup server can't be reached the address goes out all the same, and
-    /// the backup stays due.
-    func backUpWalletBeforeSending(within timeout: Duration = .seconds(3)) async {
+    /// the backup stays due. True when a backup with the address was completed in that time.
+    func backUpWalletBeforeSending(within timeout: Duration = .seconds(3)) async -> Bool {
         markBackupRequired(category: .wallet)
-        let (uploads, end) = AsyncStream<Void>.makeStream()
+        let (results, end) = AsyncStream<Bool>.makeStream()
         Task {
-            let outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+            var outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
             // A run already under way may have read the wallet before the address was recorded.
             if outcome == .completed, getBackupStatus(category: .wallet).isRequired {
-                _ = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
+                outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
             }
+            end.yield(outcome == .completed)
             end.finish()
         }
         let deadline = Task {
@@ -867,7 +868,7 @@ class BackupService {
             end.finish()
         }
         defer { deadline.cancel() }
-        for await _ in uploads {}
+        return await results.first { _ in true } ?? false
     }
 
     func persistUsdtRecoveryBackup(snapshot: String) async throws {
@@ -969,13 +970,21 @@ class BackupService {
             }
             try transfers.insertMissingOrSettled(additions.transfers, claimedChannelIds: claimed)
         }
+        let addressTypes = await reservations.newlyReservedAddressTypes(
+            in: additions.reservedReceiveIndexCeilings, givenAddresses: additions.givenAddresses
+        )
+        // Before the reservations are saved, so a stop in between can't leave a type unwatched for good.
+        await SettingsViewModel.shared.ensureMonitoring(addressTypes)
         await reservations.mergeBackup(
             additions.reservedReceiveIndexCeilings,
             givenAddresses: additions.givenAddresses,
             legacyPublicAddresses: additions.legacyPublicAddresses
         )
         // On its own, so a node that is busy or not running never holds up the backup.
-        Task.detached { await ReceiveAddressReservationStore.revealReservedForWallet(reservations) }
+        Task.detached {
+            await SettingsViewModel.shared.monitorOnRunningNode(addressTypes)
+            await ReceiveAddressReservationStore.revealReservedForWallet(reservations)
+        }
         try paykitWallet.update { $0.add(additions.paykitWallet) }
         if !additions.legacyPaykitState.isEmpty || additions.legacyPaykitSdkState != nil {
             try await LegacyPaykitWalletBackup.add(

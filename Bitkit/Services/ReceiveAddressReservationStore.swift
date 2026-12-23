@@ -119,9 +119,7 @@ actor ReceiveAddressReservationStore {
             ceilings[addressType] = max(ceilings[addressType] ?? 0, ceiling)
         }
         let given = Self.joined(ledger.contactAssignmentHistory, givenAddresses ?? [:])
-        for entry in given.values.joined() {
-            ceilings[entry.addressType] = max(ceilings[entry.addressType] ?? 0, entry.receiveIndex)
-        }
+        ceilings = Self.ceilings(ceilings, reaching: given)
 
         // An older backup cannot release addresses that this wallet already exposed, nor forget who got one.
         ledger = Ledger(
@@ -152,11 +150,7 @@ actor ReceiveAddressReservationStore {
         }
         let currentAddresses = Set(legacyPublicAddressesSnapshot() ?? [])
         let addresses = currentAddresses.union(legacyPublicAddresses)
-        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
-        // Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may
-        // still mean the other device reserved an index below it, which the shown address may be. Indexes start at zero,
-        // so a type with no restored ceiling takes the other device's, zero included.
-        let raised = highestReservedReceiveIndexByAddressType.filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
+        let raised = raisedCeilings(by: highestReservedReceiveIndexByAddressType, givenAddresses: givenAddresses)
         guard addresses != currentAddresses || !raised.isEmpty else { return }
         // As after a restore: the cached receive address may be one the other device reserved or exposed. Removed before
         // the addresses and ceilings are saved, so a stop between the two never leaves it cached.
@@ -176,6 +170,27 @@ actor ReceiveAddressReservationStore {
             persist()
         }
         Self.walletBackupDataChangedSubject.send()
+    }
+
+    /// The address types another device's backup reserves addresses of that no backup merged or restored here did.
+    func newlyReservedAddressTypes(
+        in highestReservedReceiveIndexByAddressType: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]]
+    ) -> Set<LDKNode.AddressType> {
+        let raised = raisedCeilings(by: highestReservedReceiveIndexByAddressType, givenAddresses: givenAddresses)
+        return Set(raised.keys.compactMap(LDKNode.AddressType.from(string:)))
+    }
+
+    /// Compared with the restored ceilings, not this device's own reservations: a ceiling equal to this device's own may still
+    /// mean the other device reserved an index below it, which the shown address may be. Indexes start at zero, so a type
+    /// with no restored ceiling takes the other device's, zero included.
+    private func raisedCeilings(by ceilings: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]]) -> [String: UInt32] {
+        let highest = ledger.restoredReservedReceiveIndexCeilingsByAddressType
+        return Self.ceilings(ceilings, reaching: givenAddresses).filter { entry in highest[entry.key].map { entry.value > $0 } ?? true }
+    }
+
+    /// An address a contact got is reserved also when the ceilings kept beside the record don't reach it.
+    private static func ceilings(_ ceilings: [String: UInt32], reaching given: [String: [PaykitGivenAddress]]) -> [String: UInt32] {
+        given.values.joined().reduce(into: ceilings) { $0[$1.addressType] = max($0[$1.addressType] ?? 0, $1.receiveIndex) }
     }
 
     /// Every address of both records, each once per contact. Nothing is dropped, not even under a key that isn't a
@@ -339,6 +354,16 @@ actor ReceiveAddressReservationStore {
         persist()
         Self.walletBackupDataChangedSubject.send()
         return info.address
+    }
+
+    /// Whether no other phone on this wallet may have given out `address`, which `contact` was given here: false once another
+    /// phone's reservations that reach it joined, as every address given here lay past those known until then.
+    func isHeld(_ address: String, onlyBy contact: String) -> Bool {
+        guard let contact = PubkyPublicKeyFormat.normalized(contact),
+              let given = ledger.contactAssignmentHistory[contact]?.last(where: { $0.address == address }),
+              legacyPublicAddressesSnapshot()?.contains(address) != true
+        else { return false }
+        return ledger.restoredReservedReceiveIndexCeilingsByAddressType[given.addressType].map { given.receiveIndex > $0 } ?? true
     }
 
     /// The contact who got these addresses, all paid by one transaction, in a list or a request. Nil when none did, and when
