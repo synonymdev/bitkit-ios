@@ -216,7 +216,7 @@ final class LegacyPaykitImport {
         do {
             return try await source.walletBackup()
         } catch {
-            Logger.warn("Paykit v0.1 fields of the wallet backup not read: \(error)", context: Self.context)
+            Logger.warn("Paykit v0.1 fields of the wallet backup not read: \(PaykitWalletService.describe(error))", context: Self.context)
             return nil
         }
     }

@@ -1222,7 +1222,7 @@ struct AppScene: View {
             } catch is CancellationError {
                 return
             } catch {
-                Logger.warn("Failed to import contacts: \(error)", context: "AppScene")
+                Logger.warn("Failed to import contacts: \(PaykitWalletService.describe(error))", context: "AppScene")
             }
         }
         contactImport = (id, task)
