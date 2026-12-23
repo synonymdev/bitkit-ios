@@ -181,7 +181,7 @@ final class PaykitWalletService: Sendable {
     /// sign-out, a profile deletion, a wipe and when Paykit is turned off, which take the contacts' payment lists back; after
     /// any other close the contacts keep them.
     ///
-    /// The identity's endpoints are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying them. That signs
+    /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying them. That signs
     /// with the Pubky session, so it runs before the session goes, and once no start can open another wallet. It gets the
     /// time `remoteCleanup` has left; a wipe passes the one its other remote steps share.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
@@ -194,6 +194,7 @@ final class PaykitWalletService: Sendable {
         let reserve: Duration = remoteCleanup == nil ? .zero : .seconds(2)
         async let ended: Void = PaykitRingShopApproval.shared.end()
         await Self.shutDown(ringSignIn, lifecycle, identityLeaves: identityLeaves) { wallet in
+            guard identityLeaves else { return }
             await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }
         await ended
@@ -352,7 +353,7 @@ final class PaykitWalletService: Sendable {
     @MainActor static var isRecoveryModeShown = false {
         didSet {
             if isRecoveryModeShown, !oldValue {
-                Task { await shared.shutdown() }
+                Task { await shared.shutdown(identityLeaves: false) }
             }
         }
     }
@@ -425,7 +426,9 @@ final class PaykitWalletService: Sendable {
             method: PaykitWalletPaymentMethod(
                 rails: PaykitLivePaymentRails.shared,
                 onUsdtReceived: { attemptId, payer, payment in
-                    PaykitWalletRequests.shared.usdtReceived(attemptId: attemptId, payment)
+                    if let attemptId {
+                        PaykitWalletRequests.shared.usdtReceived(attemptId: attemptId, payment)
+                    }
                     do {
                         try PaykitUsdtContacts.live.set(PaykitWalletContacts.publicKey(payer), forTransfer: payment.transfer)
                     } catch {

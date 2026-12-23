@@ -1253,21 +1253,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { usdtTransfers[attemptId] = payment }
     }
 
-    /// Keeps the USDT transfer found for `record` with its order. One transfer never counts for two orders.
-    private func keepUsdtTransfer(of record: PayeeRequest) {
-        guard let attemptId = record.attemptId, let received = lock.withLock({ usdtTransfers.removeValue(forKey: attemptId) }) else { return }
-        do {
-            try mutateOrders { orders in
-                guard !orders.contains(where: { $0.requestHash != record.requestHash && $0.usdtReceived?.transfer == received.transfer }),
-                      let index = orders.firstIndex(where: { $0.requestHash == record.requestHash })
-                else { return }
-                orders[index].usdtReceived = received
-            }
-        } catch {
-            Logger.warn("A USDT transfer not kept with its request: \(error)", context: Self.context)
-        }
-    }
-
     private func setCancelled(_ id: UUID) throws {
         try mutateOrders { orders in
             if let index = orders.firstIndex(where: { $0.id == id }) {
@@ -1303,6 +1288,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             paidRequests = []
             failedAttempts = []
             receiptsAskedAt = [:]
+            verifiedPayments = [:]
+            usdtTransfers = [:]
         }
     }
 
@@ -1405,12 +1392,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { verifiedPayments[attemptId] = payments }
     }
 
-    /// For the receipt of that payment alone: another one to the same address was not credited.
-    private func takeVerifiedPayments(of record: PayeeRequest) -> [String]? {
-        guard let attemptId = record.attemptId else { return nil }
-        return lock.withLock { verifiedPayments.removeValue(forKey: attemptId) }
-    }
-
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         let records = try await ownActivity(wallet)
         var changed = false
@@ -1461,33 +1442,57 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await followReceipts(wallet)
     }
 
-    /// Has Paykit check the payment the proof of `record` names, and keeps with its order what that found: a USDT transfer,
-    /// also one that doesn't pay it, and the receipt Paykit sent for a payment it credited.
+    /// Has Paykit check the payment the proof of `record` names, and keeps with its order what that found.
     private func confirmPayment(of record: PayeeRequest, _ wallet: PaykitRequestsWallet) async throws {
-        // After the receipt, which may first match the order to its record.
-        defer { keepUsdtTransfer(of: record) }
-        if let msgId = try await wallet.confirmPayment(record: record.record, details: nil) {
-            keepReceipt(PaykitSentReceipt(msgId: msgId, payments: takeVerifiedPayments(of: record)), of: record)
-        }
+        var receiptMsgId: String?
+        // Also when Paykit refuses the payment: the order then says why its USDT transfer doesn't pay it.
+        defer { keepFound(receiptMsgId, of: record) }
+        receiptMsgId = try await wallet.confirmPayment(record: record.record, details: nil)
     }
 
-    /// Saved as soon as Paykit credited the payment, as the activity may not be readable after it.
-    private func keepReceipt(_ receipt: PaykitSentReceipt, of record: PayeeRequest) {
+    /// Keeps the receipt Paykit sent for the payment of `record` and the USDT transfer found for it in one save, before the
+    /// activity is read again, as that may fail.
+    private func keepFound(_ receiptMsgId: String?, of record: PayeeRequest) {
+        let payments = record.attemptId.flatMap { id in lock.withLock { verifiedPayments.removeValue(forKey: id) } }
+        let transfer = record.attemptId.flatMap { id in lock.withLock { usdtTransfers.removeValue(forKey: id) } }
         do {
-            try mutateOrders { orders in
-                if let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }) {
-                    orders[index].receipt = receipt
-                } else if let index = orders.firstIndex(where: {
-                    // The end of its send is still unclear, but what was paid was requested.
-                    $0.requestHash == nil && !sendsInFlight.contains($0.id) && Self.record(of: $0, in: [record], orders: orders) != nil
-                }) {
-                    orders[index].link(record)
-                    orders[index].receipt = receipt
+            if let receiptMsgId {
+                let receipt = PaykitSentReceipt(msgId: receiptMsgId, payments: payments)
+                try mutateOrders { credit(receipt, transfer, for: record, in: &$0) }
+            } else if let transfer {
+                try mutateOrders { orders in
+                    // One transfer shows with one order only.
+                    guard let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }),
+                          !orders.contains(where: { $0.requestHash != record.requestHash && $0.usdtReceived?.transfer == transfer.transfer })
+                    else { return }
+                    orders[index].usdtReceived = transfer
                 }
             }
         } catch {
-            Logger.warn("A Paykit receipt not kept: \(error)", context: Self.context)
+            Logger.warn("What was found for a Paykit payment not kept: \(error)", context: Self.context)
         }
+    }
+
+    /// The order keeps only what paid it. No other order keeps that USDT transfer, as one that Paykit refused it for may.
+    private func credit(
+        _ receipt: PaykitSentReceipt, _ transfer: PaykitUsdtReceived?, for record: PayeeRequest, in orders: inout [PaykitSentRequest]
+    ) {
+        if !orders.contains(where: { $0.requestHash == record.requestHash }), let index = orders.firstIndex(where: {
+            // The end of its send is still unclear, but what was paid was requested.
+            $0.requestHash == nil && !sendsInFlight.contains($0.id) && Self.record(of: $0, in: [record], orders: orders) != nil
+        }) {
+            orders[index].link(record)
+        }
+        // Of two checks at once only one has what was found.
+        guard let index = orders.firstIndex(where: { $0.requestHash == record.requestHash }),
+              receipt.payments != nil || orders[index].receipt == nil else { return }
+        if let transfer {
+            for other in orders.indices where orders[other].usdtReceived?.transfer == transfer.transfer {
+                orders[other].usdtReceived = nil
+            }
+        }
+        orders[index].receipt = receipt
+        orders[index].usdtReceived = transfer
     }
 
     /// A receipt is sent before it is kept, so one its order couldn't take then is asked for again: Paykit checks the
@@ -1543,8 +1548,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The record of an order's request, by the payment reference it was sent with. A note is the reference of every request
-    /// that carries it, so the payer, the amount and the order's own invoice or address must be the record's too, and one
-    /// that another order holds is not this one's.
+    /// that carries it, so the payer, the amount and the ways to pay must be the record's too, and one that another order
+    /// holds is not this one's.
     static func record(of order: PaykitSentRequest, in records: [PayeeRequest], orders: [PaykitSentRequest]) -> PayeeRequest? {
         guard let peer = try? PaykitWalletContacts.peer(order.payer) else { return nil }
         let reference = PaykitPaymentReference.make(note: order.note, orderId: order.id)
@@ -1557,7 +1562,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 return record.recurrence == frequency.recurrence(startingAt: order.createdAt)
             }
             guard !record.recurring, case let .endpoints(endpoints) = record.destination else { return false }
-            return Set([order.invoice, order.address].compactMap { $0 }).isSubset(of: endpoints.map(\.payload))
+            let bitcoin = endpoints.filter { $0.identifier != PaykitUsdt.identifier }
+            return Set(bitcoin.map(\.payload)) == Set([order.invoice, order.address].compactMap { $0 }) &&
+                (bitcoin.count < endpoints.count) == (order.usdtUnits != nil)
         }
     }
 

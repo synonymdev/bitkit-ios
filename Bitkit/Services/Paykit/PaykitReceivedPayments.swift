@@ -39,8 +39,8 @@ struct PaykitReceivedPayments: Sendable {
             } catch {
                 unanswered = error
             }
-            if let address = order.address, let payment = try await rails.receivedOnchain(address: address, sats: order.sats) {
-                return inTime(payment.confirmedAtMs).map { PaykitReceivedPayment(rail: .onchain, paidAtMs: $0) }
+            if let address = order.address, let at = try await inTime(rails.receivedOnchain(address: address, sats: order.sats)?.confirmedAtMs) {
+                return PaykitReceivedPayment(rail: .onchain, paidAtMs: at)
             }
             if let unanswered {
                 throw unanswered
