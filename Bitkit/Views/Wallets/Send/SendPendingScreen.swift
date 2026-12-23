@@ -309,6 +309,15 @@ struct SendPendingScreen: View {
             for: try? PaykitMethodJournal.live.attempt(payment.attemptId), payment: payment, context: app.contactPaymentContext
         ) else { return }
         ordinarySendResolved = true
+        showEnd(route)
+    }
+
+    private func showEnd(_ route: SendRoute) {
+        if case .failure = route {
+            app.showedPaymentEnd(isPaid: false)
+        } else {
+            app.showedPaymentEnd(isPaid: true)
+        }
         navigationPath.append(route)
     }
 
@@ -329,7 +338,7 @@ struct SendPendingScreen: View {
               let route = Self.sparkWithdrawalRoute(for: resolution, attempt: attempt, context: app.contactPaymentContext)
         else { return }
         ordinarySendResolved = true
-        navigationPath.append(route)
+        showEnd(route)
     }
 
     /// Whether "Retry original payment" shows: for a Spark exit's funding only while its release is not offered, so the
@@ -595,6 +604,7 @@ struct SendPendingScreen: View {
         foundActivity = .onchain(resolution.activity)
         onchainAttempt?.status = .accepted
         onchainAttempt?.localFollowupComplete = true
+        app.showedPaymentEnd(isPaid: true)
         if let attempt = onchainAttempt, paykitRetry.paysRequest(attempt) {
             navigationPath.append(.recoveredSuccess(paymentId: resolution.txid, walletId: WalletScope.default))
             return

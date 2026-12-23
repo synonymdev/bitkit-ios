@@ -291,6 +291,13 @@ struct UsdtSendView: View {
             preparedQuote = nil
             resolveWarning(proceed: false)
         }
+        .onChange(of: submitted ? submittedStatus : nil) { _, status in
+            switch status {
+            case .confirmed: app.showedPaymentEnd(isPaid: true)
+            case .failed, .replaced, .bridgeRefunded: app.showedPaymentEnd(isPaid: false)
+            default: break
+            }
+        }
         .onChange(of: usdt.recoveryGeneration) { _, _ in
             if submissionError?.canRetryRecovery == true {
                 submissionError = nil
