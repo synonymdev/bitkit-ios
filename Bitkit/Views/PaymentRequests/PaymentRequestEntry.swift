@@ -136,16 +136,18 @@ enum PaymentRequestEntry: Identifiable {
             }
             return request.paidViaSpending ? .spending : request.paidEndpoint.flatMap { PaykitPaymentOption(endpoint: $0) }
         case let .sent(request):
-            guard request.usdtReceived == nil else { return .usdt }
+            guard request.usdtPaymentFit == nil else { return .usdt }
             let options: [PaykitPaymentOption?] = [
                 request.address == nil ? nil : .savings,
                 request.invoice == nil ? nil : .spending,
-                request.usdtUnits == nil ? nil : .usdt,
+                // `paidAtMs` is when bitcoin arrived.
+                request.usdtUnits == nil || request.paidAtMs != nil ? nil : .usdt,
             ]
             let offered = options.compactMap { $0 }
             guard offered.count > 1 else { return offered.first }
             // Offered several ways, so the payment Paykit credited says which one the payer took.
-            guard let paid = request.receipt?.payments, let paymentHash = request.paymentHash else { return nil }
+            guard let paid = request.receipt?.payments else { return nil }
+            guard let paymentHash = request.paymentHash else { return .savings }
             return paid.contains { $0.caseInsensitiveCompare(paymentHash) == .orderedSame } ? .spending : .savings
         }
     }

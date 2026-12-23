@@ -106,9 +106,9 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         paymentDeadlineMs.map { arrivedAtMs > $0 } ?? false
     }
 
-    /// How the USDT transfer fits it, by the rules Paykit credits a payment by. Nil without one.
+    /// How the USDT transfer fits it, by the rules Paykit credits a payment by. Nil without one, and once bitcoin paid it.
     var usdtPaymentFit: UsdtPaymentFit? {
-        guard let usdtReceived else { return nil }
+        guard let usdtReceived, !isPaidInBitcoin else { return nil }
         let createdAtMs = UInt64(createdAt.timeIntervalSince1970 * 1000)
         if usdtReceived.receivedAtMs + PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs < createdAtMs {
             return .beforeRequest
@@ -117,6 +117,13 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
             return .underpaid
         }
         return isPastDeadline(usdtReceived.receivedAtMs) ? .afterExpiry : .verified
+    }
+
+    /// Whether this wallet found bitcoin that paid it, or Paykit credited another payment than the USDT transfer.
+    private var isPaidInBitcoin: Bool {
+        guard paidAtMs == nil else { return true }
+        guard let usdtReceived, let payments = receipt?.payments else { return false }
+        return !payments.contains(usdtReceived.transfer)
     }
 
     /// The payment hash of its invoice.

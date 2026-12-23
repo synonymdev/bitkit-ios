@@ -325,6 +325,30 @@ final class PaymentRequestsModelTests: XCTestCase {
         )
     }
 
+    func testARequestThatBitcoinPaidShowsItAndNotTheUsdtSentForIt() throws {
+        var order = PaykitSentRequest(
+            id: UUID(), payer: "pubkypayer", sats: 5000, note: "", createdAt: start, expiresAt: nil, invoice: ChannelFreeRailTests.invoice,
+            address: "bcrt1q", status: .paid, usdtUnits: 5_000_000, usdCents: 500,
+            usdtReceived: PaykitUsdtReceived(transfer: "0xab:7", units: 4_000_000, receivedAtMs: UInt64(start.timeIntervalSince1970 * 1000))
+        )
+        let paymentHash = try XCTUnwrap(order.paymentHash)
+        for (payment, option) in [(paymentHash, PaykitPaymentOption.spending), ("txid", .savings)] {
+            order.receipt = PaykitSentReceipt(msgId: "receipt", payments: [payment])
+            XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, option)
+            XCTAssertEqual(PaymentRequestEntry.sent(order).statusText, t("wallet__payment_request_status_paid"))
+        }
+
+        order.receipt = PaykitSentReceipt(msgId: "receipt", payments: ["0xab:7"])
+        XCTAssertEqual(PaymentRequestEntry.sent(order).paymentOption, .usdt)
+
+        let withoutProof = PaykitSentRequest(
+            id: UUID(), payer: order.payer, sats: 5000, note: "", createdAt: start, expiresAt: nil, invoice: nil, address: "bcrt1q",
+            status: .proofReceived, usdtUnits: 5_000_000, usdCents: 500, usdtReceived: order.usdtReceived, paidAtMs: 1
+        )
+        XCTAssertEqual(PaymentRequestEntry.sent(withoutProof).paymentOption, .savings)
+        XCTAssertEqual(PaymentRequestEntry.sent(withoutProof).statusText, t("wallet__payment_request_status_paid"))
+    }
+
     func testTheExpiryChoiceClosestToADraftsDateIsPreselected() {
         for expiration in PaymentRequestExpiration.allCases {
             XCTAssertEqual(PaymentRequestExpiration.closest(to: expiration.date(from: start).addingTimeInterval(-90), from: start), expiration)
