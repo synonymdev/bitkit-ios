@@ -450,7 +450,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func pay(_ id: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         let id = PaykitIncomingRequest.ID(request: id)
         lock.withLock { paymentsInFlight[id, default: 0] += 1 }
-        return try await following(id) { try await payNow(id, plan: plan) }
+        return try await following(id) {
+            automaticPayments().leaveToUser(id.request)
+            return try await payNow(id, plan: plan)
+        }
     }
 
     func payPeriod(of request: PaykitIncomingRequest, plan: PaykitPaymentPlan) async throws -> PaykitPayment {

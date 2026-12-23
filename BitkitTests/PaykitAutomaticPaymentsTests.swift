@@ -812,16 +812,33 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     func testARequestTheUserIsPayingIsTheirs() async throws {
-        payer.answer(.success(nil))
         let service = try await service(paying: [allowance()])
         let request = try request()
-
+        canPay.withLock { $0 = false }
         await read([request], by: service)
-        await read([request], by: service)
 
-        XCTAssertEqual(payer.payments.count, 1)
+        service.leaveToUser(request.id)
+        canPay.withLock { $0 = true }
+        await read([request], by: service)
+        await read([request], by: self.service())
+
+        XCTAssertEqual(payer.payments, [])
         let covered = await service.covered(among: [request])
         XCTAssertEqual(covered, .init())
+    }
+
+    func testARequestTheUserIsPayingIsTheirsAlsoWhenThatCantBeWrittenDown() async throws {
+        let service = try await service(paying: [allowance()])
+        let kept = try Data(contentsOf: file.url)
+        try Data("not a state".utf8).write(to: file.url)
+        let request = try request()
+
+        service.leaveToUser(request.id)
+        try kept.write(to: file.url)
+        await read([request], by: service)
+        await read([request], by: self.service())
+
+        XCTAssertEqual(payer.payments, [], "The next read writes it down")
     }
 
     func testAHandedBackRequestMayOpenRightAway() async throws {

@@ -23,8 +23,8 @@ struct PaykitAutomaticPaymentState: PaykitStoredState {
     /// Those it took up but doesn't pay under, as while they are paused or turned off. Once it does again they start
     /// anew: what came until a read reaches the end stays the user's.
     var pausedAllowances: Set<String> = []
-    /// Requests that are the user's to pay for good, by `RequestId.key`: older than the Allowance, above its limits, or with
-    /// an automatic payment that failed or found the contact's payment details changed.
+    /// Requests that are the user's to pay for good, by `RequestId.key`: older than the Allowance, above its limits,
+    /// once paid by hand, or with an automatic payment that failed or found the contact's payment details changed.
     var manualRequests: Set<String> = []
 }
 
@@ -95,6 +95,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Requests handed to the user, by `RequestId.key`, each with every Allowance this wallet paid under then: once these
     /// change or the app starts again, one that isn't the user's for good is tried once more.
     private var handedBack: [String: Set<String>] = [:]
+    /// What became the user's for good since the app started, by `RequestId.key`, also if it couldn't be written down.
+    private var leftForGood: Set<String> = []
     /// Allowances whose executor was refused for good, by record: no wait clears that, so nothing is paid under them.
     private var notResumed: Set<Data> = []
     /// The requests the running pass still has to pay, by `RequestId.key`: from its start, so none shows while an earlier one
@@ -182,6 +184,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         stop()
         lock.withLock {
             handedBack.removeAll()
+            leftForGood.removeAll()
             deferred.removeAll()
         }
     }
@@ -437,6 +440,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     && !paying.contains { Self.covers($0, request, in: before, isNewCovered: !isNow) }
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
+            // Also those that couldn't be written down before.
+            state.manualRequests.formUnion(leftForGood)
             state.manualRequests.formIntersection(requests.map(\.id.key))
             let records = Set(paying.map(\.record.hex))
             state.payingAllowances = starts ? records : before.payingAllowances.intersection(records)
@@ -467,14 +472,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private func candidates(_ requests: [OneTimeRequest], allowances: [AllowanceView]) throws -> [Candidate] {
         guard !allowances.isEmpty else { return [] }
-        let (state, handedBackKeys) = try lock.withLock { try (file.load(), handedBack) }
+        let (state, handedBackKeys, leftForGood) = try lock.withLock { try (file.load(), handedBack, leftForGood) }
         let records = Set(allowances.map(\.record.hex))
         // One a payment was ever started for isn't tried again, whatever became of it.
         let attempted = try Set(journal.attempts().compactMap(\.paysFor))
         return requests.compactMap { request in
             let covering = allowances.filter { Self.covers($0, request, in: state) }
             guard !covering.isEmpty, request.status == .open, request.held == nil, !request.manualOnly,
-                  !state.manualRequests.contains(request.id.key), handedBackKeys[request.id.key] != records,
+                  !state.manualRequests.contains(request.id.key), !leftForGood.contains(request.id.key),
+                  handedBackKeys[request.id.key] != records,
                   !attempted.contains(PaykitIncomingRequest.ID(request: request.id).journalKey),
                   let sats = PaykitBitcoin.sats(request.amount), sats > 0
             else { return nil }
@@ -515,17 +521,28 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func handBack(_ candidate: Candidate, forGood: Bool) {
-        let key = candidate.request.id.key
-        lock.withLock { handedBack[key] = candidate.paying }
+        lock.withLock { handedBack[candidate.request.id.key] = candidate.paying }
         if forGood, !Task.isCancelled {
-            do {
-                try mutateState { $0.manualRequests.insert(key) }
-            } catch {
-                Logger.warn("A request left to the user not noted: \(PaykitWalletService.describe(error))", context: Self.context)
-            }
+            leaveToUser(candidate.request.id)
         }
         Self.notifyRequestsChanged()
         Self.handBacks.send()
+    }
+
+    /// The request is the user's to pay for good. A payment by hand says so as it begins, so whatever comes of it, none
+    /// is made automatically after it.
+    func leaveToUser(_ id: RequestId) {
+        lock.withLock {
+            leftForGood.insert(id.key)
+            deferred[id.key] = nil
+            due.remove(id.key)
+        }
+        do {
+            try mutateState { $0.manualRequests.insert(id.key) }
+        } catch {
+            let reason = PaykitWalletService.describe(error)
+            Logger.warn("A request left to the user not noted: \(reason)", context: Self.context)
+        }
     }
 
     private static func notifyRequestsChanged() {

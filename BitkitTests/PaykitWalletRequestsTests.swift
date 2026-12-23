@@ -459,11 +459,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private let subscriptionStates = PaykitSubscriptionStates(
         url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("subscriptions.json")
     )
+    private let automaticFile = PaykitStateFile<PaykitAutomaticPaymentState>(
+        url: FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
+    )
     /// Each reminder refresh, with the subscriptions it scheduled from.
     private let scheduled = OSAllocatedUnfairLock<[[PaykitSubscription.ID]]>(initialState: [])
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: subscriptionStates.url.deletingLastPathComponent())
+        try? FileManager.default.removeItem(at: automaticFile.url)
         super.tearDown()
     }
 
@@ -486,13 +490,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
         uploadIcon: @escaping @Sendable (Data) async throws -> String = { _ in throw PaykitRequestsError.walletUnavailable },
-        automaticPayments: PaykitAutomaticPayments = PaykitAutomaticPayments(wallet: { nil }),
+        automaticPayments: PaykitAutomaticPayments? = nil,
         openWallet: (@Sendable () async -> PaykitRequestsWallet?)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) -> PaykitWalletRequests {
         let wallet = wallet
         let scheduled = scheduled
         let effects = appEffects ?? effects
+        let automaticPayments = automaticPayments ?? PaykitAutomaticPayments(wallet: { nil }, file: automaticFile)
         return PaykitWalletRequests(
             wallet: openWallet ?? { walletAvailable ? wallet : nil },
             orders: orders,
@@ -3934,6 +3939,51 @@ final class PaykitWalletRequestsTests: XCTestCase {
             pay: { try await host.payAutomatically($0, allowance: $1, sats: $2) }, tell: { _ in },
             now: now, sleep: { _ in }
         )
+    }
+
+    /// The requests and the automatic payments as the app has them, each knowing the other. Made again, they are the
+    /// app after a restart.
+    private func app() -> (host: PaykitWalletRequests, automatic: PaykitAutomaticPayments) {
+        let (wallet, paying) = (wallet, OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil))
+        let automatic = PaykitAutomaticPayments(
+            wallet: { wallet }, file: automaticFile, journal: PaykitMethodJournal(store: journalStore),
+            isEnabled: { true }, isAppActive: { true }, canPay: { _ in true }, isBehind: { _ in false },
+            pay: { try await paying.withLock { $0 }?.payAutomatically($0, allowance: $1, sats: $2) }, tell: { _ in }, sleep: { _ in }
+        )
+        let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans)
+        let host = host(destinations: destinations, automaticPayments: automatic)
+        paying.withLock { $0 = host }
+        addTeardownBlock { paying.withLock { $0 = nil } }
+        return (host, automatic)
+    }
+
+    func testARequestWhosePaymentByHandFailedIsNeverPaidAutomatically() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        for (index, isThrown) in [false, true].enumerated() {
+            var request = oneTime(payee: payee)
+            request.id = RequestId(payee: payee, requestHash: Data(repeating: UInt8(index + 1), count: 32))
+            request.manualOnly = false
+            await wallet.set(requests: [])
+            await wallet.set(allowances: [allowance(from: payee)])
+            let app = app()
+            await app.automatic.afterReceive(wallet).value
+
+            // Paykit began no payment, so none is in the payment journal.
+            await wallet.set(requests: [request])
+            await wallet.set(payError: isThrown ? URLError(.timedOut) : nil)
+            await wallet.set(payResult: refusing(PaykitFakeRefusal(.attemptFailed)))
+            _ = try? await app.host.pay(request.id, plan: lightningPlan)
+            await wallet.set(payError: nil)
+            await app.automatic.afterReceive(wallet).value
+            await self.app().automatic.afterReceive(wallet).value
+
+            let calls = await wallet.allowancePayCalls.count
+            XCTAssertEqual(calls, 0, "thrown: \(isThrown)")
+            let listed = try await app.host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.payable], "The user can pay it again")
+            XCTAssertEqual(listed.map(\.awaitsAutomaticPayment), [false])
+        }
     }
 
     func testAnAutomaticPaymentPaysTheLightningDestinationItLookedUp() async throws {
