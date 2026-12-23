@@ -376,6 +376,7 @@ struct AppScene: View {
                 showPendingSubscriptionsEndedToast(isActive: phase == .active)
                 if phase == .active {
                     presentIfReady()
+                    Task { await PaykitAutomaticPayments.shared.appBecameActive() }
                 }
             }
             .onChange(of: showRecoveryScreen, initial: true) { _, isShown in PaykitWalletService.isRecoveryModeShown = isShown }
@@ -386,7 +387,7 @@ struct AppScene: View {
             }
             .onReceive(PaykitWalletService.feedReadPublisher) { presentIfReady() }
             .onReceive(PaykitAutomaticPayments.handBackPublisher) { presentIfReady() }
-            .onReceive(PaykitWalletAllowances.eventPublisher.receive(on: DispatchQueue.main)) { event in
+            .onReceive(PaykitWalletAllowances.eventPublisher) { event in
                 handlePaykitAllowanceEvent(event)
             }
             // A subscription's payment falls due without a feed read.

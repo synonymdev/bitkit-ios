@@ -172,7 +172,7 @@ struct SubscriptionsView: View {
         .onReceive(NotificationCenter.default.publisher(for: PaykitWalletRequests.changedNotification).receive(on: DispatchQueue.main)) { _ in
             Task { await model.load() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletAllowances.changedNotification).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
         // Opened before the wallet, the screen loads again once it opens.
@@ -779,7 +779,7 @@ struct SubscriptionSheet: View {
             Task { await closeEndedReview() }
         }
         .interactiveDismissDisabled(isCanceling || isProposing || isAccepting || allowances.isWorking)
-        .onReceive(NotificationCenter.default.publisher(for: PaykitWalletAllowances.changedNotification).receive(on: DispatchQueue.main)) { _ in
+        .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
     }

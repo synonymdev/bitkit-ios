@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Paykit
+import UIKit
 
 /// The wallet calls paying under an Allowance reads.
 protocol PaykitAutomaticPaymentsWallet: Sendable {
@@ -43,12 +44,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     static let shared = PaykitAutomaticPayments()
 
-    private static let handBacks = PassthroughSubject<Void, Never>()
+    static let handBacks = PassthroughSubject<Void, Never>()
 
-    /// A request became the user's to pay, so it may open now.
-    static var handBackPublisher: AnyPublisher<Void, Never> {
-        handBacks.receive(on: DispatchQueue.main).eraseToAnyPublisher()
-    }
+    /// A request became the user's to pay, so it may open now. One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let handBackPublisher: AnyPublisher<Void, Never> = handBacks.receive(on: DispatchQueue.main).eraseToAnyPublisher()
 
     private static let context = "PaykitAutomaticPayments"
 
@@ -79,6 +78,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let file: PaykitStateFile<PaykitAutomaticPaymentState>
     private let journal: PaykitMethodJournal
     private let isEnabled: @Sendable () -> Bool
+    private let isAppActive: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
     private let pay: Pay
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
@@ -96,15 +96,16 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var deferred: [String: Date] = [:]
     private var pass: Task<Void, Never>?
     private var isAnotherPassDue = false
-    /// Whether Paykit knows every payment made before this wallet opened, as the feed settled after a restore or a loss of the
-    /// service's data. Until then Paykit refuses to pay.
-    private var isReconciled = false
+    /// The wallet for which Paykit knows every payment made before it opened, as the feed settled after a restore or a loss of
+    /// the service's data. Until then Paykit refuses to pay.
+    private weak var reconciled: AnyObject?
 
     init(
         wallet: @escaping @Sendable () async -> PaykitAutomaticPaymentsWallet? = { await PaykitWalletService.shared.nativeWallet },
         file: PaykitStateFile<PaykitAutomaticPaymentState> = .live,
         journal: PaykitMethodJournal = .live,
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
+        isAppActive: @escaping @Sendable () async -> Bool = { @MainActor in UIApplication.shared.applicationState == .active },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         pay: @escaping Pay = { try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2) },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
@@ -114,6 +115,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.file = file
         self.journal = journal
         self.isEnabled = isEnabled
+        self.isAppActive = isAppActive
         self.canPay = canPay
         self.pay = pay
         self.tell = tell
@@ -126,7 +128,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     @discardableResult
     func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool) -> Task<Void, Never> {
         lock.withLock {
-            self.isReconciled = isReconciled
+            reconciled = isReconciled ? wallet as AnyObject : nil
             if let pass {
                 isAnotherPassDue = true
                 return pass
@@ -135,6 +137,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             pass = next
             return next
         }
+    }
+
+    /// The app is in front again: what waited for that is paid without another read of the feed. A wallet whose first read
+    /// isn't done yet pays after it.
+    @discardableResult
+    func appBecameActive() async -> Task<Void, Never>? {
+        guard let wallet = await wallet(), lock.withLock({ reconciled === wallet as AnyObject }) else { return nil }
+        return afterReceive(wallet, isReconciled: true)
     }
 
     /// The wallet closes: no further payment starts. One under way goes on, and the close waits for it.
@@ -194,17 +204,19 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func payRequests(_ wallet: PaykitAutomaticPaymentsWallet) async throws {
-        let isReconciled = lock.withLock { self.isReconciled }
+        let isReconciled = lock.withLock { reconciled === wallet as AnyObject }
         let allowances = try await payingAllowances(wallet)
         let requests = try await wallet.requests()
         guard !Task.isCancelled else { return }
         try leaveOlderRequests(requests, allowances: allowances, isNow: false)
+        // Without the user in front of it, iOS could stop the app in the middle of a payment.
+        let isAppActive = await isAppActive()
         var payable: [Candidate] = []
         for candidate in try candidates(requests, allowances: allowances) {
             if candidate.allowances.isEmpty {
                 // Above what one payment may ever be, the user is asked at once rather than when the node is ready.
                 reachLimit(candidate)
-            } else if isReconciled, !candidate.usable.isEmpty, await canPay(candidate.sats) {
+            } else if isAppActive, isReconciled, !candidate.usable.isEmpty, await canPay(candidate.sats) {
                 payable.append(candidate)
             } else {
                 Logger.info("A covered request waits until this wallet can pay it", context: Self.context)
@@ -213,8 +225,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         startPaying(payable)
         defer { stopPaying() }
         for candidate in payable {
-            // A payment can take a while, and Allowances can be turned off meanwhile.
-            guard !Task.isCancelled, isEnabled() else { return }
+            // A payment can take a while, and Allowances can be turned off or the app left meanwhile.
+            guard !Task.isCancelled, isEnabled(), await self.isAppActive() else { return }
             let key = candidate.request.id.key
             let isDeferred = await payCandidate(candidate)
             lock.withLock {
@@ -253,8 +265,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let (request, sats) = (candidate.request, candidate.sats)
         for allowance in candidate.usable {
             do {
-                // A task of its own, as a payment is never cut short by a pass that was stopped.
-                let payment = Task { try await pay(request, allowance.record, sats) }
+                // A task of its own, as a payment is never cut short by a pass that was stopped, nor by the user leaving the app.
+                let payment = Task {
+                    try await BackgroundTime.during("paykit automatic payment") { try await pay(request, allowance.record, sats) }
+                }
                 switch try await payment.value {
                 case .refused(code: "allowance_limit"):
                     continue
