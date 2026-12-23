@@ -120,7 +120,7 @@ enum PaymentRequestEntry: Identifiable {
             switch payment.kind {
             case .paid: .incoming
             case .received: .outgoing
-            case .pending: nil
+            case .pending, .failed: nil
             }
         }
     }
