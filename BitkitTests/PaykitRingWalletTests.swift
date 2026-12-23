@@ -96,8 +96,10 @@ final class PaykitRingWalletTests: XCTestCase {
             try Data(content.utf8).write(to: directory.appendingPathComponent("file"))
         }
 
+        var removals = 0
         for _ in 0 ..< 2 {
-            try PaykitRingWallet.adoptStore(from: pending, to: storage)
+            try PaykitRingWallet.adoptStore(from: pending, to: storage, storeRemoved: { removals += 1 })
+            XCTAssertEqual(removals, 1, "What was paid from the old store no longer holds back the new one's requests")
             XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
             XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
         }

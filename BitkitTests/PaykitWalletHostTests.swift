@@ -1211,6 +1211,18 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(PaykitWalletService.lastHandledId([unhandled, handled]))
     }
 
+    func testEventsForTheLogOnlyHoldNoLaterOnesBack() {
+        let events: [AccountEvent] = [
+            .listsUnverified(kept: 2, replies: 1, contributed: false, leftOut: .nothing),
+            .listsDiffer(added: 3, unverifiedKeptPeers: 2, withdrawnCodes: 1),
+        ]
+        for event in events {
+            let logged = WalletEvent(id: Data([1]), owners: [], data: .account(event: event))
+            let later = WalletEvent(id: Data([2]), owners: [], data: .other)
+            XCTAssertEqual(PaykitWalletService.lastHandledId([logged, later]), Data([2]), PaykitWalletService.eventName(logged.data))
+        }
+    }
+
     func testAStoppedFeedBacksOffEvenWithMoreEventsWaiting() {
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: true, recordsUnlisted: false), .backOff)
         XCTAssertEqual(PaykitWalletService.feedStep(stopped: true, more: false, recordsUnlisted: false), .backOff)

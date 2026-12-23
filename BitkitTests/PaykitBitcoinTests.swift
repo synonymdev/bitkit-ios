@@ -166,10 +166,17 @@ final class PaykitBitcoinTests: XCTestCase {
             String(data: hinted.json, encoding: .utf8),
             "{\"script\":\"0014abcd\",\"txid\":\"\(txid.lowercased())\",\"type\":\"bitcoin-onchain-script\"}"
         )
-        XCTAssertEqual(PaykitBitcoin.Proof(json: hinted.json), .onchain(script: "0014abcd", txid: txid.lowercased()))
         let bare = PaykitBitcoin.Proof.onchain(script: "0014abcd", txid: nil)
         XCTAssertEqual(String(data: bare.json, encoding: .utf8), "{\"script\":\"0014abcd\",\"type\":\"bitcoin-onchain-script\"}")
         XCTAssertEqual(PaykitBitcoin.Proof(json: bare.json), bare)
+    }
+
+    func testTheTransactionAnOnchainProofNamesIsNotRead() {
+        let txid = String(repeating: "ab", count: 32)
+        for value in ["\"\(txid)\"", "\"\(txid.uppercased())\"", "\"\(txid.dropLast())\"", "\"\"", "1", "null"] {
+            let body = "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014ab\",\"txid\":\(value)}"
+            XCTAssertEqual(PaykitBitcoin.Proof(json: Data(body.utf8)), .onchain(script: "0014ab", txid: nil), value)
+        }
     }
 
     func testMalformedProofJsonReadsNothing() {
@@ -186,8 +193,6 @@ final class PaykitBitcoinTests: XCTestCase {
             "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014a\"}",
             "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014AB\"}",
             "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014zz\"}",
-            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014ab\",\"txid\":\"\(hex.uppercased())\"}",
-            "{\"type\":\"bitcoin-onchain-script\",\"script\":\"0014ab\",\"txid\":\"\(hex.dropLast())\"}",
             "not json",
         ]
         for body in bodies {

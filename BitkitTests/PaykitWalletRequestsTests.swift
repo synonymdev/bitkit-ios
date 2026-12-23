@@ -118,39 +118,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         private var blocked: Set<Data> = []
-        private var blockedError: WalletError?
-        private var holdsBlockedReads = false
-        private var blockedReaders: [CheckedContinuation<Void, Never>] = []
-        private(set) var blockedReads = 0
 
         func set(blocked: Set<Data>) {
             self.blocked = blocked
         }
 
-        func set(blockedError: WalletError?) {
-            self.blockedError = blockedError
-        }
-
-        /// Reads of the deny list don't answer until `answerBlockedReads`, as with a Dispatch that can't be reached.
-        func holdBlockedReads() {
-            holdsBlockedReads = true
-        }
-
-        func answerBlockedReads() {
-            holdsBlockedReads = false
-            blockedReaders.forEach { $0.resume() }
-            blockedReaders = []
-        }
-
-        func blockedPeers() async throws -> Set<Data> {
-            blockedReads += 1
-            if holdsBlockedReads {
-                await withCheckedContinuation { blockedReaders.append($0) }
-            }
-            if let blockedError {
-                throw blockedError
-            }
-            return blocked
+        func blockedCounterparties() async throws -> [Data] {
+            Array(blocked)
         }
 
         private var begins: String?
@@ -524,8 +498,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         PaymentEntry(
             attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]),
             payee: request?.payee ?? Data([2]), requestHash: request?.requestHash,
-            period: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
-            restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            period: nil, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: endpoint, stage: stage,
+            commitPending: false, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
         )
     }
 
@@ -546,6 +520,67 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(request.manualOnly)
         XCTAssertEqual(request.status, .payable)
         XCTAssertTrue(request.isPayable)
+    }
+
+    /// A request as a shop makes it, with its own identifier as the payment reference.
+    private func shopRequest(
+        payee: Data, reference: String = "0123456789abcdef0123456789abcdef", label: String? = "shop", metadata: String?
+    ) -> OneTimeRequest {
+        OneTimeRequest(
+            id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: reference, label: label, proposalExpiresAtMs: nil,
+            metadataJson: metadata.map { Data($0.utf8) }, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+        )
+    }
+
+    func testARequestsNoteIsTheOneInItsMetadataOnOneLineAndNoLongerThanAReference() throws {
+        let seller = try key(5)
+        let notes = [
+            #"{"note":"Pubky Shop order 1a2b3c4d"}"#: "Pubky Shop order 1a2b3c4d",
+            #"{"note":"  Two\nlines\u0007 ","subscription":{}}"#: "Two lines",
+            #"{"note":"\#(String(repeating: "é", count: 300))"}"#: String(repeating: "é", count: 256),
+        ]
+        for (metadata, note) in notes {
+            for label in ["shop", nil] {
+                let request = shopRequest(payee: seller.bytes, label: label, metadata: metadata)
+                XCTAssertEqual(PaykitIncomingRequest(request, payee: seller.publicKey).note, note, label ?? "without a label")
+            }
+        }
+    }
+
+    func testARequestWithoutANoteInItsMetadataShowsItsReferenceUnlessAShopSentIt() throws {
+        let seller = try key(5)
+        for metadata in [nil, "note", "[]", "{}", #"{"note":7}"#, #"{"note":null}"#, #"{"note":["Lunch"]}"#, #"{"note":" \n "}"#] {
+            for (label, reference, note) in [("shop", "Lunch", ""), (nil, "Lunch", "Lunch"), (nil, "bitkit-0a1b2c3d", "")] {
+                let request = shopRequest(payee: seller.bytes, reference: reference, label: label, metadata: metadata)
+                XCTAssertEqual(
+                    PaykitIncomingRequest(request, payee: seller.publicKey).note, note,
+                    "\(metadata ?? "no metadata"), \(reference) from \(label ?? "a contact")"
+                )
+            }
+        }
+    }
+
+    func testThePaymentOfARequestKeepsTheNoteTheRequestShows() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let seller = try key(5)
+        let journal = try PaykitMethodJournal(store: XCTUnwrap(journalStore))
+        let method = try PaykitWalletPaymentMethod(rails: PaykitLivePaymentRails(plans: XCTUnwrap(plans)), journal: journal)
+        for (attemptId, metadata, note) in [("order", #"{"note":"Pubky Shop order 1a2b3c4d"}"#, "Pubky Shop order 1a2b3c4d"), ("none", nil, nil)] {
+            let request = shopRequest(payee: seller.bytes, metadata: metadata)
+            await wallet.set(requests: [request])
+            await wallet.set(beforePaying: {
+                _ = try? await method.pay(payment: MethodPayment(
+                    endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amount: request.amount, attemptId: attemptId,
+                    paymentReference: request.paymentReference
+                ))
+            })
+
+            _ = try await host().pay(request.id, plan: lightningPlan)
+
+            let attempt = try XCTUnwrap(journal.attempt(attemptId))
+            XCTAssertEqual(attempt.note, note)
+        }
     }
 
     func testRequestsFromAndToABlockedContactAreHiddenUntilItIsUnblocked() async throws {
@@ -588,70 +623,15 @@ final class PaykitWalletRequestsTests: XCTestCase {
         var sent = try await host.sentRequests()
         XCTAssertTrue(incoming.isEmpty && sent.isEmpty)
 
-        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListRead: { host.keepDenyList($0, of: $1) })
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+        let contacts = PaykitWalletContacts(wallet: { wallet }, unblocked: { host.notifyChanged() })
         try await contacts.saveContact(publicKey: contact.publicKey)
+        await fulfillment(of: [told], timeout: 1)
 
         incoming = try await host.incomingRequests()
         sent = try await host.sentRequests()
         XCTAssertEqual(incoming.count, 1)
         XCTAssertEqual(sent.count, 1)
-    }
-
-    func testTheListsShowWhenTheDenyListCannotBeRead() async throws {
-        let wallet = try XCTUnwrap(wallet)
-        let contact = try key(1)
-        try orders.save([sentOrder(to: contact.publicKey)])
-        await wallet.set(requests: [oneTime(payee: contact.bytes), oneTime(payee: contact.bytes, status: .blocked)])
-        await wallet.set(blockedError: .Closed)
-        let host = host()
-        await host.afterReceive(wallet)
-
-        let incoming = try await host.incomingRequests()
-        let sent = try await host.sentRequests()
-
-        XCTAssertEqual(incoming.map(\.status), [.payable], "a request Paykit marked blocked is left out without the list")
-        XCTAssertEqual(sent.count, 1)
-    }
-
-    func testTheListsNeverWaitForTheDenyList() async throws {
-        let wallet = try XCTUnwrap(wallet)
-        let contact = try key(1)
-        try orders.save([sentOrder(to: contact.publicKey)])
-        await wallet.set(requests: [oneTime(payee: contact.bytes)])
-        await wallet.holdBlockedReads()
-        let host = host()
-        let reading = Task { await host.afterReceive(wallet) }
-
-        let shown = OSAllocatedUnfairLock(initialState: false)
-        let listing = Task {
-            let counts = try await (host.incomingRequests().count, host.sentRequests().count)
-            shown.withLock { $0 = true }
-            return counts
-        }
-        try await waitUntil { shown.withLock { $0 } }
-
-        await wallet.answerBlockedReads()
-        let counts = try await listing.value
-        XCTAssertEqual(counts.0, 1)
-        XCTAssertEqual(counts.1, 1)
-        await reading.value
-    }
-
-    func testTheDenyListIsReadOnceAfterEachReceiveAndByNoList() async throws {
-        let wallet = try XCTUnwrap(wallet)
-        let host = host()
-
-        _ = try await host.incomingRequests()
-        _ = try await host.sentRequests()
-        var reads = await wallet.blockedReads
-        XCTAssertEqual(reads, 0)
-
-        await host.afterReceive(wallet)
-        await host.afterReceive(wallet)
-        _ = try await host.incomingRequests()
-        _ = try await host.sentRequests()
-        reads = await wallet.blockedReads
-        XCTAssertEqual(reads, 2)
     }
 
     func testABlockMadeInAnotherAppHidesTheContactAfterTheNextReceive() async throws {
@@ -668,24 +648,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         incoming = try await host.incomingRequests()
         XCTAssertTrue(incoming.isEmpty)
-    }
-
-    func testAFailedReadKeepsTheLastDenyList() async throws {
-        let wallet = try XCTUnwrap(wallet)
-        let (blocked, other) = try (key(1), key(2))
-        try orders.save([sentOrder(to: blocked.publicKey)])
-        await wallet.set(requests: [oneTime(payee: blocked.bytes, status: .paid), oneTime(payee: other.bytes)])
-        await wallet.set(blocked: [blocked.bytes])
-        let host = host()
-        await host.afterReceive(wallet)
-
-        await wallet.set(blockedError: .Closed)
-        await host.afterReceive(wallet)
-
-        let incoming = try await host.incomingRequests()
-        let sent = try await host.sentRequests()
-        XCTAssertEqual(incoming.map(\.payee), [other.publicKey])
-        XCTAssertTrue(sent.isEmpty)
     }
 
     func testTheDenyListBelongsToTheWalletItWasReadFrom() async throws {
