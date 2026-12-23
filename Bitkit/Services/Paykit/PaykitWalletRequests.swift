@@ -202,6 +202,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let received: PaykitReceivedPayments
     private let walletBackup: PaykitWalletBackupStore
     private let openIdentity: @Sendable () -> String?
+    /// Whether the open wallet's app was just enrolled and hasn't read its feed to the end yet.
+    private let awaitsFirstRead: @Sendable () throws -> Bool
     /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
     private let storeChanged: @Sendable () -> Void
     private let now: @Sendable () -> Date
@@ -269,12 +271,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         received: PaykitReceivedPayments = .live,
         walletBackup: PaykitWalletBackupStore = .keychain,
         openIdentity: @escaping @Sendable () -> String? = { PaykitWalletService.openWalletIdentity },
+        awaitsFirstRead: @escaping @Sendable () throws -> Bool = {
+            try KeychainPaykitEnrollmentStateStore().load()?.awaitsFirstRead == true
+        },
         storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.received = received
         self.walletBackup = walletBackup
         self.openIdentity = openIdentity
+        self.awaitsFirstRead = awaitsFirstRead
         self.storeChanged = storeChanged
         self.now = now
         self.destinationWallet = destinationWallet
@@ -298,11 +304,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { lastRequests.isWhole && lastSubscriptions.isWhole }
     }
 
+    /// Tells the peers whose old rows stay hidden: the ones the user blocked, or everyone while a new app doesn't know them yet.
+    private func hiddenPeers(_ wallet: PaykitRequestsWallet) async throws -> (Data) -> Bool {
+        if try awaitsFirstRead() {
+            return { _ in true }
+        }
+        let blocked = try await wallet.blockedCounterparties()
+        return { blocked.contains($0) }
+    }
+
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
         let wallet = try await openWallet()
         let list = try await wallet.requests()
         let requests = lock.withLock { lastRequests.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
-        let blocked = try await wallet.blockedCounterparties()
+        let isHidden = try await hiddenPeers(wallet)
         let beingPaid = requestsBeingPaid
         let covered = await automaticPayments().covered(among: requests)
         let oneTime: [PaykitIncomingRequest] = requests.compactMap { request in
@@ -317,7 +332,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let periods = try await periods(wallet).map { $0.shown(beingPaid: beingPaid) }
         // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here. Paykit doesn't mark what a restore
         // holds as blocked.
-        let listed = (periods + oneTime).filter { !blocked.contains($0.requestId.payee) || !$0.isOver && $0.status != .held }
+        let listed = (periods + oneTime).filter { !isHidden($0.requestId.payee) || !$0.isOver && $0.status != .held }
         return await addingPaidEndpoints(listed, wallet: wallet)
     }
 
@@ -1098,16 +1113,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func sentRequests() async throws -> [PaykitSentRequest] {
         let sent = try lock.withLock { try orders.load() }.sorted { $0.createdAt > $1.createdAt }
-        guard let blocked = try await wallet()?.blockedCounterparties(), !blocked.isEmpty else { return sent }
-        return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !blocked.contains($0) } ?? true }
+        guard let wallet = await wallet() else { return sent }
+        let isHidden = try await hiddenPeers(wallet)
+        return sent.filter { (try? PaykitWalletContacts.peer($0.payer)).map { !isHidden($0) } ?? true }
     }
 
     func legacyPayments() async -> [LegacyPaykitPayment] {
         guard let wallet = await wallet(), let identity = openIdentity().flatMap({ try? PaykitWalletContacts.peer($0) }) else { return [] }
         do {
-            let blocked = try await wallet.blockedCounterparties()
+            let isHidden = try await hiddenPeers(wallet)
             return try walletBackup.current().legacyPayments(of: identity).filter { payment in
-                (try? PaykitWalletContacts.peer(payment.contact)).map { !blocked.contains($0) } ?? false
+                (try? PaykitWalletContacts.peer(payment.contact)).map { !isHidden($0) } ?? false
             }
         } catch {
             Logger.warn("The payments of Bitkit 3.2 not read: \(PaykitWalletService.describe(error))", context: Self.context)

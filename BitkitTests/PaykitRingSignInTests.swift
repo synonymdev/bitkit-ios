@@ -305,6 +305,7 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.enrollment?.identity, Self.pubky)
         XCTAssertEqual(world.enrollment?.appId, Data([0xA1]))
         XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
+        XCTAssertEqual(world.enrollment?.awaitsFirstRead, true)
         XCTAssertEqual(world.revoked, [])
         await waitForAcknowledgment()
         XCTAssertNil(world.saved, "The link and its secrets go once the relay is cleared")

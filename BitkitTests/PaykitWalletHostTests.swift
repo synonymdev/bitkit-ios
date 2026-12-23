@@ -1082,6 +1082,25 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertTrue(other.isSigner)
     }
 
+    func testOnlyANewAppAwaitsItsFirstRead() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        _ = try await open(flow(steps, stateStore))
+        XCTAssertEqual(stateStore.state?.awaitsFirstRead, true)
+
+        _ = try await open(flow(steps, stateStore))
+        XCTAssertEqual(stateStore.state?.awaitsFirstRead, true, "A restart before that read changes nothing")
+
+        try stateStore.feedWasRead()
+        _ = try await open(flow(steps, stateStore))
+        XCTAssertNil(stateStore.state?.awaitsFirstRead)
+
+        let restored = MemoryStateStore()
+        _ = try await open(opening(FakeSteps(), restored) { self.stored })
+        XCTAssertNotNil(restored.state?.appId)
+        XCTAssertNil(restored.state?.awaitsFirstRead, "A backup brings the list of the blocked with it")
+    }
+
     func testNoMarkerStartsAFreshEnrollment() async throws {
         let steps = FakeSteps()
         let stateStore = MemoryStateStore()

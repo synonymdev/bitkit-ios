@@ -522,6 +522,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         effects appEffects: PaykitOutcomeEffects? = nil,
         walletBackup: PaykitWalletBackup = PaykitWalletBackup(),
         openIdentity: String? = nil,
+        awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false },
         uploadIcon: @escaping @Sendable (Data, String) async throws -> String = { _, _ in throw PaykitRequestsError.walletUnavailable },
         automaticPayments: PaykitAutomaticPayments = PaykitAutomaticPayments(wallet: { nil }),
         openWallet: (@Sendable () async -> PaykitRequestsWallet?)? = nil,
@@ -550,6 +551,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             received: received,
             walletBackup: PaykitWalletBackupStore(load: { try JSONEncoder().encode(walletBackup) }, save: { _ in }),
             openIdentity: { openIdentity },
+            awaitsFirstRead: awaitsFirstRead,
             storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
             now: now
         )
@@ -852,6 +854,30 @@ final class PaykitWalletRequestsTests: XCTestCase {
             shown = await host.legacyPayments()
             XCTAssertEqual(shown, [], "Without an open wallet there is no history")
         }
+    }
+
+    func testANewAppListsNothingThatIsOverUntilItKnowsWhomTheUserBlocked() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (contact, other, identity) = try (key(1), key(2), key(3))
+        try orders.save([sentOrder(to: contact.publicKey)])
+        await wallet.set(requests: [oneTime(payee: contact.bytes, status: .paid), oneTime(payee: other.bytes)])
+        var backup = PaykitWalletBackup()
+        backup.addLegacyPayments(
+            [LegacyPaykitPayment(id: "old", contact: contact.publicKey, amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)],
+            of: identity.bytes
+        )
+        let awaitsFirstRead = OSAllocatedUnfairLock(initialState: true)
+        let host = host(
+            walletBackup: backup, openIdentity: identity.publicKey, awaitsFirstRead: { awaitsFirstRead.withLock { $0 } }
+        )
+
+        var (incoming, sent, legacy) = try await (host.incomingRequests(), host.sentRequests(), host.legacyPayments())
+        XCTAssertEqual(incoming.map(\.status), [.payable], "What can be paid shows at once")
+        XCTAssertTrue(sent.isEmpty && legacy.isEmpty)
+
+        awaitsFirstRead.withLock { $0 = false }
+        (incoming, sent, legacy) = try await (host.incomingRequests(), host.sentRequests(), host.legacyPayments())
+        XCTAssertEqual([incoming.count, sent.count, legacy.count], [2, 1, 1])
     }
 
     func testABlockMadeInAnotherAppHidesTheContactAfterTheNextReceive() async throws {

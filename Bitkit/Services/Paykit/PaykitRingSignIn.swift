@@ -342,7 +342,7 @@ actor PaykitRingSignIn {
                     try calls.saveEnrollment(PaykitEnrollmentState(
                         reference: installed.reference, clientKey: installed.clientKey, authSecret: installed.authSecret,
                         appId: installed.appId, identity: installed.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey,
-                        ringSession: session
+                        ringSession: session, awaitsFirstRead: true
                     ))
                     try calls.adoptStore()
                     try calls.saveState(installed)

@@ -205,6 +205,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try await steps.accept(reference: state.reference, identity: approval.identity, claim: approval.claim)
         let wallet = try await steps.complete(reference: state.reference)
         state.appId = info.appId
+        state.awaitsFirstRead = true
         try await save(state, opened: wallet)
         return wallet
     }

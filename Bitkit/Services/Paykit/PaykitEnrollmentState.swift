@@ -20,6 +20,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var isRestoring: Bool?
     /// The App ID whose approval Pubky Ring took back (`PaykitRingRemoval`).
     var removedAppId: Data?
+    /// Set by an enrollment until the new app first read its feed to the end: only then does it know whom the user blocked.
+    var awaitsFirstRead: Bool?
 
     var isRemoved: Bool {
         appId != nil && removedAppId == appId
@@ -48,6 +50,15 @@ struct PaykitEnrollmentState: Codable, Equatable {
 protocol PaykitEnrollmentStateStore {
     func load() throws -> PaykitEnrollmentState?
     func save(_ state: PaykitEnrollmentState) throws
+}
+
+extension PaykitEnrollmentStateStore {
+    /// The app read its feed to the end.
+    func feedWasRead() throws {
+        guard var state = try load(), state.awaitsFirstRead == true else { return }
+        state.awaitsFirstRead = nil
+        try save(state)
+    }
 }
 
 struct KeychainPaykitEnrollmentStateStore: PaykitEnrollmentStateStore {

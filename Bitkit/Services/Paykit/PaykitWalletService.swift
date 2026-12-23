@@ -672,14 +672,22 @@ final class PaykitWalletService: Sendable {
                         hasResumedPayments = await resumePayments(wallet) && isNodeRunning
                         guard !Task.isCancelled else { return }
                     }
-                    await PaykitWalletRequests.shared.afterReceive(wallet, end: PaykitFeedReadEnd(report), returnedAt: returnedAt)
+                    let end = PaykitFeedReadEnd(report)
+                    if [.complete, .deferred].contains(end) {
+                        do {
+                            try PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt).feedWasRead()
+                        } catch {
+                            Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
+                        }
+                    }
+                    await PaykitWalletRequests.shared.afterReceive(wallet, end: end, returnedAt: returnedAt)
                     guard !Task.isCancelled else { return }
                     await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
                     guard !Task.isCancelled else { return }
                     await PaykitWalletAllowances.shared.afterReceive(wallet)
                     guard !Task.isCancelled else { return }
                     PaykitAutomaticPayments.shared.afterReceive(
-                        wallet, isReconciled: hasReconciled, isDeferred: PaykitFeedReadEnd(report) == .deferred
+                        wallet, isReconciled: hasReconciled, isDeferred: end == .deferred
                     )
                     await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
                     guard !Task.isCancelled else { return }
