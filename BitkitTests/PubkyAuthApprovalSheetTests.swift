@@ -998,6 +998,9 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         XCTAssertTrue(pubkyAuthEndsShopLink(WalletError.ApprovalRefused))
         XCTAssertEqual(pubkyAuthApprovalFailureDescription(WalletError.ApprovalRefused), t("pubky_auth__service_sign_in_again"))
         XCTAssertEqual(pubkyAuthApprovalFailureDescription(WalletError.NotSigner), t("pubky_auth__service_other_signer"))
+        let clockOff = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "device_clock_off"))
+        XCTAssertFalse(pubkyAuthEndsShopLink(clockOff))
+        XCTAssertEqual(pubkyAuthApprovalFailureDescription(clockOff), t("usdt__error_clock"))
         for error: Error in [
             WalletError.Closed, WalletError.Storage(failure: .Unavailable), WalletError.InvalidInput(field: "app id"),
             WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped")), PaykitAppApprovalError.walletUnavailable,
