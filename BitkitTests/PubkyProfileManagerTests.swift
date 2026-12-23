@@ -58,9 +58,11 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
-    func testRecoveryModeOpensNoPaykitWallet() async {
+    func testRecoveryModeClosesThePaykitWalletAndOpensNone() async {
         defer { PaykitWalletService.isRecoveryModeShown = false }
+        let closed = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
         PaykitWalletService.isRecoveryModeShown = true
+        await fulfillment(of: [closed], timeout: 5)
         let allowedDuring = await PaykitWalletService.allowsOpen()
         PaykitWalletService.isRecoveryModeShown = false
         let allowedAfter = await PaykitWalletService.allowsOpen()

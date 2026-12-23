@@ -980,6 +980,13 @@ extension AppViewModel {
         return context.requiresAssetSelection || (context.hasMixedBitcoinEndpoints && paykitRoute?.offersSparkLeg == true)
     }
 
+    /// The least a contact's payment that was read costs over Lightning: what the request asks, else its invoice's amount or
+    /// its LNURL's minimum, 0 when the payer enters any amount.
+    func contactLightningSats(_ context: ContactPaymentContext) -> UInt64 {
+        context.requestedSats(lnurlPayData == nil ? .bolt11 : .lnurl) ??
+            scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
+    }
+
     /// The method a send prices with. Spending with no Lightning payment to make funds the Spark leg to the on-chain
     /// endpoint, so it takes that endpoint's price, the one the leg pays.
     func paykitBitcoinMethod(for wallet: WalletType) -> PaykitDestinationKind {
@@ -1046,10 +1053,8 @@ extension AppViewModel {
                 }
             }
             let state = scanPaymentOperations.state()
-            let lightningAmount = context.requestedSats(lnurlPayData == nil ? .bolt11 : .lnurl) ??
-                scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
             let hasLightning = scannedLightningInvoice != nil || lnurlPayData != nil
-            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, lightningAmount))
+            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, contactLightningSats(context)))
             paykitUsesUsdt = context.prefersUsdt(
                 onchainBalanceSats: max(state.spendableOnchainBalanceSats, alternativeOnchainBalanceSats),
                 // Bitcoin balances read as zero without the node, which is no reason to pay in USDT.
@@ -1473,6 +1478,7 @@ extension AppViewModel {
     }
 
     private func rejectExpiredInvoiceScan() {
+        didRejectScannedPayment = true
         toast(
             type: .error,
             title: t("other__scan_err_decoding"),

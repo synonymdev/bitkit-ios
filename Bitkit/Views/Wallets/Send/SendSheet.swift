@@ -132,7 +132,7 @@ final class SendPresentationState {
     var setupTask: Task<Void, Never>?
     var usdtDetails: String?
     var isSetupPending = true
-    /// A contact's payment that was read while the node was off is being read again.
+    /// A contact's payment that was read while the node was off is being read again, until what pays it is picked.
     var isReadingHeldPayment = false
     var isFallbackFundingPending = false
     var ownedSendStateGeneration: UUID?
@@ -1015,14 +1015,7 @@ struct SendSheet: View {
         .onChange(of: app.sendStateGeneration) {
             // External links can decode while this sheet is still open; only adopt our own scans.
             if isCurrentPresentation, let ownerID = app.sendStateOwnerID, ownerID == config.presentationID {
-                flow.ownedSendStateGeneration = app.sendStateGeneration
-                // A new target gets its own deferred validation, channel timeout and QuickPay hold, not the previous
-                // target's
-                flow.hasValidatedAfterSync = false
-                flow.fallbackAwaitsSavings = false
-                flow.rechecksSpendingOnConfirm = false
-                flow.channelWaitExpired = false
-                flow.quickPayAwaitsValidation = false
+                adoptSendState()
             }
         }
         .task(id: config.preparation?.resolvedRoute) {
@@ -1034,7 +1027,8 @@ struct SendSheet: View {
                 flow.rootRoute = route
             }
             setUpSend()
-            // The node can have started while the payment was read, before this sheet showed it
+        }
+        .onChange(of: canReadHeldPayment, initial: true) {
             readHeldPayment()
         }
         .onChange(of: wallet.nodeLifecycleState) { _, state in
@@ -1121,7 +1115,7 @@ struct SendSheet: View {
             )
 
             // A target the payer went Back from is no longer being reviewed, so it can neither open nor close anything.
-            if isLightningPayment || app.contactPaymentAwaitsNode, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync,
+            if isLightningPayment, hasUsable, wallet.nodeLifecycleState == .running, !flow.hasValidatedAfterSync,
                !hasSubmittedPayment, Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot)
             {
                 validateUnlessSwipeHoldsSource()
@@ -1327,56 +1321,67 @@ struct SendSheet: View {
                 Logger.error("Failed to set default fee rate: \(error)")
             }
             // Savings can't be read while the node is off, which would look like a reason to pay from a hardware wallet
-            if !holdsContactPayment {
-                await reviewIncomingRequest()
+            if !holdsContactPayment, await pickRequestFunding(), !shouldShowSyncOverlay {
+                validatePaymentAfterSync()
             }
         }
     }
 
-    private func reviewIncomingRequest(ignoreChannelWait: Bool = false) async {
+    /// A new target gets its own deferred validation, channel timeout and QuickPay hold, not the previous target's.
+    private func adoptSendState() {
+        guard flow.ownedSendStateGeneration != app.sendStateGeneration else { return }
+        flow.ownedSendStateGeneration = app.sendStateGeneration
+        flow.hasValidatedAfterSync = false
+        flow.fallbackAwaitsSavings = false
+        flow.rechecksSpendingOnConfirm = false
+        flow.channelWaitExpired = false
+        flow.quickPayAwaitsValidation = false
+    }
+
+    /// Picks the hardware wallet for a request Savings can't pay. Returns whether the request can be validated then.
+    private func pickRequestFunding() async -> Bool {
         guard let request = flow.incomingPaymentRequest,
               app.contactPaymentContext?.requiresAssetSelection != true || app.paykitPaymentTerms != nil,
               isCurrentIncomingRequest(request.id), let amount = (app.paykitPaymentTerms ?? app.paykitDestination)?.units,
-              await selectHardwareFundingSourceIfNeeded(amountSats: amount, requestId: request.id),
-              isCurrentIncomingRequest(request.id) else { return }
-        if ignoreChannelWait || !shouldShowSyncOverlay {
-            validatePaymentAfterSync(ignoreChannelWait: ignoreChannelWait)
-        }
+              await selectHardwareFundingSourceIfNeeded(amountSats: amount, requestId: request.id)
+        else { return false }
+        return isCurrentIncomingRequest(request.id)
+    }
+
+    /// Whether a contact's payment that was opened while the node was off can be read again. The sheet observes this, so it
+    /// is read as soon as the node, a channel or Spark allows it.
+    private var canReadHeldPayment: Bool {
+        guard app.contactPaymentAwaitsNode, !flow.isReadingHeldPayment, !app.isHandlingScannedData, flow.didStartSetup,
+              isCurrentPresentation, !isPreparingRequest, !hasSubmittedPayment, !flow.isResumingAcceptedOrdinarySend,
+              Self.reviewsBitcoinTarget(flow.navigationPath.last ?? currentRoot), let context = app.contactPaymentContext
+        else { return false }
+        // Asked for here so it is observed: until Spark connects, `LightningService` has no rail to observe.
+        _ = SparkManager.shared.isReady
+        return Self.canReadContactPaymentAgain(
+            isNodeRunning: wallet.nodeLifecycleState == .running,
+            takesLightning: context.destinations.contains { $0.kind?.isLightning == true },
+            hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
+            hasUsableChannels: wallet.hasUsableChannels,
+            sparkCanPay: LightningService.shared.canSend(amountSats: app.contactLightningSats(context)),
+            ignoreChannelWait: flow.channelWaitExpired
+        )
     }
 
     /// Reads a contact's payment that was opened while the node was off again, as if it was opened now, since what can pay
-    /// it is only known with the node. Its review shows after that. Returns whether that started.
-    @discardableResult
-    private func readHeldPayment(ignoreChannelWait: Bool = false) -> Bool {
-        guard app.contactPaymentAwaitsNode, !flow.isReadingHeldPayment, isCurrentPresentation, !isPreparingRequest,
-              let context = app.contactPaymentContext,
-              Self.canReadContactPaymentAgain(
-                  isNodeRunning: wallet.nodeLifecycleState == .running,
-                  takesLightning: context.destinations.contains { $0.kind?.isLightning == true },
-                  hasAnyChannels: (wallet.channels?.isEmpty == false) || wallet.channelCount > 0,
-                  hasUsableChannels: wallet.hasUsableChannels,
-                  sparkCanPay: LightningService.shared.canSend(
-                      amountSats: context.requestedSats(.bolt11) ?? context.requestedSats(.lnurl) ?? 0
-                  ),
-                  ignoreChannelWait: ignoreChannelWait
-              )
-        else { return false }
+    /// it is only known with the node. It stays held until its source is picked, and longer if the node stops meanwhile.
+    private func readHeldPayment() {
+        guard canReadHeldPayment, let context = app.contactPaymentContext else { return }
 
         func isCurrent() -> Bool {
             !Task.isCancelled && isCurrentPresentation && !hasSubmittedPayment && !flow.isResumingAcceptedOrdinarySend &&
                 app.ownsContactPaymentContext(context)
         }
+        let ignoresChannelWait = flow.channelWaitExpired
         let setupTask = flow.setupTask
         flow.isReadingHeldPayment = true
-        flow.isSetupPending = true
         flow.setupTask = Task {
+            defer { flow.isReadingHeldPayment = false }
             await setupTask?.value
-            defer {
-                flow.isReadingHeldPayment = false
-                if !Task.isCancelled {
-                    flow.isSetupPending = false
-                }
-            }
             guard isCurrent() else { return }
             do {
                 try await app.handleScannedData(
@@ -1393,22 +1398,24 @@ struct SendSheet: View {
                 closeHeldPayment(context, error: error)
                 return
             }
-            guard isCurrent() else { return }
+            guard isCurrent(), !app.contactPaymentAwaitsNode else { return }
             guard let route = PaymentNavigationHelper.contactPaymentRoute(app: app, currency: currency, settings: settings) else {
                 closeHeldPayment(context, error: nil)
                 return
             }
+            // Before the change is observed, which would take back what is decided here
+            adoptSendState()
+            flow.channelWaitExpired = ignoresChannelWait
             showHeldPayment(at: route)
-            flow.isReadingHeldPayment = false
-            flow.channelWaitExpired = ignoreChannelWait
             if context.incomingPaymentRequest != nil {
                 wallet.sendAmountSats = requestedSats
-                await reviewIncomingRequest(ignoreChannelWait: ignoreChannelWait)
-            } else if ignoreChannelWait || !shouldShowSyncOverlay {
-                validatePaymentAfterSync(ignoreChannelWait: ignoreChannelWait)
+                guard await pickRequestFunding() else { return }
+            }
+            flow.isReadingHeldPayment = false
+            if ignoresChannelWait || !shouldShowSyncOverlay {
+                validatePaymentAfterSync(ignoreChannelWait: ignoresChannelWait)
             }
         }
-        return true
     }
 
     private func showHeldPayment(at route: SendRoute) {
@@ -1531,8 +1538,9 @@ struct SendSheet: View {
     /// Unified invoices fall back to onchain; everything else shows the connection-issues screen
     /// (via the forced `offlineSheetOverlay`) and keeps waiting for the peer.
     private func handleSyncTimeout() {
-        // Without a channel, only an on-chain endpoint can still be paid
-        if app.contactPaymentContext?.destination(.onchain) != nil, readHeldPayment(ignoreChannelWait: true) {
+        // Without a channel, only an on-chain endpoint can still be paid, and the payment is read again for it
+        if app.contactPaymentAwaitsNode, wallet.nodeLifecycleState == .running, app.contactPaymentContext?.destination(.onchain) != nil {
+            flow.channelWaitExpired = true
             return
         }
         let isWaitingForSavings = waitsForSavingsSync(
@@ -1656,10 +1664,7 @@ struct SendSheet: View {
     @discardableResult
     private func validatePaymentAfterSync(ignoreChannelWait: Bool = false) -> PaymentValidationResult {
         guard !flow.isResumingAcceptedOrdinarySend else { return .ready }
-        guard !holdsContactPayment else {
-            readHeldPayment()
-            return .waiting
-        }
+        guard !holdsContactPayment else { return .waiting }
         flow.fallbackAwaitsSavings = false
         if app.paykitUsesUsdt || (app.contactPaymentPicksSource && currentRoot == .amount && flow.navigationPath.isEmpty) {
             flow.hasValidatedAfterSync = true
@@ -2039,7 +2044,7 @@ struct SendSheet: View {
                 preparingRequest: isPreparingRequest ? config.preparation?.request : nil,
                 isAmountReviewRequired: $flow.isAmountReviewRequired,
                 amountIsRoot: currentRoot == .amount,
-                isSetupPending: flow.isSetupPending || flow.isFallbackFundingPending,
+                isSetupPending: flow.isSetupPending || flow.isFallbackFundingPending || holdsContactPayment,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
                 onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) },

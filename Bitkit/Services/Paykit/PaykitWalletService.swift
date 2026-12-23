@@ -343,8 +343,14 @@ final class PaykitWalletService: Sendable {
         return StoreReset()
     }
 
-    /// Whether the app shows Recovery Mode, which runs no node and opens no wallet.
-    @MainActor static var isRecoveryModeShown = false
+    /// Whether the app shows Recovery Mode, which opens no wallet and closes one that was open before it.
+    @MainActor static var isRecoveryModeShown = false {
+        didSet {
+            if isRecoveryModeShown, !oldValue {
+                Task { await shared.shutdown() }
+            }
+        }
+    }
 
     /// Whether the wallet backup's copy of the identity's Paykit app is to be restored: when this device has none, its store
     /// went missing included. An enrollment under way goes on, and one that has to ask for other scopes starts anew.
