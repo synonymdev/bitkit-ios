@@ -2113,7 +2113,7 @@ private actor FakeContactsHost: PaykitContactsHost {
         return (staleRead ?? savedKeys).map { PaykitContactEntry(publicKey: $0, hasReplyGrant: false) }
     }
 
-    func saveContact(publicKey: String) async throws {
+    func saveContact(publicKey: String, onSaved: @escaping @Sendable () async -> Void) async throws {
         saveAttempts.append(publicKey)
         if isHoldingSaves {
             await withCheckedContinuation { heldSaveContinuations.append($0) }
@@ -2125,6 +2125,7 @@ private actor FakeContactsHost: PaykitContactsHost {
         if !savedKeys.contains(publicKey) {
             savedKeys.append(publicKey)
         }
+        await onSaved()
     }
 
     func saveContactUnlessBlocked(
