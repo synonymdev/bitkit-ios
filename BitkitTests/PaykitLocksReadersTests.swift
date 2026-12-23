@@ -61,6 +61,8 @@ final class PaykitLocksReadersTests: XCTestCase {
         /// When the payment to each address was confirmed.
         var paidAtMs: [String: UInt64] = [:]
         var isWalletReady = true
+        /// The node's last on-chain sync, by default the current one.
+        var syncedAtMs: UInt64?
         var profiles: [String: Bitkit.PubkyProfile] = [:]
         var isOffline = false
         var isRestorePending = false
@@ -124,6 +126,7 @@ final class PaykitLocksReadersTests: XCTestCase {
                     return request.address.flatMap { [paid = $0.paidAtMs] in paid[$0] }.map { PaykitReceivedPayment(rail: .onchain, paidAtMs: $0) }
                 }
             },
+            syncedAtMs: { world.withLock { $0.syncedAtMs ?? UInt64($0.now.timeIntervalSince1970 * 1000) } },
             backup: backup,
             deleted: deleted,
             readDeletions: readDeletions,
@@ -328,6 +331,23 @@ final class PaykitLocksReadersTests: XCTestCase {
         XCTAssertEqual(world.withLock { $0.lookedFor }.count, 1)
     }
 
+    func testAPurchaseLongOverIsLookedForUntilTheNodeSyncedAfterIt() async {
+        let readers = readers()
+        world.withLock {
+            $0.now = Date(timeIntervalSince1970: 1500 + 25 * 60 * 60)
+            // By an earlier run of the app.
+            $0.syncedAtMs = deadlineMs
+        }
+        await check([purchase(by: reader)], with: readers)
+        await check([purchase(by: reader)], with: readers)
+        XCTAssertEqual(world.withLock { $0.lookedFor }.count, 2)
+
+        world.withLock { $0.syncedAtMs = nil }
+        await check([purchase(by: reader)], with: readers)
+        await check([purchase(by: reader)], with: readers)
+        XCTAssertEqual(world.withLock { $0.lookedFor }.count, 3)
+    }
+
     func testOnlyAConnectedServicesLocksRequestsAreLookedAt() async {
         pay()
         await check([
@@ -423,6 +443,18 @@ final class PaykitLocksReadersTests: XCTestCase {
         let contacts = await contacts.saved
         XCTAssertEqual(contacts, [])
         XCTAssertEqual(try handled(), [reader.bytes])
+    }
+
+    func testAReaderAnotherPhoneHandledWhileProfilesAreReadIsNotSaved() async {
+        pay()
+
+        await check([purchase(by: reader)], with: readers(readDeletions: { [backup, reader, seller] in
+            try backup.update { $0.addLocksReader(reader!.bytes, of: seller!.bytes) }
+        }))
+
+        let contacts = await contacts.saved
+        XCTAssertEqual(contacts, [])
+        XCTAssertEqual(world.withLock { $0.profileReads }, [reader.publicKey])
     }
 
     func testNothingHappensWhileARestoreIsPendingOrAfterTheWalletClosed() async throws {

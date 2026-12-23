@@ -181,6 +181,39 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertNotNil(defaults.data(forKey: PaykitPublicEndpoints.invoiceKey), "Kept until its replacement exists")
     }
 
+    func testAnInvoiceKeptForAnotherPubkyIsNeverPublished() async throws {
+        let source = FakeSources(address: address)
+        let other = PaykitPublicEndpoints.StoredInvoice(
+            bolt11: "lnbcrt0", paymentHash: "hash0", expiresAt: 2_000_000, identity: "pubky\(String(repeating: "b", count: 52))"
+        )
+        try defaults.set(JSONEncoder().encode(other), forKey: PaykitPublicEndpoints.invoiceKey)
+        let wallet = FakePublicWallet()
+
+        await PaykitPublicEndpoints(sources: source.sources, defaults: defaults).afterReceive(wallet)
+        await PaykitPublicEndpoints(sources: source.sources, defaults: defaults).afterReceive(wallet)
+
+        let sets = await wallet.sets
+        XCTAssertEqual(sets.map { $0.first?.payload }, ["lnbcrt1"], "Its own stays for the next launch")
+    }
+
+    func testAnInvoiceWhoseChannelsClosedWhileTheAppWasntRunningIsWithdrawn() async {
+        let source = FakeSources(address: address)
+        source.hintChannels.withLock { $0 = [1] }
+        let wallet = FakePublicWallet()
+        await PaykitPublicEndpoints(sources: source.sources, defaults: defaults).afterReceive(wallet)
+        source.invoiceLacksHints.withLock { $0 = true }
+
+        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+        var isForgotten = await endpoints.forgetInvoice(unlessPayableWith: [1, 2])
+        XCTAssertFalse(isForgotten)
+        isForgotten = await endpoints.forgetInvoice(unlessPayableWith: [2])
+        XCTAssertTrue(isForgotten)
+        await endpoints.afterReceive(wallet)
+
+        let own = await wallet.own
+        XCTAssertEqual(own.map(\.payload), [address])
+    }
+
     func testANodeThatRunsAgainReplacesTheRailInvoiceTheChannelsNowTake() async throws {
         let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
         // Issued on the rail while the node was stopped.
@@ -341,6 +374,41 @@ final class PaykitPublicEndpointsTests: XCTestCase {
 
         let sets = await wallet.sets
         XCTAssertEqual(sets.last?.last, PublicEndpoint(identifier: PaykitUsdt.identifier, payload: Self.usdtAddress))
+    }
+
+    func testAUsdtAddressThatCantBeReadStaysPublished() async {
+        let source = FakeSources(address: address)
+        source.usdt.withLock { $0 = true }
+        let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await endpoints.afterReceive(wallet)
+
+        source.usdtFails.withLock { $0 = true }
+        await endpoints.paymentReceived(paymentHash: "hash1")
+        await endpoints.afterReceive(wallet)
+        var own = await wallet.own
+        XCTAssertEqual(own.map(\.payload), ["lnbcrt2", address, Self.usdtAddress])
+
+        source.usdt.withLock { $0 = false }
+        await endpoints.afterReceive(wallet)
+        own = await wallet.own
+        XCTAssertEqual(own.map(\.payload), ["lnbcrt2", address], "Turned off it goes")
+    }
+
+    func testUsdtOrPaykitTurnedOffDuringASyncIsNotPublishedByIt() async throws {
+        for isUsdt in [true, false] {
+            let source = FakeSources(address: address)
+            source.usdt.withLock { $0 = true }
+            source.duringAddress.withLock {
+                $0 = { (isUsdt ? source.usdt : source.publishing).withLock { $0 = false } }
+            }
+            let wallet = FakePublicWallet()
+
+            try await PaykitPublicEndpoints(sources: source.sources, defaults: makeIsolatedDefaults()).sync(wallet)
+
+            let sets = await wallet.sets
+            XCTAssertEqual(sets.map { $0.map(\.payload) }, isUsdt ? [["lnbcrt1", address]] : [])
+        }
     }
 
     func testAnUnreadyUsdtWalletDoesntHoldBackTheBitcoinEndpoints() async {
@@ -729,9 +797,15 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         await endpoints.sync(published)
         source.invoiceFails.withLock { $0 = true }
 
-        await walletPublishing(endpoints, to: published).refreshAfterChannelClosed(channelId: "closed-channel", reason: nil)
+        let wallet = walletPublishing(endpoints, to: published)
 
-        let own = await published.own
+        await wallet.refreshAfterChannelClosed(channelId: "closed-channel", reason: nil)
+        await endpoints.sync(published)
+        var own = await published.own
+        XCTAssertEqual(own.map(\.payload), ["lnbcrt1", address], "The node doesn't run, so nobody knows its open channels")
+
+        await wallet.withdrawUnpayablePublicInvoice(openChannels: [])
+        own = await published.own
         XCTAssertEqual(own.map(\.payload), [address], "No open channel can take a payment to it")
     }
 
@@ -860,6 +934,26 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         await endpoints.resume(PaykitOpenAttempt())
         isTakenDown = await endpoints.isTakenDown(identity: identity, appId: appId)
         XCTAssertFalse(isTakenDown, "The next feed publishes again")
+    }
+
+    func testAWithdrawalIsAskedForAgainOnlyWhileThatCanHelp() async {
+        let failure = PaykitFakeFailure(code: "code")
+        let refusals: [(WalletError?, PublicationState, Int)] = [
+            (nil, .nothingAccepted, 1), (nil, .notPublishing, 1), (nil, .superseded, 1), (.Closed, .published, 0),
+            (.Permanent(failure: failure), .published, 0), (.Recovery(failure: failure), .published, 0),
+            (nil, .awaitingRead, 2), (.RetryLater(failure: failure), .published, 1),
+        ]
+        for (error, state, count) in refusals {
+            let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+            let wallet = FakePublicWallet()
+            await wallet.answerNextPublications([state])
+            await wallet.failNextEdit(error)
+
+            await endpoints.withdraw(wallet)
+
+            let sets = await wallet.sets
+            XCTAssertEqual(sets, Array(repeating: [], count: count), "\(String(describing: error)), \(state)")
+        }
     }
 
     func testAnOlderWithdrawalThatEndsLateLeavesTheNewerOnesMark() async {
@@ -1266,6 +1360,12 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         refusesNextEdit = true
     }
 
+    private var nextEditError: WalletError?
+
+    func failNextEdit(_ error: WalletError?) {
+        nextEditError = error
+    }
+
     func holdNewerRecord(_ endpoints: [PublicEndpoint]) {
         newer = endpoints
         published = endpoints
@@ -1278,6 +1378,10 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
 
     /// The first edit after a load reads the feed itself, and is refused while that read is owed.
     private func beginEdit() throws {
+        if let error = nextEditError {
+            nextEditError = nil
+            throw error
+        }
         if refusesNextEdit {
             refusesNextEdit = false
             throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "record_read_owed"))
