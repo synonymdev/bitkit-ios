@@ -28,6 +28,7 @@ final class PaymentRequestsModel {
     private var loads = 0
     @ObservationIgnored private var reportedExpirations: Set<PaykitIncomingRequest.ID> = []
     @ObservationIgnored private var nextExpiration: Task<Void, Never>?
+    @ObservationIgnored private var nextRenewal: Task<Void, Never>?
 
     init(
         host: PaykitRequestsHost = PaykitWalletRequests.shared,
@@ -136,6 +137,7 @@ final class PaymentRequestsModel {
         do {
             let incoming = try await host.incomingRequests()
             let sent = try await host.sentRequests()
+            let subscriptions = await (try? host.subscriptions()) ?? []
             // A file read, so off the main actor, as `PaykitPaymentCheckRefresh` reads it.
             let checks = checks
             let checked = await Task.detached { checks.all() }.value
@@ -148,6 +150,7 @@ final class PaymentRequestsModel {
             self.incoming = incoming.map { $0.shown(beingPaid: beingPaid, at: date) }
             self.sent = sent
             self.checked = checked
+            scheduleNextRenewal(of: subscriptions)
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             // No wallet, as after a sign-out or one that closed while this read, shows no requests; the next change
             // notification loads them once it opens.
@@ -196,6 +199,21 @@ final class PaymentRequestsModel {
             guard !Task.isCancelled else { return }
             self?.update()
             self?.scheduleNextExpiration()
+        }
+    }
+
+    /// A Billing Period falls due as it starts, which changes nothing Paykit would tell of, so the requests load again then.
+    private func scheduleNextRenewal(of subscriptions: [PaykitSubscription]) {
+        nextRenewal?.cancel()
+        nextRenewal = nil
+        let date = now()
+        let periods = subscriptions.filter { $0.isPayer && $0.isActive(at: date) }.compactMap { $0.recurrence.nextPeriod(after: date) }
+        guard let next = periods.map(\.startDate).min() else { return }
+        nextRenewal = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSince(date))))
+            guard !Task.isCancelled else { return }
+            // In a task of its own, since the load cancels this one.
+            Task { await self?.load() }
         }
     }
 }
