@@ -8,7 +8,8 @@ final class PaykitRingSignInTests: XCTestCase {
     private static let otherPubky = "pubky" + String(repeating: "b", count: 52)
 
     private enum Step: CaseIterable {
-        case begin, prepare, saveRequest, openRing, takeGrant, saveGrant, accept, saveAcceptance, install, saveEnrollment, adoptStore, acknowledge
+        case begin, prepare, saveRequest, openRing, takeGrant, saveGrant, accept, saveAcceptance, install, saveEnrollment, adoptStore,
+             saveInstalled, acknowledge
     }
 
     private struct Killed: Error {}
@@ -48,6 +49,8 @@ final class PaykitRingSignInTests: XCTestCase {
         var acknowledgments: [DispatchAcknowledgment] = []
         var approvalFailures: [DispatchApprovalError] = []
         var installFailures: [Error] = []
+        /// What the next try of a step fails with. An error of the app as `Bitkit.`: the tests have a copy of some of its types.
+        var failures: [Step: Error] = [:]
         var isRingInstalled = true
         var mayTakeWallet = true
         var ring: (URL) async -> Void = { _ in }
@@ -123,6 +126,9 @@ final class PaykitRingSignInTests: XCTestCase {
                     launch.isAlive = false
                     throw Killed()
                 }
+                if let failure = failures.removeValue(forKey: step) {
+                    throw failure
+                }
                 steps.append(step)
                 let value = try body()
                 if launch.killAt == step {
@@ -133,12 +139,12 @@ final class PaykitRingSignInTests: XCTestCase {
             }
         }
 
-        private static func saveStep(_ state: PaykitRingSignInState) -> Step? {
+        private static func saveStep(_ state: PaykitRingSignInState) -> Step {
             switch state.step {
             case .waiting: .saveRequest
             case .granted: .saveGrant
             case .accepted: .saveAcceptance
-            case .acknowledging: nil
+            case .acknowledging: .saveInstalled
             }
         }
 
@@ -164,6 +170,11 @@ final class PaykitRingSignInTests: XCTestCase {
                     }
                 },
                 mayTakeWallet: { _ in self.lock.withLock { self.mayTakeWallet } },
+                isInstalled: { state, session in
+                    self.lock.withLock {
+                        !self.hasPendingStore && self.enrollment?.appId == state.appId && self.enrollment?.ringSession == session
+                    }
+                },
                 install: { _, _ in
                     try self.step(.install, launch) {
                         if !self.installFailures.isEmpty {
@@ -254,14 +265,7 @@ final class PaykitRingSignInTests: XCTestCase {
                 },
                 loadState: { self.lock.withLock { self.saved } },
                 saveState: { state in
-                    guard let step = Self.saveStep(state) else {
-                        return self.lock.withLock {
-                            if launch.isAlive {
-                                self.saved = state
-                            }
-                        }
-                    }
-                    try self.step(step, launch) {
+                    try self.step(Self.saveStep(state), launch) {
                         self.saved = state
                         self.requests[state.authSecret] = state
                     }
@@ -939,5 +943,39 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.revoked, ["session-s1"])
         XCTAssertNil(world.saved)
         XCTAssertNil(world.enrollment)
+    }
+
+    /// The wallet goes on with that session, though only the save after its installation is missing.
+    func testASignOutKeepsTheSessionOfAnInstalledWallet() async {
+        for isKilled in [false, true] {
+            let world = World()
+            let launch = Launch()
+            if isKilled {
+                launch.killAt = .saveInstalled
+            } else {
+                world.failures[.saveInstalled] = Bitkit.KeychainError.failedToSave
+            }
+            world.ring = { url in world.approve(url) }
+            _ = await PaykitRingSignIn(calls: world.calls(launch)).signIn(pubky: Self.pubky)
+            XCTAssertEqual(world.saved?.unusedSession, "session-s1")
+
+            await PaykitRingSignIn(calls: world.calls()).stop()
+
+            XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
+            XCTAssertEqual(world.revoked, [])
+            XCTAssertNil(world.saved)
+        }
+    }
+
+    func testAFailureAfterTheInstallationKeepsItsSession() async {
+        struct Unexpected: Error {}
+        world.failures[.saveInstalled] = Unexpected()
+        world.ring = { [world] url in world.approve(url) }
+
+        _ = await PaykitRingSignIn(calls: world.calls()).signIn(pubky: Self.pubky)
+        await world.settle { !world.revoked.isEmpty }
+
+        XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
+        XCTAssertEqual(world.revoked, [])
     }
 }

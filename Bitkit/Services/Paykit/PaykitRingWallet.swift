@@ -56,6 +56,22 @@ enum PaykitRingWallet {
         return try !hasStoredIdentity()
     }
 
+    /// Whether the wallet's store is the one `state` enrolled: its marker is saved and its own store has moved in.
+    static func isInstalled(
+        _ state: PaykitRingSignInState,
+        session: String,
+        marker: PaykitEnrollmentState?,
+        pending: URL = pendingStorage,
+        storage: URL = Env.paykitStorage,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        let databaseExists = fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: storage).path)
+        guard !fileManager.fileExists(atPath: pending.path),
+              let installed = enrollment(of: state.pubky, marker: marker, databaseExists: databaseExists)
+        else { return false }
+        return installed == (state.appId, session)
+    }
+
     /// Replaces the wallet's store with the one at `pending`. Nothing is left to do once that one is gone.
     static func adoptStore(from pending: URL, to storage: URL, fileManager: FileManager = .default) throws {
         guard fileManager.fileExists(atPath: pending.path) else { return }
@@ -87,6 +103,7 @@ extension PaykitRingSignInCalls {
                 try await enrollment().acceptApproval(reference: reference, identity: pubkyPublicKeyToBytes(value: pubky), claim: claim)
             },
             mayTakeWallet: { try PaykitRingWallet.mayTakeWallet(for: $0) },
+            isInstalled: { try PaykitRingWallet.isInstalled($0, session: $1, marker: KeychainPaykitEnrollmentStateStore().load()) },
             install: { state, session in
                 let pending = PaykitRingWallet.pendingStorage
                 guard FileManager.default.fileExists(atPath: pending.path) else { return }

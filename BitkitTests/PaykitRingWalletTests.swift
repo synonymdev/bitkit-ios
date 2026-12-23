@@ -102,4 +102,31 @@ final class PaykitRingWalletTests: XCTestCase {
             XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
         }
     }
+
+    func testASignInIsInstalledOnceItsStoreIsTheWallets() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (pending, storage) = (root.appendingPathComponent("pending"), root.appendingPathComponent("paykit"))
+        let state = PaykitRingSignInState(
+            pubky: Self.pubky, reference: Data([1]), appId: Data([2]), returnNonce: "n", openedAt: Date(), capabilities: "",
+            clientKey: Data(), clientSecretKey: "", authSecret: Data(), link: ""
+        )
+        func isInstalled(appId: Data = Data([2]), session: String = "session") -> Bool {
+            let marker = PaykitEnrollmentState(
+                reference: Data([1]), clientKey: Data(), authSecret: Data(), appId: appId, identity: Self.pubky,
+                scopes: PaykitSdkEnrollmentSteps.scopes.recordKey, ringSession: session
+            )
+            return PaykitRingWallet.isInstalled(state, session: "session", marker: marker, pending: pending, storage: storage)
+        }
+
+        XCTAssertFalse(isInstalled(), "No store")
+        try fileManager.createDirectory(at: storage, withIntermediateDirectories: true)
+        try Data().write(to: PaykitWalletStore.databaseUrl(in: storage))
+        XCTAssertTrue(isInstalled())
+        XCTAssertFalse(isInstalled(appId: Data([3])))
+        XCTAssertFalse(isInstalled(session: "other"))
+        try fileManager.createDirectory(at: pending, withIntermediateDirectories: true)
+        XCTAssertFalse(isInstalled(), "The marker is saved, but the store is still the old one")
+    }
 }

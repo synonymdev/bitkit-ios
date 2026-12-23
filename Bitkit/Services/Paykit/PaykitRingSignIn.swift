@@ -49,6 +49,8 @@ struct PaykitRingSignInCalls {
     var accept: (_ reference: Data, _ pubky: String, _ claim: Data) async throws -> Void
     /// Whether the wallet's store may be replaced by one of `pubky`: this phone has no identity yet, or has this one.
     var mayTakeWallet: (_ pubky: String) throws -> Bool
+    /// Whether the wallet's store is already the one the sign-in enrolled, for this session.
+    var isInstalled: (PaykitRingSignInState, _ session: String) throws -> Bool
     /// Installs the accepted enrollment in the sign-in's own store. Does nothing once `adoptStore` ran.
     var install: (PaykitRingSignInState, _ session: String) async throws -> Void
     /// Closes the wallet, then calls `then` before anything can open it again.
@@ -190,7 +192,7 @@ actor PaykitRingSignIn {
         self.acknowledging = nil
         self.requestId = nil
         acknowledging?.cancel()
-        let calls = calls
+        let (calls, unusedSession) = (calls, unusedSession(of: state))
         deleteState()
         if run != nil || acknowledging != nil || requestId != nil || state != nil {
             _ = await withDeadline(PubkySessionService.signOutDeadline()) {
@@ -200,8 +202,8 @@ actor PaykitRingSignIn {
                     }
                 }()
                 async let revoked: Void = {
-                    if let session = state?.unusedSession {
-                        await Self.revoke(session, calls)
+                    if let unusedSession {
+                        await Self.revoke(unusedSession, calls)
                     }
                 }()
                 _ = await (cancelled, revoked, run?.value, acknowledging?.value)
@@ -357,7 +359,7 @@ actor PaykitRingSignIn {
         guard attempt.isCurrent, !(error is CancellationError) else { return .cancelled }
         Logger.warn("Sign-in through Pubky Ring failed: \(PaykitWalletService.describe(error))", context: Self.context)
         if !Self.mayPass(error) {
-            let (calls, session) = (calls, loadState()?.unusedSession)
+            let (calls, session) = (calls, unusedSession(of: loadState()))
             discard(attempt)
             if let session {
                 Task { await Self.revoke(session, calls) }
@@ -389,6 +391,18 @@ actor PaykitRingSignIn {
         self.requestId = nil
         let calls = calls
         Task { await calls.cancelGrant(requestId) }
+    }
+
+    /// The session nothing uses once the sign-in ends. An installed wallet goes on with its own, also when only the save after
+    /// its installation is missing.
+    private func unusedSession(of state: PaykitRingSignInState?) -> String? {
+        guard let state, let session = state.unusedSession else { return nil }
+        do {
+            return try calls.isInstalled(state, session) ? nil : session
+        } catch {
+            Logger.warn("Session kept, enrollment not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            return nil
+        }
     }
 
     private static func revoke(_ session: String, _ calls: PaykitRingSignInCalls) async {
