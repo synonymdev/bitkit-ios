@@ -217,13 +217,18 @@ final class PaykitWalletService: Sendable {
         return StoreReset()
     }
 
+    /// Whether the app shows Recovery Mode, which runs no node and opens no wallet.
+    @MainActor static var isRecoveryModeShown = false
+
     /// The one gate every start passes: a sign-out, reset, wipe or profile deletion is taking the identity's keys and
     /// session away, so a start meanwhile opens nothing. A wipe that failed part way keeps its gate up until it is
     /// retried, though its session hold has ended. A wallet restore still pending opens nothing either, as the signer its
-    /// backup names may be missing here until it ends.
+    /// backup names may be missing here until it ends. In Recovery Mode it stays closed too.
     static func allowsOpen() async -> Bool {
         guard await !PubkySessionService.shared.isTeardownRunning, !BackupService.shared.hasPendingWalletRestore() else { return false }
-        return await MainActor.run { WipeCoordinator.shared.allowsWalletWork && !PubkyProfileManager.isProfileDeletionInFlight }
+        return await MainActor.run {
+            WipeCoordinator.shared.allowsWalletWork && !PubkyProfileManager.isProfileDeletionInFlight && !isRecoveryModeShown
+        }
     }
 
     /// The key of the identity the wallet opens for. A pubky linked from Pubky Ring is Ring's: Bitkit enrolls only an identity
