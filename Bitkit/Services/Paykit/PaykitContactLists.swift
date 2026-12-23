@@ -718,11 +718,11 @@ actor PaykitContactLists {
                 continue
             }
             let isFunded = try? await sources.isFunded(address)
-            // The node also says no when the server doesn't answer. Its syncs fail then too, and so would the next request.
-            let isAnswered = if isFunded == true { true } else { await isServerReachable() }
+            let isReachable = await isServerReachable()
             // The wallet closed meanwhile, and another may be open. Closing waits for the pass, so nothing more is asked.
             guard isOpen(wallet) else { return [] }
-            guard isAnswered else { break }
+            // The node also says no when the server doesn't answer. Its syncs fail then too, and so would the next request.
+            guard isFunded == true || isReachable else { break }
             if let isFunded {
                 balanceChecks[address] = (isFunded, now)
             }
