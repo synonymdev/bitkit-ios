@@ -1461,6 +1461,7 @@ extension AppViewModel {
     }
 
     private func rejectExpiredInvoiceScan() {
+        didRejectScannedPayment = true
         toast(
             type: .error,
             title: t("other__scan_err_decoding"),
