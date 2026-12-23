@@ -106,9 +106,14 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         paymentDeadlineMs.map { arrivedAtMs > $0 } ?? false
     }
 
-    /// How the USDT transfer fits it, by the rules Paykit credits a payment by. Nil without one, and once bitcoin paid it.
+    /// How the USDT transfer fits it. That it paid the request only Paykit's receipt says: the same transfer may have paid
+    /// something else. Until then the rules Paykit credits a payment by can say why it doesn't. Nil when neither says
+    /// anything, and once bitcoin paid it.
     var usdtPaymentFit: UsdtPaymentFit? {
-        guard let usdtReceived, !isPaidInBitcoin else { return nil }
+        guard let usdtReceived, paidAtMs == nil else { return nil }
+        guard status != .paid else {
+            return receipt?.payments?.contains(usdtReceived.transfer) == true ? .verified : nil
+        }
         let createdAtMs = UInt64(createdAt.timeIntervalSince1970 * 1000)
         if usdtReceived.receivedAtMs + PaykitWalletPaymentMethod.declaration.paymentTimeToleranceMs < createdAtMs {
             return .beforeRequest
@@ -116,14 +121,7 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         if let usdtUnits, usdtReceived.units < usdtUnits {
             return .underpaid
         }
-        return isPastDeadline(usdtReceived.receivedAtMs) ? .afterExpiry : .verified
-    }
-
-    /// Whether this wallet found bitcoin that paid it, or Paykit credited another payment than the USDT transfer.
-    private var isPaidInBitcoin: Bool {
-        guard paidAtMs == nil else { return true }
-        guard let usdtReceived, let payments = receipt?.payments else { return false }
-        return !payments.contains(usdtReceived.transfer)
+        return isPastDeadline(usdtReceived.receivedAtMs) ? .afterExpiry : nil
     }
 
     /// The payment hash of its invoice.
