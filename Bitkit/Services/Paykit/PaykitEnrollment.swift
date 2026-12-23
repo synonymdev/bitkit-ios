@@ -23,7 +23,8 @@ protocol PaykitEnrollmentSteps {
     func load(appId: Data) async throws -> Wallet
     /// Installs the app a backup is of in the empty store.
     func restore(appId: Data, bytes: Data) async throws -> Wallet
-    /// Reads the feed: whether the identity no longer has the wallet's app, or nil while more waits to be read.
+    /// Reads the feed: whether the identity no longer has the wallet's app, or nil while more waits to be read. It counts
+    /// too when an earlier read brought it.
     func readsRemoval(_ wallet: Wallet) async throws -> Bool?
     func close(_ wallet: Wallet) async
 }
@@ -85,9 +86,17 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     }
 
     func readsRemoval(_ wallet: NativeWallet) async throws -> Bool? {
+        try await Self.readsRemoval(kept: wallet.unacknowledgedEvents, read: wallet.readFeed)
+    }
+
+    /// Paykit reports a removal only once, and keeps it in `kept` from then on.
+    static func readsRemoval(kept: () async throws -> [WalletEvent], read: () async throws -> WalletReceiveReport) async throws -> Bool? {
         do {
+            if try await kept().contains(where: { isRemoval($0.data) }) {
+                return true
+            }
             for _ in 0 ..< PaykitWalletWake.maxReceives {
-                let report = try await wallet.readFeed()
+                let report = try await read()
                 if report.events.contains(where: { Self.isRemoval($0.data) }) {
                     return true
                 }
@@ -205,6 +214,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         state.appId = backup.appId.hexaData
         state.isRestoring = true
+        state.restoredSignerId = try signerIds.load()
         let wallet: Steps.Wallet
         do {
             wallet = try await steps.restore(appId: backup.appId.hexaData, bytes: backup.data)
@@ -229,14 +239,20 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try savedState()?.isRestoring ?? false
     }
 
-    /// Signs from this installation on, with the signer ID the wallet's backup kept, and ends the restore. Without
-    /// `identitySecret`, as for an identity Pubky Ring signs for, or without that ID there is no signer to bring back.
+    /// Signs from this installation on, with the signer ID the wallet's backup had when the restore began, and ends the
+    /// restore. Without `identitySecret`, as for an identity Pubky Ring signs for, or without that ID there is no signer to
+    /// bring back, nor once another installation signs.
     func finishRestore(identitySecret: Data?, restoringSigner: (() async throws -> Data) async throws -> Data) async throws {
-        if let identitySecret, let signerId = try signerIds.load() {
-            try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
-        }
         guard var state = try savedState() else { return }
+        if let identitySecret, let signerId = state.restoredSignerId {
+            do {
+                try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
+            } catch WalletError.NotSigner {
+                Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
+            }
+        }
         state.isRestoring = nil
+        state.restoredSignerId = nil
         try stateStore.save(state)
     }
 }
@@ -270,7 +286,13 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         } else {
             try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
         }
-        guard try flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
+        do {
+            guard try restored != nil || flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
+        } catch {
+            // The caller never gets this wallet, so it shuts down here.
+            await flow.steps.close(wallet)
+            throw error
+        }
         do {
             switch try await flow.steps.readsRemoval(wallet) {
             case false?: return Opened(wallet: wallet, unfinished: flow)

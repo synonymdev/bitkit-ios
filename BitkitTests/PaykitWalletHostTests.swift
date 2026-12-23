@@ -271,9 +271,13 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     private final class MemoryStateStore: PaykitEnrollmentStateStore {
         var state: PaykitEnrollmentState?
         var refusesInstalledState = false
+        /// How many reads succeed before the next ones fail.
+        var readsLeft = Int.max
 
         func load() throws -> PaykitEnrollmentState? {
-            state
+            guard readsLeft > 0 else { throw Killed() }
+            readsLeft -= 1
+            return state
         }
 
         func save(_ state: PaykitEnrollmentState) throws {
@@ -517,6 +521,68 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertNil(stateStore.state?.isRestoring)
     }
 
+    /// The wallet backup's signer ID can become the one of a phone that was set up after the restore began.
+    func testARestoreCutShortNeverTakesSigningFromAPhoneSetUpSince() async throws {
+        let account = Account()
+        let steps = FakeSteps(account: account)
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = account.signerId
+        let first = try await open(opening(steps, stateStore, backup) { self.stored })
+        steps.killAt = .restoreSigner
+        do {
+            try await finish(first)
+            XCTFail("expected the failure")
+        } catch is Killed {}
+        let other = UUID()
+        account.signer = other
+        account.signerId = Data([7])
+        backup.signerId = Data([7])
+
+        steps.calls = []
+        let second = try await open(opening(steps, stateStore, backup) { self.stored })
+        try await finish(second)
+
+        XCTAssertEqual(account.signer, other)
+        XCTAssertEqual(account.signerId, Data([7]))
+        XCTAssertEqual(backup.signerId, Data([7]))
+        XCTAssertNil(stateStore.state?.isRestoring)
+    }
+
+    func testARestoreEndsWhenAnotherInstallationSigns() async throws {
+        let account = Account()
+        let steps = FakeSteps(account: account)
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = Data([5])
+        let opened = try await open(opening(steps, stateStore, backup) { self.stored })
+
+        try await finish(opened)
+
+        XCTAssertEqual(steps.calls, [.restore, .read, .restoreSigner])
+        XCTAssertNil(stateStore.state?.isRestoring)
+        XCTAssertEqual(backup.saved, [])
+        steps.calls = []
+        _ = try await open(opening(steps, stateStore, backup) { self.stored })
+        XCTAssertEqual(steps.calls, [.load], "It opens as any other from now on")
+    }
+
+    func testAWalletWhoseMarkerCannotBeReadAfterItOpenedIsShutDown() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        _ = try await open(flow(steps, stateStore))
+        stateStore.readsLeft = 1
+
+        do {
+            _ = try await PaykitWalletOpening(flow: { self.flow(steps, stateStore) }, backup: { nil }, removeStore: {})
+                .open(identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", restoringSigner: PaykitOpenAttempt().restoringSigner)
+            XCTFail("expected the read to fail")
+        } catch is Killed {}
+
+        XCTAssertEqual(steps.calls.last, .load)
+        XCTAssertEqual(steps.closed, ["wallet"])
+    }
+
     func testARestoreWithoutASignerOfItsOwnBringsNoneBack() async throws {
         for (secret, signerId) in [(nil, Data([1])), (Data([9]), nil)] as [(Data?, Data?)] {
             let steps = FakeSteps()
@@ -531,6 +597,31 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             XCTAssertNil(stateStore.state?.isRestoring)
             XCTAssertEqual(backup.saved, [])
         }
+    }
+
+    /// Paykit reports a removal in the one read that brought it, such as a push wake's, and keeps it from then on.
+    func testARemovalAnEarlierReadBroughtStillCounts() async throws {
+        let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .accountBack))
+        let removed = WalletEvent(id: Data([2]), owners: [], data: .account(event: .removed))
+        for (kept, isRemoval) in [([handled, removed], true), ([handled], false)] {
+            var reads = 0
+            let answer = try await PaykitSdkEnrollmentSteps.readsRemoval(kept: { kept }, read: {
+                reads += 1
+                return Self.report(more: reads < 3)
+            })
+            XCTAssertEqual(answer, isRemoval)
+        }
+        let long = try await PaykitSdkEnrollmentSteps.readsRemoval(kept: { [] }, read: { Self.report(more: true) })
+        XCTAssertNil(long)
+    }
+
+    private static func report(more: Bool) -> WalletReceiveReport {
+        WalletReceiveReport(
+            generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, events: [], applied: [],
+            heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
+            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
+            divergent: [], appRecordOwed: nil
+        )
     }
 
     func testOnlyAnAppThatLeftOrWasRemovedCountsAsRemoved() {
@@ -1752,6 +1843,30 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertNil(key(stored: ""), "An empty stored key")
         XCTAssertEqual(key(adopted: ring, stored: "key", shared: "shared"), "shared", "Never the key of an identity held before the link")
         XCTAssertNil(key(adopted: ring, stored: "key"), "Ring no longer shares it")
+    }
+
+    func testAKeyThatCannotBeReadNowLeavesTheSignerToALaterOpening() throws {
+        struct Locked: Error {}
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: "pubkyA")
+
+        XCTAssertEqual(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { "key" }), "key")
+        XCTAssertNil(try PaykitWalletService.signerKeyHex(adopted: ring, storedKey: { throw Locked() }), "Ring signs for it")
+        XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { throw Locked() }))
+        XCTAssertThrowsError(try PaykitWalletService.signerKeyHex(adopted: nil, storedKey: { nil }), "A sign-out removed it")
+    }
+
+    /// What is left of a restore holds the store, which a wipe deletes once the wallet closed.
+    func testAClosedWalletKeepsNothingOfItsRestore() {
+        final class Store: Sendable {}
+        var store: Store? = Store()
+        weak let held = store
+        PaykitWalletService.unfinishedRestore.withLock { [store] finish in finish = { _ = store } }
+        store = nil
+        XCTAssertNotNil(held)
+
+        PaykitWalletService.operations.feedEnded()
+
+        XCTAssertNil(held)
     }
 
     func testAfterAnUpgradeFrom32TheWalletOpensForAnIdentityLinkedFromRing() {
