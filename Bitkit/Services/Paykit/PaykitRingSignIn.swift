@@ -49,8 +49,10 @@ struct PaykitRingSignInCalls {
     var accept: (_ reference: Data, _ pubky: String, _ claim: Data) async throws -> Void
     /// Whether the wallet's store may be replaced by one of `pubky`: this phone has no identity yet, or has this one.
     var mayTakeWallet: (_ pubky: String) throws -> Bool
-    /// Installs the accepted enrollment in the sign-in's own store and closes the wallet. Does nothing once `adoptStore` ran.
+    /// Installs the accepted enrollment in the sign-in's own store. Does nothing once `adoptStore` ran.
     var install: (PaykitRingSignInState, _ session: String) async throws -> Void
+    /// Closes the wallet, then calls `then` before anything can open it again.
+    var closeWallet: (_ then: @escaping @Sendable () throws -> Void) async throws -> Void
     /// Makes the sign-in's store the wallet's. Does nothing the second time.
     var adoptStore: () throws -> Void
     /// Deletes what a sign-in that didn't enroll left in its own store.
@@ -320,18 +322,24 @@ actor PaykitRingSignIn {
         if case let .accepted(session, receipt) = state.step {
             guard try calls.mayTakeWallet(state.pubky) else { throw Refused() }
             try await calls.install(state, session)
-            // Again after the wait: the user may have set up another identity meanwhile.
+            // Again after the wait: by now the wallet may be the one of another identity, which stays open.
+            try attempt.check()
             guard try calls.mayTakeWallet(state.pubky) else { throw Refused() }
             state.step = .acknowledging(receipt)
-            // One write, so a wipe or a sign-out comes before all of it or after. The marker goes first: it never names an
-            // earlier pubky beside this one's store.
-            try attempt.write {
-                try calls.saveEnrollment(PaykitEnrollmentState(
-                    reference: state.reference, clientKey: state.clientKey, authSecret: state.authSecret, appId: state.appId,
-                    identity: state.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey, ringSession: session
-                ))
-                try calls.adoptStore()
-                try calls.saveState(state)
+            let (calls, installed) = (calls, state)
+            try await calls.closeWallet {
+                guard try calls.mayTakeWallet(installed.pubky) else { throw Refused() }
+                // One write, so a wipe or a sign-out comes before all of it or after. The marker goes first: it never names an
+                // earlier pubky beside this one's store.
+                try attempt.write {
+                    try calls.saveEnrollment(PaykitEnrollmentState(
+                        reference: installed.reference, clientKey: installed.clientKey, authSecret: installed.authSecret,
+                        appId: installed.appId, identity: installed.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey,
+                        ringSession: session
+                    ))
+                    try calls.adoptStore()
+                    try calls.saveState(installed)
+                }
             }
         }
         if case let .acknowledging(receipt) = state.step {
@@ -362,7 +370,9 @@ actor PaykitRingSignIn {
         switch error {
         case PubkyError.Transport, DispatchApprovalError.Unavailable, DispatchApprovalError.Server, is KeychainError,
              WalletError.Storage, WalletError.RuntimeUnavailable, WalletError.RetryLater,
-             WalletError.OutcomeUnknown, WalletError.NotSent, WalletError.Closed, WalletError.Reentrant: true
+             WalletError.OutcomeUnknown, WalletError.NotSent, WalletError.Closed, WalletError.Reentrant,
+             // The store itself, before Paykit has it: opening it, or putting it in the place of the wallet's.
+             is StorageError, is CocoaError: true
         default: false
         }
     }

@@ -23,7 +23,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private enum Step {
-        case open(PaykitOpenAttempt), close(Teardown?), wipe
+        case open(PaykitOpenAttempt), close(Teardown?, then: @Sendable () throws -> Void)
     }
 
     typealias Teardown = @Sendable (Wallet) async -> Void
@@ -69,14 +69,18 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     /// still under way opens nothing; `teardown` then makes its last calls on the open wallet before it closes. Shutdowns
     /// run one at a time, so only the first finds the wallet open and an overlapping one waits for it.
     func shutdown(teardown: Teardown? = nil) async {
-        endAttempt()
-        try? await run(.close(teardown))
+        try? await shutdown(teardown: teardown, then: {})
     }
 
-    /// Shuts down, then deletes the store once nothing uses it; throws when the store could not be deleted.
-    func wipe() async throws {
+    /// Shuts down, then runs `body` while nothing uses the store and before a later start opens it.
+    func shutdown(teardown: Teardown? = nil, then body: @escaping @Sendable () throws -> Void) async throws {
         endAttempt()
-        try await run(.wipe)
+        try await run(.close(teardown, then: body))
+    }
+
+    /// Shuts down, then deletes the store; throws when it could not be deleted.
+    func wipe() async throws {
+        try await shutdown(then: operations.removeStore)
     }
 
     /// Runs `body` in turn with start, shutdown and wipe while no wallet is open, so each waits for it rather than finding
@@ -117,16 +121,14 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         switch step {
         case let .open(attempt):
             try await open(attempt)
-        case let .close(teardown):
+        case let .close(teardown, body):
             if let wallet, let teardown {
                 // The feed stops first, so no receive runs on the wallet while the teardown makes its last calls.
                 feedTask?.cancel()
                 await teardown(wallet)
             }
             await close()
-        case .wipe:
-            await close()
-            try operations.removeStore()
+            try body()
         }
     }
 
