@@ -416,6 +416,8 @@ struct AppScene: View {
                 presentIfReady()
             }
             .onReceive(PaykitAppApproval.ended) { app.toastResumedShopApproval($0.outcome) }
+            // A read got through to the Dispatch, so an approval that couldn't may now.
+            .onReceive(PaykitWalletService.feedReadPublisher) { resumeAppApprovals(onlyPending: true) }
             // The one reload an opened wallet starts, under the foreground refresh's guards; every screen reads its contacts
             // from the manager it fills.
             .onReceive(PaykitWalletService.walletOpenedPublisher) {
@@ -1212,9 +1214,11 @@ struct AppScene: View {
     }
 
     /// Goes on with a shop's approval that was cut short. The user already said yes to it, so it needs no unlock.
-    private func resumeAppApprovals() {
+    private func resumeAppApprovals(onlyPending: Bool = false) {
         Task { @MainActor in
-            let approvals = await BackgroundTime.during("paykit app approvals") { await PaykitAppApproval().resume() }
+            let approvals = await BackgroundTime.during("paykit app approvals") {
+                await PaykitAppApproval().resume(onlyPending: onlyPending)
+            }
             PaykitAppApproval.tell(approvals)
         }
     }

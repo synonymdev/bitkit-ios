@@ -296,6 +296,38 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(host.calls.filter { $0 == "approve" }.count, 2)
     }
 
+    /// The sheet says that Bitkit finishes it by itself, and nobody has to leave the app for that.
+    func testAPendingApprovalIsResumedEachMinuteWhileTheAppStaysOpen() async throws {
+        let host = FakeAppHost()
+        var approval = approval(host)
+        let start = Date()
+        func resumes(after seconds: TimeInterval) async -> Int {
+            approval.now = { start + seconds }
+            await approval.resume(onlyPending: true)
+            return host.calls.filter { $0 == "resume" }.count
+        }
+        var count = await resumes(after: 0)
+        XCTAssertEqual(count, 0, "nothing is pending")
+
+        host.answers = [.success(.pending)]
+        _ = try await approval.approve(shop, link: link())
+        count = await resumes(after: 1)
+        XCTAssertEqual(count, 1)
+        count = await resumes(after: 60)
+        XCTAssertEqual(count, 1, "a minute isn't over")
+        host.resumeErrors = [WalletError.Storage(failure: .Unavailable)]
+        count = await resumes(after: 61)
+        XCTAssertEqual(count, 2)
+        count = await resumes(after: 62)
+        XCTAssertEqual(count, 2, "a failure waits as well")
+
+        host.resumed = [ResumedAppApproval(appId: shop.appId, outcome: .completed)]
+        count = await resumes(after: 121)
+        XCTAssertEqual(count, 3)
+        count = await resumes(after: 3600)
+        XCTAssertEqual(count, 3, "it has ended")
+    }
+
     /// Paykit names an unconfirmed approval again at every resume, for an hour.
     func testResumeAnswersAnOutcomeOnce() async throws {
         let host = FakeAppHost()
