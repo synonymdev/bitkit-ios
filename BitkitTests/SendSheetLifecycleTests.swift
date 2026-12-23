@@ -483,6 +483,111 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(sheets.sendSheetItem?.state.hasValidatedAfterSync, false, "Savings is checked once it synced")
     }
 
+    /// Savings can't be read while the node is off, which is no reason to pay from the hardware wallet.
+    func testARequestOpenedWhileTheNodeIsOffWaitsForItAndIsThenReadAgain() async throws {
+        var isNodeRunning = false
+        var reads = 0
+        let (app, sheets, _, window, wallet) = try makeHost(
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: isNodeRunning, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 0,
+                        hasChannels: false, hasUsableChannels: false
+                    )
+                },
+                canSendLightning: { _ in false },
+                decodeInvoice: { address in
+                    reads += 1
+                    return .onChain(invoice: OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil))
+                },
+                canRouteThroughSpark: { false }
+            ),
+            hardware: fundedHardware(sats: 50000)
+        )
+        defer {
+            ToastWindowManager.shared.hideToast()
+            sheets.hideSheet(reason: "Test cleanup")
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        FeeEstimatesManager().devOverrideFeeEstimates = true
+        wallet.nodeLifecycleState = .starting
+        let context = requestContext(sats: 1500)
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        try await app.handleScannedData("bcrt1qrequest", claimedContactPaymentContext: context)
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        try await Task.sleep(for: .seconds(2))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+
+        XCTAssertNotEqual(flow.hwSend?.isActive, true, "The payer's hardware wallet was picked while Savings can't be read")
+        XCTAssertFalse(flow.hasValidatedAfterSync)
+        XCTAssertEqual(reads, 1)
+
+        isNodeRunning = true
+        wallet.nodeLifecycleState = .running
+        try await Task.sleep(for: .seconds(2))
+
+        XCTAssertEqual(reads, 2, "What can pay it is read again with the node")
+        XCTAssertFalse(app.contactPaymentAwaitsNode)
+        XCTAssertEqual(flow.hwSend?.isActive, true, "The hardware wallet pays what Savings can't")
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
+    }
+
+    func testAContactPaymentReadWithoutTheNodeWaitsForIt() {
+        XCTAssertEqual(SendSheet.contactPaymentWaits(awaitsNode: true, picksSourceOnAmount: false, isNodeRunning: false), true)
+        XCTAssertEqual(
+            SendSheet.contactPaymentWaits(awaitsNode: true, picksSourceOnAmount: true, isNodeRunning: true), true, "It is read again first"
+        )
+        XCTAssertEqual(
+            SendSheet.contactPaymentWaits(awaitsNode: false, picksSourceOnAmount: true, isNodeRunning: false), true,
+            "Nothing tells what Savings can send"
+        )
+        XCTAssertEqual(SendSheet.contactPaymentWaits(awaitsNode: false, picksSourceOnAmount: true, isNodeRunning: true), false)
+        XCTAssertNil(SendSheet.contactPaymentWaits(awaitsNode: false, picksSourceOnAmount: false, isNodeRunning: false))
+    }
+
+    func testAContactPaymentIsReadAgainOnceTheNodeCanSayWhatPaysIt() {
+        func canRead(
+            running: Bool = true, lightning: Bool = true, channels: Bool = true, usable: Bool = false, spark: Bool = false,
+            ignoresWait: Bool = false
+        ) -> Bool {
+            SendSheet.canReadContactPaymentAgain(
+                isNodeRunning: running, takesLightning: lightning, hasAnyChannels: channels, hasUsableChannels: usable, sparkCanPay: spark,
+                ignoreChannelWait: ignoresWait
+            )
+        }
+
+        XCTAssertFalse(canRead(running: false, usable: true, ignoresWait: true))
+        XCTAssertFalse(canRead(), "Its channels may still come up")
+        XCTAssertTrue(canRead(usable: true))
+        XCTAssertTrue(canRead(channels: false))
+        XCTAssertTrue(canRead(lightning: false))
+        XCTAssertTrue(canRead(spark: true))
+        XCTAssertTrue(canRead(ignoresWait: true))
+    }
+
+    /// A paired hardware wallet whose coins cover `sats`, composing every payment for a 141 sat fee.
+    private func fundedHardware(sats: UInt64) throws -> HwWalletManager {
+        let xpubs = ["nativeSegwit": "zpubSend"]
+        let manager = HwWalletManager(
+            watcherService: NoopWatcher(), monitoredTypes: { ["nativeSegwit"] }, electrumUrl: { "ssl://test:1" }, network: { .regtest },
+            composeProvider: { _ in [.success(psbt: "psbt", fee: 141, feeRate: 1, totalSpent: 1641)] },
+            persistSnapshot: { _ in }, deleteActivities: { _ in }
+        )
+        manager.updateDevices(knownDevices: [HwKnownDevice(
+            id: "dev1", name: "dev1", path: "ble:dev1", transportType: "bluetooth", label: nil, model: "Safe 5",
+            lastConnectedAt: Date(timeIntervalSince1970: 1000), xpubs: xpubs
+        )], connectedDeviceId: nil)
+        try manager.handleWatcherEvent(watcherId: "\(HwWalletId.derive(xpubs: xpubs))|nativeSegwit", event: .transactionsChanged(
+            activities: [], transactionDetails: [],
+            balance: WalletBalance(confirmed: sats, immature: 0, trustedPending: 0, untrustedPending: 0, spendable: sats, total: sats),
+            txCount: 0, blockHeight: 100, accountType: .nativeSegwit,
+            nextUnusedExternalAddress: BitkitCore.AddressInfo(address: "bcrt1qwatcher", path: "m/84'/1'/0'/0/0", transfers: 0)
+        ))
+        XCTAssertEqual(manager.maximumFundingBalanceSats, sats)
+        return manager
+    }
+
     private func requestContext(sats: UInt64) -> ContactPaymentContext {
         let request = PaykitIncomingRequest(
             OneTimeRequest(
@@ -504,7 +609,9 @@ final class SendSheetLifecycleTests: XCTestCase {
                      commentAllowed: nil, allowsNostr: false, nostrPubkey: nil)
     }
 
-    private func makeHost() -> (AppViewModel, SheetViewModel, ScanPromptState, UIWindow, WalletViewModel) {
+    private func makeHost(
+        scanPaymentOperations: ScanPaymentOperations? = nil, hardware: HwWalletManager? = nil
+    ) -> (AppViewModel, SheetViewModel, ScanPromptState, UIWindow, WalletViewModel) {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let camera = CameraManager.shared
@@ -512,7 +619,9 @@ final class SendSheetLifecycleTests: XCTestCase {
         addTeardownBlock { @MainActor in camera.hasPermission = hadCameraPermission }
         // Keep hosted navigation tests from requesting system camera permission.
         camera.hasPermission = true
-        let app = AppViewModel()
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), scanPaymentOperations: scanPaymentOperations
+        )
         let wallet = WalletViewModel()
         wallet.channelCount = 0
         wallet.channels = []
@@ -520,7 +629,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         let sheets = SheetViewModel()
         let prompt = ScanPromptState()
         let root = SendPresentationHarness(sheets: sheets, prompt: prompt)
-            .environment(HwWalletManager())
+            .environment(hardware ?? HwWalletManager())
             .environment(PaymentRequestsModel())
             .environment(TrezorManager())
             .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw CancellationError() }))
@@ -565,6 +674,12 @@ private struct SendPresentationHarness: View {
                 }
             }
     }
+}
+
+private final class NoopWatcher: OnChainWatcherServicing, @unchecked Sendable {
+    func startWatcher(params _: WatcherParams, listener _: EventListener) async throws {}
+    func stopWatcher(watcherId _: String) throws {}
+    func stopAllWatchers() {}
 }
 
 private final class ScanPromptState: ObservableObject {

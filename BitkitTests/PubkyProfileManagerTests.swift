@@ -58,6 +58,18 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryModeOpensNoPaykitWallet() async {
+        defer { PaykitWalletService.isRecoveryModeShown = false }
+        PaykitWalletService.isRecoveryModeShown = true
+        let allowedDuring = await PaykitWalletService.allowsOpen()
+        PaykitWalletService.isRecoveryModeShown = false
+        let allowedAfter = await PaykitWalletService.allowsOpen()
+
+        XCTAssertFalse(allowedDuring, "A session restored in Recovery Mode opens no wallet")
+        XCTAssertTrue(allowedAfter)
+    }
+
+    @MainActor
     func testAProfileDeletionClosesThePaykitWalletsOneOpenGate() async throws {
         let manager = PubkyProfileManager()
         let allowedBefore = await PaykitWalletService.allowsOpen()
