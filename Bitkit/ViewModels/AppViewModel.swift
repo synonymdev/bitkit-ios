@@ -1647,6 +1647,14 @@ extension AppViewModel {
         showScannedRouteSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
     }
 
+    /// Tells that a shop's approval went through when its sheet can't show it anymore, because the user closed it or the app
+    /// locked: after a lock the sheet would open again at its start.
+    func tellShopApproved(presentationID: UUID, isLockedSince: Bool) {
+        guard sheetViewModel.pubkyAuthApprovalSheetItem?.presentationID != presentationID || isLockedSince else { return }
+        sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approved")
+        toastResumedShopApproval(.completed)
+    }
+
     /// Goes on with a shop's link Pubky Ring had. An approved one needs its sheet, which shares what the user chose.
     func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, whileLocked: Bool) {
         let openSheet = sheetViewModel.pubkyAuthApprovalSheetItem.flatMap { $0.request.rawUrl == link ? $0 : nil }

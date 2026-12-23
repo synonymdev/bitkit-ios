@@ -1039,6 +1039,28 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testApprovalThatGoesThroughAfterItsSheetWasClosedIsTold() throws {
+        defer { ToastWindowManager.shared.hideToast() }
+        let request = try PubkyAuthRequest.parse(url: approvalTestAuthUrl())
+        for (isClosed, isLockedSince) in [(false, false), (true, false), (false, true)] {
+            ToastWindowManager.shared.hideToast()
+            let sheets = SheetViewModel()
+            let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel())
+            sheets.showSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+            let sheet = try XCTUnwrap(sheets.pubkyAuthApprovalSheetItem?.presentationID)
+            if isClosed {
+                sheets.hideSheet()
+            }
+
+            app.tellShopApproved(presentationID: sheet, isLockedSince: isLockedSince)
+
+            let isTold = isClosed || isLockedSince
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, isTold ? t("pubky_auth__success_title") : nil)
+            XCTAssertEqual(sheets.pubkyAuthApprovalSheetItem == nil, isTold)
+        }
+    }
+
     func testRequestTextLosesAccentMarkupEvenWhenTagsAreNested() {
         XCTAssertEqual(pubkyAuthLiteralText("<accent>evil</accent>.app"), "evil.app")
         XCTAssertEqual(pubkyAuthLiteralText("<acc<accent>ent>evil</acc</accent>ent>.app"), "evil.app")

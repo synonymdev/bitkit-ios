@@ -899,6 +899,7 @@ struct PubkyAuthApprovalSheet: View {
             accountId: offersAccountChoice ? selectedAccountId : nil,
             usdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil
         )
+        let isStillUnlocked = app.lockCheck()
         do {
             try await PubkyAuthShopAuthorization(
                 approve: { [request = config.request, usdt, settings] in
@@ -910,6 +911,9 @@ struct PubkyAuthApprovalSheet: View {
                 show: {
                     loadAnswer()
                     state = $0
+                    if $0 == .success {
+                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !isStillUnlocked())
+                    }
                 }
             ).run()
         } catch is CancellationError {
