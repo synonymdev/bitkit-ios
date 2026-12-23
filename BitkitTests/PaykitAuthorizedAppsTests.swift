@@ -203,7 +203,7 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
     func testDisconnectEndsNothingMoreOnceThePaykitWalletCloses() async throws {
         let host = FakeAppHost()
         host.apps = [summary(shopAppId)]
-        host.onRevoke = { host.wallet?.close() }
+        host.onRevoke = { host.signOut() }
         let grants = Grants()
         let apps = authorizedApps(host, grants)
 

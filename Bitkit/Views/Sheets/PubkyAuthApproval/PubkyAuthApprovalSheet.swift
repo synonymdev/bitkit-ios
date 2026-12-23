@@ -180,7 +180,8 @@ struct PubkyAuthApprovalSheet: View {
     let config: PubkyAuthApprovalSheetItem
 
     @State private var state: ApprovalState
-    @State private var isShowingAuthCheck = false
+    /// The tap whose PIN is asked for.
+    @State private var tapToCheck: AuthorizeTap?
     /// What was already made for this link. A retry sends it again, so the user's choices are no longer offered.
     @State private var answer: PaykitShopAnswer?
     @State private var usdtAddress: String?
@@ -191,6 +192,13 @@ struct PubkyAuthApprovalSheet: View {
 
     private var createsIdentity: Bool {
         Self.requiresIdentityCreation(for: config.request, profile: pubkyProfile)
+    }
+
+    /// What the sheet showed when the user tapped Authorize. The PIN or Face ID comes after, and the profile can change behind it.
+    struct AuthorizeTap: Identifiable {
+        let id = UUID()
+        let publicKey: String?
+        let isStillUnlocked: () -> Bool
     }
 
     enum ApprovalState: Equatable {
@@ -223,7 +231,7 @@ struct PubkyAuthApprovalSheet: View {
 
     init(config: PubkyAuthApprovalSheetItem) {
         self.config = config
-        let answer = config.request.shop.flatMap { PaykitShopConnection().answer(for: $0) }
+        let answer = PaykitShopConnection().answer(for: config.request)
         _answer = State(initialValue: answer)
         _state = State(initialValue: Self.initialState(for: config.request, answer: answer))
         _shareUsdt = State(initialValue: config.request.bitkitClaim?.sharesUsdt == true && Env.isUsdtEnabled && UsdtPreference.isEnabled())
@@ -300,16 +308,16 @@ struct PubkyAuthApprovalSheet: View {
             }
         }
         .interactiveDismissDisabled(!state.canDismiss)
-        .fullScreenCover(isPresented: $isShowingAuthCheck) {
+        .fullScreenCover(item: $tapToCheck) { tap in
             AuthCheck(
                 onCancel: {
-                    isShowingAuthCheck = false
+                    tapToCheck = nil
                     state = .authorize
                 },
                 onPinVerified: {
-                    isShowingAuthCheck = false
+                    tapToCheck = nil
                     Task {
-                        await performAuthorization()
+                        await performAuthorization(tap)
                     }
                 }
             )
@@ -771,6 +779,7 @@ struct PubkyAuthApprovalSheet: View {
     @MainActor
     private func onAuthorize() async {
         guard state.beginAuthorization() else { return }
+        let tap = AuthorizeTap(publicKey: shownPublicKey, isStillUnlocked: app.lockCheck())
 
         switch resolvePubkyApprovalLocalAuthMode(
             isPinEnabled: settings.pinEnabled,
@@ -778,21 +787,21 @@ struct PubkyAuthApprovalSheet: View {
             isBiometrySupported: BiometricAuth.isAvailable
         ) {
         case .authCheck:
-            isShowingAuthCheck = true
+            tapToCheck = tap
         case .biometrics:
-            await authorizeWithBiometrics()
+            await authorizeWithBiometrics(tap)
         case .none:
-            await performAuthorization()
+            await performAuthorization(tap)
         }
     }
 
     @MainActor
-    private func authorizeWithBiometrics() async {
+    private func authorizeWithBiometrics(_ tap: AuthorizeTap) async {
         let biometricResult = await BiometricAuth.authenticate()
 
         switch biometricResult {
         case .success:
-            await performAuthorization()
+            await performAuthorization(tap)
         case .cancelled:
             state = .authorize
         case let .failed(message):
@@ -802,10 +811,10 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     @MainActor
-    private func performAuthorization() async {
+    private func performAuthorization(_ tap: AuthorizeTap) async {
         guard state == .authorizing else { return }
         guard config.request.shop == nil else {
-            await authorizeShop()
+            await authorizeShop(tap)
             return
         }
         do {
@@ -854,16 +863,15 @@ struct PubkyAuthApprovalSheet: View {
 
     /// Approves the shop, whether or not the user stays to see how it ends.
     @MainActor
-    private func authorizeShop() async {
+    private func authorizeShop(_ tap: AuthorizeTap) async {
         let choice = PaykitShopConnection.Choice(
             accountName: watchOnlyAccountName,
             accountId: offersAccountChoice ? selectedAccountId : nil,
             usdtAddress: shareUsdt && settings.isUsdtEnabled ? usdtAddress : nil
         )
-        let isStillUnlocked = app.lockCheck()
         do {
             try await PubkyAuthShopAuthorization(
-                approve: { [request = config.request, shownPublicKey, usdt, settings] in
+                approve: { [request = config.request, shownPublicKey = tap.publicKey, usdt, settings] in
                     try await PaykitShopConnection().connect(
                         request, shownPublicKey: shownPublicKey, choice: choice,
                         usdtAddress: { try await usdt.receiveAddress() }, isUsdtEnabled: { settings.isUsdtEnabled }
@@ -873,7 +881,7 @@ struct PubkyAuthApprovalSheet: View {
                     loadAnswer()
                     state = $0
                     if $0 == .success {
-                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !isStillUnlocked())
+                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !tap.isStillUnlocked())
                     }
                 }
             ).run()
@@ -890,7 +898,7 @@ struct PubkyAuthApprovalSheet: View {
     }
 
     private func loadAnswer() {
-        answer = config.request.shop.flatMap { PaykitShopConnection().answer(for: $0) }
+        answer = PaykitShopConnection().answer(for: config.request)
         loadAccounts()
     }
 
