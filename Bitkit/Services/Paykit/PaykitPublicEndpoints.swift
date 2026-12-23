@@ -370,6 +370,8 @@ actor PaykitPublicEndpoints {
             } catch {
                 guard (try? Self.check(generation)) != nil else { return }
                 Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
+                // Its signer took the app off the identity, and with it what it published.
+                guard !PaykitWalletService.isRemoved(error) else { return }
             }
             try? await Task.sleep(for: Self.withdrawalPause)
         }

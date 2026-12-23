@@ -976,6 +976,21 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertEqual(published, [], "The own copy was empty after the first call, the homeserver's only after the third")
     }
 
+    func testAWithdrawalOfAnAppThatWasRemovedEndsAtOnce() async {
+        let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await wallet.removeApp()
+
+        let ended: Bool? = await withDeadline(.seconds(5)) {
+            await endpoints.withdraw(wallet)
+            return true
+        }
+
+        XCTAssertEqual(ended, true, "A removed app writes nothing any more, so a sign-out doesn't wait for it")
+        let isTakenDown = await endpoints.isTakenDown
+        XCTAssertFalse(isTakenDown)
+    }
+
     /// A wallet just loaded holds the record as it was saved here, while another phone of the same app may have
     /// published a newer one, which Paykit takes over as it reads the feed.
     func testAWithdrawalTakesDownWhatANewerRecordOfAnotherPhoneOffers() async {
@@ -1191,6 +1206,7 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     /// The record another phone of the same app published, which the next read of the feed takes over.
     private var newer: [PublicEndpoint]?
     private var refusesNextEdit = false
+    private var isAppRemoved = false
     private var hangsOnce = false
     private var holdsNextOwnRead = false
     private var heldOwnRead: CheckedContinuation<Void, Never>?
@@ -1225,6 +1241,10 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         refusesNextEdit = true
     }
 
+    func removeApp() {
+        isAppRemoved = true
+    }
+
     func holdNewerRecord(_ endpoints: [PublicEndpoint]) {
         newer = endpoints
         published = endpoints
@@ -1237,6 +1257,9 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
 
     /// The first edit after a load reads the feed itself, and is refused while that read is owed.
     private func beginEdit() throws {
+        if isAppRemoved {
+            throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed"))
+        }
         if refusesNextEdit {
             refusesNextEdit = false
             throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "record_read_owed"))
