@@ -1812,6 +1812,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testTheFeedIsReadToItsEndBeforeAPayment() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        for (ends, reads) in [([PaykitFeedReadEnd.more, .more, .complete], 3), ([.more, .stopped], 2), ([.more], 20)] {
+            await wallet.set(readEnds: ends)
+            let before = await wallet.calls.count
+
+            _ = try await host().pay(requestId, plan: lightningPlan)
+
+            let calls = await wallet.calls.dropFirst(before)
+            XCTAssertEqual(Array(calls), Array(repeating: "receive", count: reads) + ["pay"], "\(ends)")
+        }
+    }
+
     func testAFeedThatCantBeReadDoesntStopAPayment() async throws {
         await wallet.set(catchUpError: URLError(.timedOut))
 
@@ -5307,7 +5320,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             XCTAssertEqual(result, isPaid ? .outcome(.pending(attemptId: "a1")) : .refused(code: "read_again"), name)
             let calls = await wallet.calls.dropFirst(before)
-            XCTAssertEqual(Array(calls), isPaid ? ["receive", "pay"] : ["receive"], name)
+            let reads = Array(repeating: "receive", count: own == .more ? 20 : 1)
+            XCTAssertEqual(Array(calls), isPaid ? reads + ["pay"] : reads, name)
             if !isPaid {
                 let byHand = try await host.pay(request.id, plan: lightningPlan).result
                 XCTAssertEqual(byHand, .outcome(.pending(attemptId: "a1")), "\(name): the user can still pay it")

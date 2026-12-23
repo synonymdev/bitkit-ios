@@ -721,8 +721,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return plan
     }
 
-    /// Reads the feed right before a payment, unless it was just read, so a request cancelled meanwhile isn't paid. A read
-    /// that fails doesn't stop the payment.
+    /// Reads the feed to its end right before a payment, unless it was just read, so a request cancelled meanwhile isn't
+    /// paid. A read that fails doesn't stop the payment.
     private func readFeedUnlessFresh(_ wallet: PaykitRequestsWallet) async {
         let isFresh = lock.withLock {
             guard let lastRead, lastRead.wallet === wallet as AnyObject, lastRead.end == .complete else { return false }
@@ -730,7 +730,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         guard !isFresh else { return }
         do {
-            try await noteRead(wallet, end: wallet.catchUp())
+            for _ in 0 ..< Self.maxFeedReads {
+                let end = try await wallet.catchUp()
+                noteRead(wallet, end: end)
+                guard end == .more else { break }
+            }
         } catch {
             Logger.warn("Paykit feed not read before a payment: \(PaykitWalletService.describe(error))", context: Self.context)
         }
