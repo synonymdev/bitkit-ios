@@ -3320,38 +3320,69 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
-    /// The backup has no receipt: Paykit, whose store came back, checks the payment again and names the one it sent.
-    func testARestoredRequestReadsPaidInUsdtAgain() async throws {
+    private static let paidInUsdt = t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT"
+
+    /// A dollar request paid in USDT, and what the wallet backup has of it.
+    private func backedUpUsdtOrder() throws -> (order: PaykitSentRequest, backup: [String: JSONValue]) {
         let received = transfer(units: 5_000_000)
         var order = usdtOrder(address: "bcrt1q")
         order.status = .paid
         order.usdtReceived = received
         order.receipt = PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [received.transfer])
-        let verified = t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT"
-        XCTAssertEqual(PaymentRequestEntry.sent(order).statusText, verified)
-        let backup = try JSONEncoder().encode(XCTUnwrap(PaykitBackedUpRequest(order)))
-        XCTAssertFalse(String(decoding: backup, as: UTF8.self).contains("receipt\""))
+        XCTAssertEqual(PaymentRequestEntry.sent(order).statusText, Self.paidInUsdt)
+        return try (order, JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(PaykitBackedUpRequest(order))))
+    }
+
+    private func hostRestoring(_ backup: [String: JSONValue], id: UUID, activity: [PayeeRequest]) async throws -> PaykitWalletRequests {
         orders = PaykitMemorySentRequests()
         wallet = FakeWallet(plans: plans, orders: orders)
-        await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")]])
+        await wallet.set(activity: [activity])
         let host = host()
+        let request = try JSONDecoder().decode(PaykitBackedUpRequest.self, from: JSONEncoder().encode(backup))
+        try host.restore([XCTUnwrap(request.order(id: id))])
+        return host
+    }
 
-        try host.restore([XCTUnwrap(JSONDecoder().decode(PaykitBackedUpRequest.self, from: backup).order(id: order.id))])
+    func testARestoredRequestReadsPaidInUsdtAtOnce() async throws {
+        let (order, backup) = try backedUpUsdtOrder()
+        // Paykit has no record of it when the wallet joined anew after the restore.
+        for activity in [[], [payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")]] {
+            let host = try await hostRestoring(backup, id: order.id, activity: activity)
 
+            for _ in 0 ..< 2 {
+                let restored = try XCTUnwrap(orders.saved.first)
+                XCTAssertEqual(restored.price, order.price)
+                XCTAssertEqual(restored.usdtUnits, order.usdtUnits)
+                XCTAssertEqual(restored.usdtReceived, order.usdtReceived)
+                XCTAssertEqual(PaymentRequestEntry.sent(restored).statusText, Self.paidInUsdt)
+                XCTAssertEqual(PaymentRequestEntry.sent(restored).paymentOption, .usdt)
+                XCTAssertEqual(PaykitReceipts.states(of: orders.saved), PaykitReceipts.states(of: [order]))
+                await host.afterReceive(wallet)
+            }
+
+            let asked = await wallet.confirmedRecords
+            XCTAssertEqual(asked, [], "Nothing is missing that Paykit has to tell")
+        }
+    }
+
+    func testARequestOfABackupWithoutItsReceiptReadsPaidInUsdtOncePaykitNamedIt() async throws {
+        var (order, backup) = try backedUpUsdtOrder()
+        let received = try XCTUnwrap(order.usdtReceived)
+        backup["receipt"] = nil
+        let host = try await hostRestoring(
+            backup, id: order.id, activity: [payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")]
+        )
         let restored = try XCTUnwrap(orders.saved.first)
-        XCTAssertEqual(restored.price, order.price)
-        XCTAssertEqual(restored.usdtUnits, order.usdtUnits)
-        XCTAssertEqual(restored.usdtReceived, received)
-        XCTAssertEqual(PaymentRequestEntry.sent(restored).statusText, t("wallet__payment_request_status_paid"), "Until Paykit answered")
+        XCTAssertEqual(PaymentRequestEntry.sent(restored).statusText, t("wallet__payment_request_status_paid"))
         await wallet.set(receiptMsgId: "receipt", duringConfirm: {
             host.usdtReceived(attemptId: "a", received)
             host.paymentVerified(attemptId: "a", payments: [received.transfer])
         })
+
         await host.afterReceive(wallet)
+
         let shown = try XCTUnwrap(orders.saved.first)
-        XCTAssertEqual(PaymentRequestEntry.sent(shown).statusText, verified)
-        XCTAssertEqual(PaymentRequestEntry.sent(shown).paymentOption, .usdt)
-        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), [received.transfer: .sent])
+        XCTAssertEqual(PaymentRequestEntry.sent(shown).statusText, Self.paidInUsdt)
     }
 
     func testTooLittleUsdtIsKeptWithTheOrderThoughPaykitCreditsNothing() async throws {
