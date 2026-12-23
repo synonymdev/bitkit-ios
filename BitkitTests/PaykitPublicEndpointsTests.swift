@@ -757,6 +757,37 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         await wallet.releaseOwnRead()
     }
 
+    func testAWithdrawalDoesntWaitForAnInvoiceOrAddressASyncIsStillMaking() async {
+        for hold in [\FakeSources.duringInvoice, \.duringAddress] {
+            let source = FakeSources(address: address)
+            let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
+            let wallet = FakePublicWallet()
+            await endpoints.afterReceive(wallet)
+            await endpoints.forgetInvoice()
+            // Like a node call, it ignores cancellation.
+            let (held, release) = AsyncStream<Void>.makeStream()
+            let (making, started) = AsyncStream<Void>.makeStream()
+            source[keyPath: hold].withLock {
+                $0 = {
+                    started.finish()
+                    await Task { for await _ in held {} }.value
+                }
+            }
+            let syncing = Task { await endpoints.sync(wallet) }
+            for await _ in making {}
+
+            let withdrawn: Void? = await withDeadline(.seconds(5)) { await endpoints.withdraw(wallet) }
+
+            XCTAssertNotNil(withdrawn, "The sync took none of the withdrawal's time")
+            var published = await wallet.published
+            XCTAssertEqual(published, [])
+            release.finish()
+            await syncing.value
+            published = await wallet.published
+            XCTAssertEqual(published, [], "What was being made is never published")
+        }
+    }
+
     func testTheEndpointsCountAsTakenDownOnlyOnceTheHomeserverHoldsTheWithdrawal() async {
         let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
         let wallet = FakePublicWallet()

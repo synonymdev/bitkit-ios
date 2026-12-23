@@ -370,22 +370,41 @@ actor PaykitPublicEndpoints {
         }
     }
 
+    /// Runs a read of the node or a rail, which ignores cancellation, and stops waiting for it once this sync is
+    /// cancelled: a withdrawal runs after the sync and has only so long.
+    private static func untilCancelled<T: Sendable>(
+        _ read: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let result = await withDeadline(until: { throw CancellationError() }) { () -> Result<T, Error> in
+            do {
+                return try await .success(read())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let result else { throw CancellationError() }
+        return try result.get()
+    }
+
     private func endpoints(
         identity: String, includesUsdt: Bool, generation: PaykitOpenAttempt, attempt: PaykitOpenAttempt?
     ) async throws -> [PublicEndpoint] {
+        let sources = sources
         var endpoints: [PublicEndpoint] = []
         if let bolt11 = try await invoice(generation: generation, attempt: attempt) {
             endpoints.append(PublicEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: bolt11))
         }
         try Self.check(generation, attempt)
-        let address = try await sources.address(identity) { generation.isCurrent && attempt?.isCurrent ?? true }
+        let address = try await Self.untilCancelled {
+            try await sources.address(identity) { generation.isCurrent && attempt?.isCurrent ?? true }
+        }
         try Self.check(generation, attempt)
         if let identifier = PaykitBitcoin.onchainIdentifier(address: address) {
             endpoints.append(PublicEndpoint(identifier: identifier, payload: address))
         }
         if includesUsdt {
             do {
-                let usdtAddress = try await sources.usdtAddress()
+                let usdtAddress = try await Self.untilCancelled { try await sources.usdtAddress() }
                 try Self.check(generation, attempt)
                 endpoints.append(PublicEndpoint(identifier: PaykitUsdt.identifier, payload: usdtAddress))
             } catch {
@@ -401,10 +420,11 @@ actor PaykitPublicEndpoints {
     /// payment removes it. A replacement that fails or finds none leaves it published and the set stale, so a later sync
     /// tries again.
     private func invoice(generation: PaykitOpenAttempt, attempt: PaykitOpenAttempt?) async throws -> String? {
+        let sources = sources
         if let stored = storedInvoice, stored.expiresAt > sources.now() {
             var isPaid = false
             do {
-                isPaid = try await sources.isInvoicePaid(stored.paymentHash)
+                isPaid = try await Self.untilCancelled { try await sources.isInvoicePaid(stored.paymentHash) }
             } catch {
                 // The node or the rail isn't readable yet: the invoice stays published and the next receive checks again.
                 try Self.check(generation, attempt)
@@ -421,7 +441,7 @@ actor PaykitPublicEndpoints {
             let dropsAtStart = invoiceDrops
             let invoice: StoredInvoice?
             do {
-                invoice = try await sources.invoice()
+                invoice = try await Self.untilCancelled { try await sources.invoice() }
             } catch {
                 try Self.check(generation, attempt)
                 // A failure that may pass keeps the invoice published while it is valid, and the next receive tries again.
