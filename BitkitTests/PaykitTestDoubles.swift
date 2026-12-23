@@ -324,14 +324,14 @@ extension PayeeRequest {
     init(
         record: Data, payer: Data, requestHash: Data?, paymentReference: String? = nil, destination: RequestDestination? = nil,
         amount: Amount?, label: String?, attemptId: String?, status: PayeeStatus, stopReason: String? = nil, divergent: Bool, recurring: Bool,
-        periods: [PeriodView]
+        periods: [PeriodView], paymentDeadlineMs: UInt64? = nil, conversion: RequestConversion? = nil
     ) {
         self.init(
             record: record, payer: payer, requestHash: requestHash, paymentReference: paymentReference, destination: destination,
             amount: amount, label: label, attemptId: attemptId, status: status, stopReason: stopReason, divergent: divergent,
             recurring: recurring, recurrence: nil, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
-            proposalExpiresAtMs: nil, paymentDeadlineMs: nil, periodDeadlineS: nil, acceptedEndpointIdentifiers: nil, conversion: nil,
-            metadataJson: nil, periods: periods
+            proposalExpiresAtMs: nil, paymentDeadlineMs: paymentDeadlineMs, periodDeadlineS: nil, acceptedEndpointIdentifiers: nil,
+            conversion: conversion, metadataJson: nil, periods: periods
         )
     }
 }

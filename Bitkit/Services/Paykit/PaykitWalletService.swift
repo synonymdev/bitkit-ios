@@ -306,8 +306,7 @@ final class PaykitWalletService: Sendable {
         },
         drain: {
             await PaykitContactLists.shared.passEnded()
-            await PaykitWalletRequests.shared.outcomesHandled()
-            await PaykitWalletRequests.shared.ordersSettled()
+            await PaykitWalletRequests.shared.walletClosed()
             await PaykitAutomaticPayments.shared.ended()
             PaykitPaymentWaits.setClosing(false)
         }

@@ -131,6 +131,7 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertEqual(restored(dollarRequest)?.usdtReceived?.units, 5_000_000)
         XCTAssertEqual(restored(usdtRequest)?.usdtUnits, 2_500_000)
         XCTAssertEqual(orders.saved.count, 3, "Neither a status this version doesn't know nor another identity's request is shown")
+        XCTAssertEqual(try saved.current().locksReaders(of: identity), [Data(repeating: 0x77, count: 32), Data(repeating: 0x88, count: 32)])
         XCTAssertEqual(try records.snapshot().parts.filter { $0.key != "receipts" }, sample.parts.filter { $0.key != "receipts" })
         XCTAssertEqual(try Set(records.snapshot().receipts), Set(sample.receipts))
     }
