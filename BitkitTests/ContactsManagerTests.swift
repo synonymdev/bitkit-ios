@@ -58,6 +58,37 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(next.contacts.map(\.displayName), ["Alicia"])
     }
 
+    func testTheContactsLastListedShowUntilTheWalletAnswers() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let first = makeManager(host: host, lookups: HeldProfileLookups(profiles: [aliceKey: "Alice"]))
+        try await first.loadContacts(for: ownerKey)
+        await first.waitForProfileRefreshForTesting()
+
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        let lookups = HeldProfileLookups(profiles: [bobKey: "Bob"])
+        await lookups.hold()
+        let next = makeManager(host: host, lookups: lookups)
+        try? await next.loadContacts(for: ownerKey)
+        XCTAssertEqual(next.contacts.map(\.displayName), ["Alice", placeholderName(bobKey)])
+        XCTAssertFalse(next.hasLoaded, "They don't count as loaded")
+        XCTAssertNotNil(next.listLoadError, "Contacts still offers to retry")
+        await lookups.release()
+        await next.waitForProfileRefreshForTesting()
+        XCTAssertEqual(next.contacts.map(\.displayName), ["Alice", "Bob"], "Their profiles don't wait for the wallet")
+
+        await host.failReads(with: nil)
+        await host.resumeRead(with: [bobKey])
+        try await next.loadContacts(for: ownerKey)
+        XCTAssertEqual(next.contacts.map(\.displayName), ["Bob"], "The wallet's own list replaces them")
+        XCTAssertTrue(next.hasLoaded)
+        XCTAssertNil(next.listLoadError)
+
+        await host.failReads(with: PaykitContactsError.walletUnavailable)
+        let other = makeManager(host: host, lookups: HeldProfileLookups(profiles: [:]))
+        try? await other.loadContacts(for: bobKey)
+        XCTAssertTrue(other.contacts.isEmpty, "Never another identity's contacts")
+    }
+
     func testTheLastNamesSeenAreOfOneIdentityAndEndWithItsSignOut() async throws {
         snapshotAppDefaults("pubky_profile_identity", "pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_owner")
         let host = FakeContactsHost(saved: [aliceKey])

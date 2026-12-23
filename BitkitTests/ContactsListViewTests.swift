@@ -93,6 +93,25 @@ final class ContactsListViewTests: XCTestCase {
         XCTAssertEqual(manager.contacts.count, 1)
     }
 
+    func testAFailedFirstLoadShowsNoToastOverTheContactsLastListed() async throws {
+        snapshotAppDefaultsDomain()
+        let manager = SuspendedContactsListManager(error: TestError.offline, hasLoaded: false)
+        let app = AppViewModel()
+        ToastWindowManager.shared.hideToast()
+        var shownToasts: [Bitkit.Toast] = []
+        let subscription = ToastWindowManager.shared.$currentToast.compactMap { $0 }.sink { shownToasts.append($0) }
+        defer { subscription.cancel() }
+        let window = host(manager, app: app)
+        defer { close(window) }
+
+        await fulfillment(of: [manager.started], timeout: 3)
+        manager.resume()
+        await fulfillment(of: [manager.finished], timeout: 3)
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertTrue(shownToasts.isEmpty, "The wallet they are read from may still be opening")
+    }
+
     private func host(_ manager: ContactsManager, app: AppViewModel, profile: PubkyProfileManager? = nil) -> UIWindow {
         let profile = profile ?? PubkyProfileManager()
         if profile.publicKey == nil {
@@ -131,10 +150,11 @@ private final class SuspendedContactsListManager: ContactsManager {
     private let continuation: AsyncStream<Void>.Continuation
     private(set) var wasCancelled = false
 
-    init(error: Error?) {
+    init(error: Error?, hasLoaded: Bool = true) {
         self.error = error
         (stream, continuation) = AsyncStream<Void>.makeStream()
         super.init()
+        self.hasLoaded = hasLoaded
         let key = "pubky" + String(repeating: "y", count: 52)
         contacts = [PubkyContact(
             publicKey: key,
