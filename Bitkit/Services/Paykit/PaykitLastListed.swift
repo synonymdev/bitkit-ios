@@ -22,4 +22,9 @@ struct PaykitLastListed<ID: Hashable, Record> {
         self.wallet = wallet
         return records
     }
+
+    /// The record `id` as `wallet` last listed it, nil when it didn't.
+    func record(_ id: ID, of wallet: AnyObject) -> Record? {
+        self.wallet === wallet ? records.first { self.id($0) == id } : nil
+    }
 }

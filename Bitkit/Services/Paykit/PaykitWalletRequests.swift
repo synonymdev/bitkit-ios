@@ -50,7 +50,7 @@ enum PaykitFeedReadEnd {
 
 extension NativeWallet: PaykitRequestsWallet {
     func catchUp() async throws -> PaykitFeedReadEnd {
-        let end = try await PaykitFeedReadEnd(readFeed())
+        let end = try await PaykitFeedReadEnd(readFeed(waitsForPause: false))
         PaykitWalletRequests.shared.noteRead(self, end: end)
         return end
     }
@@ -631,7 +631,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
         var plan = try await invoiced(plan, to: destination)
         await readFeedUnlessFresh(wallet)
-        let request = try await wallet.recurringRequests().entries.first { $0.id == id.request }
+        // What a request says never changes, so the one last listed does, without waiting for the wallet once more. Whether it can
+        // still be paid is Paykit's to check.
+        var request = lock.withLock { lastSubscriptions.record(id.request, of: wallet as AnyObject) }
+        if request == nil {
+            request = try await wallet.recurringRequests().entries.first { $0.id == id.request }
+        }
         plan.reviewedReference = request?.paymentReference
         plan.note = request?.note
         plan.paysFor = id.journalKey
@@ -681,7 +686,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     ) async throws -> PaykitPaymentPlan {
         var plan = try await invoiced(plan, to: destination)
         await readFeedUnlessFresh(wallet)
-        let request = try await wallet.requests().entries.first { $0.id == id.request }
+        // As for a Billing Period.
+        var request = lock.withLock { lastRequests.record(id.request, of: wallet as AnyObject) }
+        if request == nil {
+            request = try await wallet.requests().entries.first { $0.id == id.request }
+        }
         plan.reviewedReference = request?.paymentReference
         plan.note = request?.note
         plan.paysFor = id.journalKey

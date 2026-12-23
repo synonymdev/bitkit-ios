@@ -112,7 +112,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             await withCheckedContinuation { untilPaid.append($0) }
         }
 
+        private(set) var requestReads = 0
+
         func requests() async throws -> OneTimeRequestList {
+            requestReads += 1
             if isPaying {
                 await waitForPay()
             }
@@ -1129,6 +1132,28 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let acknowledged = await wallet.acknowledged
         XCTAssertEqual(acknowledged, [outcome])
         XCTAssertEqual(ledger.saved, ["a1": .paid])
+    }
+
+    func testAPaymentTakesWhatItsRequestSaysFromTheListLastRead() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        for isListed in [true, false] {
+            let host = host()
+            if isListed {
+                _ = try await host.incomingRequests()
+            }
+            let before = await wallet.requestReads
+
+            _ = try await host.pay(request.id, plan: lightningPlan)
+
+            let reads = await wallet.requestReads - before
+            XCTAssertEqual(reads, isListed ? 0 : 1, "Each one can wait for a call the wallet still runs")
+            let staged = await wallet.payCalls.last?.stagedPlan
+            XCTAssertEqual(staged?.reviewedReference, request.paymentReference)
+            XCTAssertEqual(staged?.request?.expiresAt, request.payableUntilMs.map { Date(paykitMs: $0) })
+        }
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["receive", "pay", "receive", "pay"], "The feed is still read before each")
     }
 
     func testAPaymentThatPaidDoesntWaitForTheWalletToRecordIt() async throws {
