@@ -1621,14 +1621,22 @@ final class PubkyProfileManagerTests: XCTestCase {
 
     @MainActor
     func testAPubkyAnotherInstallationManagesIsLeftAsItWas() async throws {
+        TeardownSeams.stub()
         let savedReference = AdoptedPubkyReference.current
         let savedCheck = PubkyProfileManager.isAdoptedIdentityManagedElsewhere
         defer {
             AdoptedPubkyReference.current = savedReference
             PubkyProfileManager.isAdoptedIdentityManagedElsewhere = savedCheck
+            TeardownSeams.restore()
         }
         AdoptedPubkyReference.current = nil
         let calls = TeardownEvents()
+        PubkyProfileManager.beginProfileTeardown = { calls.record("teardown") }
+        PubkyProfileManager.stopPaykitWallet = {
+            XCTAssertNil(AdoptedPubkyReference.current, "No start may find the pubky any more")
+            calls.record("wallet stopped")
+        }
+        PubkyProfileManager.endProfileTeardown = { calls.record("teardown over") }
         PubkyProfileManager.isAdoptedIdentityManagedElsewhere = {
             XCTAssertEqual(AdoptedPubkyReference.current?.pubky, "ring-identity", "Asked while the pubky is the current one")
             calls.record("asked")
@@ -1650,11 +1658,46 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTFail("Bitkit may not sign in by itself")
         } catch is PubkyProfileManager.RingManagesIdentity {}
 
-        XCTAssertEqual(calls.take(), ["signed in", "asked", "signed out"])
+        XCTAssertEqual(calls.take(), ["signed in", "asked", "teardown", "wallet stopped", "signed out", "teardown over"])
         XCTAssertNil(AdoptedPubkyReference.current)
         XCTAssertNil(manager.publicKey)
         XCTAssertFalse(manager.isAuthenticated)
         XCTAssertFalse(manager.isAdoptingRingIdentity)
+    }
+
+    /// Paykit's answer can take 20 seconds.
+    @MainActor
+    func testARingSignInEndsWhenAWipeCameWhilePaykitAnswered() async throws {
+        TeardownSeams.stub()
+        let savedReference = AdoptedPubkyReference.current
+        let savedCheck = PubkyProfileManager.isAdoptedIdentityManagedElsewhere
+        defer {
+            AdoptedPubkyReference.current = savedReference
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = savedCheck
+            TeardownSeams.restore()
+        }
+        for isManaged in [false, true] {
+            AdoptedPubkyReference.current = nil
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = {
+                await PubkyProfileManager.clearLocalState(forgetSessionAccess: {}, clearAppState: { AdoptedPubkyReference.current = nil })
+                return isManaged
+            }
+            let manager = PubkyProfileManager()
+
+            do {
+                _ = try await manager.adoptRingIdentity(
+                    pubky: "ring-identity",
+                    loadSecret: { _, _ in String(repeating: "02", count: 32) },
+                    signIn: { _ in },
+                    signOut: { XCTFail("The session may be the next identity's by now") },
+                    fetchProfile: { _ in nil }
+                )
+                XCTFail("The identity is gone")
+            } catch is CancellationError {}
+
+            XCTAssertNil(manager.publicKey)
+            XCTAssertNil(AdoptedPubkyReference.current)
+        }
     }
 
     @MainActor

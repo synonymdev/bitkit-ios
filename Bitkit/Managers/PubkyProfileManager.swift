@@ -705,12 +705,14 @@ class PubkyProfileManager: ObservableObject {
         loadSecret: (String, String) -> String? = SharedPubkyKeychain.loadSecret,
         signIn: @escaping @Sendable (String) async throws -> Void = { try await PubkyProfileManager.signInWithRingKey($0) },
         signOut: @escaping @Sendable () async throws -> Void = { try await PubkyService.signOut() },
+        forgetSessionAccess: @escaping @Sendable () async throws -> Void = { try await PubkyService.forgetSessionAccess() },
         fetchProfile: (@Sendable (String) async -> PubkyProfile?)? = nil
     ) async throws -> PubkyProfile? {
         guard !Self.isRingAdoptionInFlight else {
             throw PubkyServiceError.authFailed("Pubky Ring sign-in already in progress")
         }
         try Self.beginSessionMutation()
+        let revision = Self.sessionRevision
         Self.isRingAdoptionInFlight = true
         defer {
             Self.isRingAdoptionInFlight = false
@@ -732,8 +734,16 @@ class PubkyProfileManager: ObservableObject {
                 try await signIn(secretKeyHex)
                 return publicKey
             }.value
-            if await Self.isAdoptedIdentityManagedElsewhere() {
-                try await Task.detached { try await signOut() }.value
+            let isManagedElsewhere = await Self.isAdoptedIdentityManagedElsewhere()
+            // A wipe, a sign-out or another sign-in during these waits owns the session now.
+            guard revision == Self.sessionRevision, WipeCoordinator.shared.allowsWalletWork else { throw CancellationError() }
+            if isManagedElsewhere {
+                // First, so nothing starts the wallet for the pubky again.
+                AdoptedPubkyReference.current = previousAdoptedIdentity
+                await discardAbandonedSession(
+                    revokeSessionAccess: { try await Task.detached { try await signOut() }.value },
+                    forgetSessionAccess: { try await Task.detached { try await forgetSessionAccess() }.value }
+                )
                 throw RingManagesIdentity()
             }
         } catch {
