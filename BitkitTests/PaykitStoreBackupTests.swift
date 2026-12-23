@@ -246,6 +246,20 @@ final class PaykitStoreBackupsTests: XCTestCase {
         XCTAssertTrue(third.needsBackup)
     }
 
+    @MainActor
+    func testThePayScreenIsOpenOnlyWhileItsSheetIs() {
+        let backups = launch()
+        let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: backups)
+        for id in [SheetID.send, .quickpay] {
+            sheets.showSheet(id)
+            XCTAssertTrue(backups.isPayScreenOpen)
+            sheets.hideSheet()
+            XCTAssertFalse(backups.isPayScreenOpen, "No view is needed to tell, as none is there while the app is locked")
+        }
+        sheets.showSheet(.receive)
+        XCTAssertFalse(backups.isPayScreenOpen)
+    }
+
     func testAChangeDuringTheUploadStillNeedsABackup() async throws {
         let backups = launch()
         try await backups.received(FakeBackupWallet(), cursor: cursor(1))

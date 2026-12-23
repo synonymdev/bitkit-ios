@@ -374,7 +374,6 @@ struct MainNavView: View {
                 if sheet != nil {
                     app.showDrawer = false
                 }
-                PaykitStoreBackups.shared.isPayScreenOpen = sheet == .send || sheet == .quickpay
             }
     }
 

@@ -205,8 +205,6 @@ final class PaykitStoreBackups: @unchecked Sendable {
     func closed() {
         lock.withLock {
             open = nil
-            // A reset takes the screens down with the wallet, without telling that the pay screen closed.
-            isPaying = false
         }
     }
 
