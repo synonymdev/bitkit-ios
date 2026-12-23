@@ -36,16 +36,6 @@ final class PaymentRequestPresenter {
         requests.filter { $0.status == .payable && !$0.awaitsAutomaticPayment && !shown.contains($0.id) }
     }
 
-    /// A subscription a contact proposed that wasn't shown to `identity` before.
-    func unshownProposal(identity: String, now: Date = Date()) async -> PaykitSubscription? {
-        guard let subscriptions = try? await host.subscriptions() else { return nil }
-        let shown = shown.load(identity)
-        return subscriptions.first { subscription in
-            subscription.isPayer && subscription.isProposalVisible(at: now)
-                && subscription.shownId.map { !shown.contains($0) } == true
-        }
-    }
-
     /// Runs a check, or one more after the running one. Returns the check that covers this trigger, for tests.
     @discardableResult
     func presentIfReady(_ live: Live<some Equatable>) -> Task<Void, Never>? {

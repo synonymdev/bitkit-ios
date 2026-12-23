@@ -44,15 +44,8 @@ final class PaymentRequestPresenterTests: XCTestCase {
             return answer
         }
 
-        /// The subscriptions a contact proposed.
-        var proposals: [PaykitSubscription] = []
-
-        func set(proposals: [PaykitSubscription]) {
-            self.proposals = proposals
-        }
-
         func subscriptions() async throws -> [PaykitSubscription] {
-            proposals
+            []
         }
 
         /// Requests of a blocked payee, which the wallet lists but doesn't show.
@@ -64,7 +57,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
         }
 
         func listedRequests() async throws -> Set<RequestId> {
-            listed.union(proposals.compactMap(\.shownId?.request))
+            listed
         }
 
         /// Requests that can't be paid yet, as before a release that shows where they go.
@@ -220,48 +213,6 @@ final class PaymentRequestPresenterTests: XCTestCase {
         XCTAssertEqual(scene.shown, [otherRequest.id], "It doesn't keep the next one back")
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [otherRequest.id, request.id])
-    }
-
-    func testAProposalOpensItsReviewOnceAndIsForgottenOnlyWhenItEnds() async throws {
-        let proposal = try makeProposal()
-        let id = try XCTUnwrap(proposal.shownId)
-        let host = FakeHost(answers: [[], []])
-        await host.set(proposals: [proposal])
-        let presenter = makePresenter(host)
-        let scene = readyScene()
-
-        var unshown = await presenter.unshownProposal(identity: identity)
-        XCTAssertEqual(unshown?.id, proposal.id)
-        store.requests.markShown(id, identity: identity)
-        unshown = await makePresenter(host).unshownProposal(identity: identity)
-        XCTAssertNil(unshown, "Nor after a relaunch")
-
-        await presenter.presentIfReady(scene.live)?.value
-        XCTAssertEqual(scene.shown, [], "It is no payment")
-        XCTAssertEqual(store.requests.load(identity), [id], "A check of the requests keeps it as shown")
-
-        await host.set(proposals: [])
-        await presenter.presentIfReady(scene.live)?.value
-        XCTAssertEqual(store.requests.load(identity), [])
-    }
-
-    func testAProposalThatEndedDoesNotOpen() async throws {
-        let host = FakeHost(answers: [])
-        try await host.set(proposals: [makeProposal(expiresAtMs: 1), makeProposal(status: .cancelled)])
-
-        let unshown = await makePresenter(host).unshownProposal(identity: identity)
-
-        XCTAssertNil(unshown)
-    }
-
-    private func makeProposal(status: RecurringRequestStatus = .open, expiresAtMs: UInt64? = nil) throws -> PaykitSubscription {
-        let startMs = Date().paykitMs
-        return try XCTUnwrap(PaykitSubscription(RecurringRequest(
-            id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 7, count: 32)), record: Data([7]),
-            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", proposalExpiresAtMs: expiresAtMs,
-            acceptanceCreatedAtMs: nil, status: status,
-            recurrence: Recurrence(every: 1, unit: .month, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
-        ), payee: "payee"))
     }
 
     func testASecondReadWithANewRequestPresentsItAndOneWithOnlyShownRequestsPresentsNothing() async {

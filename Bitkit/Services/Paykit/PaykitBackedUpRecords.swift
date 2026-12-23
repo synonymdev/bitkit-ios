@@ -20,6 +20,8 @@ struct PaykitBackedUpRequest: Codable, Equatable {
     /// How that payment arrived.
     let paidWith: PaykitMethodAttempt.Rail?
     let usdtReceived: UsdtReceived?
+    /// The receipt the payer has for its payment. Without a copy of its store Paykit knows of none after a restore.
+    let receipt: Receipt?
 
     struct UsdtReceived: Codable, Equatable {
         let transfer: String
@@ -27,9 +29,16 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         let receivedAt: UInt64
     }
 
-    /// Nil while its send may still turn out to have failed, which takes the request out of the list again.
+    struct Receipt: Codable, Equatable {
+        let msgId: String
+        /// What the payment is known by: its Lightning payment hash, on-chain transaction IDs or USDT transfer ID.
+        let payments: [String]
+    }
+
+    /// Nil while its send may still turn out to have failed, which takes the request out of the list again, and for a
+    /// subscription, which would come back as a one-time request: Paykit's record has all of it.
     init?(_ order: PaykitSentRequest) {
-        guard !order.isSendUnclear else { return nil }
+        guard !order.isSendUnclear, order.frequency == nil else { return nil }
         payer = order.payer
         sats = order.sats
         usdCents = order.usdCents
@@ -44,6 +53,9 @@ struct PaykitBackedUpRequest: Codable, Equatable {
         paidAt = order.paidAtMs
         paidWith = order.paidWith
         usdtReceived = order.usdtReceived.map { UsdtReceived(transfer: $0.transfer, units: $0.units, receivedAt: $0.receivedAtMs) }
+        receipt = order.receipt.flatMap { receipt in
+            receipt.state == .sent ? receipt.payments.map { Receipt(msgId: receipt.msgId, payments: $0) } : nil
+        }
     }
 
     /// Nil for a request priced in something this version can't show.
@@ -53,7 +65,8 @@ struct PaykitBackedUpRequest: Codable, Equatable {
             id: id, payer: payer, sats: sats, note: note, createdAt: Self.date(createdAt), expiresAt: expiresAt.map(Self.date),
             invoice: invoice, address: address, requestHash: requestHash?.hexaData, status: status, usdtUnits: usdtUnits, usdCents: usdCents,
             usdtReceived: usdtReceived.map { PaykitUsdtReceived(transfer: $0.transfer, units: $0.units, receivedAtMs: $0.receivedAt) },
-            paidAtMs: paidAt, paidWith: paidWith
+            paidAtMs: paidAt, paidWith: paidWith,
+            receipt: receipt.map { PaykitSentReceipt(msgId: $0.msgId, state: .sent, payments: $0.payments) }
         )
     }
 
@@ -119,8 +132,7 @@ struct PaykitBackedUpRecords {
 
     /// Whether the wallet backup of these orders differs.
     static func isChanged(from saved: [PaykitSentRequest], to current: [PaykitSentRequest]) -> Bool {
-        saved != current &&
-            (requests(saved) != requests(current) || PaykitRestoredReceipts.sent(of: saved) != PaykitRestoredReceipts.sent(of: current))
+        saved != current && requests(saved) != requests(current)
     }
 
     /// Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then whose

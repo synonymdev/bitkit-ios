@@ -10,6 +10,8 @@ struct PaykitWalletBackup: Codable, Equatable {
         static let usdtContacts = "usdtContacts"
         static let receipts = "receipts"
         static let sentRequests = "sentRequests"
+        static let allowances = "allowances"
+        static let subscriptions = "subscriptions"
         static let legacyImport = "legacyImport"
         static let locksReaders = "locksReaders"
     }
@@ -86,7 +88,56 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// The requests `identity` sent, by their IDs.
     func sentRequests(of identity: Data) -> [String: JSONValue] {
-        parts[Part.sentRequests]?.object?[identity.hex]?.object ?? [:]
+        entries(Part.sentRequests, of: identity)
+    }
+
+    /// The dollar limits the user picked for each Allowance `identity` set, by its record.
+    func allowanceLimits(of identity: Data) -> [String: PaykitAllowanceLimits] {
+        entries(Part.allowances, of: identity).compactMapValues { $0.object?["limits"].flatMap(PaykitAllowanceLimits.init) }
+    }
+
+    mutating func setAllowanceLimits(_ limits: PaykitAllowanceLimits, record: String, of identity: Data) {
+        add(limits.json, as: "limits", to: record, in: Part.allowances, of: identity)
+    }
+
+    /// The Allowances `identity` was asked for whose review opened by itself, by record: each does once.
+    func presentedAllowances(of identity: Data) -> Set<String> {
+        presented(Part.allowances, of: identity)
+    }
+
+    mutating func setAllowancePresented(record: String, of identity: Data) {
+        add(.bool(true), as: "presented", to: record, in: Part.allowances, of: identity)
+    }
+
+    /// The subscriptions a contact proposed to `identity` whose review opened by itself, by `RequestId.key`: each does once.
+    func presentedSubscriptions(of identity: Data) -> Set<String> {
+        presented(Part.subscriptions, of: identity)
+    }
+
+    mutating func setSubscriptionPresented(request: String, of identity: Data) {
+        add(.bool(true), as: "presented", to: request, in: Part.subscriptions, of: identity)
+    }
+
+    /// The starts of the due Billing Periods `identity` dismissed, in Unix milliseconds, by the subscription's `RequestId.key`.
+    func dismissedPeriods(of identity: Data) -> [String: Set<UInt64>] {
+        entries(Part.subscriptions, of: identity).compactMapValues { $0.object?["dismissed"]?.object.map { Set($0.keys.compactMap(UInt64.init)) } }
+    }
+
+    mutating func dismissPeriod(startingAt start: UInt64, request: String, of identity: Data) {
+        add(.object([String(start): .bool(true)]), as: "dismissed", to: request, in: Part.subscriptions, of: identity)
+    }
+
+    private func presented(_ part: String, of identity: Data) -> Set<String> {
+        Set(entries(part, of: identity).filter { $0.value.object?["presented"] == .bool(true) }.keys)
+    }
+
+    private func entries(_ part: String, of identity: Data) -> [String: JSONValue] {
+        parts[part]?.object?[identity.hex]?.object ?? [:]
+    }
+
+    /// Adds as a merge does: what the user chose for an Allowance or a subscription is never taken back.
+    private mutating func add(_ value: JSONValue, as field: String, to entry: String, in part: String, of identity: Data) {
+        parts[part] = (parts[part] ?? .null).addingMissing(from: .object([identity.hex: .object([entry: .object([field: value])])]))
     }
 
     /// What was taken over from Bitkit 3.2, for each identity by its public key in lowercase hex.
@@ -245,9 +296,9 @@ struct PaykitWalletBackup: Codable, Equatable {
     }
 
     /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
-    /// one saved later stays. USDT contacts, sent requests, Locks readers and what was taken over from Bitkit 3.2 are added
-    /// entry by entry and field by field, where a payment ends as the one that knows more of it says and a name replaces a
-    /// missing one, and a part this version doesn't know as a whole.
+    /// one saved later stays. USDT contacts, sent requests, what the user chose for Allowances and subscriptions, Locks readers
+    /// and what was taken over from Bitkit 3.2 are added entry by entry and field by field, where a payment ends as the one that
+    /// knows more of it says and a name replaces a missing one, and a part this version doesn't know as a whole.
     mutating func add(_ other: PaykitWalletBackup) {
         for (name, theirs) in other.parts where theirs != .null {
             let own = parts[name] ?? .null
@@ -256,7 +307,8 @@ struct PaykitWalletBackup: Codable, Equatable {
                 .object(own.merging(theirs) { Self.savedAt($1) > Self.savedAt($0) ? $1 : $0 })
             case let (Part.receipts, .array(own), .array(theirs)):
                 .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
-            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _), (Part.locksReaders, _, _):
+            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _), (Part.allowances, _, _), (Part.subscriptions, _, _),
+                 (Part.locksReaders, _, _):
                 own.addingMissing(from: theirs)
             case (Part.legacyImport, _, _):
                 Self.completing(own.addingMissing(from: theirs), from: theirs)
@@ -267,7 +319,8 @@ struct PaykitWalletBackup: Codable, Equatable {
     }
 }
 
-/// Keeps `paykitWallet` on this device for the next wallet backup, in the keychain, which a wipe clears.
+/// Keeps `paykitWallet` on this device for the next wallet backup, in the keychain, which a wipe clears. What the user chose
+/// for Allowances and subscriptions is kept nowhere else.
 struct PaykitWalletBackupStore: Sendable {
     var load: @Sendable () throws -> Data?
     var save: @Sendable (Data) throws -> Void

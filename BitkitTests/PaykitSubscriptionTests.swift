@@ -273,9 +273,9 @@ final class PaykitSubscriptionTests: XCTestCase {
     @MainActor
     func testAShownPeriodIsRememberedOnItsOwn() throws {
         let requests = try payments(recurringRequest(.subscribed), acceptedAt: january, now: "2027-02-15T08:00:00Z")
-        let proposal = try XCTUnwrap(paid(.open).shownId)
+        let oneTime = PaykitIncomingRequest.ID(request: requests[0].requestId)
 
-        for id in requests.map(\.id) + [proposal] {
+        for id in requests.map(\.id) + [oneTime] {
             XCTAssertEqual(PaykitShownRequests.requestId(PaykitShownRequests.text(id)), id)
         }
         XCTAssertEqual(PaymentRequestPresenter.unshown(requests, shown: [requests[0].id]).map(\.id), [requests[1].id], "The next period opens too")

@@ -493,19 +493,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private var dismissed: PaykitMemoryDismissedRequests!
     private var wallet: FakeWallet!
     private var effects: FakeEffects!
-    private let subscriptionStates = PaykitSubscriptionStates(
-        url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("subscriptions.json")
-    )
     private let automaticFile = PaykitStateFile<PaykitAutomaticPaymentState>(
         url: FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
     )
+    private let savedBackup = OSAllocatedUnfairLock<Data?>(initialState: nil)
+    /// What the app keeps for the wallet backup, across launches.
+    private var walletBackup: PaykitWalletBackupStore {
+        PaykitWalletBackupStore(
+            load: { [savedBackup] in savedBackup.withLock { $0 } }, save: { [savedBackup] data in savedBackup.withLock { $0 = data } }
+        )
+    }
+
     /// Each reminder refresh, with the subscriptions it scheduled from.
     private let scheduled = OSAllocatedUnfairLock<[[PaykitSubscription.ID]]>(initialState: [])
     /// How often a backup of the store was asked for.
     private let storeChanges = OSAllocatedUnfairLock(initialState: 0)
 
     override func tearDown() {
-        try? FileManager.default.removeItem(at: subscriptionStates.url.deletingLastPathComponent())
         try? FileManager.default.removeItem(at: automaticFile.url)
         super.tearDown()
     }
@@ -530,7 +534,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         canPayWithoutRequest: Bool = false,
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
-        walletBackup: PaykitWalletBackup = PaykitWalletBackup(),
         openIdentity: String? = nil,
         uploadIcon: @escaping @Sendable (Data, String) async throws -> String = { _, _ in throw PaykitRequestsError.walletUnavailable },
         automaticPayments: PaykitAutomaticPayments? = nil,
@@ -544,7 +547,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         return PaykitWalletRequests(
             wallet: openWallet ?? { walletAvailable ? wallet : nil },
             orders: orders,
-            subscriptionStates: subscriptionStates,
             journal: PaykitMethodJournal(store: journalStore),
             ledger: ledger,
             dismissed: dismissed,
@@ -560,7 +562,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             canPayWithoutRequest: { canPayWithoutRequest },
             lnurl: lnurl,
             received: received,
-            walletBackup: PaykitWalletBackupStore(load: { try JSONEncoder().encode(walletBackup) }, save: { _ in }),
+            walletBackup: walletBackup,
             openIdentity: { openIdentity },
             storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
             locksReaders: { locksReaders },
@@ -821,10 +823,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func payment(_ id: String, _ contact: String) -> LegacyPaykitPayment {
             LegacyPaykitPayment(id: id, contact: contact, amount: Amount(asset: "usd", value: "1"), at: 1, kind: .paid)
         }
-        var backup = PaykitWalletBackup()
-        backup.addLegacyPayments([payment("shown", contact.publicKey), payment("blocked", blocked.publicKey)], of: identity.bytes)
-        backup.addLegacyPayments([payment("other", contact.publicKey)], of: other.bytes)
-        let host = host(walletBackup: backup, openIdentity: identity.publicKey)
+        try walletBackup.update {
+            $0.addLegacyPayments([payment("shown", contact.publicKey), payment("blocked", blocked.publicKey)], of: identity.bytes)
+            $0.addLegacyPayments([payment("other", contact.publicKey)], of: other.bytes)
+        }
+        let host = host(openIdentity: identity.publicKey)
         await wallet.set(blocked: [blocked.bytes])
 
         var shown = await host.legacyPayments()
@@ -834,7 +837,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         shown = await host.legacyPayments()
         XCTAssertEqual(Set(shown.map(\.id)), ["shown", "blocked"], "Unblocked, they show again")
 
-        for host in [self.host(walletAvailable: false, walletBackup: backup, openIdentity: identity.publicKey), self.host(walletBackup: backup)] {
+        for host in [self.host(walletAvailable: false, openIdentity: identity.publicKey), self.host()] {
             shown = await host.legacyPayments()
             XCTAssertEqual(shown, [], "Without an open wallet there is no history")
         }
@@ -3383,6 +3386,71 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
+    private static let paidInUsdt = t("wallet__payment_request_payment_verified") + " · " + usdtExactAmount(5_000_000) + " USDT"
+
+    /// A dollar request paid in USDT, and what the wallet backup has of it.
+    private func backedUpUsdtOrder() throws -> (order: PaykitSentRequest, backup: [String: JSONValue]) {
+        let received = transfer(units: 5_000_000)
+        var order = usdtOrder(address: "bcrt1q")
+        order.status = .paid
+        order.usdtReceived = received
+        order.receipt = PaykitSentReceipt(msgId: "receipt", state: .sent, payments: [received.transfer])
+        XCTAssertEqual(PaymentRequestEntry.sent(order).statusText, Self.paidInUsdt)
+        return try (order, JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(PaykitBackedUpRequest(order))))
+    }
+
+    private func hostRestoring(_ backup: [String: JSONValue], id: UUID, activity: [PayeeRequest]) async throws -> PaykitWalletRequests {
+        orders = PaykitMemorySentRequests()
+        wallet = FakeWallet(plans: plans, orders: orders)
+        await wallet.set(activity: [activity])
+        let host = host()
+        let request = try JSONDecoder().decode(PaykitBackedUpRequest.self, from: JSONEncoder().encode(backup))
+        try host.restore([XCTUnwrap(request.order(id: id))])
+        return host
+    }
+
+    func testARestoredRequestReadsPaidInUsdtAtOnce() async throws {
+        let (order, backup) = try backedUpUsdtOrder()
+        // Paykit has no record of it when the wallet joined anew after the restore.
+        for activity in [[], [payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")]] {
+            let host = try await hostRestoring(backup, id: order.id, activity: activity)
+
+            for _ in 0 ..< 2 {
+                let restored = try XCTUnwrap(orders.saved.first)
+                XCTAssertEqual(restored.price, order.price)
+                XCTAssertEqual(restored.usdtUnits, order.usdtUnits)
+                XCTAssertEqual(restored.usdtReceived, order.usdtReceived)
+                XCTAssertEqual(PaymentRequestEntry.sent(restored).statusText, Self.paidInUsdt)
+                XCTAssertEqual(PaymentRequestEntry.sent(restored).paymentOption, .usdt)
+                XCTAssertEqual(PaykitReceipts.states(of: orders.saved), PaykitReceipts.states(of: [order]))
+                await host.afterReceive(wallet)
+            }
+
+            let asked = await wallet.confirmedRecords
+            XCTAssertEqual(asked, [], "Nothing is missing that Paykit has to tell")
+        }
+    }
+
+    func testARequestOfABackupWithoutItsReceiptReadsPaidInUsdtOncePaykitNamedIt() async throws {
+        var (order, backup) = try backedUpUsdtOrder()
+        let received = try XCTUnwrap(order.usdtReceived)
+        backup["receipt"] = nil
+        let host = try await hostRestoring(
+            backup, id: order.id, activity: [payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")]
+        )
+        let restored = try XCTUnwrap(orders.saved.first)
+        XCTAssertEqual(PaymentRequestEntry.sent(restored).statusText, t("wallet__payment_request_status_paid"))
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: {
+            host.usdtReceived(attemptId: "a", received)
+            host.paymentVerified(attemptId: "a", payments: [received.transfer])
+        })
+
+        await host.afterReceive(wallet)
+
+        let shown = try XCTUnwrap(orders.saved.first)
+        XCTAssertEqual(PaymentRequestEntry.sent(shown).statusText, Self.paidInUsdt)
+    }
+
     func testTooLittleUsdtIsKeptWithTheOrderThoughPaykitCreditsNothing() async throws {
         let order = usdtOrder()
         await start(order, .proofReceived)
@@ -4351,7 +4419,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testADismissedPeriodStaysOutWhileTheSubscriptionRunsOn() async throws {
         let start = Date().paykitMs - dayMs - dayMs / 2
         try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: start)])
-        let host = host()
+        let (identity, other) = try (key(1).publicKey, key(2).publicKey)
+        let host = host(openIdentity: identity)
         let before = try await host.incomingRequests()
         XCTAssertEqual(before.map(\.status), [.payable, .payable])
 
@@ -4359,12 +4428,74 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let after = try await host.incomingRequests()
         XCTAssertEqual(after.map(\.id), [before[1].id])
-        let restarted = try await self.host().incomingRequests()
+        let restarted = try await self.host(openIdentity: identity).incomingRequests()
         XCTAssertEqual(restarted.map(\.id), [before[1].id], "Also after a restart")
+        let others = try await self.host(openIdentity: other).incomingRequests()
+        XCTAssertEqual(others.count, 2, "It is this identity's choice")
         let cancelled = await wallet.cancelledRequests
         XCTAssertTrue(cancelled.isEmpty, "The subscription itself goes on")
         let subscriptions = try await host.subscriptions()
         XCTAssertEqual(subscriptions.map { $0.isActive(at: Date()) }, [true])
+    }
+
+    func testAPeriodDismissedBeforeARestoreIsNotOfferedAgain() async throws {
+        let start = Date().paykitMs - dayMs - dayMs / 2
+        let (identity, payee) = try (key(1), key(3).bytes)
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: start)])
+        let request = "\(payee.hex):\(requestId.requestHash.hex)"
+        let backup = Data(#"{"subscriptions":{"\#(identity.bytes.hex)":{"\#(request)":{"dismissed":{"\#(start)":true}}}}}"#.utf8)
+        let restored = try JSONDecoder().decode(PaykitWalletBackup.self, from: backup)
+        try walletBackup.update { $0.add(restored) }
+        let host = host(openIdentity: identity.publicKey)
+
+        await host.afterReceive(wallet)
+
+        let due = try await host.incomingRequests()
+        XCTAssertEqual(due.compactMap(\.period?.startsAt), [start + dayMs])
+        try await host.dismiss(XCTUnwrap(due.first))
+        let left = try await host.incomingRequests()
+        XCTAssertEqual(left.map(\.id), [])
+        XCTAssertEqual(try walletBackup.current().parts["subscriptions"]?.object?[identity.bytes.hex]?.object?[request], .object([
+            "dismissed": .object([String(start): .bool(true), String(start + dayMs): .bool(true)]),
+        ]))
+        let (paid, accepted) = await (wallet.periodCalls.count, wallet.accepted.count)
+        XCTAssertEqual([paid, accepted], [0, 0], "A restore pays and accepts nothing by itself")
+    }
+
+    func testAProposalOpensItsReviewOnceAlsoAfterARestore() async throws {
+        let (identity, other) = try (key(1).publicKey, key(2).publicKey)
+        try await wallet.set(recurring: [recurring(status: .open, payee: key(3).bytes, startsAt: Date().paykitMs)])
+        let first = try await host(openIdentity: identity).proposalForPresentation()
+        let proposal = try XCTUnwrap(first)
+
+        host(openIdentity: identity).markProposalPresented(proposal)
+
+        let backup = try walletBackup.current()
+        savedBackup.withLock { $0 = nil }
+        let again = try await host(openIdentity: identity).proposalForPresentation()
+        XCTAssertEqual(again?.id, proposal.id, "Nothing on the phone or in the backup says that it was shown")
+        try walletBackup.update { $0.add(backup) }
+        let restored = try await host(openIdentity: identity).proposalForPresentation()
+        XCTAssertNil(restored)
+        let others = try await host(openIdentity: other).proposalForPresentation()
+        XCTAssertEqual(others?.id, proposal.id, "Another identity wasn't shown it")
+    }
+
+    func testOnlyAnOpenProposalOfAContactOpensByItself() async throws {
+        let identity = try key(1).publicKey
+        let payee = try key(3).bytes
+        var expired = recurring(status: .open, payee: payee)
+        expired.proposalExpiresAtMs = 1
+        for request in [expired, recurring(status: .cancelled, payee: payee), recurring(status: .subscribed, payee: payee)] {
+            await wallet.set(recurring: [request])
+            let shown = try await host(openIdentity: identity).proposalForPresentation()
+            XCTAssertNil(shown, "\(request.status)")
+        }
+        await wallet.set(recurring: [])
+        await wallet.set(sendResult: .success(queued))
+        _ = try await host().sendSubscription(proposal(), to: key(2).publicKey)
+        let own = try await host(openIdentity: identity).proposalForPresentation()
+        XCTAssertNil(own, "One the user sent")
     }
 
     func testASubscriptionStaysSubscribedThroughItsPaymentsAndHolds() {
@@ -4379,7 +4510,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let start = Date().paykitMs - dayMs / 2
         var request = try recurring(status: .subscribed, payee: key(3).bytes, startsAt: start)
         await wallet.set(recurring: [request])
-        let host = host()
+        let host = try host(openIdentity: key(1).publicKey)
         let shown = try await host.incomingRequests()
         let due = try XCTUnwrap(shown.first)
         request.periods = try [PeriodView(
@@ -4532,6 +4663,153 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(subscription.metadata.description, "Thank you")
         let shown = try await host().subscriptions()
         XCTAssertEqual(shown, [subscription])
+    }
+
+    /// Paykit's record of the subscription `draft` asked `payer` for.
+    private static func record(ofSubscription sent: (peer: Data, draft: RequestDraft), hash: Data = Data([5])) -> PayeeRequest {
+        PayeeRequest(
+            record: hash, payer: sent.peer, requestHash: hash, paymentReference: sent.draft.paymentReference, destination: .any,
+            amount: sent.draft.amount, label: nil, attemptId: nil, status: .requested, stopReason: nil, divergent: false, recurring: true,
+            recurrence: sent.draft.recurrence, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
+            proposalExpiresAtMs: sent.draft.proposalExpiresAtMs, paymentDeadlineMs: nil, periodDeadlineS: nil,
+            acceptedEndpointIdentifiers: sent.draft.acceptedEndpointIdentifiers, conversion: sent.draft.conversion,
+            metadataJson: sent.draft.metadataJson, periods: []
+        )
+    }
+
+    func testASubscriptionThisWalletAskedForIsListedAgainAfterARestore() async throws {
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data([5]))
+        )))
+        for price in [Bitkit.PaykitAmount(asset: .btc, atomic: 100_000), Bitkit.PaykitAmount(asset: .usd, atomic: 550)] {
+            let endpoints = [price.asset == .btc ? PaykitBitcoin.lightningBolt11 : PaykitUsdt.identifier]
+            _ = try await host().sendSubscription(proposal(price, endpoints: endpoints, description: "Thank you"), to: key(2).publicKey)
+            let drafts = await wallet.drafts
+            var record = try Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))
+            let start = try XCTUnwrap(record.recurrence?.startsAt)
+            record.status = .accepted
+            record.periods = [PeriodView(
+                record: Data([20]), billingPeriod: BillingPeriod(startsAt: start, endsAt: start + dayMs), details: [], paid: true, credited: true,
+                receipt: nil
+            )]
+            await wallet.set(activity: [[record]])
+            await host().afterReceive(wallet)
+            let before = try await host().subscriptions()
+            XCTAssertEqual(before.map(\.wasAccepted), [true])
+
+            // The restored wallet has Paykit's store and no order of its own.
+            try orders.save([])
+            await host().afterReceive(wallet)
+            await host().afterReceive(wallet)
+
+            let restored = try await host().subscriptions()
+            XCTAssertEqual(restored.count, 1, "\(price)")
+            let (old, new) = try (XCTUnwrap(before.first), XCTUnwrap(restored.first))
+            XCTAssertEqual(new.price, price)
+            XCTAssertEqual(new.amount, old.amount)
+            XCTAssertEqual(new.counterparty, old.counterparty)
+            XCTAssertEqual(new.note, "Monthly support")
+            XCTAssertEqual(new.metadata, old.metadata)
+            XCTAssertEqual(new.recurrence, old.recurrence)
+            XCTAssertEqual(new.proposalExpiresAt?.paykitMs, record.proposalExpiresAtMs)
+            XCTAssertEqual(new.deliveryStatus, .sent)
+            XCTAssertEqual(new.lifecycleState, .activeRecurring)
+            XCTAssertEqual(new.paidPeriods, old.paidPeriods)
+            let requests = await PaymentRequestsModel(host: host())
+            await requests.load()
+            let listed = await requests.pending + requests.active + requests.history
+            XCTAssertTrue(listed.isEmpty, "It is no one-time request")
+            try orders.save([])
+        }
+    }
+
+    /// Canceled once by this wallet and once by its payer.
+    func testACanceledSubscriptionThisWalletAskedForIsListedAgainAfterARestoreWithItsPaidPeriod() async throws {
+        await wallet.set(sendResult: .success(SentRequest(
+            msgId: "m1", delivery: .accepted(acceptedAtMs: 1), request: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data([5]))
+        )))
+        for isCanceledHere in [true, false] {
+            let order = try await host().sendSubscription(proposal(), to: key(2).publicKey)
+            let drafts = await wallet.drafts
+            var record = try Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))
+            let start = try XCTUnwrap(record.recurrence?.startsAt)
+            record.status = .accepted
+            record.acceptanceCreatedAtMs = start
+            record.periods = [PeriodView(
+                record: Data([20]), billingPeriod: BillingPeriod(startsAt: start, endsAt: start + 30 * dayMs), details: [], paid: true,
+                credited: true, receipt: nil
+            )]
+            await wallet.set(activity: [[record]])
+            await host().afterReceive(wallet)
+            if isCanceledHere {
+                try await host().cancelSentRequest(order.id)
+            }
+            record.status = .cancelled
+            await wallet.set(activity: [[record]])
+            await host().afterReceive(wallet)
+            let before = try await host().subscriptions()
+            XCTAssertEqual(before.map(\.lifecycleState), [.canceled])
+
+            try orders.save([])
+            await host().afterReceive(wallet)
+
+            let restored = try await host().subscriptions()
+            XCTAssertEqual(restored.map(\.lifecycleState), [.canceled], "Canceled here: \(isCanceledHere)")
+            XCTAssertEqual(restored.map(\.paidPeriods), [record.periods.map(\.billingPeriod)])
+            XCTAssertEqual(restored.map { $0.isCreatedVisible(at: Date()) }, [true])
+            XCTAssertEqual(restored.first?.canceledPaidThrough, before.first?.canceledPaidThrough)
+            try orders.save([])
+        }
+    }
+
+    func testASubscriptionWhoseSendIsUnclearIsNotListedTwice() async throws {
+        await wallet.set(sendResult: .success(queued))
+        _ = try await host().sendSubscription(proposal(), to: key(2).publicKey)
+        let drafts = await wallet.drafts
+        try await wallet.set(activity: [[Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))]])
+        var unclear = try XCTUnwrap(orders.saved.first)
+        unclear.requestHash = nil
+        unclear.msgId = nil
+        for status in [PaykitSentRequest.Status.sending, .failed] {
+            unclear.status = status
+            try orders.save([unclear])
+
+            try await host().followOrders(wallet)
+
+            XCTAssertEqual(orders.saved, [unclear], "The record may be the one of this send")
+        }
+    }
+
+    func testOnlyASubscriptionBitkitAskedForAndCanShowIsListed() async throws {
+        await wallet.set(sendResult: .success(queued))
+        _ = try await host().sendSubscription(proposal(), to: key(2).publicKey)
+        let drafts = await wallet.drafts
+        let own = try Self.record(ofSubscription: XCTUnwrap(drafts.last.map { ($0.peer, $0.draft) }))
+        try orders.save([])
+        var shop = own
+        shop.label = "shop"
+        var oneTime = own
+        oneTime.recurring = false
+        oneTime.recurrence = nil
+        var twoMonths = own
+        twoMonths.recurrence?.every = 2
+        var unknownAsset = own
+        unknownAsset.amount = Amount(asset: "doge", value: "1")
+        var withoutHash = own
+        withoutHash.requestHash = nil
+
+        for record in [shop, oneTime, twoMonths, unknownAsset, withoutHash] {
+            await wallet.set(activity: [[record]])
+            await host().afterReceive(wallet)
+            XCTAssertEqual(orders.saved, [])
+        }
+
+        var inUsdt = own
+        inUsdt.amount = Amount(asset: "usdt", value: "2.5")
+        await wallet.set(activity: [[inUsdt]])
+        await host().afterReceive(wallet)
+        XCTAssertEqual(orders.saved.map(\.requestHash), [own.requestHash])
+        XCTAssertEqual(orders.saved.map(\.price), [Bitkit.PaykitAmount(asset: .usdt, atomic: 2_500_000)])
     }
 
     func testDollarSubscriptionFixesParityForFuturePayments() async throws {

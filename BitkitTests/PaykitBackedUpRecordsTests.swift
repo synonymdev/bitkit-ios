@@ -116,6 +116,39 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertFalse(sample.isLegacyImportDone(of: otherIdentity))
     }
 
+    func testWhatTheUserChoseIsWrittenAsInTheSample() throws {
+        let sample = try sample()
+        let payee = Data(repeating: 6, count: 32)
+        let (first, second) = (
+            RequestId(payee: payee, requestHash: Data(repeating: 0x2A, count: 32)).key,
+            RequestId(payee: payee, requestHash: Data(repeating: 0x2B, count: 32)).key
+        )
+        let (set, asked) = (Data(repeating: 0x77, count: 32).hex, Data(repeating: 0x88, count: 32).hex)
+        let limits = PaykitAllowanceLimits(perPaymentUsd: 5, monthlyUsd: 50)
+        var backup = PaykitWalletBackup()
+
+        backup.setAllowanceLimits(limits, record: set, of: identity)
+        backup.setAllowancePresented(record: asked, of: identity)
+        backup.setSubscriptionPresented(request: first, of: identity)
+        backup.dismissPeriod(startingAt: 1_767_225_600_000, request: first, of: identity)
+        backup.dismissPeriod(startingAt: 1_769_904_000_250, request: first, of: identity)
+
+        func entries(_ part: String, in backup: PaykitWalletBackup) -> [String: JSONValue] {
+            backup.parts[part]?.object?[identity.hex]?.object ?? [:]
+        }
+        XCTAssertEqual(entries("allowances", in: backup), entries("allowances", in: sample).filter { [set, asked].contains($0.key) })
+        XCTAssertEqual(entries("subscriptions", in: backup), entries("subscriptions", in: sample).filter { $0.key == first })
+        XCTAssertEqual(sample.allowanceLimits(of: identity), [set: limits], "Limits of a later version aren't known")
+        XCTAssertEqual(sample.presentedAllowances(of: identity), [asked])
+        XCTAssertEqual(sample.presentedSubscriptions(of: identity), [first, second])
+        XCTAssertEqual(sample.dismissedPeriods(of: identity), [first: [1_767_225_600_000, 1_769_904_000_250]])
+        XCTAssertEqual(
+            sample.allowanceLimits(of: otherIdentity).values.map { $0 }, [PaykitAllowanceLimits(perPaymentUsd: 20, monthlyUsd: 200)],
+            "Each identity has its own"
+        )
+        XCTAssertEqual(sample.presentedSubscriptions(of: otherIdentity), [])
+    }
+
     func testBothAppsRecordsComeBackAndTheNextBackupCarriesEveryPartOn() throws {
         let sample = try sample()
         try saved.update { $0.add(sample) }
@@ -129,6 +162,10 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertEqual(restored(dollarRequest)?.price, PaykitAmount(asset: .usd, atomic: 500), "What it takes in USDT isn't its price")
         XCTAssertEqual(restored(dollarRequest)?.usdtUnits, 5_000_000)
         XCTAssertEqual(restored(dollarRequest)?.usdtReceived?.units, 5_000_000)
+        XCTAssertEqual(restored(dollarRequest)?.usdtPaymentFit, .verified)
+        XCTAssertEqual(restored(dollarRequest)?.receipt, try PaykitSentReceipt(
+            msgId: "eeeeffff-1111-4222-8333-000000000001", state: .sent, payments: [XCTUnwrap(sample.receipts.first { $0.hasSuffix(":12") })]
+        ))
         XCTAssertEqual(restored(usdtRequest)?.usdtUnits, 2_500_000)
         XCTAssertEqual(orders.saved.count, 3, "Neither a status this version doesn't know nor another identity's request is shown")
         XCTAssertEqual(try saved.current().locksReaders(of: identity), [Data(repeating: 0x77, count: 32), Data(repeating: 0x88, count: 32)])
@@ -142,6 +179,10 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         unclear.status = .sending
         try orders.save([unclear])
         XCTAssertTrue(try records.snapshot().isEmpty, "A request whose send may have failed isn't backed up")
+        var subscription = try sampleOrder()
+        subscription.frequency = .monthly
+        try orders.save([subscription])
+        XCTAssertTrue(try records.snapshot().isEmpty, "A subscription would come back as a one-time request, and Paykit has all of it")
         try orders.save([sampleOrder()])
         try records.usdtContacts.set("contact", forTransfer: "transfer")
         records.receipts.restore(["HASH"])
@@ -218,6 +259,18 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
 
         XCTAssertEqual(orders.saved.map(\.note), ["Another identity"])
         XCTAssertEqual(try records.snapshot().sentRequests(of: identity), sample.sentRequests(of: identity))
+    }
+
+    func testOnlyAReceiptThePayerHasIsBackedUp() throws {
+        var order = try sampleOrder()
+        order.status = .paid
+        let sent = PaykitSentReceipt(msgId: "m", state: .sent, payments: ["hash"])
+        // Paykit is asked again after a restore for one on its way, and for one whose payment isn't known.
+        let others = [PaykitSentReceipt(msgId: "m", state: .sending, payments: ["hash"]), PaykitSentReceipt(msgId: "m", state: .sent)]
+        for (receipt, expected) in others.map({ ($0, nil) }) + [(sent, sent)] {
+            order.receipt = receipt
+            XCTAssertEqual(PaykitBackedUpRequest(order)?.order(id: order.id)?.receipt, expected)
+        }
     }
 
     func testTheRecordsOfAStoreThatIsRemovedStayInTheWalletBackup() throws {
