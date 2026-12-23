@@ -4,6 +4,7 @@ import Paykit
 
 /// The wallet calls Allowances need (Paykit host guide, "Allowances").
 protocol PaykitAllowancesWallet: Sendable {
+    func appId() async throws -> Data
     func allowances() async throws -> [AllowanceView]
     func proposeExecutableAllowance(to: Data, terms: AllowanceTerms, userConfirmed: Bool) async throws -> SentAllowance
     func acceptExecutableAllowance(record: Data, userConfirmed: Bool) async throws -> String
@@ -149,6 +150,12 @@ extension AllowanceView {
     /// Accepted, and this wallet pays under it within Bitkit's own limits. Under others nothing is confirmed, resumed or paid.
     var isPayable: Bool {
         status == .accepted && role == .allower && terms.flatMap(PaykitAllowance.bitkitLimits) != nil
+    }
+
+    /// Whether the app `appId` pays under it, as each does before its first grant. A wallet that was restored or installed
+    /// anew is another app to Paykit than the one that set the Allowance.
+    func isExecuted(by appId: Data) -> Bool {
+        executorAppId == nil || executorAppId == appId
     }
 }
 
@@ -379,17 +386,22 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     // MARK: Feed
 
     /// After each `receive`: resumes the executor of each accepted Allowance this wallet pays under, until it answers, and
-    /// accepts the Allowances contacts offer this wallet. One that answers `AllowanceNotResumed` stops; any other failure
-    /// goes again after the next `receive`.
+    /// accepts the Allowances contacts offer this wallet. One refused for good stops; any other failure goes again after the
+    /// next `receive`.
     func afterReceive(_ wallet: PaykitAllowancesWallet) async {
         let allowances: [AllowanceView]
+        let appId: Data
         do {
             allowances = try await wallet.allowances()
+            appId = try await wallet.appId()
         } catch {
             Logger.warn("Allowances not read: \(PaykitWalletService.describe(error))", context: Self.context)
             return
         }
-        for allowance in allowances where Self.needsResume(allowance) && !automaticPayments.isNotResumed(allowance.record) {
+        let unresumed = allowances.filter {
+            Self.needsResume($0) && $0.isExecuted(by: appId) && !automaticPayments.isNotResumed($0.record)
+        }
+        for allowance in unresumed {
             // A feed that teardown cancelled resumes nothing more on the closing wallet.
             guard !Task.isCancelled else { return }
             do {
@@ -474,9 +486,12 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         allowance.isPayable && !allowance.consented && !allowance.confirmationNeeded && !allowance.resumeNeeded
     }
 
+    /// Whether no wait lets this wallet pay under an Allowance whose executor answered `error`.
     static func isNotResumed(_ error: Error) -> Bool {
         switch error as? WalletError {
-        case let .NeedsUser(failure), let .Permanent(failure), let .RetryLater(failure), let .NotSent(failure):
+        case .Permanent:
+            true
+        case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure):
             ["allowance_not_resumed", "allowance_not_resumed_after_restore"].contains(failure.code())
         default:
             false

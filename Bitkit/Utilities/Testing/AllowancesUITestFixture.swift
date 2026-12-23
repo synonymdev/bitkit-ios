@@ -39,6 +39,10 @@
             )]
         }
 
+        func appId() async throws -> Data {
+            Data([7])
+        }
+
         func proposeExecutableAllowance(to _: Data, terms _: AllowanceTerms, userConfirmed _: Bool) async throws -> SentAllowance {
             throw CancellationError()
         }

@@ -90,6 +90,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             proposeError = error
         }
 
+        func appId() async throws -> Data {
+            Data([7])
+        }
+
         func proposeExecutableAllowance(to: Data, terms: AllowanceTerms, userConfirmed: Bool) async throws -> SentAllowance {
             proposals.append((to, terms, userConfirmed))
             if let proposeError {
@@ -423,6 +427,34 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let resumed = await wallet.resumed
         XCTAssertEqual(resumed, [Data([1]), Data([5]), Data([6]), Data([1]), Data([6])], "Not one that needs confirming or holds consent")
+    }
+
+    func testOnlyTheAppThatPaysUnderAnAllowanceResumesItsExecutor() async throws {
+        var (own, other) = try (view(1), view(2))
+        own.executorAppId = Data([7])
+        other.executorAppId = Data([8])
+        await wallet.set(views: [own, other])
+
+        await host().afterReceive(wallet)
+
+        let resumed = await wallet.resumed
+        XCTAssertEqual(resumed, [Data([1])])
+    }
+
+    func testAnExecutorRefusedForGoodIsNotAskedAgain() async throws {
+        for (error, asked) in [
+            (WalletError.Permanent(failure: PaykitFakeFailure(code: "not_automatic")), 1),
+            (WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_execution_held")), 3),
+        ] {
+            let before = await wallet.resumed.count
+            try await wallet.set(views: [view(1)], resumeErrors: [Data([1]): error])
+            let host = host()
+            for _ in 0 ..< 3 {
+                await host.afterReceive(wallet)
+            }
+            let after = await wallet.resumed.count
+            XCTAssertEqual(after - before, asked, "\(error)")
+        }
     }
 
     func testAFeedCancelledWhileResumingResumesNothingMoreAndNotifiesNothing() async throws {

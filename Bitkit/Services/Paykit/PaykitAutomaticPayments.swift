@@ -88,7 +88,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Requests handed to the user, by `RequestId.key`, each with every Allowance this wallet paid under then: once these
     /// change or the app starts again, one that isn't the user's for good is tried once more.
     private var handedBack: [String: Set<String>] = [:]
-    /// Allowances whose executor answered `AllowanceNotResumed`, by record: no wait clears that, so nothing is paid under them.
+    /// Allowances whose executor was refused for good, by record: no wait clears that, so nothing is paid under them.
     private var notResumed: Set<Data> = []
     /// The requests the running pass still has to pay, by `RequestId.key`: from its start, so none shows while an earlier one
     /// is paid.
@@ -384,7 +384,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let appId = try await wallet.appId()
         var paying: [AllowanceView] = []
         for allowance in try await wallet.allowances() where Self.pays(allowance) && !isNotResumed(allowance.record) {
-            if (allowance.executorAppId ?? appId) == appId, try await wallet.admits(peer: allowance.counterparty) {
+            if allowance.isExecuted(by: appId), try await wallet.admits(peer: allowance.counterparty) {
                 paying.append(allowance)
             }
         }
