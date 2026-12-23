@@ -1223,13 +1223,18 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return .pending
     }
 
+    /// Fails an attempt that is still open. One that ended meanwhile keeps how it ended, and that is the answer.
     private func markFailed(
         _ attempt: PaykitMethodAttempt, reason: String, with change: (inout PaykitMethodAttempt) -> Void = { _ in }
     ) throws -> MethodOutcome {
-        try save(attempt.attemptId) {
+        let saved = try save(attempt.attemptId) {
+            guard $0.state == .submitting else { return }
             change(&$0)
             $0.state = .failed
             $0.failureReason = reason
+        }
+        if let saved, saved.state == .paid {
+            return Self.paidOutcome(saved)
         }
         Logger.info("Paykit method attempt failed before sending: \(reason)", context: "PaykitPaymentMethod")
         return .failed
