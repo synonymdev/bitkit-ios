@@ -567,6 +567,22 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(steps.calls, [.load], "It opens as any other from now on")
     }
 
+    func testAWalletWhoseMarkerCannotBeReadAfterItOpenedIsShutDown() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        _ = try await open(flow(steps, stateStore))
+        stateStore.readsLeft = 1
+
+        do {
+            _ = try await PaykitWalletOpening(flow: { self.flow(steps, stateStore) }, backup: { nil }, removeStore: {})
+                .open(identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", restoringSigner: PaykitOpenAttempt().restoringSigner)
+            XCTFail("expected the read to fail")
+        } catch is Killed {}
+
+        XCTAssertEqual(steps.calls.last, .load)
+        XCTAssertEqual(steps.closed, ["wallet"])
+    }
+
     func testARestoreWithoutASignerOfItsOwnBringsNoneBack() async throws {
         for (secret, signerId) in [(nil, Data([1])), (Data([9]), nil)] as [(Data?, Data?)] {
             let steps = FakeSteps()

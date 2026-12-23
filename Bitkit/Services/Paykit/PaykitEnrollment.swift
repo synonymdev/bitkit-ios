@@ -277,7 +277,13 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         } else {
             try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
         }
-        guard try flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
+        do {
+            guard try restored != nil || flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
+        } catch {
+            // The caller never gets this wallet, so it shuts down here.
+            await flow.steps.close(wallet)
+            throw error
+        }
         do {
             switch try await flow.steps.readsRemoval(wallet) {
             case false?: return Opened(wallet: wallet, unfinished: flow)
