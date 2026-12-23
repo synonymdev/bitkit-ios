@@ -26,29 +26,43 @@ final class PaykitAppApprovalProgress: Sendable {
     static let shared = PaykitAppApprovalProgress()
     /// The time Paykit wants between two resumes.
     private static let interval: TimeInterval = 60 * 60
+    /// The time between two resumes of a pending approval while the app stays open.
+    private static let pendingInterval: TimeInterval = 60
 
     private struct State {
         var outcomes: [Data: AppApprovalOutcome] = [:]
         var resumedAt: Date?
+        /// Whether something may be left that no outcome tells.
+        var isUnfinished = false
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     /// Whether to resume now. A pending approval stands for an hour from the user's yes, so it doesn't wait for the interval.
-    func beginResume(now: Date) -> Bool {
+    /// With `onlyPending` nothing else is due.
+    func beginResume(now: Date, onlyPending: Bool) -> Bool {
         state.withLock {
             let isPending = $0.outcomes.values.contains(.pending)
-            if let resumedAt = $0.resumedAt, now < resumedAt + Self.interval, !isPending {
+            guard isPending || !onlyPending else { return false }
+            let wait: TimeInterval = if onlyPending {
+                Self.pendingInterval
+            } else if isPending || $0.isUnfinished {
+                0
+            } else {
+                Self.interval
+            }
+            if let resumedAt = $0.resumedAt, now < resumedAt + wait {
                 return false
             }
             $0.resumedAt = now
+            $0.isUnfinished = false
             return true
         }
     }
 
     /// Something may be left to finish, so the next resume doesn't wait.
     func resumeSoon() {
-        state.withLock { $0.resumedAt = nil }
+        state.withLock { $0.isUnfinished = true }
     }
 
     /// Keeps how an app's approval stands, and answers whether it stood differently before.
@@ -133,9 +147,12 @@ struct PaykitAppApproval: Sendable {
 
     /// Goes on with the approvals that were cut short, for the app's start and its return to the front. It asks nothing, and
     /// what fails is tried again the next time. Answers those whose outcome is new.
+    /// - Parameter onlyPending: For an app that just stays open: goes on with a pending approval, at most once a minute. Paykit
+    ///   ends one that stays pending.
     @discardableResult
-    func resume() async -> [ResumedAppApproval] {
-        guard let secretKeyHex = secretKeyHex(), await host() != nil, progress.beginResume(now: now()) else { return [] }
+    func resume(onlyPending: Bool = false) async -> [ResumedAppApproval] {
+        guard let secretKeyHex = secretKeyHex(), await host() != nil, progress.beginResume(now: now(), onlyPending: onlyPending)
+        else { return [] }
         do {
             try await prepareGrants(secretKeyHex)
             return try await finishApprovals(secretKeyHex).filter { progress.update($0.appId, $0.outcome) }
