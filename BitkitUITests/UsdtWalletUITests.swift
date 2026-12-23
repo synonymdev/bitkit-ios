@@ -228,7 +228,9 @@ final class UsdtWalletUITests: XCTestCase {
         while Date() < end {
             Thread.sleep(forTimeInterval: 0.2)
             let next = element.frame
-            if next == frame { return true }
+            if next == frame {
+                return true
+            }
             frame = next
         }
         return false
