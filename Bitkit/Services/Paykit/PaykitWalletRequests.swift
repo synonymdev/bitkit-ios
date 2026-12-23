@@ -1021,11 +1021,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The Paykit store was deleted: the payments that went out were that store's, and the next one may list their
-    /// requests as open again.
+    /// requests as open again and hold none of the receipts asked for.
     func storeRemoved() {
         lock.withLock {
             paidRequests = []
             failedAttempts = []
+            receiptsAskedAt = [:]
         }
     }
 
