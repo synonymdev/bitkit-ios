@@ -959,7 +959,7 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// A removed app has nothing more to read. False only while Ring's removal couldn't be kept, which the next read tries again.
+    /// A removed app has nothing more to read. False only while its removal couldn't be kept, which the next read tries again.
     private static func removalEndsFeed(of wallet: NativeWallet) async -> Bool {
         do {
             if try await !keepRemoval(of: wallet) {
@@ -972,10 +972,21 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// Keeps that Pubky Ring removed this app and closes the wallet, whose feed ends with this.
+    /// Keeps that Pubky Ring removed this app and closes the wallet, whose feed ends with this. A pubky made in Bitkit, which
+    /// signs for it itself, gets a new app at once instead.
     private static func keepRemoval(of wallet: NativeWallet) async throws -> Bool {
         let appId = try await wallet.appId()
         await shared.ringSignIn.end(appId: appId)
+        if AdoptedPubkyReference.current == nil {
+            guard try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: appId) else { return false }
+            Logger.warn("This app was removed from its identity, enrolling a new one", context: context)
+            // Not awaited: the close waits for the feed.
+            Task.detached {
+                await shared.lifecycle.shutdown()
+                await shared.start()
+            }
+            return true
+        }
         guard try PaykitRingRemoval.keep(appId: appId) else { return false }
         Logger.warn("Pubky Ring removed this app, wallet closed", context: context)
         NotificationCenter.default.post(name: PaykitRingRemoval.removedNotification, object: nil)

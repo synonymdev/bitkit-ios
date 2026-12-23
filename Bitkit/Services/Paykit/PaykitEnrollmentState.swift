@@ -56,6 +56,15 @@ protocol PaykitEnrollmentStateStore {
 }
 
 extension PaykitEnrollmentStateStore {
+    /// The app `appId` was removed from its identity, so the next opening enrolls a new one beside it in the store. False when
+    /// the marker names another app by now.
+    func enrollAnew(insteadOf appId: Data) throws -> Bool {
+        guard let state = try load(), state.appId == appId, let identity = state.identity, let scopes = state.scopes else { return false }
+        // Its reference would open the removed app again.
+        try save(.fresh(identity: identity, scopes: scopes))
+        return true
+    }
+
     /// The app read its feed to the end.
     func feedWasRead() throws {
         guard var state = try load(), state.awaitsFirstRead == true else { return }

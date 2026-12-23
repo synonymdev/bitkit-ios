@@ -726,6 +726,32 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(steps.closed, [])
     }
 
+    // MARK: An app of an identity made in Bitkit that was removed
+
+    func testAnAppThatWasRemovedIsFollowedByANewOneInItsStore() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        _ = try await open(flow(steps, stateStore))
+        let removed = try XCTUnwrap(stateStore.state)
+        XCTAssertFalse(try stateStore.enrollAnew(insteadOf: Data([0xEE])), "Another app of the identity")
+        XCTAssertEqual(stateStore.state, removed)
+
+        XCTAssertTrue(try stateStore.enrollAnew(insteadOf: Data([0xA1])))
+
+        let state = stateStore.state
+        XCTAssertEqual(
+            PaykitWalletService.storeReset(state: state, identity: "pubkyA", storeExists: true, databaseExists: true), .init(),
+            "The store stays, with the signer and what Bitkit keeps beside it"
+        )
+        XCTAssertFalse(PaykitWalletService.restoresBackup(state: state, identity: "pubkyA", databaseExists: true))
+        steps.calls = []
+        _ = try await open(flow(steps, stateStore))
+        XCTAssertEqual(steps.calls, [.begin, .prepare, .approve, .accept, .complete], "Its signer is still here")
+        XCTAssertEqual(steps.references.count, 2, "The first reference would open the removed app again")
+        XCTAssertEqual(stateStore.state?.appId, Data([0xA1]))
+        XCTAssertEqual(stateStore.state?.awaitsFirstRead, true)
+    }
+
     // MARK: Damaged signer records
 
     func testDamagedSignerRecordsAreRepairedOnceAStart() async throws {
