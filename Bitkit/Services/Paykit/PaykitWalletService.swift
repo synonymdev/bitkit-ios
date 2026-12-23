@@ -178,11 +178,12 @@ final class PaykitWalletService: Sendable {
         Self.feedWaker.wake()
     }
 
-    /// Whether `error` proves that the identity removed this app: the one place that decides it. No answer of this Paykit
-    /// version does. `dispatch_not_current` also comes from a Dispatch set back to an older state, `gone`, a stopped report and
-    /// the event `Removed` from one that lost the identity, and `left` is this app's own leave.
-    static func isRemoved(_: Error) -> Bool {
-        false
+    /// Whether `error` proves that the identity's signer removed this app: the one place that decides it. Only `app_removed`
+    /// does. `dispatch_not_current` also comes from a Dispatch set back to an older state, `gone`, a stopped report and the
+    /// event `Removed` from one that lost the identity, and `left` is this app's own leave.
+    static func isRemoved(_ error: Error) -> Bool {
+        guard case let WalletError.NeedsUser(failure) = error else { return false }
+        return failure.code() == "app_removed"
     }
 
     /// Ends the feed and releases the store's writer, so another handle can open it. A sign-out and a profile deletion stop
@@ -676,7 +677,7 @@ final class PaykitWalletService: Sendable {
             } catch {
                 guard !Task.isCancelled else { return }
                 Logger.warn("Paykit feed failed: \(describe(error))", context: context)
-                if isRemoved(error), await (try? keepRemoval(of: wallet)) == true {
+                if isRemoved(error), await removalEndsFeed(of: wallet) {
                     return
                 }
                 try? await Task.sleep(for: retryDelay)
@@ -702,6 +703,19 @@ final class PaykitWalletService: Sendable {
             }
         } catch {
             Logger.warn("Paykit reconciliation not finished: \(describe(error))", context: context)
+            return false
+        }
+    }
+
+    /// A removed app has nothing more to read. False only while Ring's removal couldn't be kept, which the next read tries again.
+    private static func removalEndsFeed(of wallet: NativeWallet) async -> Bool {
+        do {
+            if try await !keepRemoval(of: wallet) {
+                Logger.warn("This app was removed from its identity, feed ended", context: context)
+            }
+            return true
+        } catch {
+            Logger.warn("The removal of this app not kept: \(describe(error))", context: context)
             return false
         }
     }

@@ -88,25 +88,22 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         do {
             for _ in 0 ..< PaykitWalletWake.maxReceives {
                 let report = try await wallet.readFeed()
-                if report.events.contains(where: { Self.isRemoval($0.data) }) {
-                    return true
-                }
                 if report.stopped || !report.more {
                     return false
                 }
             }
             return nil
-        } catch let WalletError.Recovery(failure) where failure.dispatchRefusal()?.kind() == .left {
+        } catch where Self.hasEnded(error) {
             return true
         }
     }
 
-    /// An account that is gone isn't one: its provider was lost, and the app goes on at the next one.
-    static func isRemoval(_ data: WalletEventData) -> Bool {
-        switch data {
-        case .account(event: .removed), .account(event: .left): true
-        default: false
+    /// Whether `error` tells that the app is no longer one of its identity: its signer removed it, or it left by itself.
+    static func hasEnded(_ error: Error) -> Bool {
+        if case let WalletError.Recovery(failure) = error, failure.code() == "left" {
+            return true
         }
+        return PaykitWalletService.isRemoved(error)
     }
 
     func close(_ wallet: NativeWallet) async {

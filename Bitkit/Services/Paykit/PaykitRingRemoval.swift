@@ -40,12 +40,14 @@ enum PaykitRingRemoval {
         Env.paykitStorage.deletingLastPathComponent().appendingPathComponent("paykit-removed")
     }
 
-    /// What Bitkit itself keeps beside the store: its payments by attempt ID, the requests it sent and those it dismissed. The
-    /// next approval goes on with them, so a payment made before the removal is still known.
+    /// What Bitkit itself keeps beside the store: its payments by attempt ID, the requests it sent, and what the user decided
+    /// about requests, subscriptions and Allowances. The next approval goes on with them, so a payment made before the removal
+    /// is still known, and a request left to the user isn't paid automatically.
     private static var ownFiles: [String] {
         [
             PaykitMethodJournalFile.live.url, PaykitOutcomeLedgerFile.live.url, PaykitPaymentChecks.live.url,
-            PaykitSentRequestFile.live.url, PaykitDismissedRequestFile.live.url,
+            PaykitSentRequestFile.live.url, PaykitDismissedRequestFile.live.url, PaykitSubscriptionStates.live.url,
+            PaykitStateFile<PaykitAutomaticPaymentState>.live.url, PaykitStateFile<PaykitAllowanceState>.live.url,
         ].map(\.lastPathComponent)
     }
 

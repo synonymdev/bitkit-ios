@@ -565,11 +565,16 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         }
     }
 
-    func testOnlyAnAppThatLeftOrWasRemovedCountsAsRemoved() {
-        XCTAssertTrue(PaykitSdkEnrollmentSteps.isRemoval(.account(event: .removed)))
-        XCTAssertTrue(PaykitSdkEnrollmentSteps.isRemoval(.account(event: .left)))
-        XCTAssertFalse(PaykitSdkEnrollmentSteps.isRemoval(.account(event: .accountGone)))
-        XCTAssertFalse(PaykitSdkEnrollmentSteps.isRemoval(.other))
+    func testOnlyAnAppThatLeftOrWasRemovedHasEnded() {
+        func failure(_ code: String) -> PaykitFakeFailure {
+            PaykitFakeFailure(code: code)
+        }
+        XCTAssertTrue(PaykitSdkEnrollmentSteps.hasEnded(WalletError.NeedsUser(failure: failure("app_removed"))))
+        XCTAssertTrue(PaykitSdkEnrollmentSteps.hasEnded(WalletError.Recovery(failure: failure("left"))))
+        for code in ["gone", "stopped", "dispatch_not_current"] {
+            XCTAssertFalse(PaykitSdkEnrollmentSteps.hasEnded(WalletError.Recovery(failure: failure(code))), code)
+        }
+        XCTAssertFalse(PaykitSdkEnrollmentSteps.hasEnded(WalletError.NeedsUser(failure: failure("own_record_held"))))
     }
 
     func testAFailedSaveAfterCompletionShutsTheWalletDown() async throws {
