@@ -266,6 +266,32 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertTrue(try saved.current().isEmpty)
     }
 
+    func testRequestsReadWhileAnotherIdentityTakesTheStoreOverAreNotFiledUnderIt() throws {
+        try orders.save([sampleOrder()])
+        var records = records
+        records.receipts.orders = ReplacedSentRequests(requests: orders) {
+            try? self.orders.save([])
+            self.enrolled = self.otherIdentity
+        }
+
+        XCTAssertThrowsError(try records.snapshot()) { XCTAssertTrue($0 is WalletBackupSnapshotError, "The backup is made again") }
+        XCTAssertTrue(try records.snapshot().sentRequests(of: otherIdentity).isEmpty)
+    }
+
+    func testADamagedTimeCrashesNoBackup() throws {
+        for time in ["18446744073709551615", "0"] {
+            let request = #"{"payer":"a","sats":1,"note":"","createdAt":\#(time),"expiresAt":\#(time),"status":"requested"}"#
+            let backedUp = try JSONDecoder().decode(PaykitBackedUpRequest.self, from: Data(request.utf8))
+            let order = try XCTUnwrap(backedUp.order(id: UUID()))
+            XCTAssertNotNil(PaykitBackedUpRequest(order))
+        }
+        let early = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1, note: "", createdAt: Date(timeIntervalSince1970: -1), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1])
+        )
+        XCTAssertEqual(PaykitBackedUpRequest(early)?.createdAt, 0)
+    }
+
     func testADamagedFileLeavesOutItsOwnPartAloneAndTheSavedCopyStillGoesIn() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).json")
         try Data("not json".utf8).write(to: url)
@@ -284,5 +310,20 @@ final class PaykitBackedUpRecordsTests: XCTestCase {
         XCTAssertEqual(snapshot.sentRequests(of: identity), earlier.sentRequests(of: identity))
         try records.keep()
         XCTAssertEqual(try saved.current(), snapshot)
+    }
+}
+
+/// The stored requests, with a change that lands right after they were read.
+private struct ReplacedSentRequests: PaykitSentRequestStoring, @unchecked Sendable {
+    let requests: PaykitMemorySentRequests
+    let afterLoad: () -> Void
+
+    func load() throws -> [PaykitSentRequest] {
+        defer { afterLoad() }
+        return requests.saved
+    }
+
+    func save(_ requests: [PaykitSentRequest]) throws {
+        try self.requests.save(requests)
     }
 }

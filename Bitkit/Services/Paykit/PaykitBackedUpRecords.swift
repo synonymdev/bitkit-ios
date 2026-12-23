@@ -59,7 +59,8 @@ struct PaykitBackedUpRequest: Codable, Equatable {
     }
 
     private static func milliseconds(_ date: Date) -> UInt64 {
-        UInt64((date.timeIntervalSince1970 * 1000).rounded())
+        // A damaged backup can hold a time outside the range.
+        UInt64(exactly: (date.timeIntervalSince1970 * 1000).rounded()) ?? 0
     }
 
     private static func date(_ milliseconds: UInt64) -> Date {
@@ -101,11 +102,16 @@ struct PaykitBackedUpRecords {
 
     /// Adds what the wallet backup brought to this device's records; what is there already stays.
     func restore() throws {
+        try restorePayments()
+        guard let identity = try enrolled() else { return }
+        try restoreRequests(saved.current().sentRequests(of: identity).compactMap { Self.order(id: $0.key, request: $0.value) })
+    }
+
+    /// The part of `restore` that needs no open Paykit wallet: whom USDT transfers went to and whose receipt was sent.
+    func restorePayments() throws {
         let backup = try saved.current()
         usdtContacts.restore(backup.usdtContacts)
         receipts.restore(backup.receipts)
-        guard let identity = try enrolled() else { return }
-        try restoreRequests(backup.sentRequests(of: identity).compactMap { Self.order(id: $0.key, request: $0.value) })
     }
 
     /// Whether the wallet backup of these orders differs.
@@ -114,12 +120,18 @@ struct PaykitBackedUpRecords {
             (requests(saved) != requests(current) || PaykitRestoredReceipts.sent(of: saved) != PaykitRestoredReceipts.sent(of: current))
     }
 
+    /// Throws, and the backup is made again, when another identity took the store over meanwhile: nothing tells then whose
+    /// requests were read.
     private func own() throws -> PaykitWalletBackup {
-        let requests = try Self.requests(Self.decoded("sent requests") { try receipts.orders.load() } ?? [])
-        return try PaykitWalletBackup(
-            usdtContacts: usdtContacts.all(), receipts: Self.decoded("receipts") { try receipts.all() } ?? receipts.load(),
-            sentRequests: JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(requests)), identity: enrolled()
+        let identity = try enrolled()
+        let orders = try Self.decoded("sent requests") { try receipts.orders.load() } ?? []
+        let backup = try PaykitWalletBackup(
+            usdtContacts: usdtContacts.all(), receipts: receipts.all(with: orders),
+            sentRequests: JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(Self.requests(orders))),
+            identity: identity
         )
+        guard try enrolled() == identity else { throw WalletBackupSnapshotError.changed }
+        return backup
     }
 
     private func enrolled() throws -> Data? {

@@ -80,8 +80,11 @@ struct PaykitSentRequestFile: PaykitSentRequestStoring {
     }
 
     func load() throws -> [PaykitSentRequest] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        return try JSONDecoder().decode([PaykitSentRequest].self, from: Data(contentsOf: url))
+        do {
+            return try JSONDecoder().decode([PaykitSentRequest].self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
     }
 
     func save(_ requests: [PaykitSentRequest]) throws {
@@ -1277,11 +1280,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The Paykit store was deleted: the payments that went out were that store's, and the next one may list their
-    /// requests as open again.
+    /// requests as open again and hold none of the receipts asked for.
     func storeRemoved() {
         lock.withLock {
             paidRequests = []
             failedAttempts = []
+            receiptsAskedAt = [:]
         }
     }
 

@@ -3162,6 +3162,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(confirmed.count, 10)
     }
 
+    func testAReceiptIsAskedForAnewOnceTheStoreWasReplaced() async throws {
+        let clock = TestClock(paidAt)
+        let host = try await hostWithRestoredReceiptedRequest(now: { clock.date })
+        await host.afterReceive(wallet)
+        clock.date = paidAt.addingTimeInterval(60 * 60)
+
+        host.storeRemoved()
+        await wallet.set(receiptMsgId: "receipt", duringConfirm: { host.paymentVerified(attemptId: "a1", payments: ["txid"]) })
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
+    }
+
     // MARK: USDT transfers for a sent request
 
     private func usdtOrder(hash: UInt8 = 5) -> PaykitSentRequest {

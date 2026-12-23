@@ -366,6 +366,23 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         contacts.restore(["quote-1": "pk0", "quote-2": "pk2"])
         XCTAssertEqual(contacts.all(), ["quote-1": "pk1", "quote-2": "pk2"], "A restore adds and never replaces")
     }
+
+    func testContactsOfUsdtTransfersSavedAtOnceAreAllKept() throws {
+        let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
+        nonisolated(unsafe) let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        DispatchQueue.concurrentPerform(iterations: 200) { index in
+            let contacts = PaykitUsdtContacts(defaults: defaults)
+            if index.isMultiple(of: 2) {
+                contacts.set("pk", forTransfer: "sent-\(index)")
+            } else {
+                contacts.restore(["restored-\(index)": "pk"])
+            }
+        }
+
+        XCTAssertEqual(PaykitUsdtContacts(defaults: defaults).all().count, 200)
+    }
 }
 
 private final class NoticeRecorder: @unchecked Sendable {

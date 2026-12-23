@@ -67,6 +67,11 @@ struct PaykitWalletBackup: Codable, Equatable {
         parts[Part.signerIds]?.object ?? [:]
     }
 
+    /// Whether `other` has the same signer ID for every identity.
+    func hasSignerIds(of other: PaykitWalletBackup) -> Bool {
+        signerIds == other.signerIds
+    }
+
     /// The public key of the contact each USDT transfer went to or came from, by transfer ID.
     var usdtContacts: [String: String] {
         (parts[Part.usdtContacts]?.object ?? [:]).compactMapValues(\.string)
