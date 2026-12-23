@@ -380,6 +380,7 @@ actor PaykitRingSignIn {
             } else {
                 try await install(state, session, attempt: attempt)
             }
+            try attempt.check()
         }
         if case let .acknowledging(receipt) = state.step {
             acknowledge(state, receipt, attempt: attempt)
@@ -597,6 +598,9 @@ actor PaykitRingSignIn {
             await clearRelay(state, receipt, attempt: attempt)
             if attempt.isCurrent {
                 deleteState()
+            }
+            // `end` cancels it and may have made room for a later one.
+            if !Task.isCancelled {
                 acknowledging = nil
             }
         }

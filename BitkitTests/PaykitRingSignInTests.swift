@@ -1156,6 +1156,36 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertNil(world.enrollment)
     }
 
+    func testASignInThatEndsRightAfterItsInstallationIsNotReportedAsSignedIn() async {
+        for isSignOut in [false, true] {
+            let world = World()
+            world.ring = { url in world.approve(url) }
+            var calls = world.calls()
+            let closeWallet = calls.closeWallet
+            var signIn: PaykitRingSignIn?
+            calls.closeWallet = { then in
+                try await closeWallet(then)
+                world.cancelledRequests = []
+                Task { [signIn] in isSignOut ? await signIn?.stop() : await signIn?.pause() }
+                await world.settle { !world.cancelledRequests.isEmpty }
+            }
+            let ended = PaykitRingSignIn(calls: calls)
+            signIn = ended
+
+            let ending = await ended.signIn(pubky: Self.pubky)
+
+            XCTAssertEqual(ending, .cancelled, "Signs out: \(isSignOut)")
+            XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
+            XCTAssertEqual(world.revoked, [])
+            // Only the relay is left to clear, which a sign-out leaves to the relay itself.
+            let resumed = await ended.resume()
+            XCTAssertNil(resumed)
+            await world.settle { world.saved == nil }
+            XCTAssertNil(world.saved)
+            XCTAssertEqual(world.acknowledged.count, isSignOut ? 0 : 1)
+        }
+    }
+
     /// The wallet goes on with that session, though only the save after its installation is missing.
     func testASignOutKeepsTheSessionOfAnInstalledWallet() async {
         for isKilled in [false, true] {
