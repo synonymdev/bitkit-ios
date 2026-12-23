@@ -263,7 +263,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         case let .close(identityLeaves, teardown, installed, body):
             if wallet == nil, let teardown, let opened = await installed() {
                 // Closed again within this step, so the store never has two.
-                await teardown(opened)
+                await takeBack(from: opened, identityLeaves: identityLeaves, teardown: teardown)
                 await operations.close(opened)
             }
             await close(identityLeaves: identityLeaves, teardown: teardown)
@@ -313,6 +313,13 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
+    /// Both at once: each has its own time limit, and a sign-out waits for neither to the end.
+    private func takeBack(from wallet: Wallet, identityLeaves: Bool, teardown: Teardown?) async {
+        async let left: Void? = identityLeaves ? operations.identityLeaves(wallet) : nil
+        async let tornDown: Void? = teardown?(wallet)
+        _ = await (left, tornDown)
+    }
+
     /// The wallet shuts down before the feed is awaited: Paykit's calls ignore task cancellation, and a closed wallet ends
     /// a feed call in progress sooner than its wait would.
     private func close(identityLeaves: Bool, teardown: Teardown?) async {
@@ -322,10 +329,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         walletAttempt = nil
         if let wallet {
             self.wallet = nil
-            // Both at once: each has its own time limit, and a sign-out waits for neither to the end.
-            async let left: Void? = identityLeaves ? operations.identityLeaves(wallet) : nil
-            async let tornDown: Void? = teardown?(wallet)
-            _ = await (left, tornDown)
+            await takeBack(from: wallet, identityLeaves: identityLeaves, teardown: teardown)
             await operations.close(wallet)
         }
         // Also with no feed: a wake asked for meanwhile, or reads an open counted, belong to the closed wallet.

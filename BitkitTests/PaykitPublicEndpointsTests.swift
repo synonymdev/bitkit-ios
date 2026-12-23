@@ -956,6 +956,35 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         }
     }
 
+    func testSomethingIsLeftToWithdrawUntilTheEndpointsAreDownAndNoContactHoldsAList() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-lists.json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        let lists = PaykitContactListFile(url: file)
+        let identity = FakeSources.identity
+        func isLeft() async -> Bool {
+            await PaykitWalletService.hasLeftToWithdraw(of: identity, appId: FakePublicWallet.appId, endpoints: endpoints, lists: lists)
+        }
+
+        await endpoints.afterReceive(wallet)
+        var left = await isLeft()
+        XCTAssertTrue(left, "The endpoints are up")
+        await endpoints.withdraw(wallet)
+        left = await isLeft()
+        XCTAssertFalse(left)
+
+        try lists.update {
+            $0.identity = identity
+            $0.withdrawing = ["pubky\(String(repeating: "c", count: 52))"]
+        }
+        left = await isLeft()
+        XCTAssertTrue(left, "A removed contact may still hold a list")
+        try lists.update { $0.identity = "pubky\(String(repeating: "b", count: 52))" }
+        left = await isLeft()
+        XCTAssertFalse(left, "It's another identity's")
+    }
+
     func testAnOlderWithdrawalThatEndsLateLeavesTheNewerOnesMark() async {
         let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
         let (older, newer) = (FakePublicWallet(), FakePublicWallet())

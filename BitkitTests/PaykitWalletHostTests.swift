@@ -1372,7 +1372,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
     }
 
     private func makeLifecycle(
-        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false
+        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false, holdLeaving: Bool = false
     ) -> PaykitWalletLifecycle<String> {
         PaykitWalletLifecycle(operations: .init(
             open: { attempt in
@@ -1386,7 +1386,12 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 return name
             },
             close: { recorder.record("close \($0)") },
-            identityLeaves: { recorder.record("identity leaves \($0)") },
+            identityLeaves: {
+                recorder.record("identity leaves \($0)")
+                while holdLeaving, !recorder.released {
+                    try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+            },
             feed: { wallet, _ in
                 recorder.record("feed \(wallet)")
                 while !Task.isCancelled {
@@ -1967,6 +1972,34 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertFalse(recorder.events.contains("gone"))
     }
 
+    func testASignOutAfterAReturnThatFailedToReopenTakesListsAndEndpointsBackThroughTheInstalledWallet() async {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            guard name == "wallet1" else { throw WalletError.Storage(failure: .InUse) }
+            return name
+        })
+        await lifecycle.start()
+        await lifecycle.pause()
+        let first = recorder.attempt
+        await lifecycle.resume()
+        await waitUntil { recorder.attempt !== first }
+        await lifecycle.stepsEnded()
+        let wallet = await lifecycle.wallet
+        XCTAssertNil(wallet)
+
+        await lifecycle.shutdown(
+            identityLeaves: true, teardown: { recorder.record("teardown \($0)") }, installed: { "installed" }
+        )
+
+        XCTAssertFalse(lifecycle.isAway, "Nothing tries to open it again")
+        let events = recorder.events.filter { !$0.hasPrefix("marker") }
+        XCTAssertEqual(events.first, "opened")
+        XCTAssertEqual(Array(events.dropFirst().prefix(2)), ["close wallet1", "away"])
+        XCTAssertEqual(Set(events.dropFirst(3).prefix(2)), ["identity leaves installed", "teardown installed"])
+        XCTAssertEqual(Array(events.dropFirst(5)), ["close installed", "forgotten"])
+    }
+
     func testAWalletThatDoesntComeBackIsGone() async {
         for failure in [WalletError.NotSigner, nil] {
             let recorder = Recorder()
@@ -2060,6 +2093,23 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(paused, ["close wallet1"], "The contacts keep their payment lists")
         XCTAssertEqual(signedOut, ["identity leaves wallet2", "close wallet2"])
         XCTAssertEqual(wiped, ["identity leaves wallet3", "close wallet3"])
+    }
+
+    func testAnIdentityThatLeavesWithNoWalletOpenTakesItsListsAndEndpointsBackThroughTheInstalledOneAtOnce() async {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, holdLeaving: true)
+
+        let shutdown = Task {
+            await lifecycle.shutdown(
+                identityLeaves: true, teardown: { recorder.record("teardown \($0)") }, installed: { "installed" }
+            )
+        }
+        await waitUntil { recorder.events.count == 2 }
+        XCTAssertEqual(Set(recorder.events), ["identity leaves installed", "teardown installed"])
+        recorder.release()
+        await shutdown.value
+
+        XCTAssertEqual(Array(recorder.events.dropFirst(2)), ["close installed"])
     }
 
     func testAShutdownKeepsTheStoreAndOnlyAWipeRemovesIt() async throws {

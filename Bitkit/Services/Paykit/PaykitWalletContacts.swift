@@ -121,6 +121,8 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             throw PaykitContactsError.activeSubscription(endsAt: ends.contains(nil) ? nil : ends.compactMap(\.self).max())
         }
         try await turns.run {
+            // Another may be open by its turn, and the lists kept here are then that one's.
+            guard try await (openWallet() as AnyObject) === (wallet as AnyObject) else { throw PaykitContactsError.walletUnavailable }
             await lists.contactRemoved(publicKey, wallet: wallet)
             do {
                 let allowed = try await wallet.allowList().peers.first { $0.pubky == peer }

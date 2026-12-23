@@ -809,16 +809,19 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return nil
     }
 
-    /// The payment hashes, lowercased, this wallet received Lightning payments to, as far as the node and the rail can be
-    /// read now.
-    func receivedPaymentHashes() async -> Set<String> {
-        let node = await (lightning.listPayments() ?? [])
-            .filter { $0.direction == .inbound && $0.status == .succeeded }
-            .compactMap { Self.hash(of: $0.kind) }
-        let rail = await ((try? lightning.channelFreeRailPayments()) ?? [])
-            .filter { $0.direction == .inbound && $0.status == .succeeded }
-            .map(\.paymentHash)
-        return Set((node + rail).map { $0.lowercased() })
+    /// The payment hashes, lowercased, the node or the channel-free rail received Lightning payments to. Nil while it can't be
+    /// read.
+    func receivedPaymentHashes(onRail: Bool) async -> Set<String>? {
+        let received = if onRail {
+            try? await lightning.channelFreeRailPayments()
+                .filter { $0.direction == .inbound && $0.status == .succeeded }
+                .map(\.paymentHash)
+        } else {
+            await lightning.listPayments()?
+                .filter { $0.direction == .inbound && $0.status == .succeeded }
+                .compactMap { Self.hash(of: $0.kind) }
+        }
+        return received.map { Set($0.map { $0.lowercased() }) }
     }
 
     func receivedOnchain(address: String, sats: UInt64) async throws -> PaykitOnchainReceived? {

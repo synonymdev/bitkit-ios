@@ -225,9 +225,9 @@ final class PaykitWalletService: Sendable {
     /// any other close the contacts keep them.
     ///
     /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying
-    /// them. With no wallet open the installed one opens for that alone. That signs with the Pubky session, so it runs before
-    /// the session goes, and once no start can open another wallet. It gets the time `remoteCleanup` has left; a wipe passes
-    /// the one its other remote steps share.
+    /// them. With no wallet open the installed one opens for that and the payment lists alone. That signs with the Pubky
+    /// session, so it runs before the session goes, and once no start can open another wallet. It gets the time
+    /// `remoteCleanup` has left; a wipe passes the one its other remote steps share.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
         // Read before anything waits: another identity can be signed in once a slow stop gets to the wallet.
         let identity = Self.heldIdentity()
@@ -375,14 +375,14 @@ final class PaykitWalletService: Sendable {
     /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.
     static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
 
-    /// The wallet installed for `identity`, opened only to withdraw its public endpoints while none is open, as before
-    /// the node started. It pays nothing. Nil when they are down already, no wallet is installed for the identity or no
-    /// session is left to write with.
+    /// The wallet installed for `identity`, opened only to withdraw its public endpoints and the contacts' payment lists while
+    /// none is open, as before the node started. It pays nothing. Nil when nothing is left to withdraw, no wallet is installed
+    /// for the identity or no session is left to write with.
     private static func openForWithdrawal(
         of identity: String?, session: (PaykitEnrollmentState) async -> String?
     ) async -> NativeWallet? {
         guard let identity, let enrollment = Self.enrollment(of: identity), let appId = enrollment.appId,
-              await !PaykitPublicEndpoints.shared.isTakenDown(identity: identity, appId: appId),
+              await hasLeftToWithdraw(of: identity, appId: appId),
               FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
               let session = await session(enrollment)
         else { return nil }
@@ -396,13 +396,21 @@ final class PaykitWalletService: Sendable {
                 isWalletOpen: { false }, method: PaykitWakePaymentMethod()
             ).load(appId: appId)
         } catch {
-            Logger.warn("Paykit wallet not opened to withdraw its endpoints: \(describe(error))", context: context)
+            Logger.warn("Paykit wallet not opened to withdraw what it shares: \(describe(error))", context: context)
             return nil
         }
     }
 
+    /// Whether the endpoints this app of `identity` published aren't down yet, or a contact may still hold a payment list of it.
+    static func hasLeftToWithdraw(
+        of identity: String, appId: Data, endpoints: PaykitPublicEndpoints = .shared, lists: PaykitContactListFile = .live
+    ) async -> Bool {
+        guard await endpoints.isTakenDown(identity: identity, appId: appId) else { return true }
+        return (try? lists.load())?.hasListsToWithdraw(of: identity) ?? false
+    }
+
     /// The enrollment kept on this phone when it is `identity`'s. A sign-out leaves it here, so it can also be that of
-    /// an identity that left before, whose endpoints are not for the next one to withdraw.
+    /// an identity that left before, whose endpoints and lists are not for the next one to withdraw.
     static func enrollment(of identity: String) -> PaykitEnrollmentState? {
         guard let state = try? KeychainPaykitEnrollmentStateStore().load(),
               PubkyPublicKeyFormat.matches(state.identity, identity),

@@ -31,11 +31,13 @@ struct PaykitContactListRecords: Codable, Equatable {
 
     struct List: Codable, Equatable {
         let address: String
-        let invoice: Invoice?
+        var invoice: Invoice?
         let usdtAddress: String?
         let madeAt: UInt64
         /// A completed wallet backup holds whose address this is.
         var isBackedUp = false
+        /// Paykit kept it at a try that failed, so its invoice can't change any more.
+        var isHeld = false
         /// Paykit took it, so it is out or goes out by itself.
         var isSent = false
 
@@ -59,14 +61,22 @@ struct PaykitContactListRecords: Codable, Equatable {
 
     var identity: String?
     var lists: [String: List] = [:]
+    /// Removed contacts whose list Paykit still has to take back.
+    var withdrawing: Set<String> = []
     /// By contact, the newest last. A list that was replaced or withdrawn can still be paid until its invoice expires.
     var paymentHashes: [String: [String]] = [:]
 
     mutating func give(_ list: List, to contact: String) {
         lists[contact] = list
+        withdrawing.remove(contact)
         if let hash = list.invoice?.paymentHash {
             paymentHashes[contact] = (paymentHashes[contact, default: []] + [hash]).suffix(Self.keptPaymentHashes)
         }
+    }
+
+    /// Whether a contact may still hold a list `identity` gave them, which it takes back when it leaves this device.
+    func hasListsToWithdraw(of identity: String) -> Bool {
+        PubkyPublicKeyFormat.matches(self.identity, identity) && !(lists.isEmpty && withdrawing.isEmpty)
     }
 }
 
@@ -129,6 +139,8 @@ actor PaykitContactLists {
     /// How long a list that didn't arrive stays before a new one uses up another address. It may never arrive, as when the
     /// contact doesn't add this user back, and a contact who wants to pay asks for one.
     static let undeliveredPauseSecs: UInt64 = 24 * 60 * 60
+    /// How long a list still to be sent keeps its invoice. Paykit counts a list's 30 days from when it takes it.
+    static let unsentInvoiceMaxAgeSecs: UInt64 = 60 * 60
     /// How long an address the server showed no money on isn't asked about again.
     static let balanceMaxAgeSecs: UInt64 = 24 * 60 * 60
     /// How long the contacts as last read are used, which another app of the identity may have changed since.
@@ -166,7 +178,8 @@ actor PaykitContactLists {
         /// Whether the server shows money on the address now, for one request. Throws when it can't be asked. The node also says
         /// no when the server doesn't answer.
         var isFunded: @Sendable (_ address: String) async throws -> Bool
-        var receivedPaymentHashes: @Sendable () async -> Set<String>
+        /// What the node, or the channel-free rail, received over Lightning. Nil while it can't tell.
+        var receivedPaymentHashes: @Sendable (_ onRail: Bool) async -> Set<String>?
         var isWatched: @Sendable (_ address: String) -> Bool
         /// Whether no other phone on this wallet may have given out the address `contact` got here.
         var isTheirsAlone: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
@@ -229,14 +242,15 @@ actor PaykitContactLists {
     private var removed: Set<String> = []
     /// Those of them whose removal ended. A pass under way may still go by contacts read before it.
     private var endedRemovals: Set<String> = []
-    private var sending: [String: Task<Void, Error>] = [:]
+    private var sending: [String: Task<PaykitContactListRecords.List, Error>] = [:]
     private var retries: [String: Retry] = [:]
-    /// The addresses the server showed money on since the wallet opened.
-    private var funded: Set<String> = []
-    /// When the server last showed no money on an address, since the wallet opened.
-    private var unfundedAt: [String: UInt64] = [:]
+    /// What the server last said about the addresses of the current lists. Kept while the wallet is closed, as it is whenever
+    /// the app is in the background.
+    private var balanceChecks: [String: (isFunded: Bool, at: UInt64)] = [:]
     /// The last invoice named no way to reach this wallet, so none is made until its rails change.
     private var isUnreachable = false
+    /// Moves on when they do, so an answer from before counts for nothing.
+    private var railsChanges = 0
 
     init(sources: Sources = .live, file: PaykitContactListFile = .live) {
         self.sources = sources
@@ -255,9 +269,11 @@ actor PaykitContactLists {
 
     /// This wallet's payments changed.
     func paymentsChanged() async {
-        guard wallet != nil, let lists = try? file.load().lists, !lists.isEmpty else { return }
-        let paid = await paidPayloads(of: lists.values)
-        if lists.values.contains(where: { paid.contains($0.address) || paid.contains($0.invoice?.paymentHash ?? "") }) {
+        // Taken first: once the payments are read, another one may be open, which asks about its lists itself.
+        guard let wallet, let lists = try? file.load().lists, !lists.isEmpty else { return }
+        let known = await paidLists(lists)
+        guard known.paid.isEmpty else { return startPass() }
+        if await !fundedAddresses(among: Set(lists.values.map(\.address)), wallet).isEmpty {
             startPass()
         }
     }
@@ -265,6 +281,7 @@ actor PaykitContactLists {
     /// A channel or Spark became ready or went away.
     func railsChanged() {
         isUnreachable = false
+        railsChanges += 1
         startPass()
     }
 
@@ -281,6 +298,7 @@ actor PaykitContactLists {
 
     func contactSaved(_ publicKey: String) {
         removed.remove(Self.key(publicKey))
+        retries[Self.key(publicKey)] = nil
         contactsChanged()
         startPass()
     }
@@ -288,7 +306,7 @@ actor PaykitContactLists {
     /// The contacts another part of the app just read from `wallet`, so the next pass needn't. `changes` is `contactChanges`
     /// from before that read.
     func contactsRead(_ entries: [PaykitContactEntry], of wallet: PaykitContactsWallet, asOf changes: Int) {
-        guard let own = self.wallet, (own as AnyObject) === (wallet as AnyObject), changes == contactChanges else { return }
+        guard isOpen(wallet), changes == contactChanges else { return }
         contacts = (entries.map { Self.key($0.publicKey) }, sources.now())
     }
 
@@ -303,10 +321,18 @@ actor PaykitContactLists {
         removed.insert(contact)
         endedRemovals.remove(contact)
         contactsChanged()
-        _ = await sending[contact]?.result
+        if let send = sending[contact] {
+            let attempt = attempt
+            _ = await send.result
+            // The wallet closed meanwhile, so the lists kept here are the next one's.
+            guard attempt.isCurrent else { return }
+        }
         retries[contact] = nil
         // Before the withdrawal, so a removal cut short leaves a contact without a list, who gets a new one.
-        try? file.update { $0.lists[contact] = nil }
+        try? file.update {
+            $0.lists[contact] = nil
+            $0.withdrawing.insert(contact)
+        }
         await withdrawList(of: contact, wallet)
     }
 
@@ -324,8 +350,6 @@ actor PaykitContactLists {
         removed = []
         endedRemovals = []
         retries = [:]
-        funded = []
-        unfundedAt = [:]
         isUnreachable = false
         contactsChanged()
     }
@@ -333,20 +357,44 @@ actor PaykitContactLists {
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires.
     func withdrawAll(_ wallet: PaykitContactsWallet) async {
         walletClosed()
-        let contacts = (try? file.load().lists.keys.sorted()) ?? []
-        try? file.update { $0.lists = [:] }
+        try? file.update {
+            $0.withdrawing.formUnion($0.lists.keys)
+            $0.lists = [:]
+        }
+        let contacts = (try? file.load().withdrawing.sorted()) ?? []
         await passEnded()
         for contact in contacts where !Task.isCancelled {
             await withdrawList(of: contact, wallet)
         }
     }
 
-    private func withdrawList(of contact: String, _ wallet: PaykitContactsWallet) async {
+    /// Forgets the withdrawal once Paykit kept it and delivers it by itself. False while it has to be tried again.
+    @discardableResult
+    private func withdrawList(of contact: String, _ wallet: PaykitContactsWallet) async -> Bool {
         do {
             try await wallet.withdrawListFrom(recipient: PaykitWalletContacts.peer(contact))
         } catch {
             Logger.warn("Private payment list not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
+            // Kept before, and Paykit can't tell whether the contact got it.
+            guard Self.refusalCode(error) == "list_delivery_unknown" else { return false }
         }
+        try? file.update { $0.withdrawing.remove(contact) }
+        return true
+    }
+
+    /// Tries again to take back the lists of removed contacts, who could pay them until they expire.
+    private func repeatWithdrawals(except contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
+        for contact in try file.load().withdrawing.subtracting(contacts).sorted() {
+            // Saved or removed meanwhile, or tried a moment ago.
+            guard try file.load().withdrawing.contains(contact), !removed.contains(contact), canTry(contact) else { continue }
+            let isKept = await withdrawList(of: contact, wallet)
+            try attempt.check()
+            retries[contact] = isKept ? nil : Retry(after: retries[contact], now: sources.now())
+        }
+    }
+
+    private func canTry(_ contact: String) -> Bool {
+        retries[contact].map { $0.at <= sources.now() } ?? true
     }
 
     /// Returns once no pass runs, so nothing is written after it.
@@ -397,44 +445,48 @@ actor PaykitContactLists {
         let contacts = try await readContacts(wallet)
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
-        let outdated = try await renewLists(contacts, waiting: waiting, attempt)
-        let now = sources.now()
-        let ready = contacts.filter { contact in !outdated.contains(contact) && retries[contact].map { $0.at <= now } ?? true }
+        let outdated = try await renewLists(contacts, waiting: waiting, wallet, attempt)
+        let ready = contacts.filter { !outdated.contains($0) && canTry($0) }
         try await backUpLists(of: ready, attempt)
         try await sendLists(to: ready, wallet, attempt)
+        try await repeatWithdrawals(except: contacts, wallet, attempt)
     }
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
-    /// unchanged at the next pass. Returns the contacts whose list can't be used any more and wasn't replaced, so it isn't
-    /// sent.
+    /// unchanged at the next pass. Returns the contacts whose list can't be used any more, or may be paid already, and wasn't
+    /// replaced, so it isn't sent.
     private func renewLists(
-        _ contacts: [String], waiting: [ListWaitingForEndpoints], _ attempt: PaykitOpenAttempt
+        _ contacts: [String], waiting: [ListWaitingForEndpoints], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws -> Set<String> {
         let rails = await sources.rails()
         let lists = try file.load().lists.filter { contacts.contains($0.key) }
-        let paid = await paidPayloads(of: lists.values)
+        let known = await paidLists(lists)
         let usdt = await usdtAddress()
         let waiting = Dictionary(
             waiting.compactMap { list in (try? PaykitWalletContacts.publicKey(list.recipient)).map { (Self.key($0), list.reason) } }
         ) { first, _ in first }
         try attempt.check()
 
-        let due = contacts.compactMap { contact in
-            reason(lists[contact], rails: rails, paid: paid, usdt: usdt, waiting: waiting[contact]).map { (contact, $0) }
+        var reasons: [String: Reason] = [:]
+        for contact in contacts {
+            reasons[contact] = known.paid[contact] ?? reason(lists[contact], rails: rails, usdt: usdt, waiting: waiting[contact])
         }
+        // The server isn't asked about a list that is replaced anyway.
+        let kept = lists.filter { reasons[$0.key] == nil || reasons[$0.key] == .lightningReady }
+        let funded = await fundedAddresses(among: Set(kept.values.map(\.address)), wallet)
+        try attempt.check()
+        for (contact, list) in kept where funded.contains(list.address) {
+            reasons[contact] = .addressPaid
+        }
+        let due = contacts.compactMap { contact in reasons[contact].map { (contact, $0) } }
         // One that only lacks an invoice can be paid as it is.
-        var outdated = Set(due.filter { $0.1 != .lightningReady }.map(\.0))
+        var outdated = Set(due.filter { $0.1 != .lightningReady }.map(\.0)).union(known.unread)
         // Spark is about to take invoices: a list made without one would need another address right after.
         guard !due.isEmpty, rails.lightning != .connecting else { return outdated }
         for (contact, reason) in due where !removed.contains(contact) {
             do {
-                var invoice: PaykitContactListRecords.Invoice?
-                if rails.lightning == .ready, !isUnreachable {
-                    // First, so one that fails uses up no address.
-                    invoice = try await sources.newInvoice()
-                    try attempt.check()
-                    isUnreachable = invoice == nil
-                }
+                // First, so one that fails uses up no address.
+                let invoice = try await newInvoice(rails, attempt)
                 if invoice == nil, reason == .lightningReady {
                     continue
                 }
@@ -455,18 +507,25 @@ actor PaykitContactLists {
         return outdated
     }
 
+    /// Nil while the wallet can't take Lightning, or payers would find no way to it.
+    private func newInvoice(_ rails: Rails, _ attempt: PaykitOpenAttempt) async throws -> PaykitContactListRecords.Invoice? {
+        guard rails.lightning == .ready, !isUnreachable else { return nil }
+        var invoice: PaykitContactListRecords.Invoice?
+        var changes: Int
+        repeat {
+            changes = railsChanges
+            invoice = try await sources.newInvoice()
+            try attempt.check()
+        } while invoice == nil && changes != railsChanges
+        isUnreachable = invoice == nil
+        return invoice
+    }
+
     private func reason(
-        _ list: PaykitContactListRecords.List?, rails: Rails, paid: Set<String>, usdt: (address: String?, isKnown: Bool),
-        waiting: ListWaitReason?
+        _ list: PaykitContactListRecords.List?, rails: Rails, usdt: (address: String?, isKnown: Bool), waiting: ListWaitReason?
     ) -> Reason? {
         guard let list else { return .noList }
-        if paid.contains(list.address) {
-            return .addressPaid
-        }
         if let invoice = list.invoice {
-            if paid.contains(invoice.paymentHash) {
-                return .invoicePaid
-            }
             if invoice.expiresAt <= sources.now() {
                 return .invoiceExpired
             }
@@ -526,9 +585,34 @@ actor PaykitContactLists {
         isPassOwed = true
     }
 
+    /// The list with a fresh invoice when it waited to be sent, so the invoice lasts as long as Paykit keeps the list. The
+    /// address stays, as a backup knows whose it is. While no invoice can be made, the list goes out as it is.
+    private func withFreshInvoice(
+        _ list: PaykitContactListRecords.List, of contact: String, _ attempt: PaykitOpenAttempt
+    ) async throws -> PaykitContactListRecords.List {
+        guard let invoice = list.invoice, !list.isHeld,
+              invoice.expiresAt + Self.unsentInvoiceMaxAgeSecs < sources.now() + UInt64(Self.invoiceExpirySecs)
+        else { return list }
+        var fresh = list
+        do {
+            fresh.invoice = try await newInvoice(sources.rails(), attempt) ?? invoice
+        } catch {
+            try attempt.check()
+            Logger.warn("Unsent private payment list keeps its invoice: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        guard fresh != list else { return list }
+        try file.update { [fresh] records in
+            if records.lists[contact] == list {
+                records.give(fresh, to: contact)
+            }
+        }
+        return fresh
+    }
+
     private func sendLists(to contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         for contact in contacts where !removed.contains(contact) {
-            guard let list = try file.load().lists[contact], !list.isSent else { continue }
+            guard let kept = try file.load().lists[contact], !kept.isSent else { continue }
+            let list = try await withFreshInvoice(kept, of: contact, attempt)
             // Again for each send: one that failed or was cut off goes out later, and another phone's backup may have joined since.
             let isTheirs = await sources.startSending(list.address, contact, list.isBackedUp)
             try attempt.check()
@@ -538,16 +622,30 @@ actor PaykitContactLists {
             }
             // Removed meanwhile.
             guard try file.load().lists[contact] == list, !removed.contains(contact) else { continue }
-            let send = Task { try await wallet.publishListTo(recipient: PaykitWalletContacts.peer(contact), endpoints: list.endpoints) }
+            let send = Task {
+                let peer = try PaykitWalletContacts.peer(contact)
+                do {
+                    try await wallet.publishListTo(recipient: peer, endpoints: list.endpoints)
+                    return list
+                } catch where list != kept && Self.isEndpointReused(error) {
+                    // Paykit holds the list since an earlier try, and takes it only unchanged.
+                    try attempt.check()
+                    var held = kept
+                    held.isHeld = true
+                    try file.update { $0.lists[contact] = held }
+                    try await wallet.publishListTo(recipient: peer, endpoints: held.endpoints)
+                    return held
+                }
+            }
             sending[contact] = send
             let result = await send.result
             sending[contact] = nil
             try attempt.check()
             switch result {
-            case .success:
+            case let .success(sent):
                 retries[contact] = nil
                 try file.update { records in
-                    if records.lists[contact] == list {
+                    if records.lists[contact] == sent {
                         records.lists[contact]?.isSent = true
                     }
                 }
@@ -574,38 +672,59 @@ actor PaykitContactLists {
         return entries.map { Self.key($0.publicKey) }
     }
 
-    /// The addresses and payment hashes of `lists` this wallet received money to.
-    private func paidPayloads(of lists: some Collection<PaykitContactListRecords.List>) async -> Set<String> {
-        guard !lists.isEmpty else { return [] }
-        var paid = await sources.receivedPaymentHashes()
-        let addresses = Set(lists.map(\.address))
+    /// The contacts whose list this wallet received money to, and those whose list may have some that can't be read now.
+    private func paidLists(_ lists: [String: PaykitContactListRecords.List]) async -> (paid: [String: Reason], unread: Set<String>) {
+        guard !lists.isEmpty else { return ([:], []) }
+        var used: Set<String>?
         do {
-            try await paid.formUnion(sources.usedAddresses(addresses))
+            used = try await sources.usedAddresses(Set(lists.values.map(\.address)))
         } catch {
             Logger.warn("Addresses of private payment lists not checked: \(type(of: error))", context: Self.context)
         }
-        return await paid.union(fundedAddresses(among: addresses.subtracting(paid)))
+        var hashes: [Bool: Set<String>] = [:]
+        for onRail in Set(lists.values.compactMap { $0.invoice?.isRail }) {
+            hashes[onRail] = await sources.receivedPaymentHashes(onRail)
+        }
+        var paid: [String: Reason] = [:]
+        var unread: Set<String> = []
+        for (contact, list) in lists {
+            if used?.contains(list.address) == true {
+                paid[contact] = .addressPaid
+            } else if let invoice = list.invoice, hashes[invoice.isRail]?.contains(invoice.paymentHash) == true {
+                paid[contact] = .invoicePaid
+            } else if used == nil || list.invoice.map({ hashes[$0.isRail] == nil }) == true {
+                unread.insert(contact)
+            }
+        }
+        return (paid, unread)
     }
 
     /// The activities never show where a payment went whose event the app lost, as when it ended in that moment. The server
-    /// does, with a request per address, so each is asked about once the wallet opens and then once a day.
-    private func fundedAddresses(among addresses: Set<String>) async -> Set<String> {
-        guard let wallet else { return [] }
+    /// does, with a request per address, so each is asked about once the app starts and then once a day.
+    private func fundedAddresses(among addresses: Set<String>, _ wallet: PaykitListsWallet) async -> Set<String> {
+        guard isOpen(wallet) else { return [] }
+        if let current = try? Set(file.load().lists.values.map(\.address)) {
+            balanceChecks = balanceChecks.filter { current.contains($0.key) }
+        }
         let now = sources.now()
-        for address in addresses.subtracting(funded) {
-            if let askedAt = unfundedAt[address], (askedAt ..< askedAt + Self.balanceMaxAgeSecs).contains(now) {
+        for address in addresses {
+            if let check = balanceChecks[address],
+               check.isFunded || (check.at ..< check.at + Self.balanceMaxAgeSecs).contains(now)
+            {
                 continue
             }
             let isFunded = try? await sources.isFunded(address)
             // The wallet closed meanwhile, and another may be open. Closing waits for the pass, so nothing more is asked.
-            guard let open = self.wallet, (open as AnyObject) === (wallet as AnyObject) else { return [] }
-            switch isFunded {
-            case true?: funded.insert(address)
-            case false?: unfundedAt[address] = now
-            case nil: break
+            guard isOpen(wallet) else { return [] }
+            if let isFunded {
+                balanceChecks[address] = (isFunded, now)
             }
         }
-        return addresses.intersection(funded)
+        return addresses.filter { balanceChecks[$0]?.isFunded == true }
+    }
+
+    private func isOpen(_ wallet: Any) -> Bool {
+        self.wallet.map { ($0 as AnyObject) === (wallet as AnyObject) } ?? false
     }
 
     private func usdtAddress() async -> (address: String?, isKnown: Bool) {
@@ -622,8 +741,12 @@ actor PaykitContactLists {
     }
 
     private static func isEndpointReused(_ error: Error) -> Bool {
-        guard case let WalletError.NotSent(failure) = error else { return false }
-        return failure.code() == "endpoint_reused"
+        guard case WalletError.NotSent = error else { return false }
+        return refusalCode(error) == "endpoint_reused"
+    }
+
+    private static func refusalCode(_ error: Error) -> String? {
+        (error as? WalletError).flatMap(PaykitWalletRequests.failure)?.code()
     }
 }
 
@@ -640,7 +763,7 @@ extension PaykitContactLists.Sources {
         },
         usedAddresses: { try await CoreService.shared.utility.usedAddresses(among: $0) },
         isFunded: { try await CoreService.shared.utility.getAddressBalance(address: $0) > 0 },
-        receivedPaymentHashes: { await PaykitLivePaymentRails.shared.receivedPaymentHashes() },
+        receivedPaymentHashes: { await PaykitLivePaymentRails.shared.receivedPaymentHashes(onRail: $0) },
         isWatched: { address in
             let types = LightningService.addressTypeStateFromUserDefaults()
             return ([types.selectedType] + types.monitoredTypes).contains { $0.matchesAddressFormat(address, network: Env.network) }

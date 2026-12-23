@@ -858,7 +858,7 @@ struct PaymentRequestDetailsView: View {
                 invoice: { sats, description, expirySecs in
                     try await wallet.createInvoice(amountSats: sats, note: description, expirySecs: expirySecs)
                 },
-                address: { try await ReceiveAddressReservationStore.shared.newAddress(for: target.publicKey) },
+                address: { try await ReceiveAddressReservationStore.shared.newRequestAddress(for: target.publicKey) },
                 usdtAddress: { try await PaykitUsdtLiveRail.shared.ownAddress() }
             )
             guard !endpoints.isEmpty else {

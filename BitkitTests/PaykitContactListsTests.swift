@@ -32,6 +32,8 @@ final class PaykitContactListsTests: XCTestCase {
         private var denied: [Data] = []
         private var waiting: [ListWaitingForEndpoints] = []
         private var failures: [Error] = []
+        private var held: [PrivateListEndpoint]?
+        private var withdrawalFailures: [Error] = []
         private var onPublish: (() -> Void)?
         private var heldPublish: CheckedContinuation<Void, Never>?
         private(set) var allowListReads = 0
@@ -55,6 +57,15 @@ final class PaykitContactListsTests: XCTestCase {
 
         func failNextPublishes(_ failures: [Error]) {
             self.failures = failures
+        }
+
+        /// Paykit kept this list although it can't send it: it refuses another with the same address or invoice.
+        func hold(_ endpoints: [PrivateListEndpoint]?) {
+            held = endpoints
+        }
+
+        func failNextWithdrawals(_ failures: [Error]) {
+            withdrawalFailures = failures
         }
 
         /// Holds the next publish, which calls `onPublish`, until `releasePublish`.
@@ -86,12 +97,19 @@ final class PaykitContactListsTests: XCTestCase {
                 }
             }
             guard failures.isEmpty else { throw failures.removeFirst() }
+            if let held {
+                guard endpoints != held else { throw Offline() }
+                guard !endpoints.contains(where: held.contains) else {
+                    throw WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))
+                }
+            }
             published.append(Published(recipient: recipient, endpoints: endpoints))
             waiting.removeAll { $0.recipient == recipient }
         }
 
         func withdrawListFrom(recipient: Data) async throws {
             withdrawn.append(recipient)
+            guard withdrawalFailures.isEmpty else { throw withdrawalFailures.removeFirst() }
         }
 
         func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints] {
@@ -126,6 +144,10 @@ final class PaykitContactListsTests: XCTestCase {
             var isRail = false
             var usdtAddress: String?
             var paid: Set<String> = []
+            var failsUsedAddresses = false
+            /// Runs once, while the payments are read.
+            var duringUsedAddresses: (@Sendable () async -> Void)?
+            var unreadHashes: Set<Bool> = []
             /// Those the server says hold money, and each it was asked about.
             var funded: Set<String> = []
             var asked: [String] = []
@@ -178,7 +200,14 @@ final class PaykitContactListsTests: XCTestCase {
                     }
                 },
                 usdtAddress: { self.update { $0.usdtAddress } },
-                usedAddresses: { addresses in self.update { addresses.intersection($0.paid) } },
+                usedAddresses: { addresses in
+                    await self.update { state in
+                        defer { state.duringUsedAddresses = nil }
+                        return state.duringUsedAddresses
+                    }?()
+                    guard !self.update({ $0.failsUsedAddresses }) else { throw Offline() }
+                    return self.update { addresses.intersection($0.paid) }
+                },
                 isFunded: { address in
                     await self.update { state in
                         defer { state.duringAsk = nil }
@@ -188,7 +217,7 @@ final class PaykitContactListsTests: XCTestCase {
                     guard !self.update({ $0.failsAsk }) else { throw Offline() }
                     return self.update { $0.funded.contains(address) }
                 },
-                receivedPaymentHashes: { self.update { $0.paid } },
+                receivedPaymentHashes: { onRail in self.update { $0.unreadHashes.contains(onRail) ? nil : $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
                 isTheirsAlone: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
                 startSending: { address, _, isBackedUp in self.update { isBackedUp || !$0.taken.contains(address) } },
@@ -475,6 +504,25 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.suffix(2).map(\.invoice), ["lnbcrt2", "lnbcrt3"])
     }
 
+    func testAnAnswerFromBeforeTheRailsChangedLeavesNoListWithoutLightning() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        source.update { [source] in
+            $0.hasRouteHints = false
+            $0.duringInvoice = {
+                // This invoice still names no way to the wallet, the next one does.
+                source.update { $0.duringInvoice = { source.update { $0.hasRouteHints = true } } }
+                await lists.railsChanged()
+            }
+        }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt2"])
+    }
+
     func testAListIsNotMadeWithoutLightningWhileSparkConnects() async throws {
         source.update { $0.rails.lightning = .connecting }
         let wallet = try makeWallet([key(1)])
@@ -701,6 +749,121 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.addresses.count }, 1)
     }
 
+    /// Paykit counts the 30 days of a list from when it takes it.
+    func testAListThatWaitedMoreThanAnHourGoesOutWithAFreshInvoice() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        await wallet.failNextPublishes([Offline(), Offline()])
+        await receive(makeLists(), wallet)
+        source.update { $0.now += 60 * 60 }
+        await receive(makeLists(), wallet)
+        source.update { $0.now += 1 }
+
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        let tries = await wallet.tries
+        XCTAssertEqual(tries.map(\.address), Array(repeating: "bcrt1qlist1", count: 3))
+        XCTAssertEqual(tries.map(\.invoice), ["lnbcrt1", "lnbcrt1", "lnbcrt2"])
+        XCTAssertEqual(source.update { $0.backups }, 1, "A backup holds the address already")
+        for hash in ["hash1", "hash2"] {
+            XCTAssertEqual(lists.contact(forPaymentHash: hash), alice.publicKey)
+        }
+        source.update { $0.paid = ["hash2"] }
+        await receive(lists, wallet)
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"], "A payment to the fresh invoice counts")
+    }
+
+    /// It kept the list although the call failed. It takes a changed one only with another address, and this one unchanged.
+    func testAListPaykitHoldsAlreadyGoesOutUnchangedHoweverLongItWaited() async throws {
+        let wallet = try makeWallet([key(1)])
+        await wallet.failNextPublishes([Offline(), WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.now += 60 * 60 + 1 }
+
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt1"])
+        XCTAssertEqual(source.update { $0.addresses.count }, 1)
+    }
+
+    /// The contact can get it from Paykit at any time. An invoice more at each try would push its own out of the record.
+    func testAPaymentToAListPaykitHoldsStillNamesTheContactHoweverOftenItWasTried() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        await wallet.failNextPublishes([Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        let first = await wallet.tries.first
+        await wallet.hold(first?.endpoints)
+
+        for _ in 0 ..< 101 {
+            source.update { $0.now += 60 * 60 + 1 }
+            await receive(lists, wallet)
+        }
+
+        XCTAssertEqual(lists.contact(forPaymentHash: "hash1"), alice.publicKey)
+        let invoices = await Set(wallet.tries.map(\.invoice))
+        XCTAssertEqual(invoices, ["lnbcrt1", "lnbcrt2"])
+        await wallet.hold(nil)
+        source.update { $0.now += 60 * 60 }
+        await receive(lists, wallet)
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt1"])
+    }
+
+    func testAListWhoseFreshInvoicePaykitRefusesOnlyAfterARelaunchIsReplacedAndStillNamesTheContact() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        await wallet.failNextPublishes([Offline(), Offline()])
+        await receive(makeLists(), wallet)
+        source.update { $0.now += 60 * 60 + 1 }
+        // The app ends before Paykit answers.
+        await receive(makeLists(), wallet)
+        let first = await wallet.tries.first
+        await wallet.hold(first?.endpoints)
+
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.now += 60 }
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist2"])
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt3"])
+        for hash in ["hash1", "hash2", "hash3"] {
+            XCTAssertEqual(lists.contact(forPaymentHash: hash), alice.publicKey)
+        }
+    }
+
+    func testAListThatWaitedGoesOutAsItIsWhenNoInvoiceCanBeMade() async throws {
+        let withoutInvoice: [(inout FakeSources.State) -> Void] = [
+            { $0.failsInvoices = true }, { $0.hasRouteHints = false }, { $0.rails.lightning = .unavailable },
+        ]
+        for (index, change) in withoutInvoice.enumerated() {
+            try? FileManager.default.removeItem(at: file)
+            source.update { $0 = FakeSources.State() }
+            let wallet = try makeWallet([key(1)])
+            await wallet.failNextPublishes([Offline()])
+            await receive(makeLists(), wallet)
+            source.update {
+                $0.now += 60 * 60 + 1
+                change(&$0)
+            }
+
+            await receive(makeLists(), wallet)
+
+            let published = await wallet.published
+            XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"], "\(index)")
+            XCTAssertEqual(published.map(\.invoice), ["lnbcrt1"], "\(index)")
+        }
+    }
+
     func testAListPaykitRefusesAsReusedIsMadeAnew() async throws {
         let wallet = try makeWallet([key(1)])
         await wallet.failNextPublishes([WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
@@ -797,7 +960,65 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
-    func testAPaymentTheActivitiesMissIsFoundAtTheNextOpen() async throws {
+    func testAListWhosePaymentsCantBeReadIsNotSentUntilTheyCan() async throws {
+        let unread: [(name: String, isRail: Bool, fail: (inout FakeSources.State) -> Void)] = [
+            ("the addresses", false, { $0.failsUsedAddresses = true }),
+            ("the node's payments", false, { $0.unreadHashes = [false] }),
+            ("Spark's payments", true, { $0.unreadHashes = [true] }),
+        ]
+        for (name, isRail, fail) in unread {
+            for isPaid in [true, false] {
+                try? FileManager.default.removeItem(at: file)
+                source.update {
+                    $0 = FakeSources.State()
+                    $0.isRail = isRail
+                }
+                let wallet = try makeWallet([key(1)])
+                await wallet.failNextPublishes([Offline()])
+                let lists = makeLists()
+                await receive(lists, wallet)
+
+                source.update {
+                    $0.now += 60
+                    fail(&$0)
+                }
+                await receive(lists, wallet)
+                var tries = await wallet.tries
+                XCTAssertEqual(tries.count, 1, name)
+
+                source.update {
+                    $0.failsUsedAddresses = false
+                    $0.unreadHashes = []
+                    $0.paid = isPaid ? ["bcrt1qlist1", "hash1"] : []
+                }
+                await receive(lists, wallet)
+                tries = await wallet.tries
+                XCTAssertEqual(tries.map(\.address), ["bcrt1qlist1", isPaid ? "bcrt1qlist2" : "bcrt1qlist1"], name)
+            }
+        }
+    }
+
+    func testAnUnreadPaymentKeepsNoNewListBack() async throws {
+        let wallet = try makeWallet([key(1), key(2)])
+        await wallet.failNextPublishes([Offline(), Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        // The second contact's list is replaced for another reason; Spark's payments don't matter to the node's invoices.
+        source.update {
+            $0.now += 60
+            $0.failsUsedAddresses = true
+            $0.unreadHashes = [true]
+            $0.unwatched = ["bcrt1qlist2"]
+        }
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist3"])
+        XCTAssertFalse(source.update { $0.asked }.contains("bcrt1qlist2"), "The server isn't asked about a list that is replaced anyway")
+    }
+
+    func testAPaymentTheActivitiesMissIsFoundOnceTheAppStartsAgain() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()
         await receive(lists, wallet)
@@ -805,7 +1026,7 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.walletClosed()
         source.update { $0.funded = ["bcrt1qlist1"] }
 
-        await receive(lists, wallet)
+        await receive(makeLists(), wallet)
 
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
@@ -818,7 +1039,10 @@ final class PaykitContactListsTests: XCTestCase {
         for _ in 0 ..< 5 {
             await lists.paymentsChanged()
             await receive(lists, wallet)
+            // As whenever the app goes to the background.
+            await lists.walletClosed()
         }
+        await receive(lists, wallet)
         XCTAssertEqual(source.update { $0.asked }.sorted(), ["bcrt1qlist1", "bcrt1qlist2"])
 
         source.update {
@@ -922,6 +1146,25 @@ final class PaykitContactListsTests: XCTestCase {
         }
         await receive(lists, next)
         XCTAssertEqual(source.update { $0.asked }.sorted(), ["bcrt1qlist1", "bcrt1qlist2"], "The next one asks about each itself")
+    }
+
+    func testPaymentsReadForAClosedWalletAskNothingAboutTheNextOnesLists() async throws {
+        let contacts = try [key(1), key(2)]
+        let (wallet, next) = try (makeWallet(contacts), makeWallet(contacts))
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { [source] in
+            $0.asked = []
+            $0.duringUsedAddresses = {
+                source.update { $0.isReady = false }
+                await lists.walletClosed()
+                await lists.afterReceive(next)
+            }
+        }
+
+        await lists.paymentsChanged()
+
+        XCTAssertEqual(source.update { $0.asked }, [])
     }
 
     func testAnAddressOnlyTheServerKnowsAsPaidStaysDueUntilItsListIsReplaced() async throws {
@@ -1085,6 +1328,104 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
+    func testAWithdrawalThatFailsAtARemovalIsRepeatedUntilPaykitKeptIt() async throws {
+        let refusals = ["transport", "transport", "transport", "list_delivery_unknown"]
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.failNextWithdrawals(refusals.map { WalletError.RetryLater(failure: PaykitFakeFailure(code: $0)) })
+        try await PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+            .removeContact(publicKey: alice.publicKey)
+        var withdrawals = await wallet.withdrawn.count
+        XCTAssertEqual(withdrawals, 1)
+
+        for expected in [2, 2] {
+            await receive(lists, wallet)
+            withdrawals = await wallet.withdrawn.count
+            XCTAssertEqual(withdrawals, expected, "Once more, then only after a pause")
+        }
+
+        // Also after a relaunch.
+        let identity = try key(99).publicKey
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity))
+        let relaunched = makeLists()
+        for expected in [3, 3] {
+            await receive(relaunched, wallet)
+            withdrawals = await wallet.withdrawn.count
+            XCTAssertEqual(withdrawals, expected)
+        }
+        for expected in [4, 4] {
+            source.update { $0.now += 60 }
+            await receive(relaunched, wallet)
+            withdrawals = await wallet.withdrawn.count
+            XCTAssertEqual(withdrawals, expected, "Nothing more once Paykit kept it")
+        }
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity))
+        let published = await wallet.published
+        XCTAssertEqual(published.count, 1)
+    }
+
+    func testAContactSavedAgainAfterAFailedWithdrawalGetsAListAndNothingIsWithdrawnAnyMore() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+        await receive(lists, wallet)
+        await wallet.failNextWithdrawals([Offline(), Offline()])
+        try await contacts.removeContact(publicKey: alice.publicKey)
+        await receive(lists, wallet)
+
+        try await contacts.saveContact(publicKey: alice.publicKey)
+        await lists.passEnded()
+        for _ in 0 ..< 2 {
+            source.update { $0.now += 60 }
+            await receive(lists, wallet)
+        }
+
+        let (published, withdrawn) = await (wallet.published, wallet.withdrawn)
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+        XCTAssertEqual(withdrawn.count, 2)
+    }
+
+    func testARemovalFromAWalletThatIsClosedByItsTurnLeavesTheNextOnesList() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let (closed, next) = try (makeWallet([alice, bob]), makeWallet([alice, bob]))
+        let open = OSAllocatedUnfairLock<FakeWallet>(uncheckedState: closed)
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(
+            wallet: { open.withLockUnchecked { $0 } }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists
+        )
+        let sending = expectation(description: "Sending")
+        await closed.holdNextPublish { sending.fulfill() }
+        await lists.afterReceive(closed)
+        await fulfillment(of: [sending], timeout: 5)
+        // The first removal waits for the send, the second for its turn.
+        let first = Task { try? await contacts.removeContact(publicKey: alice.publicKey) }
+        try await Task.sleep(for: .milliseconds(50))
+        let second = Task { try await contacts.removeContact(publicKey: bob.publicKey) }
+        try await Task.sleep(for: .milliseconds(50))
+
+        await lists.walletClosed()
+        open.withLockUnchecked { $0 = next }
+        await closed.releasePublish()
+        await first.value
+        await assertThrows { try await second.value }
+
+        let withdrawn = await closed.withdrawn
+        XCTAssertEqual(withdrawn, [])
+        await receive(lists, next)
+        let published = await next.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"], "The lists they had, sent by the next wallet")
+    }
+
+    private func assertThrows(_ operation: () async throws -> Void) async {
+        do {
+            try await operation()
+            XCTFail("Not refused")
+        } catch {}
+    }
+
     func testAContactRemovedHereAndAddedInAnotherAppBeforeTheNextReadGetsANewList() async throws {
         let alice = try key(1)
         let wallet = try makeWallet([alice])
@@ -1222,8 +1563,12 @@ final class PaykitContactListsTests: XCTestCase {
         let wallet = try makeWallet([alice, bob])
         let lists = makeLists()
         await receive(lists, wallet)
+        let given = try PaykitContactListFile(url: file).load()
+        XCTAssertTrue(try given.hasListsToWithdraw(of: key(99).publicKey))
+        XCTAssertFalse(try given.hasListsToWithdraw(of: key(98).publicKey), "Another identity's lists")
 
         await lists.withdrawAll(wallet)
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey))
         await lists.contactSaved(alice.publicKey)
         await lists.railsChanged()
         lists.nodeSynced(true)
@@ -1267,6 +1612,23 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(tries.map(\.recipient), [alice.bytes])
         XCTAssertEqual(Set(withdrawn), [alice.bytes, bob.bytes])
         XCTAssertEqual(try PaykitContactListFile(url: file).load().lists, [:])
+    }
+
+    func testAListNotWithdrawnWhenTheIdentityLeftIsWithdrawnOnceItSignsInAgain() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.failNextWithdrawals([Offline(), Offline()])
+        await lists.withdrawAll(wallet)
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey))
+
+        // Bob was removed elsewhere meanwhile. Alice's new list takes the place of hers.
+        let reopened = try makeWallet([alice])
+        await receive(lists, reopened)
+        let (published, withdrawn) = await (reopened.published, reopened.withdrawn)
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist3"])
+        XCTAssertEqual(withdrawn, [bob.bytes])
     }
 
     func testAnotherIdentityStartsWithoutTheListsAndNamesOfTheOneBefore() async throws {
