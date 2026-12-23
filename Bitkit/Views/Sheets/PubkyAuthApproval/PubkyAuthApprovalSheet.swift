@@ -820,10 +820,16 @@ struct PubkyAuthApprovalSheet: View {
     @MainActor
     private func authorizeShop(_ shop: PaykitShopRequest) async {
         let link = config.request.rawUrl
+        let isStillUnlocked = app.lockCheck()
         do {
             try await PubkyAuthShopAuthorization(
                 approve: { try await PaykitAppApproval().approve(shop, link: link) },
-                show: { state = $0 }
+                show: {
+                    state = $0
+                    if $0 == .success {
+                        app.tellShopApproved(presentationID: config.presentationID, isLockedSince: !isStillUnlocked())
+                    }
+                }
             ).run()
         } catch {
             Logger.error("Failed to approve a shop: \(PaykitWalletService.describe(error))", context: "PubkyAuthApprovalSheet")
