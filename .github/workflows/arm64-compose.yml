@@ -1,4 +1,4 @@
-name: Bitkit Compose on hosted ARM64 macOS
+name: Bitkit E2E on hosted ARM64 macOS
 
 on:
   pull_request:
@@ -9,14 +9,56 @@ on:
 permissions:
   contents: read
 
+env:
+  SIMULATOR_NAME: iPhone 17
+  SIMULATOR_OS_VERSION: "26.5"
+  GIT_LFS_SKIP_SMUDGE: "1"
+
 concurrency:
   group: arm64-compose-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  regtest:
+  build-local:
     runs-on: macos-26
     timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.6"
+      - run: brew install xcbeautify
+      - uses: ./.github/actions/swift-packages
+      - name: Build iOS app (local)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          xcodebuild -workspace Bitkit.xcodeproj/project.xcworkspace \
+            -scheme Bitkit -configuration Debug \
+            -destination "platform=iOS Simulator,name=$SIMULATOR_NAME,OS=$SIMULATOR_OS_VERSION" \
+            -derivedDataPath DerivedData \
+            -clonedSourcePackagesDirPath "$SOURCE_PACKAGES" \
+            -disablePackageRepositoryCache -disableAutomaticPackageResolution -skipPackageUpdates \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG E2E_BUILD' \
+            TREZOR_BRIDGE=true TREZOR_BRIDGE_URL=http://127.0.0.1:21325 \
+            build
+      - name: Package simulator app with executable permissions
+        run: tar -C DerivedData/Build/Products/Debug-iphonesimulator -cf Bitkit.tar Bitkit.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: simulator-app
+          path: Bitkit.tar
+          retention-days: 1
+
+  regtest:
+    needs: build-local
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      BITCOIN_FALLBACK_FEE: "0.00001"
+      COMPOSE_PROJECT_NAME: docker
     steps:
       - name: Check out the Bitkit E2E backend launcher
         uses: actions/checkout@v7
@@ -24,6 +66,22 @@ jobs:
           repository: synonymdev/bitkit-e2e-tests
           ref: 0ff5003ebf198d5da97d018da1cd3642c51913dd
           persist-credentials: false
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.6"
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-app
+      - run: |
+          mkdir -p aut
+          tar -xf Bitkit.tar -C aut
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: brew install ffmpeg
 
       - name: Install Colima, QEMU and Docker Compose
         run: |
@@ -69,13 +127,53 @@ jobs:
       - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
         id: backend
         timeout-minutes: 25
-        run: ./scripts/local-backend up
+        run: |
+          ./scripts/local-backend up
+          ./scripts/local-backend github-env >> "$GITHUB_ENV"
 
       - name: Verify the macOS host can read the mounted fee fixture
         run: |
           stack="$(./scripts/local-backend path)"
           curl --fail --show-error --retry 5 --retry-connrefused --max-time 10 \
             http://127.0.0.1:23080/btc-fee-estimates.json | cmp - "$stack/btc-fee-estimates.json"
+
+      - name: Wait for Electrum to serve block headers
+        timeout-minutes: 6
+        run: |
+          for _ in {1..60}; do
+            python3 -c 'import socket; s = socket.create_connection(("127.0.0.1", 60001), 5); s.sendall(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"blockchain.headers.subscribe\",\"params\":[]}\n"); assert b"height" in s.recv(4096)' && exit 0
+            sleep 3
+          done
+          exit 1
+
+      - name: Boot the iOS simulator
+        timeout-minutes: 10
+        run: |
+          defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
+          udid=$(xcrun simctl list devices available -j | jq -er \
+            --arg runtime "com.apple.CoreSimulator.SimRuntime.iOS-${SIMULATOR_OS_VERSION//./-}" \
+            --arg name "$SIMULATOR_NAME" '.devices[$runtime][] | select(.name == $name) | .udid')
+          xcrun simctl bootstatus "$udid" -b
+          open -a Simulator
+
+      - name: Run E2E Tests 1 (e2e)
+        id: gate
+        timeout-minutes: 120
+        env:
+          RECORD_VIDEO: "true"
+          ATTEMPT: "1"
+        shell: bash
+        run: |
+          ./ci_run_ios.sh --mochaOpts.grep '@ios_gate' 2>&1 | tee "$RUNNER_TEMP/ios-gate.log"
+          grep -E '(^|[^0-9])13 passing ' "$RUNNER_TEMP/ios-gate.log"
+
+      - name: Upload E2E artifacts
+        if: always() && steps.gate.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: hosted-arm64-e2e
+          path: artifacts/
+          retention-days: 7
 
       - name: Diagnose failures
         if: failure()
@@ -95,3 +193,42 @@ jobs:
         if: always() && steps.engine.outcome != 'skipped'
         timeout-minutes: 2
         run: colima stop
+
+  timings:
+    needs: [build-local, regtest]
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const { data: { jobs } } = await github.rest.actions.listJobsForWorkflowRun({
+              ...context.repo, run_id: context.runId
+            })
+            const build = jobs.find(job => job.name === 'build-local')
+            const test = jobs.find(job => job.name === 'regtest')
+            const step = prefix => test?.steps.find(s => s.name.startsWith(prefix))
+            const seconds = (item, from = 'started_at', to = 'completed_at') =>
+              item?.conclusion === 'success' ? (Date.parse(item[to]) - Date.parse(item[from])) / 1000 : NaN
+            const time = s => Number.isFinite(s) ? `${Math.floor(s / 60)}m ${s % 60}s` : 'N/A'
+            const row = (label, current, previous) => [
+              label, time(current), time(previous),
+              Number.isFinite(current - previous) ? `${current > previous ? '+' : ''}${current - previous}s` : 'N/A'
+            ]
+            await core.summary
+              .addHeading('Bitkit ARM64: first attempt')
+              .addLink('Reference: Dec 22, same 13 tests, iOS 27.2', 'https://github.com/synonymdev/bitkit-ios/actions/runs/51116263886')
+              .addTable([
+                ['Stage', 'Hosted (iOS 26.5)', 'Existing pipeline', 'Difference'].map(data => ({data, header: true})),
+                row('Build job', seconds(build), 1239),
+                row('E2E queue', seconds(test, 'created_at', 'started_at'), 3393),
+                row('Colima startup', seconds(step('Start ARM64 Docker')), undefined),
+                row('Regtest startup', seconds(step('Start Bitkit regtest')), 4),
+                row('Appium test step', seconds(step('Run E2E Tests')), 3448),
+                row('Entire E2E job including setup and cleanup', seconds(test), 3518),
+                row('Build + E2E excluding queues', seconds(build) + seconds(test), 4757)
+              ])
+              .addRaw('Only successful stages are timed. Both pipelines build on GitHub; the reference runs E2E on a self-hosted Mac.')
+              .write()
