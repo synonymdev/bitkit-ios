@@ -152,6 +152,20 @@ final class ContactPhotosTests: XCTestCase {
         XCTAssertEqual(Array(server.entries.keys), [reference], "The backup stays for a restore, as the rest of it does")
     }
 
+    func testThePhotosStayOutOfThePhonesOwnBackupAlsoAfterAWipe() throws {
+        let phone = try makePhone()
+        for photo in ["first", "second"] {
+            try save(Data(photo.utf8), of: alice, on: phone)
+
+            // A new URL, since one keeps the values it has read.
+            let directory = URL(fileURLWithPath: phone.directory.path, isDirectory: true)
+            XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true, photo)
+
+            phone.clear()
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        }
+    }
+
     func testAContactsPhotoShowsWithoutADownloadAndStaysOutOfTheImageCachesFiles() async throws {
         let directory = try temporaryDirectory()
         let cache = PubkyImageCache(diskDirectory: directory)

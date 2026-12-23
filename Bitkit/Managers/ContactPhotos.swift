@@ -134,6 +134,11 @@ struct ContactPhotos {
 
     private func write(_ photo: Data, _ reference: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Else the phone's own backup, such as in iCloud, takes the photos along outside the encrypted one.
+        var folder = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
         try photo.write(
             to: directory.appendingPathComponent(reference), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         )
