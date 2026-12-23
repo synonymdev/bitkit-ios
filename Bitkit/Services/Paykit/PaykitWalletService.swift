@@ -284,9 +284,15 @@ final class PaykitWalletService: Sendable {
     /// The wallet wipe: the enrollment marker goes with the keychain wipe. The endpoints were withdrawn when the wipe
     /// stopped the wallet, while the session was still there.
     func wipe() async throws {
-        await Self.shutDown(ringSignIn, .shared, lifecycle)
-        try await lifecycle.wipe()
+        try await Self.wipe(ringSignIn, .shared, lifecycle)
         await Self.forgetIdentityState()
+    }
+
+    static func wipe(
+        _ ringSignIn: PaykitRingSignIn, _ ringShops: PaykitRingShopApproval, _ lifecycle: PaykitWalletLifecycle<some Sendable>
+    ) async throws {
+        await shutDown(ringSignIn, ringShops, lifecycle, identityLeaves: true)
+        try await lifecycle.wipe()
     }
 
     /// Publishes the public endpoints now, after something they show changed, rather than at the next `receive`.

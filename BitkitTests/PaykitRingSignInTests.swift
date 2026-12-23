@@ -1055,6 +1055,21 @@ final class PaykitRingSignInTests: XCTestCase {
         }
     }
 
+    /// A wipe stops the wallet long before it deletes the store, and one can have opened since.
+    func testAWipeTakesBackTheListsOfAWalletThatIsStillOpen() async throws {
+        let steps = OSAllocatedUnfairLock(initialState: [String]())
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" }, close: { _ in steps.withLock { $0.append("close") } },
+            identityLeaves: { _ in steps.withLock { $0.append("lists") } },
+            feed: { _, _ in }, removeStore: { steps.withLock { $0.append("store") } }
+        ))
+        await lifecycle.start()
+
+        try await PaykitWalletService.wipe(PaykitRingSignIn(calls: world.calls()), FakeRing().approval(), lifecycle)
+
+        XCTAssertEqual(steps.withLock { $0 }, ["lists", "close", "store"])
+    }
+
     /// The close lets the calls that run end first, and one of them can be about to open Ring.
     @MainActor
     func testAShutdownForgetsAShopRingWasAskedForMeanwhile() async throws {
