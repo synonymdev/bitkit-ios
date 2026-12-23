@@ -127,6 +127,8 @@ final class PaykitContactListsTests: XCTestCase {
             var usdtAddress: String?
             var paid: Set<String> = []
             var failsUsedAddresses = false
+            /// Runs once, while the payments are read.
+            var duringUsedAddresses: (@Sendable () async -> Void)?
             var unreadHashes: Set<Bool> = []
             /// Those the server says hold money, and each it was asked about.
             var funded: Set<String> = []
@@ -181,6 +183,10 @@ final class PaykitContactListsTests: XCTestCase {
                 },
                 usdtAddress: { self.update { $0.usdtAddress } },
                 usedAddresses: { addresses in
+                    await self.update { state in
+                        defer { state.duringUsedAddresses = nil }
+                        return state.duringUsedAddresses
+                    }?()
                     guard !self.update({ $0.failsUsedAddresses }) else { throw Offline() }
                     return self.update { addresses.intersection($0.paid) }
                 },
@@ -1007,6 +1013,25 @@ final class PaykitContactListsTests: XCTestCase {
         }
         await receive(lists, next)
         XCTAssertEqual(source.update { $0.asked }.sorted(), ["bcrt1qlist1", "bcrt1qlist2"], "The next one asks about each itself")
+    }
+
+    func testPaymentsReadForAClosedWalletAskNothingAboutTheNextOnesLists() async throws {
+        let contacts = try [key(1), key(2)]
+        let (wallet, next) = try (makeWallet(contacts), makeWallet(contacts))
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { [source] in
+            $0.asked = []
+            $0.duringUsedAddresses = {
+                source.update { $0.isReady = false }
+                await lists.walletClosed()
+                await lists.afterReceive(next)
+            }
+        }
+
+        await lists.paymentsChanged()
+
+        XCTAssertEqual(source.update { $0.asked }, [])
     }
 
     func testAnAddressOnlyTheServerKnowsAsPaidStaysDueUntilItsListIsReplaced() async throws {

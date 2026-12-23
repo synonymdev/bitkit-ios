@@ -265,10 +265,11 @@ actor PaykitContactLists {
 
     /// This wallet's payments changed.
     func paymentsChanged() async {
-        guard wallet != nil, let lists = try? file.load().lists, !lists.isEmpty else { return }
+        // Taken first: once the payments are read, another one may be open, which asks about its lists itself.
+        guard let wallet, let lists = try? file.load().lists, !lists.isEmpty else { return }
         let known = await paidLists(lists)
         guard known.paid.isEmpty else { return startPass() }
-        if await !fundedAddresses(among: Set(lists.values.map(\.address))).isEmpty {
+        if await !fundedAddresses(among: Set(lists.values.map(\.address)), wallet).isEmpty {
             startPass()
         }
     }
@@ -301,7 +302,7 @@ actor PaykitContactLists {
     /// The contacts another part of the app just read from `wallet`, so the next pass needn't. `changes` is `contactChanges`
     /// from before that read.
     func contactsRead(_ entries: [PaykitContactEntry], of wallet: PaykitContactsWallet, asOf changes: Int) {
-        guard let own = self.wallet, (own as AnyObject) === (wallet as AnyObject), changes == contactChanges else { return }
+        guard isOpen(wallet), changes == contactChanges else { return }
         contacts = (entries.map { Self.key($0.publicKey) }, sources.now())
     }
 
@@ -440,7 +441,7 @@ actor PaykitContactLists {
         let contacts = try await readContacts(wallet)
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
-        let outdated = try await renewLists(contacts, waiting: waiting, attempt)
+        let outdated = try await renewLists(contacts, waiting: waiting, wallet, attempt)
         let ready = contacts.filter { !outdated.contains($0) && canTry($0) }
         try await backUpLists(of: ready, attempt)
         try await sendLists(to: ready, wallet, attempt)
@@ -451,7 +452,7 @@ actor PaykitContactLists {
     /// unchanged at the next pass. Returns the contacts whose list can't be used any more, or may be paid already, and wasn't
     /// replaced, so it isn't sent.
     private func renewLists(
-        _ contacts: [String], waiting: [ListWaitingForEndpoints], _ attempt: PaykitOpenAttempt
+        _ contacts: [String], waiting: [ListWaitingForEndpoints], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt
     ) async throws -> Set<String> {
         let rails = await sources.rails()
         let lists = try file.load().lists.filter { contacts.contains($0.key) }
@@ -468,7 +469,7 @@ actor PaykitContactLists {
         }
         // The server isn't asked about a list that is replaced anyway.
         let kept = lists.filter { reasons[$0.key] == nil || reasons[$0.key] == .lightningReady }
-        let funded = await fundedAddresses(among: Set(kept.values.map(\.address)))
+        let funded = await fundedAddresses(among: Set(kept.values.map(\.address)), wallet)
         try attempt.check()
         for (contact, list) in kept where funded.contains(list.address) {
             reasons[contact] = .addressPaid
@@ -652,8 +653,8 @@ actor PaykitContactLists {
 
     /// The activities never show where a payment went whose event the app lost, as when it ended in that moment. The server
     /// does, with a request per address, so each is asked about once the app starts and then once a day.
-    private func fundedAddresses(among addresses: Set<String>) async -> Set<String> {
-        guard let wallet else { return [] }
+    private func fundedAddresses(among addresses: Set<String>, _ wallet: PaykitListsWallet) async -> Set<String> {
+        guard isOpen(wallet) else { return [] }
         if let current = try? Set(file.load().lists.values.map(\.address)) {
             balanceChecks = balanceChecks.filter { current.contains($0.key) }
         }
@@ -666,12 +667,16 @@ actor PaykitContactLists {
             }
             let isFunded = try? await sources.isFunded(address)
             // The wallet closed meanwhile, and another may be open. Closing waits for the pass, so nothing more is asked.
-            guard let open = self.wallet, (open as AnyObject) === (wallet as AnyObject) else { return [] }
+            guard isOpen(wallet) else { return [] }
             if let isFunded {
                 balanceChecks[address] = (isFunded, now)
             }
         }
         return addresses.filter { balanceChecks[$0]?.isFunded == true }
+    }
+
+    private func isOpen(_ wallet: Any) -> Bool {
+        self.wallet.map { ($0 as AnyObject) === (wallet as AnyObject) } ?? false
     }
 
     private func usdtAddress() async -> (address: String?, isKnown: Bool) {
