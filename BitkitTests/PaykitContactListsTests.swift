@@ -123,6 +123,8 @@ final class PaykitContactListsTests: XCTestCase {
             /// Those the server says hold money, and each it was asked about.
             var funded: Set<String> = []
             var asked: [String] = []
+            var failsAsk = false
+            /// Runs once, during the next request.
             var duringAsk: (@Sendable () async -> Void)?
             var unwatched: Set<String> = []
             var now: UInt64 = 1_800_000_000
@@ -172,11 +174,13 @@ final class PaykitContactListsTests: XCTestCase {
                 usdtAddress: { self.update { $0.usdtAddress } },
                 usedAddresses: { addresses in self.update { addresses.intersection($0.paid) } },
                 isFunded: { address in
-                    await self.update { $0.duringAsk }?()
-                    return self.update { state in
+                    await self.update { state in
+                        defer { state.duringAsk = nil }
                         state.asked.append(address)
-                        return state.funded.contains(address)
-                    }
+                        return state.duringAsk
+                    }?()
+                    guard !self.update({ $0.failsAsk }) else { throw Offline() }
+                    return self.update { $0.funded.contains(address) }
                 },
                 receivedPaymentHashes: { self.update { $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
@@ -822,6 +826,96 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { Set($0.asked) }, ["bcrt1qlist1", "bcrt1qlist2"])
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2", "bcrt1qlist3"])
+
+        source.update {
+            $0.asked = []
+            $0.now -= PaykitContactLists.balanceMaxAgeSecs
+        }
+        await lists.paymentsChanged()
+        XCTAssertTrue(source.update { $0.asked }.contains("bcrt1qlist1"), "A clock set back doesn't put the next request off")
+    }
+
+    func testAnAddressTheServerCouldNotBeAskedAboutIsAskedAboutAtTheNextSync() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update {
+            $0.funded = ["bcrt1qlist1"]
+            $0.failsAsk = true
+        }
+        await receive(lists, wallet)
+        source.update { $0.failsAsk = false }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAnUnsentListDoesNotGoOutWhileTheServerIsStillAskedAboutItsAddress() async throws {
+        let wallet = try makeWallet([key(1)])
+        await wallet.failNextPublishes([Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update {
+            $0.now += 60
+            $0.funded = ["bcrt1qlist1"]
+            $0.duringAsk = {
+                await lists.afterReceive(wallet)
+                await lists.passEnded()
+            }
+        }
+
+        await lists.paymentsChanged()
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist2"])
+    }
+
+    func testAPaymentTheServerShowedOnceCountsAlsoAfterItWasSpent() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update {
+            $0.funded = ["bcrt1qlist1"]
+            $0.isReady = false
+        }
+        await lists.paymentsChanged()
+        await lists.passEnded()
+        source.update {
+            $0.funded = []
+            $0.isReady = true
+        }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAnAnswerForAClosedWalletSaysNothingAboutTheNextOne() async throws {
+        let contacts = try [key(1), key(2)]
+        let (wallet, next) = try (makeWallet(contacts), makeWallet(contacts))
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { [source] in
+            $0.duringAsk = {
+                source.update { $0.isReady = false }
+                await lists.walletClosed()
+                await lists.afterReceive(next)
+            }
+        }
+
+        await lists.paymentsChanged()
+        XCTAssertEqual(source.update { $0.asked.count }, 1, "No more is asked for the closed wallet")
+
+        source.update {
+            $0.asked = []
+            $0.isReady = true
+        }
+        await receive(lists, next)
+        XCTAssertEqual(source.update { $0.asked }.sorted(), ["bcrt1qlist1", "bcrt1qlist2"], "The next one asks about each itself")
     }
 
     func testAnAddressOnlyTheServerKnowsAsPaidStaysDueUntilItsListIsReplaced() async throws {

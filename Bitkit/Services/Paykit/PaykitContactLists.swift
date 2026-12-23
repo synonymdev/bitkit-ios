@@ -163,8 +163,9 @@ actor PaykitContactLists {
         /// Nil with USDT off; throws while its wallet isn't ready.
         var usdtAddress: @Sendable () async throws -> String?
         var usedAddresses: @Sendable (_ among: Set<String>) async throws -> Set<String>
-        /// Whether the server shows money on the address now, for one request. Also false when it can't be asked.
-        var isFunded: @Sendable (_ address: String) async -> Bool
+        /// Whether the server shows money on the address now, for one request. Throws when it can't be asked. The node also says
+        /// no when the server doesn't answer.
+        var isFunded: @Sendable (_ address: String) async throws -> Bool
         var receivedPaymentHashes: @Sendable () async -> Set<String>
         var isWatched: @Sendable (_ address: String) -> Bool
         /// Whether no other phone on this wallet may have given out the address `contact` got here.
@@ -230,6 +231,8 @@ actor PaykitContactLists {
     private var endedRemovals: Set<String> = []
     private var sending: [String: Task<Void, Error>] = [:]
     private var retries: [String: Retry] = [:]
+    /// The addresses the server showed money on since the wallet opened.
+    private var funded: Set<String> = []
     /// When the server last showed no money on an address, since the wallet opened.
     private var unfundedAt: [String: UInt64] = [:]
     /// The last invoice named no way to reach this wallet, so none is made until its rails change.
@@ -321,6 +324,7 @@ actor PaykitContactLists {
         removed = []
         endedRemovals = []
         retries = [:]
+        funded = []
         unfundedAt = [:]
         isUnreachable = false
         contactsChanged()
@@ -586,19 +590,22 @@ actor PaykitContactLists {
     /// The activities never show where a payment went whose event the app lost, as when it ended in that moment. The server
     /// does, with a request per address, so each is asked about once the wallet opens and then once a day.
     private func fundedAddresses(among addresses: Set<String>) async -> Set<String> {
+        guard let wallet else { return [] }
         let now = sources.now()
-        var funded: Set<String> = []
-        for address in addresses where unfundedAt[address].map({ $0 + Self.balanceMaxAgeSecs <= now }) ?? true {
-            // A closing wallet waits for the pass, to withdraw the lists.
-            guard wallet != nil else { break }
-            // Before the request, as the wallet can close and open again meanwhile.
-            unfundedAt[address] = now
-            if await sources.isFunded(address) {
-                unfundedAt[address] = nil
-                funded.insert(address)
+        for address in addresses.subtracting(funded) {
+            if let askedAt = unfundedAt[address], (askedAt ..< askedAt + Self.balanceMaxAgeSecs).contains(now) {
+                continue
+            }
+            let isFunded = try? await sources.isFunded(address)
+            // The wallet closed meanwhile, and another may be open. Closing waits for the pass, so nothing more is asked.
+            guard let open = self.wallet, (open as AnyObject) === (wallet as AnyObject) else { return [] }
+            switch isFunded {
+            case true?: funded.insert(address)
+            case false?: unfundedAt[address] = now
+            case nil: break
             }
         }
-        return funded
+        return addresses.intersection(funded)
     }
 
     private func usdtAddress() async -> (address: String?, isKnown: Bool) {
@@ -632,7 +639,7 @@ extension PaykitContactLists.Sources {
             Env.isUsdtEnabled && UsdtPreference.isEnabled() ? try await PaykitUsdtLiveRail.shared.ownAddress() : nil
         },
         usedAddresses: { try await CoreService.shared.utility.usedAddresses(among: $0) },
-        isFunded: { await ((try? CoreService.shared.utility.getAddressBalance(address: $0)) ?? 0) > 0 },
+        isFunded: { try await CoreService.shared.utility.getAddressBalance(address: $0) > 0 },
         receivedPaymentHashes: { await PaykitLivePaymentRails.shared.receivedPaymentHashes() },
         isWatched: { address in
             let types = LightningService.addressTypeStateFromUserDefaults()
