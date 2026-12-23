@@ -651,10 +651,9 @@ extension ChannelFreeRailTests {
         let expiresAt = try Self.invoiceExpiresAt()
         Bitkit.LightningService.shared.now = { Date(timeIntervalSince1970: expiresAt - 600) }
         rail.balanceSats = 100_000
-        rail.errorAfterSubmission = await Bitkit.SparkManager.bolt11SendFailure(
+        rail.errorAfterSubmission = Bitkit.SparkManager.bolt11SendFailure(
             SdkError.SparkError("Tree service error: generic error: Failed to select leaves after all retries"),
-            isReusedKey: false,
-            isUnsent: { true }
+            isReusedKey: false
         )
         do {
             _ = try await Bitkit.LightningService.shared.send(bolt11: Self.invoice)
@@ -665,24 +664,22 @@ extension ChannelFreeRailTests {
         rail.errorAfterSubmission = nil
     }
 
-    func testAShortBalanceTheOperatorsCantRuleOutHoldsTheInvoice() async throws {
+    func testAShortBalanceOnceTheSendBeganHoldsTheInvoice() async throws {
         let hash = try String(Bolt11Invoice.fromStr(invoiceStr: Self.invoice).paymentHash())
         let service = Bitkit.LightningService.shared
         let expiresAt = try Self.invoiceExpiresAt()
         service.now = { Date(timeIntervalSince1970: expiresAt - 600) }
         rail.balanceSats = 100_000
-        for isUnsent in [true, false] {
-            rail.errorAfterSubmission = await Bitkit.SparkManager.bolt11SendFailure(
-                SdkError.InsufficientFunds(tokenIdentifier: nil), isReusedKey: false, isUnsent: { isUnsent }
-            )
-            do {
-                _ = try await service.send(bolt11: Self.invoice)
-                XCTFail("Expected the send to fail")
-            } catch {
-                XCTAssertEqual(error is Bitkit.ChannelFreeRailSendRefused, isUnsent, "\(error)")
-            }
-            XCTAssertEqual(service.railSendHolds[hash] == nil, isUnsent)
+        rail.errorAfterSubmission = Bitkit.SparkManager.bolt11SendFailure(
+            SdkError.InsufficientFunds(tokenIdentifier: nil), isReusedKey: false
+        )
+        do {
+            _ = try await service.send(bolt11: Self.invoice)
+            XCTFail("Expected the send to stay in doubt")
+        } catch {
+            XCTAssertFalse(error is Bitkit.ChannelFreeRailSendRefused, "\(error)")
         }
+        XCTAssertNotNil(service.railSendHolds[hash])
         rail.errorAfterSubmission = nil
 
         await assertRefusedAsDuplicate()
