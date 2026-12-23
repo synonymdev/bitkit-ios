@@ -366,7 +366,10 @@ final class PaykitWalletService: Sendable {
             feedReads.away()
             PaykitStoreBackups.shared.closed()
         },
-        gone: { NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil) }
+        gone: {
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
+        }
     )
 
     /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.

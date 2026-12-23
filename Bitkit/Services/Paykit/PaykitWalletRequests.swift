@@ -1264,8 +1264,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Marks the sent requests whose money arrived, with or without a proof. Runs when this wallet's payments change, and
-    /// after a `receive` while the wallet couldn't answer yet.
+    /// Marks the sent requests whose money arrived, with or without a proof. Runs when this wallet's payments change, after
+    /// the first `receive` of each opening, and after later ones while the wallet couldn't answer yet.
     func checkReceivedPayments() async {
         let starts = lock.withLock {
             isReceivedCheckWanted = true
@@ -1287,7 +1287,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     private func markReceivedPayments() async {
-        guard await wallet() != nil, let saved = try? lock.withLock({ try orders.load() }) else { return }
+        guard await wallet() != nil, let saved = try? lock.withLock({ try orders.load() }) else {
+            lock.withLock { isReceivedCheckOwed = true }
+            return
+        }
         // A payment can still arrive after the expiry, so an expired request is watched for another day.
         let watchedUntil = now().addingTimeInterval(-24 * 60 * 60)
         var payments: [UUID: PaykitReceivedPayment] = [:]
@@ -1401,6 +1404,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func walletClosed() async {
         await outcomesHandled()
         await ordersSettled()
+        // A payment can arrive before the next one opens.
+        lock.withLock { isReceivedCheckOwed = true }
         locksReaders().walletClosed()
     }
 

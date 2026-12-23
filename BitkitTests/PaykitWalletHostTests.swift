@@ -3,6 +3,7 @@ import BitkitCore
 import CryptoKit
 import os
 import Paykit
+import SQLite3
 import SwiftUI
 import XCTest
 
@@ -47,6 +48,10 @@ final class PaykitWalletStoreTests: XCTestCase {
         private let lock = NSLock()
         private var expirations: [Int: () -> Void] = [:]
         private var count = 0
+        /// Runs while the store asks for its time, with what iOS calls when that ends.
+        var onBegin: (@escaping () -> Void) -> Void = { _ in }
+        /// Whether iOS gives no time, as in the background once it ran out.
+        var isRefusing = false
 
         var running: Int {
             lock.withLock { expirations.count }
@@ -56,12 +61,14 @@ final class PaykitWalletStoreTests: XCTestCase {
             let (begin, end) = (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask)
             Bitkit.BackgroundTime.beginTask = { name, expiration in
                 // Other work of the app takes its own.
-                guard name == "paykit store" else { return .invalid }
-                return self.lock.withLock {
+                guard name == "paykit store", !self.isRefusing else { return .invalid }
+                let id = self.lock.withLock {
                     self.count += 1
                     self.expirations[self.count] = expiration
-                    return UIBackgroundTaskIdentifier(rawValue: self.count)
+                    return self.count
                 }
+                self.onBegin(expiration)
+                return UIBackgroundTaskIdentifier(rawValue: id)
             }
             Bitkit.BackgroundTime.endTask = { id in self.lock.withLock { self.expirations[id.rawValue] = nil } }
             return { (Bitkit.BackgroundTime.beginTask, Bitkit.BackgroundTime.endTask) = (begin, end) }
@@ -88,6 +95,79 @@ final class PaykitWalletStoreTests: XCTestCase {
         XCTAssertEqual(background.running, 0)
         XCTAssertThrowsError(try store.get(namespace: "ns", key: Data([1])))
         XCTAssertTrue(try PaykitWalletStore(directory: directory).acquire(namespace: "ns", owner: Data([2])), "Its lock is free")
+    }
+
+    func testAStoreWhoseTimeEndsBeforeItOpensStaysClosed() throws {
+        let endings: [(@escaping () -> Void) -> Void] = [
+            { expiration in expiration() },
+            { expiration in
+                let ended = DispatchSemaphore(value: 0)
+                DispatchQueue.global().async {
+                    expiration()
+                    ended.signal()
+                }
+                ended.wait()
+            },
+        ]
+        for ending in endings {
+            let background = FakeBackground()
+            let restore = background.install()
+            defer { restore() }
+            background.onBegin = ending
+
+            XCTAssertThrowsError(try PaykitWalletStore(directory: directory), "Nobody would take it back anymore")
+
+            XCTAssertEqual(background.running, 0)
+        }
+        XCTAssertTrue(try PaykitWalletStore(directory: directory).acquire(namespace: "ns", owner: Data([1])))
+    }
+
+    func testAStoreWhoseTimeEndsWhileItOpensIsFreeRightAfter() throws {
+        let background = FakeBackground()
+        let restore = background.install()
+        defer { restore() }
+        // Another process holds the database, so the opening waits.
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var other: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(PaykitWalletStore.databaseUrl(in: directory).path, &other), SQLITE_OK)
+        defer { sqlite3_close(other) }
+        XCTAssertEqual(sqlite3_exec(other, "CREATE TABLE other (k); BEGIN EXCLUSIVE", nil, nil, nil), SQLITE_OK)
+        let (asked, opened, expired) = (expectation(description: "asked"), expectation(description: "opened"), expectation(description: "expired"))
+        background.onBegin = { _ in asked.fulfill() }
+        let opening = OSAllocatedUnfairLock<Result<PaykitWalletStore, Error>?>(initialState: nil)
+        DispatchQueue.global().async { [directory] in
+            let result = Result { try PaykitWalletStore(directory: directory!) }
+            opening.withLock { $0 = result }
+            opened.fulfill()
+        }
+        wait(for: [asked], timeout: 5)
+        Thread.sleep(forTimeInterval: 0.2)
+
+        DispatchQueue.global().async {
+            background.expire()
+            expired.fulfill()
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(sqlite3_exec(other, "COMMIT", nil, nil, nil), SQLITE_OK)
+        wait(for: [opened, expired], timeout: 10)
+
+        let store = try XCTUnwrap(opening.withLock { $0 }).get()
+        XCTAssertTrue(store.isRevoked)
+        XCTAssertThrowsError(try store.acquire(namespace: "ns", owner: Data([1])))
+        XCTAssertEqual(background.running, 0)
+    }
+
+    func testAStoreStaysClosedWhenIOSGivesItNoTime() throws {
+        let background = FakeBackground()
+        let restore = background.install()
+        defer { restore() }
+        background.isRefusing = true
+
+        XCTAssertThrowsError(try PaykitWalletStore(directory: directory))
+
+        // The notification extension has no time to ask for: iOS lets it run until it has ended.
+        Bitkit.BackgroundTime.beginTask = nil
+        XCTAssertTrue(try PaykitWalletStore(directory: directory).acquire(namespace: "ns", owner: Data([1])))
     }
 
     func testAStoreNobodyUsesTakesNoBackgroundTime() throws {

@@ -3161,6 +3161,40 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(reads.count, 3)
     }
 
+    /// The wallet is closed while the app is in the background, and the payment's activity is the last change for a while.
+    func testAPaymentThatArrivesWhileTheWalletIsClosedIsFoundOnceItIsOpenAgain() async {
+        let paid = PaykitReceivedPayment(rail: .onchain, paidAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
+        for (toldToHost, changesPayments) in [(true, true), (true, false), (false, true)] {
+            await start(sentOrder(), .requested)
+            let isOpen = OSAllocatedUnfairLock(initialState: true)
+            let payment = OSAllocatedUnfairLock<PaykitReceivedPayment?>(initialState: nil)
+            let reads = Counter()
+            let host = host(received: PaykitReceivedPayments { _ in
+                _ = reads.next()
+                return payment.withLock { $0 }
+            }, openWallet: { [wallet] in isOpen.withLock { $0 } ? wallet : nil })
+            await host.afterReceive(wallet)
+            await host.afterReceive(wallet)
+            XCTAssertEqual(reads.count, 1)
+
+            isOpen.withLock { $0 = false }
+            if toldToHost {
+                await host.walletClosed()
+            }
+            payment.withLock { $0 = paid }
+            if changesPayments {
+                await host.checkReceivedPayments()
+            }
+            XCTAssertNil(orders.saved.first?.paidAtMs)
+            isOpen.withLock { $0 = true }
+            await host.afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.first?.paidAtMs, paid.paidAtMs, "told \(toldToHost), changes \(changesPayments)")
+            await host.afterReceive(wallet)
+            XCTAssertEqual(reads.count, 2, "Each opening looks once")
+        }
+    }
+
     func testARequestLongExpiredIsLookedForOncePerLaunch() async {
         await start(sentOrder(expiresAt: paidAt), .requested)
         let reads = Counter()
