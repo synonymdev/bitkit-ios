@@ -153,38 +153,48 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// would hold up. One pass at a time.
     @discardableResult
     func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet) -> Task<Void, Never> {
-        lock.withLock { isReadNew = true }
-        return startPass(wallet)
+        lock.withLock {
+            isReadNew = true
+            return startPass(wallet)
+        }
     }
 
+    /// Called with the lock held.
     private func startPass(_ wallet: PaykitAutomaticPaymentsWallet) -> Task<Void, Never> {
-        lock.withLock {
-            if let pass {
-                isAnotherPassDue = true
-                return pass
-            }
-            let next = Task { await self.runPasses(wallet) }
-            pass = next
-            return next
+        if let pass, !pass.isCancelled {
+            isAnotherPassDue = true
+            return pass
         }
+        let stopped = pass
+        let next = Task {
+            await stopped?.value
+            await self.runPasses(wallet)
+        }
+        pass = next
+        return next
     }
 
     /// The app is in front again, the node can pay again or an Allowance changed: what waited for that is paid without
     /// waiting for the feed's next read. A wallet whose first read isn't done yet pays after it.
     @discardableResult
     func payWaiting() async -> Task<Void, Never>? {
-        guard let wallet = await wallet(), lock.withLock({ reconciled === wallet as AnyObject }) else { return nil }
-        return startPass(wallet)
+        guard let wallet = await wallet() else { return nil }
+        return lock.withLock { reconciled === wallet as AnyObject ? startPass(wallet) : nil }
     }
 
-    /// The wallet closes: no further payment starts. One under way goes on, and the close waits for it.
+    /// The wallet closes: no further payment starts. One under way goes on, and the close waits for it with `ended`.
     func stop() {
         lock.withLock {
             pass?.cancel()
-            pass = nil
             isAnotherPassDue = false
             isReadNew = false
+            reconciled = nil
         }
+    }
+
+    /// Returns once a stopped pass has ended, so nothing of it reaches the next wallet or a store that was removed.
+    func ended() async {
+        await lock.withLock { pass }?.value
     }
 
     /// A sign-out or a wipe: the next identity's requests start afresh.
@@ -309,8 +319,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
         do {
             guard case .done = try await wallet.finishReconciliation() else { return false }
-            lock.withLock { reconciled = wallet as AnyObject }
-            return true
+            return lock.withLock {
+                guard !Task.isCancelled else { return false }
+                reconciled = wallet as AnyObject
+                return true
+            }
         } catch {
             Logger.warn("Earlier payments not settled yet: \(PaykitWalletService.describe(error))", context: Self.context)
             return false
@@ -555,7 +568,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private func handBack(_ candidate: Candidate, forGood: Bool) {
         lock.withLock { handedBack[candidate.request.id.key] = candidate.paying }
-        if forGood, !Task.isCancelled {
+        if forGood {
             leaveToUser(candidate.request.id)
         }
         Self.notifyRequestsChanged()

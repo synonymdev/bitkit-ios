@@ -1109,6 +1109,49 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(told.withLock { $0 }, [])
     }
 
+    func testTheCloseWaitsForAPassThatStillEnds() async throws {
+        payer.answer(.success(.refused(code: "destination_changed")))
+        payer.holdNext()
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await wallet.set(requests: [request])
+        service.afterReceive(wallet)
+        await payer.waitUntilHeld()
+
+        service.stop()
+        let hasEnded = OSAllocatedUnfairLock(initialState: false)
+        let close = Task {
+            await service.ended()
+            hasEnded.withLock { $0 = true }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(hasEnded.withLock { $0 })
+        await payer.release()
+        await close.value
+
+        let state = try file.load()
+        XCTAssertEqual(state.manualRequests, [request.id.key], "What the payment found out holds after the close")
+        try FileManager.default.removeItem(at: file.url)
+        service.reset()
+        try await Task.sleep(for: .milliseconds(50))
+        let isBack = FileManager.default.fileExists(atPath: file.url.path)
+        XCTAssertFalse(isBack, "Nothing is written once the store is gone")
+    }
+
+    func testAWalletThatClosesPaysNothingThatWaited() async throws {
+        canPay.withLock { $0 = false }
+        let service = try await service(paying: [allowance()])
+        try await read([request()], by: service)
+
+        service.stop()
+        canPay.withLock { $0 = true }
+        let pass = await service.payWaiting()
+        await pass?.value
+
+        XCTAssertNil(pass)
+        XCTAssertEqual(payer.payments, [])
+    }
+
     func testAReadWhileAPassRunsStartsOneMoreAfterIt() async throws {
         let service = try await service(paying: [allowance()])
         try await wallet.set(requests: [request(1)])
