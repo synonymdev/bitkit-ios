@@ -63,7 +63,7 @@ final class SubscriptionsModel {
         guard case let .incoming(request) = proposal.id else { throw PaykitRequestsError.unknownRequest }
         try await host.acceptSubscription(request, isHoldShown: proposal.isHeld)
         let accepted = try await host.subscriptions()
-        guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring }) else {
+        guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
         }
         return try? await host.incomingRequests().first { $0.requestId == request && $0.isPayable }

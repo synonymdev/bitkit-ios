@@ -109,8 +109,10 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         )
     }
 
-    private func subscription(_ hash: UInt8, status: RecurringRequestStatus = .subscribed) throws -> PaykitSubscription {
-        try XCTUnwrap(PaykitSubscription(recurring(hash, status: status), payee: payee))
+    private func subscription(_ hash: UInt8, status: RecurringRequestStatus = .subscribed, divergent: Bool = false) throws -> PaykitSubscription {
+        var request = recurring(hash, status: status)
+        request.divergent = divergent
+        return try XCTUnwrap(PaykitSubscription(request, payee: payee))
     }
 
     /// The payments due on the subscription's second day.
@@ -172,6 +174,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             FakeHost(subscriptions: [[proposal]]),
             FakeHost(subscriptions: [[subscription(1, status: .cancelled)]]),
             FakeHost(subscriptions: [[subscription(2)]]),
+            FakeHost(subscriptions: [[subscription(1, divergent: true)]]),
         ]
         for (index, host) in hosts.enumerated() {
             do {
