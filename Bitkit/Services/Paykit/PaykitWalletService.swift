@@ -1019,8 +1019,9 @@ final class PaykitWalletService: Sendable {
         do {
             switch try await wallet.finishReconciliation() {
             case let .done(report):
-                if report != nil {
-                    Logger.info("Reconciled a restored Paykit wallet", context: context)
+                if let report {
+                    // `paymentOutcomes` has the same ones, which are handled after this read.
+                    Logger.info("Reconciled a restored Paykit wallet, resolved=\(report.resolved.count)", context: context)
                     PaykitStoreBackups.shared.changed()
                 }
                 return true
