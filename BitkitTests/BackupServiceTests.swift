@@ -2355,6 +2355,45 @@ final class LegacyPaykitWalletBackupTests: XCTestCase {
         XCTAssertEqual(try readByThreeTwo(kept.paymentState(activeOnchainAttempt: nil)).requestIdsPaidOnchain(by: payer), ["r"])
     }
 
+    func testASendThatFinishesWhileTheWalletIsBackedUpGoesUpAsPaid() async throws {
+        let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        var accepted = try requestAttempt(payer: payer).restored(wallet: wallet)
+        accepted.status = .accepted
+        let memory = MemoryLegacyStorage()
+        memory.proofs = try JSONEncoder().encode(["proofs": [localProof(payer: payer)]])
+        let attempts = OnchainSendAttemptService(store: MemoryAttemptStore(), legacyPaykit: memory.storage)
+        try await attempts.restoreBackup(accepted)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var uploaded: Data?
+        let (wallet, txid, remote) = try (wallet, XCTUnwrap(accepted.txid), backupPaying(payer: payer))
+        let service = BackupService(
+            defaults: defaults,
+            legacyPaykit: memory.storage,
+            onchainAttempts: attempts,
+            attemptWallet: {
+                // The upload has begun when the send finishes, and hasn't read the send yet.
+                try await attempts.acknowledgeLocalFollowup(txid: txid)
+                return wallet
+            },
+            uploadBackup: { _, data in uploaded = data },
+            walletRestoreGate: WalletBackupRestoreGate(load: { nil }, store: { _ in }, clear: {}),
+            fetchBackup: { _ in remote }
+        )
+        let usdtWallet = await UsdtWalletManager(
+            storageDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(suite), rpcUrl: nil, bundlerUrl: nil,
+            loadCredentials: { throw CancellationError() }
+        )
+        await MainActor.run { service.usdtWallet = usdtWallet }
+
+        try await service.persistWalletBackup()
+
+        let read = try readByThreeTwo(JSONDecoder().decode(WalletBackupV1.self, from: XCTUnwrap(uploaded)).paykitPaymentState)
+        XCTAssertNil(read.activeOnchainAttempt)
+        XCTAssertEqual(read.requestIdsPaidOnchain(by: payer), ["r"], "3.2.1 would offer the paid request again")
+    }
+
     func testARequestAnotherPhonePaidCountsAsPaidOnceThisPhoneHasNoSendForItUnderWay() async throws {
         let payer = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
         for isTaken in [true, false] {
