@@ -52,7 +52,8 @@ final class LegacyPaykitImport {
     private struct Old {
         let state: LegacyPaykitBackup
         /// The wallet backup's copy while the homeserver doesn't answer. Whom the user added back on 3.2 after that copy was made
-        /// would stay blocked for good, so it blocks nobody.
+        /// would stay blocked for good, so it blocks nobody. Also nothing at all, while the homeserver has no state and the
+        /// backup, which can still name someone, couldn't be read.
         var isOutdated = false
         /// Surely all there is.
         var isAll = false
@@ -146,8 +147,8 @@ final class LegacyPaykitImport {
     }
 
     /// Takes over what is still missing for `publicKey`. Returns whether everyone the user deleted on 3.2 is blocked and the
-    /// contacts' names are saved, so that others may save contacts too: false while the wallet is closed, a failed run waits
-    /// or the homeserver doesn't answer.
+    /// contacts' names are saved, so that others may save contacts too: false while the wallet is closed, a failed run waits,
+    /// the homeserver doesn't answer, or it has no state and the wallet backup can't be read.
     /// Whatever a run cut short did stays, and the next one goes on from there.
     func run(
         for publicKey: String, contactsSaved: () async -> Void = {}, isStillCurrent: @escaping @MainActor @Sendable () -> Bool
@@ -319,7 +320,7 @@ final class LegacyPaykitImport {
             return Old(state: copy)
         }
         let nothing = LegacyPaykitBackup(contacts: [], blockedPublicKeys: [], paymentAttempts: [], receipts: [])
-        return Old(state: nothing, isAll: backup != nil && generation == nil)
+        return Old(state: nothing, isOutdated: backup == nil, isAll: backup != nil && generation == nil)
     }
 
     /// The homeserver answered with a state no later try reads.

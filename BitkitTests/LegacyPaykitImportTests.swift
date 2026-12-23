@@ -98,7 +98,7 @@ final class LegacyPaykitImportTests: XCTestCase {
         }
     }
 
-    private let wallet = FakeWallet()
+    private var wallet = FakeWallet()
     private var defaults: UserDefaults!
     private let saved = OSAllocatedUnfairLock<Data?>(initialState: nil)
     private let isLocked = OSAllocatedUnfairLock(initialState: false)
@@ -657,18 +657,48 @@ final class LegacyPaykitImportTests: XCTestCase {
         XCTAssertTrue(try isDone)
         XCTAssertEqual(try store.current().legacyContactNames(of: PaykitWalletContacts.peer(Self.owner)), [:])
 
-        for (generation, backup, saves) in [
-            (UInt64(1), Result<LegacyPaykitWalletBackup, Error>.success(LegacyPaykitWalletBackup()), false),
-            (nil, backupWithCopy(), true), (nil, .failure(Dropped()), true),
+        for (generation, backup, isRead, saves) in [
+            (UInt64(1), Result<LegacyPaykitWalletBackup, Error>.success(LegacyPaykitWalletBackup()), true, false),
+            (nil, backupWithCopy(), true, true), (nil, .failure(Dropped()), false, false),
         ] {
             saved.withLock { $0 = nil }
+            wallet = FakeWallet()
             savedGeneration = generation
             walletBackup = backup
             copy = .success(uploaded)
             let isIn = try await run(start())
-            XCTAssertTrue(isIn, "Whatever can be read is in, so the Shop's sellers may come")
+            XCTAssertEqual(isIn, isRead, "Once whatever can be read is in, the Shop's sellers may come")
             XCTAssertFalse(try isDone)
             await assertLists(saved: saves ? [Self.alex, Self.robin] : [], blocked: saves ? [Self.blocked] : [])
+        }
+    }
+
+    func testWithoutAStateTheShopsSellersWaitUntilTheBackupIsRead() async throws {
+        for (backup, saved, blocked) in [
+            (backupWithCopy(), Set([Self.alex, Self.robin]), Set([Self.blocked])),
+            (.success(LegacyPaykitWalletBackup()), [], []),
+        ] {
+            self.saved.withLock { $0 = nil }
+            wallet = FakeWallet()
+            fetches = []
+            walletBackup = .failure(Dropped())
+            copy = .success(uploaded)
+            let legacyImport = start()
+            for _ in 0 ..< 2 {
+                for _ in 0 ..< 2 {
+                    let isIn = try await run(legacyImport)
+                    XCTAssertFalse(isIn, "The backup can still name a seller the user deleted on 3.2")
+                }
+                now += 61
+            }
+            XCTAssertEqual(fetches.count, 2, "Asked again after a minute")
+            XCTAssertFalse(try isDone)
+
+            walletBackup = backup
+            let isIn = try await run(legacyImport)
+
+            XCTAssertTrue(isIn)
+            await assertLists(saved: saved, blocked: blocked)
         }
     }
 
