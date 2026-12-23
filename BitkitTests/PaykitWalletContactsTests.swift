@@ -56,7 +56,7 @@ final class PaykitWalletContactsTests: XCTestCase {
 
     private let reply = ReplyGrant(origin: .app(appId: Data(repeating: 1, count: 16)), atMs: 1, lastUsedMs: nil)
 
-    func testSaveUnblocksOnlyADeniedPeerThenKeepsIt() async throws {
+    func testSaveKeepsThePeerThenUnblocksOnlyADeniedOne() async throws {
         let denied = try key(1)
         let other = try key(2)
         let wallet = FakeWallet(deny: [denied.bytes])
@@ -66,7 +66,7 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         let calls = await wallet.calls
         XCTAssertEqual(calls, [
-            .allowList, .unblock(denied.bytes), .keep(denied.bytes),
+            .allowList, .keep(denied.bytes), .unblock(denied.bytes),
             .allowList, .keep(other.bytes),
         ])
     }
@@ -241,6 +241,22 @@ final class PaykitWalletContactsTests: XCTestCase {
             XCTFail("The failed keep is reported")
         } catch is ListsWallet.Failed {}
         try await assertContact(peer, isListedAndAdmitted: false, in: wallet, "A listed contact can't be added again, and an import skips it")
+
+        try await host.saveContact(publicKey: peer.publicKey)
+        try await assertContact(peer, isListedAndAdmitted: true, in: wallet, "saved again")
+    }
+
+    func testABlockedPeerStaysBlockedWhenSavingItFails() async throws {
+        let peer = try key(1)
+        let wallet = ListsWallet(denied: [peer.bytes], failsFirstKeep: true)
+        let host = PaykitWalletContacts(wallet: { wallet })
+
+        do {
+            try await host.saveContact(publicKey: peer.publicKey)
+            XCTFail("The failed keep is reported")
+        } catch is ListsWallet.Failed {}
+        let denied = try await wallet.allowList().deny
+        XCTAssertEqual(denied, [peer.bytes])
 
         try await host.saveContact(publicKey: peer.publicKey)
         try await assertContact(peer, isListedAndAdmitted: true, in: wallet, "saved again")

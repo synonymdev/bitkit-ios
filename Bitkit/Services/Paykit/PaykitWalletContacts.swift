@@ -42,11 +42,12 @@ struct PaykitWalletContacts: PaykitContactsHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet()
         let denied = try await allowList(wallet).deny
+        // The block goes last, so a save cut short leaves it as it was.
+        try await wallet.keepPeer(peer: peer)
         if denied.contains(peer) {
             try await wallet.unblock(peer: peer)
             denyListRead(Set(denied).subtracting([peer]), wallet as AnyObject)
         }
-        try await wallet.keepPeer(peer: peer)
     }
 
     func saveContactUnlessBlocked(publicKey: String, isDeleted: @escaping @Sendable () -> Bool) async throws -> Bool {
