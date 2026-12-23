@@ -559,8 +559,10 @@ final class PaykitWalletService: Sendable {
         case .clockSkew: ("clock_skew", false)
         case .peerEquivocation: ("peer_equivocation", false)
         case .denyListChangeRefused: ("deny_list_change_refused", false)
-        case .listsUnverified: ("lists_unverified", false)
-        case .listsDiffer: ("lists_differ", false)
+        case let .listsUnverified(kept, replies, contributed, leftOut):
+            ("lists_unverified kept=\(kept) replies=\(replies) contributed=\(contributed) left_out=\(leftOut)", true)
+        case let .listsDiffer(added, unverifiedKeptPeers, withdrawnCodes):
+            ("lists_differ added=\(added) unverified_kept_peers=\(unverifiedKeptPeers) withdrawn_codes=\(withdrawnCodes)", true)
         case .other: ("other", false)
         }
     }
