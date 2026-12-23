@@ -57,9 +57,13 @@ final class AppResetTests: XCTestCase {
         var steps: [String] = []
 
         await cleanup.run { _ in steps.append("first") }
-        await cleanup.run { _ in steps.append("second") }
+        let answer = await cleanup.run { _ in
+            steps.append("second")
+            return "answer"
+        }
 
         XCTAssertEqual(steps, ["first", "second"])
+        XCTAssertEqual(answer, "answer")
     }
 
     func testABoundedWaitThatRunsOverFailsTheStep() async {
