@@ -2195,7 +2195,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     func testARequestWhosePaymentFailedIsCancelledAsPaykitRejectsNoAcceptedOne() async throws {
-        await wallet.set(rejectError: .NotSent(failure: PaykitFakeFailure(code: "usage")))
+        await wallet.set(rejectError: .NotSent(failure: PaykitFakeFailure(code: "already_accepted")))
 
         try await host().decline(requestId)
 
@@ -2209,6 +2209,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let refusals: [WalletError] = [
             .RetryLater(failure: PaykitFakeFailure(code: "payment_in_progress")),
             .NeedsUser(failure: PaykitFakeFailure(code: "may_be_paid_reconcile")),
+            .NotSent(failure: PaykitFakeFailure(code: "usage")),
         ]
         for refusal in refusals {
             await wallet.set(rejectError: refusal)

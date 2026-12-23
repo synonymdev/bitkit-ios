@@ -822,7 +822,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await stop(id) { wallet in
             do {
                 return try await wallet.rejectRequest(id: id, reason: nil)
-            } catch let WalletError.NotSent(failure) where failure.code() == "usage" {
+            } catch let WalletError.NotSent(failure) where failure.code() == "already_accepted" {
                 // An earlier payment accepted the request and then failed, and Paykit ends an accepted one with a cancel.
                 return try await wallet.cancelRequest(id: id, reason: nil)
             }
