@@ -7,6 +7,7 @@ import Paykit
 struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     enum Notice: Equatable {
         case paid
+        case paidAutomatically(counterparty: String, sats: UInt64)
         case failed
         /// Failed for a reason the user is told.
         case refused(PaykitPaymentRefusal)
@@ -84,11 +85,12 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         contacts.forget(payment: id)
     }
 
-    /// What the user is told about `outcome`; nil while it can still change on its own.
-    static func notice(for outcome: PaymentOutcome, attempt: PaykitMethodAttempt?) -> Notice? {
+    /// What the user is told about `outcome`; nil while it can still change on its own, and for an automatic payment that
+    /// failed, whose request opens for the user instead.
+    static func notice(for outcome: PaymentOutcome, payment: PaymentEntry? = nil, attempt: PaykitMethodAttempt?) -> Notice? {
         switch PaykitOutcomeRank(outcome) {
-        case .paid: .paid
-        case .failed: attempt?.refusal.map { .refused($0) } ?? .failed
+        case .paid: paidNotice(payment: payment, attempt: attempt)
+        case .failed: attempt?.allowance == nil ? attempt?.refusal.map { .refused($0) } ?? .failed : nil
         case .needsCheck: .needsCheck
         case .open: nil
         }
@@ -113,9 +115,9 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         case .open:
             break
         }
-        guard !isShown, let notice = Self.notice(for: outcome, attempt: attempt) else { return }
+        guard !isShown, let notice = Self.notice(for: outcome, payment: payment, attempt: attempt) else { return }
         // A payment that needs a check is always told, whatever the app told before.
-        if notice != .needsCheck, await isToldByApp(attemptId, notice == .paid) {
+        if notice != .needsCheck, await isToldByApp(attemptId, PaykitOutcomeRank(outcome) == .paid) {
             return
         }
         await notify(notice)
@@ -125,6 +127,13 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         try checks.save(PaykitPaymentCheck(
             attemptId: attempt.attemptId, requestHash: id?.request.requestHash, periodStart: id?.periodStart, activity: activity(of: attempt)
         ))
+    }
+
+    private static func paidNotice(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) -> Notice {
+        guard let payment, let attempt, attempt.allowance != nil, let sats = attempt.sats,
+              let counterparty = try? PaykitWalletContacts.publicKey(payment.payee)
+        else { return .paid }
+        return .paidAutomatically(counterparty: counterparty, sats: sats)
     }
 
     /// The activity an attempt made, once its rail gave one.
@@ -170,6 +179,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                 description: t("wallet__payment_request_paid"),
                 accessibilityIdentifier: "PaymentRequestPaidToast"
             ))
+        case let .paidAutomatically(counterparty, sats):
+            PaykitWalletAllowances.tell(.paidAutomatically(counterparty: counterparty, sats: sats))
         case .failed:
             showFailure(t("wallet__payment_request_failed"))
         case let .refused(refusal):
