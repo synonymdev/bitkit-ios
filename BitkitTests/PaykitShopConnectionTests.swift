@@ -155,6 +155,22 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertTrue(manager.accounts.isEmpty)
     }
 
+    /// As after a sign-out or wipe: another pubky's wallet can be open by then.
+    @MainActor
+    func testNothingIsSignedOrSentOnceThePaykitWalletCloses() async {
+        let manager = makeManager()
+        var shop = FakeShopApproval(manager: manager) { _ in XCTFail("Nothing must be sent") }
+        shop.sign = { _, _ in
+            XCTFail("Nothing must be signed")
+            return Data()
+        }
+        shop.host.onReview = { [host = shop.host] in host.wallet?.close() }
+
+        await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl()) }
+        XCTAssertTrue(manager.accounts.isEmpty)
+        XCTAssertEqual(shop.host.calls, ["review"])
+    }
+
     @MainActor
     func testLinkPaykitRefusesGetsNothing() async {
         let manager = makeManager()

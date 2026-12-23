@@ -100,7 +100,10 @@ struct PaykitShopConnection {
                 let answer = if let made {
                     made
                 } else {
-                    try await makeAnswer(account: account, shop: shop, seller: seller, usdtAddress: isUsdtEnabled() ? sharedAddress : nil)
+                    // In the wallet of the approval, so its app signs and no other pubky's.
+                    try await signer.wallet.run { _ in
+                        try await makeAnswer(account: account, shop: shop, seller: seller, usdtAddress: isUsdtEnabled() ? sharedAddress : nil)
+                    }
                 }
                 answers.byRequest[shop.requestHash] = answer
                 try await deliver(request.rawUrl, claim, answer.message)
