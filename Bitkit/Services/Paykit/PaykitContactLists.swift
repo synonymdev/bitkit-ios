@@ -143,6 +143,8 @@ actor PaykitContactLists {
     static let unsentInvoiceMaxAgeSecs: UInt64 = 60 * 60
     /// How long an address the server showed no money on isn't asked about again.
     static let balanceMaxAgeSecs: UInt64 = 24 * 60 * 60
+    /// How long after a sync the server counts as reachable. The node syncs every ten seconds.
+    static let syncMaxAgeSecs: UInt64 = 60
     /// How long the contacts as last read are used, which another app of the identity may have changed since.
     static let contactsReadPauseSecs: UInt64 = 15 * 60
 
@@ -178,6 +180,8 @@ actor PaykitContactLists {
         /// Whether the server shows money on the address now, for one request. Throws when it can't be asked. The node also says
         /// no when the server doesn't answer.
         var isFunded: @Sendable (_ address: String) async throws -> Bool
+        /// When the node last reached the server for a sync. Nil if it never did.
+        var lastSync: @Sendable () async -> UInt64?
         /// What the node, or the channel-free rail, received over Lightning. Nil while it can't tell.
         var receivedPaymentHashes: @Sendable (_ onRail: Bool) async -> Set<String>?
         var isWatched: @Sendable (_ address: String) -> Bool
@@ -714,13 +718,21 @@ actor PaykitContactLists {
                 continue
             }
             let isFunded = try? await sources.isFunded(address)
+            // The node also says no when the server doesn't answer. Its syncs fail then too, and so would the next request.
+            let isAnswered = if isFunded == true { true } else { await isServerReachable() }
             // The wallet closed meanwhile, and another may be open. Closing waits for the pass, so nothing more is asked.
             guard isOpen(wallet) else { return [] }
+            guard isAnswered else { break }
             if let isFunded {
                 balanceChecks[address] = (isFunded, now)
             }
         }
         return addresses.filter { balanceChecks[$0]?.isFunded == true }
+    }
+
+    private func isServerReachable() async -> Bool {
+        guard let lastSync = await sources.lastSync() else { return false }
+        return sources.now() <= lastSync + Self.syncMaxAgeSecs
     }
 
     private func isOpen(_ wallet: Any) -> Bool {
@@ -763,6 +775,7 @@ extension PaykitContactLists.Sources {
         },
         usedAddresses: { try await CoreService.shared.utility.usedAddresses(among: $0) },
         isFunded: { try await CoreService.shared.utility.getAddressBalance(address: $0) > 0 },
+        lastSync: { await LightningService.shared.lastOnchainSync() },
         receivedPaymentHashes: { await PaykitLivePaymentRails.shared.receivedPaymentHashes(onRail: $0) },
         isWatched: { address in
             let types = LightningService.addressTypeStateFromUserDefaults()
