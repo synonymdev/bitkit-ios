@@ -646,7 +646,7 @@ final class PaykitRingSignInTests: XCTestCase {
         world.after(seconds) {
             Task {
                 if let visit {
-                    await signIn.pause(for: visit)
+                    await signIn.pause(visit)
                 } else {
                     await signIn.pause()
                 }
@@ -802,27 +802,35 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertTrue(world.hasPendingStore)
     }
 
-    func testLeavingAScreenEndsOnlyTheWaitThatScreenStarted() async throws {
-        let (visit, other) = (PaykitOpenAttempt(), PaykitOpenAttempt())
+    func testLeavingTheScreenThatAskedEndsNothingBitkitGoesOnWithByItself() async throws {
+        let visit = PaykitOpenAttempt()
         let signIn = PaykitRingSignIn(calls: world.calls())
-        // Another screen goes away while this one waits.
-        world.after(10) { Task { await signIn.pause(for: other) } }
-        world.ring = { [world] url in world.after(30) { world.approve(url) } }
-        let waited = await signIn.signIn(pubky: Self.pubky, visit: visit)
-        XCTAssertEqual(waited, .signedIn)
-
-        world.ring = { _ in }
         let left = leave(signIn, after: 30, visit: visit)
         let leaving = await signIn.signIn(pubky: Self.pubky, visit: visit)
         await fulfillment(of: [left], timeout: 10)
         XCTAssertEqual(leaving, .cancelled)
 
-        // Bitkit goes on by itself, whatever screen the user leaves meanwhile, also the one that asked.
         let url = try XCTUnwrap(world.openedLinks.last)
-        world.after(10) { Task { await signIn.pause(for: visit) } }
+        world.after(10) { Task { await signIn.pause(visit) } }
         world.after(30) { [world] in world.approve(url) }
         let resumed = await signIn.resume()
         XCTAssertEqual(resumed?.ending, .signedIn)
+    }
+
+    /// The sign-in is still open then, so a shop that waits for it keeps its turn.
+    func testAResumeThatIsLeftSaysNothingAboutHowTheSignInEnded() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let left = leave(signIn, after: 30)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        await fulfillment(of: [left], timeout: 10)
+        let leftAgain = leave(signIn, after: 30)
+
+        let resumed = await signIn.resume()
+
+        await fulfillment(of: [leftAgain], timeout: 10)
+        XCTAssertNil(resumed)
+        let isOpen = await signIn.isOpen(for: Self.pubky)
+        XCTAssertTrue(isOpen)
     }
 
     func testLeavingBeforeTheWaitBeginsOpensNothingAndKeepsTheSavedRequest() async {
@@ -841,6 +849,20 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.openedLinks.count, 1)
         XCTAssertNotNil(saved)
         XCTAssertEqual(world.saved, saved)
+    }
+
+    /// The screen that is left can say so only once the next one has asked Ring.
+    func testLeavingLateEndsNoNewerWait() async {
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        let earlier = PaykitOpenAttempt()
+        world.ring = { [world] url in
+            await signIn.pause(earlier)
+            world.approve(url)
+        }
+
+        let ending = await signIn.signIn(pubky: Self.pubky)
+
+        XCTAssertEqual(ending, .signedIn)
     }
 
     func testLeavingWhileAnEarlierSignInEndsOpensNothing() async {
@@ -993,7 +1015,7 @@ final class PaykitRingSignInTests: XCTestCase {
         ))
         await lifecycle.start()
 
-        let shutdown = Task { await PaykitWalletService.shutDown(signIn, lifecycle) }
+        let shutdown = Task { await PaykitWalletService.shutDown(signIn, FakeRing().approval(), lifecycle) }
         await fulfillment(of: [closed], timeout: 3)
         await lifecycle.start()
         release.finish()
@@ -1001,6 +1023,27 @@ final class PaykitRingSignInTests: XCTestCase {
 
         let next = await lifecycle.wallet
         XCTAssertNotNil(next, "The identity signed in next keeps its wallet")
+    }
+
+    /// The close lets the calls that run end first, and one of them can be about to open Ring.
+    @MainActor
+    func testAShutdownForgetsAShopRingWasAskedForMeanwhile() async throws {
+        let ring = FakeRing()
+        let shops = ring.approval()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" },
+            close: { _ in
+                try? await Task.sleep(for: .milliseconds(50))
+                try? await shops.ask(link: shopTestAuthUrl(), pubky: ring.pubky, choice: .init(accountName: "account"))
+            },
+            feed: { _ in }, removeStore: {}
+        ))
+        await lifecycle.start()
+
+        await PaykitWalletService.shutDown(PaykitRingSignIn(calls: world.calls()), shops, lifecycle)
+
+        XCTAssertEqual(ring.opened.count, 1)
+        XCTAssertNil(try ring.state())
     }
 
     func testASignInLeftOpenEndsOnceAnotherIdentityIsSetUp() async {

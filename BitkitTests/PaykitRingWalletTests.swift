@@ -84,6 +84,21 @@ final class PaykitRingWalletTests: XCTestCase {
 
         let url = try XCTUnwrap(PaykitRingLink.request(authUrl: link, pubky: Self.pubky, nonce: "n"))
         XCTAssertTrue(url.absoluteString.hasPrefix("pubkyring://pubkyauth://signin_grant?"))
+
+        // What Ring's link adds to a shop's would land in its fragment, the pubky included, so Paykit's refusal has to hold.
+        func parseAsShop(_ url: String) throws -> PubkyAuthRequest {
+            try PubkyAuthRequest.parse(url: url) { read in
+                var request = try readAppRequest(link: read)
+                request.scopes = [.requestLabel(label: "shop-1"), .settlements, .contacts]
+                return request
+            }
+        }
+        XCTAssertNotNil(try parseAsShop(link).shop)
+        for fragment in ["#", "#a", "#&spk=b"] {
+            XCTAssertThrowsError(try parseAsShop(link + fragment), fragment) {
+                XCTAssertEqual($0 as? PubkyAuthRequestError, .unsupportedAppRequest, fragment)
+            }
+        }
     }
 
     func testOnlyAnApprovedStoreReplacesTheOldOne() throws {
@@ -96,12 +111,20 @@ final class PaykitRingWalletTests: XCTestCase {
             try Data(content.utf8).write(to: directory.appendingPathComponent("file"))
         }
 
-        try PaykitRingWallet.adoptStore(from: pending, to: storage)
+        let lists = PaykitContactListFile(url: root.appendingPathComponent("contact-lists.json"))
+        var removals = 0
+        func adopt() throws {
+            try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 })
+        }
+
+        try adopt()
+        XCTAssertEqual(removals, 1, "What was paid from the old store no longer holds back the new one's requests")
         XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
         XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
 
-        XCTAssertThrowsError(try PaykitRingWallet.adoptStore(from: pending, to: storage), "There is no store to install")
+        XCTAssertThrowsError(try adopt(), "There is no store to install")
         XCTAssertEqual(try Data(contentsOf: storage.appendingPathComponent("file")), Data("new".utf8))
+        XCTAssertEqual(removals, 1)
     }
 
     func testASignInIsInstalledOnceItsStoreIsTheWallets() throws {
@@ -146,5 +169,19 @@ final class PaykitRingWalletTests: XCTestCase {
         try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: pending.path)
         try await PaykitWalletService.shared.wipe()
         XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
+    }
+
+    func testTheApprovedStoreStartsWithoutTheOldOnesPaymentLists() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (pending, storage) = (root.appendingPathComponent("pending"), root.appendingPathComponent("paykit"))
+        try fileManager.createDirectory(at: pending, withIntermediateDirectories: true)
+        let lists = PaykitContactListFile(url: storage.appendingPathComponent("contact-lists.json"))
+        try lists.update { $0.lists["alice"] = PaykitContactListRecords.List(address: "bcrt1qlist1", invoice: nil, usdtAddress: nil, madeAt: 1) }
+
+        try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: {})
+
+        XCTAssertEqual(try lists.load(), PaykitContactListRecords())
     }
 }

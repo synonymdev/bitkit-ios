@@ -244,12 +244,17 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data("not json".utf8))
     }
 
-    func testASwapRoutedOnchainPaymentUsesItsHoldPaymentsRow() async throws {
+    func testAnOnchainPaymentUsesTheRowTheActivityShowsForIt() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let checks = PaykitPaymentChecks(url: directory.appendingPathComponent("payment-checks.json"))
         var effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
-        effects.swapHoldHash = { $0 == "swap" ? "feed" : nil }
+        effects.onchainSend = { attemptId in
+            var send = PaykitRailOnchainSend(route: attemptId == "swap" ? .swap : .savings, address: "bcrt1q", sats: 1000, startedAt: 1)
+            send.holdHash = attemptId == "swap" ? "feed" : nil
+            send.candidateTxid = attemptId == "swap" ? nil : "prepared"
+            return send
+        }
         var swap = PaykitMethodAttempt(
             attemptId: "swap", endpoint: "bitcoin-p2wpkh", payload: "bcrt1q", amountValue: "0.00001", rail: .onchain, createdAtMs: 1
         )
@@ -264,6 +269,10 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         try await effects.apply(.uncertain(attemptId: "swap"), payment: nil, attempt: swap, isShown: false)
         XCTAssertEqual(checks.check(activityId: "feed")?.attemptId, "swap")
         XCTAssertNil(checks.check(activityId: "claim"))
+
+        savings.txid = nil
+        try await effects.apply(.uncertain(attemptId: "savings"), payment: nil, attempt: savings, isShown: false)
+        XCTAssertEqual(checks.check(activityId: "prepared")?.attemptId, "savings", "Its broadcast went unanswered, so it may be in the activity")
     }
 
     func testAHardwareWalletsPaymentIsShownInItsOwnActivityWithItsPayee() async throws {
@@ -284,8 +293,9 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let entry = try PaymentEntry(
             attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]),
             payee: BitkitCore.pubkyPublicKeyToBytes(value: BitkitCore.normalizePubkyPublicKey(value: payee)), requestHash: nil, period: nil,
-            amount: PaykitBitcoin.amount(sats: 1000),
-            endpoint: "bitcoin-p2wpkh", stage: .finished, restored: false, paidByMethod: true, recordHeld: false, paid: nil, rate: nil, receipt: nil
+            allowance: nil, amount: PaykitBitcoin.amount(sats: 1000),
+            endpoint: "bitcoin-p2wpkh", stage: .finished, commitPending: false, restored: false, paidByMethod: true, recordHeld: false,
+            paid: nil, rate: nil, receipt: nil
         )
 
         try await effects.apply(failed, payment: entry, attempt: signed, isShown: false)
@@ -325,12 +335,34 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let contacts = PaykitUsdtContacts(defaults: defaults)
-        contacts.set("pk1", forTransfer: "quote-1")
-        XCTAssertEqual(contacts.contact(forTransfer: "quote-1"), "pk1")
+        let publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        let identity = try PaykitWalletContacts.peer(publicKey)
+        let contacts = PaykitUsdtContacts(defaults: defaults, identity: { identity })
+        try contacts.set("pk1", forTransfer: "quote-1")
+        XCTAssertEqual(contacts.contact(forTransfer: "quote-1", of: publicKey), "pk1")
 
-        contacts.restore(["quote-1": "pk0", "quote-2": "pk2"])
-        XCTAssertEqual(contacts.all(), ["quote-1": "pk1", "quote-2": "pk2"], "A restore adds and never replaces")
+        contacts.restore([identity.hex: ["quote-1": "pk0", "quote-2": "pk2"], "other": ["quote-1": "pk3"], "none": [:]])
+        let expected = [identity.hex: ["quote-1": "pk1", "quote-2": "pk2"], "other": ["quote-1": "pk3"]]
+        XCTAssertEqual(contacts.all(), expected, "A restore adds and never replaces")
+        XCTAssertThrowsError(try PaykitUsdtContacts(defaults: defaults, identity: { nil }).set("pk", forTransfer: "quote-3"))
+        XCTAssertEqual(contacts.all(), expected, "Nothing says whose it is")
+    }
+
+    func testContactsOfUsdtTransfersSavedAtOnceAreAllKept() throws {
+        let suite = "PaykitUsdtContactsTests-\(UUID().uuidString)"
+        nonisolated(unsafe) let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        DispatchQueue.concurrentPerform(iterations: 200) { index in
+            let contacts = PaykitUsdtContacts(defaults: defaults, identity: { Data([4]) })
+            if index.isMultiple(of: 2) {
+                try? contacts.set("pk", forTransfer: "sent-\(index)")
+            } else {
+                contacts.restore(["04": ["restored-\(index)": "pk"]])
+            }
+        }
+
+        XCTAssertEqual(PaykitUsdtContacts(defaults: defaults).all()["04"]?.count, 200)
     }
 }
 

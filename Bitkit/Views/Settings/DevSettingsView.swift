@@ -10,6 +10,8 @@ struct DevSettingsView: View {
     @EnvironmentObject var pubkyProfile: PubkyProfileManager
     @EnvironmentObject var wallet: WalletViewModel
 
+    @State private var showPaykitWarning = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             NavigationBar(title: t("settings__dev_title"))
@@ -64,6 +66,30 @@ struct DevSettingsView: View {
                     NavigationLink(value: Route.legacyRnRecovery) {
                         SettingsRow(title: "Legacy Close Recovery")
                             .accessibilityIdentifier("LegacyRnRecovery")
+                    }
+
+                    if PaykitFeatureFlags.isUIAvailable {
+                        SettingsSectionHeader("PAYKIT")
+                            .padding(.top, 16)
+
+                        SettingsRow(
+                            title: "Enable Paykit UI",
+                            rightIcon: nil,
+                            toggle: Binding(
+                                get: { PaykitFeatureFlags.uiSwitch.isOn },
+                                set: { isOn in
+                                    if isOn {
+                                        showPaykitWarning = true
+                                    } else {
+                                        PaykitFeatureFlags.uiSwitch.isOn = false
+                                        app.toast(
+                                            type: .success, title: "Paykit UI disabled", accessibilityIdentifier: "PaykitUiDisabledToast"
+                                        )
+                                    }
+                                }
+                            ),
+                            testIdentifier: "PaykitUiToggle"
+                        )
                     }
 
                     Button {
@@ -123,6 +149,15 @@ struct DevSettingsView: View {
             }
         }
         .navigationBarHidden(true)
+        .alert("Enable Paykit UI?", isPresented: $showPaykitWarning) {
+            Button("Cancel", role: .cancel) {}
+            Button("Enable") {
+                PaykitFeatureFlags.uiSwitch.isOn = true
+                app.toast(type: .success, title: "Paykit UI enabled", accessibilityIdentifier: "PaykitUiEnabledToast")
+            }
+        } message: {
+            Text("Paykit features are experimental and may not work reliably.")
+        }
     }
 }
 

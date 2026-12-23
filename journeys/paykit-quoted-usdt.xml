@@ -1,0 +1,19 @@
+<journey name="paykit quoted usdt requests">
+  <description>
+    Two Bitkit wallets built with Paykit UI enabled and saved as each other's contacts, both with USDT enabled, and a fresh BTC/USD rate. Verifies creating a dollar request: its amount editor, the methods it accepts, how both sides show it, and what the payer is asked for. Nothing is paid. The requester must be able to receive over Lightning; the payer's review needs a Spending balance that covers 5 USD and less than 5 USDT. See payment-requests/README.md. On iOS, USD and USDT use dot decimals in every system region.
+  </description>
+  <actions>
+    <action>On the requester, open the contact, tap Pay (id "ContactPay"), then Request (id "RequestOrPayRequest"). Verify a single dark filled denomination control (id "PaymentRequestDenominationToggle") switches between BTC and USD, with orange text and a swap icon</action>
+    <action>Select USD, enter 5.00 and tap Continue (id "PaymentRequestAmountContinue"). Verify details show $5.00 and that Savings (id "PaymentRequestAccept-savings"), Spending (id "PaymentRequestAccept-spending") and USDT (id "PaymentRequestAccept-usdt") are all offered and selected. Savings is orange, Spending is purple and USDT is teal; selected chips have a trailing X, unselected ones keep their color at 50% opacity and show a trailing +</action>
+    <action>Deselect all three and verify Send Request (id "PaymentRequestSend") is disabled; select USDT and Spending again and verify Savings stays unselected</action>
+    <action>Tap Send Request and verify the Sent screen's recipient card (id "PaymentRequestSentCard") shows $5.00. Open the request's details from the Payment Requests screen and verify the amount (id "PaymentRequestDetailsAmount") is $5.00</action>
+    <action>On the payer, background and reopen the app; verify the review (id "PaymentRequestConfirm") appears by itself with Spending as the source and whole sats worth about $5.00 (id "ReviewAmount") that can't be edited. Close it and verify the request's card and details show $5.00</action>
+    <action>On the requester, start another request on a device region with a decimal comma and enter 150.50 USD. Verify the keypad, the entered amount, the details and the recipient row all show exactly 150.50. Go back and verify the amount and denomination are preserved. Select only USDT, send the request and verify the Sent screen, the request's card and its details show $150.50</action>
+    <action>On the payer in the same region, verify the incoming request's card and details show $150.50. Open the request and verify no Bitcoin source is offered and the amount can't be edited. Close without paying</action>
+    <action>On the requester, start another request, select USD and enter 10. Switch to BTC and back to USD four times without editing and verify every return to USD shows exactly 10</action>
+    <action>Clear the USD input, select BTC and verify the amount is zero and Continue is disabled. Select USD, enter 5 followed by the decimal separator and verify Continue is enabled and details show $5.00</action>
+    <action>Go back, enter 0.05 USD and verify details don't offer Savings, as it is worth less than 547 sats</action>
+    <action>Go back, switch to BTC, enter 1,500 sats and continue; verify Savings, Spending and USDT are offered, then close without sending</action>
+    <action>Turn USDT off in Settings, start a USD request again and verify USDT is not offered</action>
+  </actions>
+</journey>

@@ -295,6 +295,7 @@ final class ContactsRoutingTests: XCTestCase {
         for route in [
             Route.contacts, .contactDetail(publicKey: contactKey), .contactSaved(publicKey: contactKey),
             .addContact(publicKey: contactKey), .editContact(publicKey: contactKey), .contactImportOverview, .contactImportSelect,
+            .authorizedApps,
         ] {
             XCTAssertTrue(route.isPubkyIdentityRoute, "\(route)")
         }

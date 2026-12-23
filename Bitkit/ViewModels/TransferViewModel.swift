@@ -32,6 +32,12 @@ class TransferViewModel: ObservableObject {
     private var withdrawsSpark = false
     /// Prices Spark's withdrawal for the confirm screen; tests replace it.
     var priceSparkWithdrawal: @Sendable (String) async throws -> UInt64 = { try await SparkManager.shared.withdrawAllFeeSats(to: $0) }
+    /// The address Spark's withdrawal pays: one of its own, so no contact gets it while the money is on its way, else the one
+    /// Receive shows; tests replace it.
+    var takeSavingsAddress: @Sendable (_ shown: String) async throws -> String = { shown in
+        try await ReceiveAddressReservationStore.shared.nextSavingsAddress { shown }
+    }
+
     var sparkBalanceSats: @MainActor () -> UInt64 = { SparkManager.shared.balanceSats }
     /// Sends Spark's balance to the address, refusing above the shown fee; tests replace it.
     var withdrawSpark: @MainActor (String, UInt64) async throws -> Void = { try await SparkManager.shared.withdrawAll(to: $0, maxFeeSats: $1) }
@@ -261,8 +267,9 @@ class TransferViewModel: ObservableObject {
         )
     }
 
-    /// Prices withdrawing Spark's `balanceSats` to `savingsAddress`, once per balance, as `withdrawSparkToSavings`
-    /// then sends it. Gives up after `sparkFeeTimeout`, leaving the fee unpriced.
+    /// Prices withdrawing Spark's `balanceSats` to Savings, once per balance, as `withdrawSparkToSavings` then sends it.
+    /// `savingsAddress`, the one Receive shows, is paid only when no other can be had. Gives up after `sparkFeeTimeout`,
+    /// leaving the fee unpriced.
     func loadSparkWithdrawFee(balanceSats: UInt64, savingsAddress: String) {
         let isPriced = sparkFeeTask != nil || sparkWithdrawFeeSats != nil
         if balanceSats == sparkFeeBalanceSats, isPriced {
@@ -275,10 +282,7 @@ class TransferViewModel: ObservableObject {
         sparkWithdrawFeeSats = nil
         isSparkWithdrawTooSmall = false
         isPricingSparkWithdrawal = false
-        if sparkWithdrawAddress == nil, !savingsAddress.isEmpty {
-            sparkWithdrawAddress = savingsAddress
-        }
-        guard balanceSats > 0, let address = sparkWithdrawAddress else {
+        guard balanceSats > 0 else {
             sparkFeeBalanceSats = nil
             return
         }
@@ -286,9 +290,20 @@ class TransferViewModel: ObservableObject {
         isPricingSparkWithdrawal = true
         let price = priceSparkWithdrawal
         let timeout = sparkFeeTimeout
+        let takeAddress = takeSavingsAddress
+        let taken = sparkWithdrawAddress
         sparkFeeTask = Task { [weak self] in
+            let address: String = if let taken {
+                taken
+            } else {
+                await (try? takeAddress(savingsAddress)) ?? ""
+            }
+            guard !Task.isCancelled else { return }
+            if !address.isEmpty {
+                self?.sparkWithdrawAddress = address
+            }
             // Spark refuses to quote a balance that even its cheapest fee leaves as dust, which is too small, not unpriced.
-            let priced = await Self.withTimeout(seconds: timeout) { () -> SparkWithdrawalPrice in
+            let priced = address.isEmpty ? nil : await Self.withTimeout(seconds: timeout) { () -> SparkWithdrawalPrice in
                 do {
                     return try await .fee(price(address))
                 } catch where SparkManager.isBelowMinimum(error) {

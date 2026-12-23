@@ -5,8 +5,8 @@
     Precondition: an isolated wallet with a Pubky identity, on the integration fixture runtime described in this
     README, and a fresh setup auth URL with x-bitkit-claim=watch-only-account-v1 from the Shop's Connect Bitkit
     dialog or the Paykit Server setup fixture. iOS keeps the node running in the background, so the window is a cold start.
-    On Paykit v0.2 Bitkit accepts that claim only with capabilities exactly /pub/paykit/:rw; a setup URL asking for
-    other capabilities shows the "Invalid auth request" toast instead of the introduction (see README).
+    On Paykit v0.2 Bitkit accepts that claim only with the server's Pubky Dispatch app request; a setup URL without
+    it shows the "Invalid auth request" toast instead of the introduction (see README).
   </description>
   <actions>
     <action>Record the current wallet's watch-only account names and derivation paths</action>

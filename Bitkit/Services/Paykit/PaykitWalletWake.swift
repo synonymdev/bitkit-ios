@@ -4,10 +4,16 @@ import Paykit
 
 /// What a push wake does with the wallet: one receive and the request list. No payment resumes and no Allowance pays.
 protocol PaykitWakeWallet: Sendable {
-    /// One bounded receive; true while more waits to be read at once.
-    func receive() async throws -> Bool
+    /// One bounded receive.
+    func receive() async throws -> PaykitWakeRead
     func requests() async throws -> [OneTimeRequest]
     func shutdown() async
+}
+
+struct PaykitWakeRead {
+    /// More waits to be read at once.
+    let more: Bool
+    let isKeyRotated: Bool
 }
 
 /// Opens the installed Paykit wallet for a push wake, from the app or the notification extension, through the app group
@@ -80,7 +86,13 @@ struct PaykitWalletWake {
         }
         do {
             for _ in 0 ..< Self.maxReceives {
-                guard isCurrent(), !Task.isCancelled, try await wallet.receive() else { break }
+                guard isCurrent(), !Task.isCancelled else { break }
+                let read = try await wallet.receive()
+                if read.isKeyRotated {
+                    // The app may not run now, so its next opening finds the store not backed up.
+                    try? FileManager.default.removeItem(at: PaykitWalletStore.backedUpUrl(in: directory))
+                }
+                guard read.more else { break }
             }
             guard isCurrent(), !Task.isCancelled else {
                 await wallet.shutdown()
@@ -125,12 +137,25 @@ struct PaykitWalletWake {
     }
 }
 
+extension WalletReceiveReport {
+    /// Whether the read registered a new receive key.
+    var isKeyRotated: Bool {
+        events.contains {
+            if case .key(event: .rotated) = $0.data {
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
 private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
     let wallet: NativeWallet
 
-    func receive() async throws -> Bool {
+    func receive() async throws -> PaykitWakeRead {
         let report = try await wallet.receive()
-        return report.more && !report.stopped
+        return PaykitWakeRead(more: report.more && !report.stopped, isKeyRotated: report.isKeyRotated)
     }
 
     func requests() async throws -> [OneTimeRequest] {
@@ -191,12 +216,21 @@ final class PaykitWakePaymentMethod: PaymentMethod, @unchecked Sendable {
         throw MethodError.Unknown(reason: Self.reason)
     }
 
-    /// The app method's rule, read from the proof alone: a failure here would drop a proof for good.
-    func settlementId(endpoint _: String, proofJson: Data) throws -> Data? {
-        Self.settlementId(proofJson: proofJson)
+    /// Never false, which would drop a proof for good.
+    func paidBy(proof _: MethodProof, sender _: Data) async throws -> Bool {
+        throw MethodError.Unknown(reason: Self.reason)
     }
 
-    static func settlementId(proofJson: Data) -> Data? {
-        PaykitBitcoin.Proof(json: proofJson)?.settlementId ?? PaykitUsdt.Proof(json: proofJson)?.settlementId
+    /// The app method's rule, read from the proof alone: a failure here would drop a proof for good.
+    func settlementId(endpoint: String, proofJson: Data) throws -> Data? {
+        Self.settlementId(endpoint: endpoint, proofJson: proofJson)
+    }
+
+    static func settlementId(endpoint: String, proofJson: Data) -> Data? {
+        if endpoint == PaykitUsdt.identifier {
+            return PaykitUsdt.Proof(json: proofJson)?.settlementId
+        }
+        guard let proof = PaykitBitcoin.Proof(json: proofJson), proof.isForEndpoint(endpoint) else { return nil }
+        return proof.settlementId
     }
 }

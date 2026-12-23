@@ -2,6 +2,12 @@ import BitkitCore
 import Combine
 import LDKNode
 import os
+import enum Paykit.DispatchApprovalError
+import enum Paykit.HomeserverError
+import enum Paykit.MethodError
+import struct Paykit.ResumedAppApproval
+import enum Paykit.StorageError
+import enum Paykit.WalletError
 import SwiftUI
 
 /// Published when a payment shown on the pending screen succeeds or fails.
@@ -63,8 +69,9 @@ struct ContactPaymentContext: Equatable {
 
     /// Whether an invoice for `satoshis`, as decoded, asks for what the request does. One without an amount takes any.
     func acceptsLightningInvoiceAmount(satoshis: UInt64) -> Bool {
-        guard incomingPaymentRequest != nil, satoshis > 0, let requested = destination(.bolt11)?.amount else { return true }
-        return PaykitBitcoin.msats(requested).map { $0 / 1000 } == satoshis
+        guard incomingPaymentRequest != nil, satoshis > 0, let requested = destination(.bolt11) else { return true }
+        // The decoder rounds a fraction of a sat up too.
+        return requested.units == satoshis
     }
 
     func prefersUsdt(
@@ -202,6 +209,9 @@ class AppViewModel: ObservableObject {
     @Published var manualEntryValidationResult: ManualEntryValidationResult = .empty
     @Published var contactPaymentContext: ContactPaymentContext?
     private(set) var didRejectScannedPayment = false
+    /// The contact's payment was read while the node was off, so what can pay it isn't known: Send waits for the node and
+    /// reads it again.
+    @Published private(set) var contactPaymentAwaitsNode = false
     @Published var paykitUsesUsdt = false
     @Published var paykitSwapRoute: PaykitSwapRoute?
     @Published var paykitRoute: PaykitRouteUi?
@@ -763,8 +773,8 @@ extension AppViewModel {
         return true
     }
 
-    /// Pubky errors describe themselves as the raw Swift enum (`BitkitCore.PubkyError.Transport(reason: ...)`), so they
-    /// are logged and shown as a retry hint instead.
+    /// Pubky and Paykit errors describe themselves as the raw Swift enum (`BitkitCore.PubkyError.Transport(reason: ...)`),
+    /// so they are logged and shown as a retry hint instead.
     nonisolated static func toastDescription(for error: Error) -> String {
         if let jadeMessage = HwErrorPresenter.jadeMessage(from: error) {
             return jadeMessage
@@ -774,7 +784,15 @@ extension AppViewModel {
             Logger.error("Pubky error shown as toast: \(underlyingError)", context: "AppViewModel")
             return t("other__try_again")
         }
+        if isPaykitError(underlyingError) {
+            Logger.error("Paykit error shown as toast: \(PaykitWalletService.describe(underlyingError))", context: "AppViewModel")
+            return t("other__try_again")
+        }
         return error.localizedDescription
+    }
+
+    private nonisolated static func isPaykitError(_ error: Error) -> Bool {
+        error is WalletError || error is DispatchApprovalError || error is MethodError || error is StorageError || error is HomeserverError
     }
 
     func toast(_ error: HwTransferError) {
@@ -963,6 +981,13 @@ extension AppViewModel {
         return context.requiresAssetSelection || (context.hasMixedBitcoinEndpoints && paykitRoute?.offersSparkLeg == true)
     }
 
+    /// The least a contact's payment that was read costs over Lightning: what the request asks, else its invoice's amount or
+    /// its LNURL's minimum, 0 when the payer enters any amount.
+    func contactLightningSats(_ context: ContactPaymentContext) -> UInt64 {
+        context.requestedSats(lnurlPayData == nil ? .bolt11 : .lnurl) ??
+            scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
+    }
+
     /// The method a send prices with. Spending with no Lightning payment to make funds the Spark leg to the on-chain
     /// endpoint, so it takes that endpoint's price, the one the leg pays.
     func paykitBitcoinMethod(for wallet: WalletType) -> PaykitDestinationKind {
@@ -1021,21 +1046,24 @@ extension AppViewModel {
                 switch data {
                 case let .onChain(invoice): scannedOnchainInvoice = invoice
                 case let .lightning(invoice): scannedLightningInvoice = invoice
-                case let .lnurlPay(data): lnurlPayData = data
+                // The first one listed, which is also the one paid. An address or invoice is paid by the value shown.
+                case let .lnurlPay(data) where lnurlPayData == nil:
+                    lnurlPayData = data
+                    contactLnurlPayload = destination.payload
                 default: break
                 }
             }
             let state = scanPaymentOperations.state()
-            let lightningAmount = context.requestedSats(lnurlPayData == nil ? .bolt11 : .lnurl) ??
-                scannedLightningInvoice?.amountSatoshis ?? lnurlPayData?.minSendableSat ?? 0
             let hasLightning = scannedLightningInvoice != nil || lnurlPayData != nil
-            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, lightningAmount))
+            let canUseLightning = hasLightning && scanPaymentOperations.canSendLightning(max(1, contactLightningSats(context)))
             paykitUsesUsdt = context.prefersUsdt(
                 onchainBalanceSats: max(state.spendableOnchainBalanceSats, alternativeOnchainBalanceSats),
-                canSendLightning: canUseLightning,
+                // Bitcoin balances read as zero without the node, which is no reason to pay in USDT.
+                canSendLightning: canUseLightning || !state.isNodeRunning,
                 usdtBalance: usdtBalance() ?? 0,
                 isUsdtEnabled: SettingsViewModel.shared.isUsdtEnabled
             )
+            contactPaymentAwaitsNode = !state.isNodeRunning && !paykitUsesUsdt
             selectedWalletToPayFrom = canUseLightning || (hasLightning && scannedOnchainInvoice == nil) ? .lightning : .onchain
             // A Spark leg can pay the on-chain endpoint from Spending here too, whatever Lightning can pay now: an amount
             // entered later can pass Lightning's limit, and the router still picks a direct payment that works.
@@ -1134,6 +1162,7 @@ extension AppViewModel {
             )
         }
         let paymentState = scanPaymentOperations.state()
+        contactPaymentAwaitsNode = claimedContactPaymentContext != nil && scope != .onchainPayments && !paymentState.isNodeRunning
 
         if scope == .onchainPayments, !ShopPaymentRequest.isOnchainPayment(data) {
             throw Self.hardwareSendLightningError(for: data) ?? .unsupportedRequest
@@ -1450,6 +1479,7 @@ extension AppViewModel {
     }
 
     private func rejectExpiredInvoiceScan() {
+        didRejectScannedPayment = true
         toast(
             type: .error,
             title: t("other__scan_err_decoding"),
@@ -1490,6 +1520,11 @@ extension AppViewModel {
             throw PaykitAmountError.invalidAmount
         }
 
+        if contactPaymentAwaitsNode {
+            selectedWalletToPayFrom = .lightning
+            lnurlPayData = data
+            return
+        }
         let paymentState = scanPaymentOperations.state()
         guard paymentState.isNodeRunning else {
             toast(type: .error, title: "Lightning not running", description: "Please try again later.")
@@ -1578,6 +1613,7 @@ extension AppViewModel {
 
         do {
             request = try PubkyAuthRequest.parse(url: authUrl)
+            guard request.shop == nil || PaykitFeatureFlags.isUIEnabled else { throw PubkyAuthRequestError.unsupportedAppRequest }
         } catch {
             Logger.error("Failed to parse pubky auth URL: \(error)", context: "AppViewModel")
             sheetViewModel.hideSheetIfActive(.scanner, reason: "Invalid Pubky auth request")
@@ -1615,14 +1651,20 @@ extension AppViewModel {
             toast(type: .warning, title: t("pubky_auth__no_identity"), description: t("pubky_auth__no_identity_desc"))
             return
         }
-        let secretKeyHex = PubkyProfileManager.activeSecretKeyHex()
+        // A shop is approved with the key the Paykit wallet opens with.
+        let secretKeyHex = request.shop == nil ? PubkyProfileManager.activeSecretKeyHex() : PaykitWalletService.heldSecretKeyHex()
         let signerPublicKey = secretKeyHex.flatMap { try? PubkyService.pubkyPublicKeyFromSecret(secretKeyHex: $0) }
             ?? AdoptedPubkyReference.current?.pubky
-        presentPubkyAuthApproval(request, signerPublicKey: signerPublicKey, hasSecretKey: secretKeyHex != nil)
+        presentPubkyAuthApproval(
+            request, signerPublicKey: signerPublicKey, hasSecretKey: secretKeyHex != nil, approvedByRing: PaykitRingShopApproval.shared.approvedLink
+        )
     }
 
     /// Opens the approval sheet for a sign-in, unless it names a pubky other than this wallet's or the key is out of reach.
-    func presentPubkyAuthApproval(_ request: PubkyAuthRequest, signerPublicKey: String?, hasSecretKey: Bool) {
+    func presentPubkyAuthApproval(
+        _ request: PubkyAuthRequest, signerPublicKey: String?, hasSecretKey: Bool,
+        approvedByRing: String? = nil
+    ) {
         if let expectedSigner = request.expectedSigner, let signerPublicKey,
            !PubkyAuthRequest.isExpectedSigner(expectedSigner, publicKey: signerPublicKey)
         {
@@ -1636,6 +1678,8 @@ extension AppViewModel {
             )
             return
         }
+        // A sheet that is open for a link Ring approved goes on by itself.
+        guard request.rawUrl != approvedByRing || sheetViewModel.pubkyAuthApprovalSheetItem?.request.rawUrl != approvedByRing else { return }
         guard hasSecretKey else {
             sheetViewModel.hideSheetIfActive(.scanner, reason: "Pubky identity requires Ring")
             toast(type: .warning, title: t("pubky_auth__use_ring"), description: t("pubky_auth__use_ring_desc"))
@@ -1643,6 +1687,49 @@ extension AppViewModel {
         }
 
         showScannedRouteSheet(.pubkyAuthApproval, data: PubkyAuthApprovalConfig(request: request))
+    }
+
+    /// Tells that a shop's approval went through when its sheet can't show it anymore, because the user closed it or the app
+    /// locked: after a lock the sheet would open again at its start.
+    func tellShopApproved(presentationID: UUID, isLockedSince: Bool) {
+        guard sheetViewModel.pubkyAuthApprovalSheetItem?.presentationID != presentationID || isLockedSince else { return }
+        sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approved")
+        toastResumedShopApproval(.completed)
+    }
+
+    /// Tells of an approval that Bitkit finished by itself. The shop's open sheet shows or tells the success itself.
+    func tellResumedShopApproval(_ approval: ResumedAppApproval) {
+        if approval.outcome == .completed, sheetViewModel.pubkyAuthApprovalSheetItem?.request.shop?.appId == approval.appId {
+            return
+        }
+        toastResumedShopApproval(approval.outcome)
+    }
+
+    /// Closes the sheet of a shop's approval that takes long when the app locked meanwhile, for the same reason. How it ends is
+    /// told then.
+    func shopApprovalGoesOn(presentationID: UUID, isLockedSince: Bool) {
+        guard isLockedSince else { return }
+        sheetViewModel.hideSheetIfActive(presentationID: presentationID, reason: "Shop approval goes on")
+    }
+
+    /// Goes on with a shop's link Pubky Ring had. One that isn't finished needs its sheet, which asks Ring for the shop or
+    /// shares what the user chose.
+    /// - Parameter approvedByRing: The link that still has Ring's approval. Behind a lock its approval can have ended by now.
+    func continueShopApproval(link: String, after ending: PaykitRingShopApproval.Ending, approvedByRing: String?) {
+        let openSheet = sheetViewModel.pubkyAuthApprovalSheetItem.flatMap { $0.request.rawUrl == link ? $0 : nil }
+        switch ending {
+        case .approved, .unconfirmed, .signedIn:
+            // An open sheet goes on by itself, also one that shows again after a lock.
+            guard openSheet == nil, approvedByRing == link, let url = URL(string: link) else { return }
+            retainDeepLink(url)
+        case .cancelled:
+            return
+        case .refused, .failed, .timedOut, .unusable:
+            toastShopApprovalFailure(ending)
+            if let openSheet, pubkyAuthEndsShopLink(ending) {
+                sheetViewModel.hideSheetIfActive(presentationID: openSheet.presentationID, reason: "Shop link is used up")
+            }
+        }
     }
 
     private func handleNodeUri(_ url: String) {
@@ -1702,6 +1789,7 @@ extension AppViewModel {
     func resetSendState(preservingContactPaymentContext: Bool = false, ownerID: UUID? = nil) {
         sendStateOwnerID = ownerID
         sendStateGeneration = UUID()
+        contactPaymentAwaitsNode = false
         paykitUsesUsdt = false
         paykitSwapRoute = nil
         paykitRoute = nil

@@ -8,7 +8,7 @@ final class PubkyForegroundUpkeepTests: XCTestCase {
 
     private func upkeep(publicKey: @escaping () -> String?) -> PubkyForegroundUpkeep {
         PubkyForegroundUpkeep(
-            publicKey: publicKey, republish: { self.republished.append($0) }, importShopContacts: { self.imports += 1 }
+            publicKey: publicKey, republish: { self.republished.append($0) }, importContacts: { self.imports += 1 }
         )
     }
 

@@ -37,12 +37,14 @@ enum HwSnapshotMerge {
     ///   that are no longer carried in the backup payload. Upserting is always safe.
     /// - Parameter transferChannelIdsByFundingTxId: funding tx id → channel id for transfers the app
     ///   recorded itself, used to recover transfer metadata that has no stored row to come from.
+    /// - Parameter keptContacts: contacts kept for payments still to be shown, keyed `<wallet id>:<activity id>`.
     static func plan(
         existing: [OnchainActivity],
         incoming: [Activity],
         pruneMissing: Bool,
         currentTimestamp: UInt64,
-        transferChannelIdsByFundingTxId: [String: String] = [:]
+        transferChannelIdsByFundingTxId: [String: String] = [:],
+        keptContacts: [String: String] = [:]
     ) -> Plan {
         let incomingIds = Set(incoming.map(ActivityScope.id(of:)))
 
@@ -68,6 +70,8 @@ enum HwSnapshotMerge {
                 onchain.transferTxId = onchain.transferTxId ?? stored.transferTxId
                 onchain.contact = onchain.contact ?? stored.contact
             }
+
+            onchain.contact = onchain.contact ?? keptContacts["\(onchain.walletId):\(onchain.id)"]
 
             // Re-pairing a wallet that was removed leaves nothing to carry forward — removal deleted
             // its activities — and `TransferService` only re-marks transfers that are still

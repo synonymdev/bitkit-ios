@@ -28,8 +28,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     /// Shows a paid attempt that a hardware wallet signed in that wallet's activity, with its payee and tags: only its
     /// watcher would show it otherwise, later and without them.
     var recordSigned: @Sendable (_ attempt: PaykitMethodAttempt, _ publicKey: String?) async -> Void = { _, _ in }
-    /// The hold invoice hash of a swap-routed on-chain attempt, nil for others.
-    var swapHoldHash: @Sendable (_ attemptId: String) -> String? = { PaykitRailOnchainSends.shared.send($0)?.holdHash }
+    /// What the rail kept of an on-chain attempt's send.
+    var onchainSend: @Sendable (_ attemptId: String) -> PaykitRailOnchainSend? = { PaykitRailOnchainSends.shared.send($0) }
     /// Whether the app itself tells how an attempt it follows ended, so a notice would tell it twice.
     var isToldByApp: @Sendable (_ attemptId: String, _ isPaid: Bool) async -> Bool = { attemptId, isPaid in
         await AppViewModel.followingPayments?.tellsEnd(ofAttempt: attemptId, isPaid: isPaid) ?? false
@@ -51,7 +51,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
                     }
                 )
             case let .usdt(transferId):
-                PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
+                try PaykitUsdtContacts.live.set(publicKey, forTransfer: transferId)
             }
         },
         notify: { notice in
@@ -59,9 +59,8 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
         },
         recordSigned: { attempt, publicKey in
             guard let signed = attempt.signedTransaction,
-                  let msats = PaykitBitcoin.msats(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
+                  let sats = PaykitBitcoin.satsRoundedUp(Amount(asset: PaykitBitcoin.asset, value: attempt.amountValue))
             else { return }
-            let sats = msats / 1000
             await HwSendSignView.recordPaymentResult(
                 HwFundingBroadcastResult(
                     txId: signed.txid, miningFeeSats: signed.feeSats, feeRate: UInt64(attempt.satsPerVbyte ?? 0),
@@ -135,12 +134,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     /// The activity row an attempt shows as. A swap pays on-chain through a Lightning hold payment, the row the wallet's
-    /// activity lists for it, while its claim txid has none.
+    /// activity lists for it, while its claim txid has none. A transaction whose broadcast went unanswered can be listed too,
+    /// though the attempt has no txid before that settles.
     func activity(of attempt: PaykitMethodAttempt) -> Activity? {
-        if attempt.rail == .onchain, let holdHash = swapHoldHash(attempt.attemptId) {
-            return .wallet(id: holdHash)
-        }
-        return Self.activity(attempt)
+        guard attempt.rail == .onchain, let send = onchainSend(attempt.attemptId) else { return Self.activity(attempt) }
+        return (send.holdHash ?? attempt.txid ?? send.candidateTxid).map { .wallet(id: $0) }
     }
 
     private func link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async {
@@ -264,38 +262,59 @@ struct PaykitPaymentChecks: Sendable {
     }
 }
 
-/// The contact each USDT transfer paid through Paykit went to, by transfer ID; USDT transfers carry no contact.
+/// The contact each USDT transfer paid through Paykit went to or came from, by transfer ID; USDT transfers carry no contact.
+/// Kept by the identity that paid or was paid, its public key in lowercase hex, as another one signed in to this wallet has
+/// its own contacts.
 struct PaykitUsdtContacts: @unchecked Sendable {
     let defaults: UserDefaults
+    var identity: () throws -> Data? = PaykitBackedUpRecords.enrolledIdentity
     static let key = "paykitUsdtContacts"
+    /// Held from the read to the write, as payments, a restore and an import can save at the same time.
+    private static let lock = NSLock()
 
     static var live: PaykitUsdtContacts {
         PaykitUsdtContacts(defaults: .standard)
     }
 
-    func contact(forTransfer transferId: String) -> String? {
-        (defaults.dictionary(forKey: Self.key) as? [String: String])?[transferId]
+    /// Nil too for a transfer of another identity than `publicKey`, and while there is none.
+    func contact(forTransfer transferId: String, of publicKey: String?) -> String? {
+        guard let publicKey, let identity = try? PaykitWalletContacts.peer(publicKey) else { return nil }
+        return all()[identity.hex]?[transferId]
     }
 
-    /// The contact's name, or its shortened key, while Paykit's UI is on.
-    static func displayName(forTransfer transferId: String, in contacts: [PubkyContact]) -> String? {
-        guard PaykitFeatureFlags.isUIEnabled, let key = live.contact(forTransfer: transferId) else { return nil }
+    /// The contact's name, or its shortened key, while Paykit's UI is on, for a transfer of the identity `publicKey`.
+    static func displayName(forTransfer transferId: String, of publicKey: String?, in contacts: [PubkyContact]) -> String? {
+        guard PaykitFeatureFlags.isUIEnabled, let key = live.contact(forTransfer: transferId, of: publicKey) else { return nil }
         return contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }?.displayName ?? PubkyPublicKeyFormat.displayTruncated(key)
     }
 
-    func set(_ publicKey: String, forTransfer transferId: String) {
-        var contacts = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
-        contacts[transferId] = publicKey
-        defaults.set(contacts, forKey: Self.key)
+    /// Throws without an enrollment, as nothing says then whose transfer it is.
+    func set(_ publicKey: String, forTransfer transferId: String) throws {
+        guard let identity = try identity() else { throw PaykitContactsError.walletUnavailable }
+        guard update({ $0[identity.hex, default: [:]][transferId] = publicKey }) else { return }
+        PaykitWalletBackupStore.recordsChanged()
     }
 
-    /// Every transfer's contact, for the wallet backup.
-    func all() -> [String: String] {
-        defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+    /// Every identity's contacts, for the wallet backup.
+    func all() -> [String: [String: String]] {
+        defaults.dictionary(forKey: Self.key) as? [String: [String: String]] ?? [:]
     }
 
     /// Adds a backup's contacts and keeps the one a transfer already has here.
-    func restore(_ contacts: [String: String]) {
-        defaults.set(contacts.merging(all()) { _, here in here }, forKey: Self.key)
+    func restore(_ contacts: [String: [String: String]]) {
+        update { $0.merge(contacts.filter { !$0.value.isEmpty }) { $0.merging($1) { here, _ in here } } }
+    }
+
+    /// Returns whether `change` changed anything, which alone is saved.
+    @discardableResult
+    private func update(_ change: (inout [String: [String: String]]) -> Void) -> Bool {
+        Self.lock.withLock {
+            let saved = all()
+            var contacts = saved
+            change(&contacts)
+            guard contacts != saved else { return false }
+            defaults.set(contacts, forKey: Self.key)
+            return true
+        }
     }
 }

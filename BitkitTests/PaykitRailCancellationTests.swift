@@ -76,22 +76,39 @@ final class PaykitRailCancellationTests: XCTestCase {
         XCTAssertNoThrow(try PaykitRailCancellation.check(), "Another payment goes on")
     }
 
-    func testASparkWithdrawalForARequestThatEndedClosesItsJournalAndSendsNothing() async {
-        let closed = LockedFlag()
-        let request = PaykitReviewedRequest(expiresAtMs: nil)
-        let result = await PaykitRailCancellation.$request.withValue(request) {
-            await outcome {
-                try await SparkManager.startJournaledWithdrawal(
-                    writeJournal: { request.close() },
-                    beforeSend: { try PaykitRailCancellation.check() },
-                    closeUnsent: { closed.set() }
-                )
-            }
-        }
+    func testTheChecksRefuseAPaymentWhoseWalletClosed() throws {
+        let hasClosed = LockedFlag()
+        try PaykitRailCancellation.$isWalletOpen.withValue({ !hasClosed.isSet }) {
+            let queued = PaykitRailCancellation.submissionCheck()
+            XCTAssertNoThrow(try PaykitRailCancellation.check())
+            XCTAssertNoThrow(try queued())
 
-        guard case let .failure(error) = result else { return XCTFail("The withdrawal went on to send") }
-        XCTAssertTrue(PaykitRailCancellation.stoppedBeforeDispatch(error))
-        XCTAssertTrue(closed.isSet, "The journal closes as unsent")
+            hasClosed.set()
+
+            XCTAssertThrowsError(try PaykitRailCancellation.check()) { XCTAssertTrue($0 is PaykitRailCancellation.Stopped) }
+            XCTAssertThrowsError(try queued()) { XCTAssertTrue($0 is PaykitRailCancellation.Stopped) }
+        }
+        XCTAssertNoThrow(try PaykitRailCancellation.check(), "Another wallet's payment goes on")
+    }
+
+    func testASparkWithdrawalForAPaymentThatEndedClosesItsJournalAndSendsNothing() async {
+        for end in PaykitPaymentEnd.allCases {
+            let closed = LockedFlag()
+            let result = await end.afterOneCheck {
+                await outcome {
+                    try PaykitRailCancellation.check()
+                    try await SparkManager.startJournaledWithdrawal(
+                        writeJournal: {},
+                        beforeSend: { try PaykitRailCancellation.check() },
+                        closeUnsent: { closed.set() }
+                    )
+                }
+            }
+
+            guard case let .failure(error) = result else { return XCTFail("\(end): the withdrawal went on to send") }
+            XCTAssertTrue(PaykitRailCancellation.stoppedBeforeDispatch(error), "\(end)")
+            XCTAssertTrue(closed.isSet, "\(end): the journal closes as unsent")
+        }
     }
 
     func testACancelledSparkWithdrawalClosesItsJournalAndSendsNothing() async {

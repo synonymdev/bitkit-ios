@@ -597,6 +597,24 @@ final class PaymentNavigationHelperTests: XCTestCase {
         }
     }
 
+    func testABitcoinRequestPaidInUsdtIsReviewedAndPaidForTheUsdtItsRateGives() async throws {
+        settings.usdtPreference = .enabled
+        for others in [[], [destination(onchainEndpoint, contactPayAddress, sats: 2500)]] {
+            let context = requestContext(others + [usdtDestination], amount: PaykitBitcoin.amount(sats: 2500))
+            let app = AppViewModel()
+            XCTAssertTrue(app.claimContactPaymentContext(context))
+            try await app.handleScannedData(PaykitDestination.paymentRequest(from: context.destinations), claimedContactPaymentContext: context)
+
+            XCTAssertEqual(contactPaymentRoute(for: app), .amount)
+            XCTAssertEqual(app.paykitUsesUsdt, others.isEmpty)
+            app.paykitUsesUsdt = true
+            XCTAssertEqual(app.paykitDestination?.price, PaykitAmount(asset: .usdt, atomic: 2_500_000))
+            let send = PaykitSend(context: context)
+            XCTAssertEqual(try send.plan(usdt: usdtQuote(units: 2_500_000)).usdtUnits, 2_500_000)
+            XCTAssertThrowsError(try send.plan(usdt: usdtQuote(units: 2500)), "The sats asked for are never paid as USDT units")
+        }
+    }
+
     /// Paykit gives no price once the payee's rate expired, or when the payee set none.
     func testDollarRequestWithoutARateOpensRateReview() async throws {
         settings.usdtPreference = .disabled
@@ -611,6 +629,40 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertNil(app.paykitPaymentTerms)
         XCTAssertNil(app.paykitReviewedAmount)
         XCTAssertEqual(contactPaymentRoute(for: app), .amount)
+    }
+
+    func testRequestForAFractionOfASatOpensItsInvoice() async throws {
+        settings.usdtPreference = .disabled
+        // Asks for 500.5 sats.
+        let invoice =
+            "lnbcrt5005000p1p4d5kcvpp5ldcnltt7re50tv7a7jjxv0nzh9xl3e3ktuxqzf09nh2tgxdqdnmssp5xzj6kuaug34a3aqgdvnqge85vdhy9rmsvxnq8s5wpct0u2fxe49shp5plegz60wa3rk9cxru5wtzfdxq32hh50rga6aa6eeh2gl6q0z9g8qxqrrsscqpj9qyysgqt6m4mumhw8emmnw9rcrfhazxk9pewm30yyhhf9ynzl039jwt5xfn4u3n79m6z77pteygwqs57qljk26ztlm27jr5644zfm8spp3yvvqqhv2z5w"
+        let priced = PaykitDestination(
+            appId: Data([4]), endpoint: PaykitBitcoin.lightningBolt11, payload: invoice, payloadHash: Data([5]),
+            amount: Amount(asset: PaykitBitcoin.asset, value: "0.000005005")
+        )
+        let context = requestContext([priced], amount: priced.amount)
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { ScanPaymentState(isNodeRunning: true, spendableOnchainBalanceSats: 0,
+                                          totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: true) },
+                canSendLightning: { $0 <= 10000 },
+                decodeInvoice: {
+                    guard case var .lightning(decoded) = try await decode(invoice: $0) else { throw PaykitAmountError.invalidAmount }
+                    decoded.isExpired = false
+                    return .lightning(invoice: decoded)
+                }
+            )
+        )
+
+        XCTAssertTrue(app.claimContactPaymentContext(context))
+        try await app.handleScannedData(invoice, claimedContactPaymentContext: context)
+
+        XCTAssertEqual(contactPaymentRoute(for: app), .confirm)
+        XCTAssertEqual(app.scannedLightningInvoice?.bolt11, invoice)
+        XCTAssertEqual(context.requestedSats(.bolt11), 501)
+        XCTAssertFalse(context.acceptsLightningInvoiceAmount(satoshis: 500))
     }
 
     func testOnchainInvoiceWithAmountOpensConfirm() {
@@ -631,6 +683,25 @@ final class PaymentNavigationHelperTests: XCTestCase {
         let app = AppViewModel()
         try await app.handleScannedData("bitcoin:bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x?amount=0.000005")
         XCTAssertTrue(app.didRejectScannedPayment)
+    }
+
+    func testAnExpiredInvoiceIsRejected() async throws {
+        let expired = LightningInvoice(
+            bolt11: "invoice", paymentHash: Data([1]), amountSatoshis: 1000, timestampSeconds: 1, expirySeconds: 3600, isExpired: true,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        let state = ScanPaymentState(
+            isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 10000, hasChannels: true, hasUsableChannels: true
+        )
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: { state }, canSendLightning: { _ in true }, decodeInvoice: { _ in .lightning(invoice: expired) }
+            )
+        )
+        try await app.handleScannedData("invoice")
+        XCTAssertNil(app.scannedLightningInvoice)
+        XCTAssertTrue(app.didRejectScannedPayment, "Its opener would say a second time that it can't be paid")
     }
 
     func testOnchainInvoiceBelowMinimumOpensAmount() {
@@ -820,6 +891,13 @@ final class PaymentNavigationHelperTests: XCTestCase {
         PaykitDestination(
             appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: "0x1111111111111111111111111111111111111111", payloadHash: Data([6]),
             amount: PaykitUsdt.amount(units: 2_500_000)
+        )
+    }
+
+    private func usdtQuote(units: UInt64) -> UsdtQuote {
+        UsdtQuote(
+            bridgeProvider: nil, id: "quote", recipient: usdtDestination.payload, destination: .arbitrum,
+            amount: units, receivedAmount: units, maximumFee: 20, expiresAt: 120
         )
     }
 

@@ -17,7 +17,10 @@ final class PubkyAppProfileStoreTests: XCTestCase {
             fetchPubkyProfile: { _ in snapshot },
             publishPubkyProfile: { _, _, _ in snapshot },
             fetchBitkitProfile: { _ in try await copyStore.fetch() },
-            publishBitkitProfile: { data, _ in await copyStore.publish(data) }
+            publishBitkitProfile: { data, _ in await copyStore.publish(data) },
+            deletePubkyProfile: { _, _ in XCTFail("A save deletes nothing") },
+            deleteBitkitProfile: { _ in XCTFail("A save deletes nothing") },
+            reauthenticate: { _ in XCTFail("The session has not ended") }
         ))
 
         let original = try await store.load(publicKey: publicKey)

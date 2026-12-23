@@ -119,7 +119,7 @@ struct PaykitAmount: Codable, Hashable {
         return asset == .btc ? amount * price : amount / price
     }
 
-    private static func scale(_ asset: PaykitAsset) -> Decimal {
+    static func scale(_ asset: PaykitAsset) -> Decimal {
         pow(Decimal(10), asset.decimals)
     }
 

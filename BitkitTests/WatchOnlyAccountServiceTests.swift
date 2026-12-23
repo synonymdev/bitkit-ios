@@ -25,12 +25,6 @@ private let offCurveKeyXpub =
     "521AAwdZafEz7mnzBBsz4wKY5e4cp9LB"
 
 final class WatchOnlyAccountServiceTests: XCTestCase {
-    func testWatchOnlyClaimExportsOnlyTheAccount() throws {
-        let account = try WatchOnlyAccountClaimCodec.encode(record: makeRecord(accountIndex: 42, xpub: testXpub))
-        XCTAssertEqual(try PubkyAuthClaim.watchOnlyAccountV1.encode(accountPayload: account), account)
-        XCTAssertThrowsError(try PubkyAuthClaim.watchOnlyAccountV1.encode(accountPayload: nil))
-    }
-
     func testUnsignedClaimContainsExactAccountMetadata() throws {
         let rawXpub = testSerializedXpubHex.hexaData
         let record = makeRecord(accountIndex: 42, xpub: testXpub)

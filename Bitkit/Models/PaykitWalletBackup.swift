@@ -5,12 +5,32 @@ import Foundation
 /// missing, and one this version doesn't know is written back as it was read. Shared with bitkit-android, which spells the
 /// parts the same way.
 struct PaykitWalletBackup: Codable, Equatable {
-    private static let signerIdsPart = "signerIds"
+    private enum Part {
+        static let signerIds = "signerIds"
+        static let usdtContacts = "usdtContacts"
+        static let receipts = "receipts"
+        static let sentRequests = "sentRequests"
+        static let legacyImport = "legacyImport"
+    }
 
     private(set) var parts: [String: JSONValue]
 
     init(parts: [String: JSONValue] = [:]) {
         self.parts = parts
+    }
+
+    /// The parts that hold something, with the requests `identity` sent by their IDs.
+    init(usdtContacts: [String: [String: String]], receipts: [String], sentRequests: [String: JSONValue], identity: Data?) {
+        parts = [:]
+        if !usdtContacts.isEmpty {
+            parts[Part.usdtContacts] = .object(usdtContacts.mapValues { .object($0.mapValues { .string($0) }) })
+        }
+        if !receipts.isEmpty {
+            parts[Part.receipts] = .array(receipts.map { .string($0) })
+        }
+        if let identity, !sentRequests.isEmpty {
+            parts[Part.sentRequests] = .object([identity.hex: .object(sentRequests)])
+        }
     }
 
     init(from decoder: Decoder) throws {
@@ -28,39 +48,157 @@ struct PaykitWalletBackup: Codable, Equatable {
 
     /// Which signer of `identity` this wallet is, nil when nothing tells. A restored wallet carries on as that signer by it.
     func signerId(of identity: Data) -> Data? {
-        signerIds[identity.hex]?.string?.hexaData
+        let saved = signerIds[identity.hex]
+        return (saved?.object?["id"] ?? saved)?.string?.hexaData
     }
 
-    mutating func setSignerId(_ signerId: Data, of identity: Data) {
-        signerIds[identity.hex] = .string(signerId.hex)
+    /// Saves a new signer ID with the time, by which a merge tells which of two phones signs now.
+    mutating func setSignerId(_ signerId: Data, of identity: Data, at now: Date = Date()) {
+        guard signerId != self.signerId(of: identity) else { return }
+        // Later than the one it replaces, also when that one came from a phone whose clock is ahead.
+        let savedAt = max(Int64(now.timeIntervalSince1970 * 1000), Self.savedAt(signerIds[identity.hex] ?? .null) &+ 1)
+        var signerIds = signerIds
+        signerIds[identity.hex] = .object(["id": .string(signerId.hex), "at": .int(savedAt)])
+        parts[Part.signerIds] = .object(signerIds)
     }
 
     /// This wallet's signer ID for each identity it opened, by the identity's public key, both in lowercase hex.
     private var signerIds: [String: JSONValue] {
-        get {
-            guard case let .object(signerIds) = parts[Self.signerIdsPart] else { return [:] }
-            return signerIds
+        parts[Part.signerIds]?.object ?? [:]
+    }
+
+    /// Whether `other` has the same signer ID for every identity.
+    func hasSignerIds(of other: PaykitWalletBackup) -> Bool {
+        signerIds == other.signerIds
+    }
+
+    /// The public key of the contact each USDT transfer went to or came from, by the identity's public key in lowercase hex and
+    /// the transfer ID.
+    var usdtContacts: [String: [String: String]] {
+        (parts[Part.usdtContacts]?.object ?? [:]).compactMapValues { $0.object?.compactMapValues(\.string) }
+    }
+
+    /// The received payments whose receipt was sent, by payment hash, transaction ID or USDT transfer ID.
+    var receipts: [String] {
+        (parts[Part.receipts]?.array ?? []).compactMap(\.string)
+    }
+
+    /// The requests `identity` sent, by their IDs.
+    func sentRequests(of identity: Data) -> [String: JSONValue] {
+        parts[Part.sentRequests]?.object?[identity.hex]?.object ?? [:]
+    }
+
+    /// What was taken over from Bitkit 3.2, for each identity by its public key in lowercase hex.
+    private func legacyImport(of identity: Data) -> [String: JSONValue] {
+        parts[Part.legacyImport]?.object?[identity.hex]?.object ?? [:]
+    }
+
+    /// The contacts taken over from Bitkit 3.2 with the names they had there, empty for one without a name.
+    func legacyContactNames(of identity: Data) -> [String: String] {
+        (legacyImport(of: identity)["names"]?.object ?? [:]).compactMapValues(\.string)
+    }
+
+    /// Everything Bitkit 3.2 left was taken over, which happens once.
+    func isLegacyImportDone(of identity: Data) -> Bool {
+        legacyImport(of: identity)["done"] == .bool(true)
+    }
+
+    /// Adds contacts taken over, keeping the names already here, and drops those that no longer are ones the import saved: the
+    /// blocked, and whom the user added here.
+    mutating func addLegacyContacts(_ names: [String: String], except dropped: Set<String>, of identity: Data) {
+        let kept = legacyContactNames(of: identity).merging(names) { here, new in here.isEmpty ? new : here }
+            .filter { !dropped.contains($0.key) }
+        setLegacyImport("names", to: kept.isEmpty ? nil : .object(kept.mapValues { .string($0) }), of: identity)
+    }
+
+    /// The payments made and received on Bitkit 3.2, but for failed ones and one this version doesn't know.
+    func legacyPayments(of identity: Data) -> [LegacyPaykitPayment] {
+        (legacyImport(of: identity)["rows"]?.object ?? [:]).compactMap { LegacyPaykitPayment(id: $0.key, json: $0.value) }
+            .filter { $0.kind != .failed }
+    }
+
+    /// Adds payments taken over, each in place of one with its ID that knows less, as a later run can read a newer state.
+    mutating func addLegacyPayments(_ payments: [LegacyPaykitPayment], of identity: Data) {
+        let new = Dictionary(payments.map { ($0.id, $0.json) }) { first, _ in first }
+        let all = Self.settled(legacyImport(of: identity)["rows"]?.object ?? [:], new)
+        setLegacyImport("rows", to: all.isEmpty ? nil : .object(all), of: identity)
+    }
+
+    /// The payments of both: one that ended is never pending again, whoever still says so.
+    private static func settled(_ here: [String: JSONValue], _ new: [String: JSONValue]) -> [String: JSONValue] {
+        here.merging(new) { certainty(of: $0) < certainty(of: $1) ? $1 : $0 }
+    }
+
+    /// How much a payment's row tells of how it ended. One that went through counts over one that failed, and so does a kind
+    /// this version doesn't know.
+    private static func certainty(of payment: JSONValue) -> Int {
+        switch payment.object?["kind"]?.string {
+        case LegacyPaykitPayment.Kind.pending.rawValue: 0
+        case LegacyPaykitPayment.Kind.failed.rawValue: 1
+        default: 2
         }
-        set { parts[Self.signerIdsPart] = newValue.isEmpty ? nil : .object(newValue) }
     }
 
-    /// The parts of `other` that are missing here. Signer IDs are compared identity by identity.
-    func missing(from other: PaykitWalletBackup) -> PaykitWalletBackup {
-        var missing = PaykitWalletBackup(parts: Self.missing(from: other.parts, in: parts))
-        missing.signerIds = Self.missing(from: other.signerIds, in: signerIds)
-        return missing
+    /// `imports` of Bitkit 3.2 with each payment as `other` has it where that knows more.
+    private static func settlingPayments(in imports: JSONValue, from other: JSONValue) -> JSONValue {
+        guard let all = imports.object, let others = other.object else { return imports }
+        return .object(all.merging(others) { here, theirs in
+            guard var fields = here.object, let payments = fields["rows"]?.object else { return here }
+            fields["rows"] = .object(settled(payments, theirs.object?["rows"]?.object ?? [:]))
+            return .object(fields)
+        })
     }
 
-    /// Takes the parts of `other` that are missing here; what is here already stays.
+    /// The user was told that the update ended their subscriptions and allowances.
+    func isLegacyNoticeShown(of identity: Data) -> Bool {
+        legacyImport(of: identity)["notice"] == .bool(true)
+    }
+
+    mutating func setLegacyNoticeShown(of identity: Data) {
+        setLegacyImport("notice", to: .bool(true), of: identity)
+    }
+
+    mutating func setLegacyImportDone(of identity: Data) {
+        setLegacyImport("done", to: .bool(true), of: identity)
+    }
+
+    private mutating func setLegacyImport(_ field: String, to value: JSONValue?, of identity: Data) {
+        var imports = parts[Part.legacyImport]?.object ?? [:]
+        var fields = legacyImport(of: identity)
+        fields[field] = value
+        imports[identity.hex] = fields.isEmpty ? nil : .object(fields)
+        parts[Part.legacyImport] = imports.isEmpty ? nil : .object(imports)
+    }
+
+    /// When a signer ID was saved, in Unix milliseconds; 0 for one saved without its time.
+    private static func savedAt(_ signerId: JSONValue) -> Int64 {
+        if signerId == .null {
+            return -1
+        }
+        guard case let .int(time) = signerId.object?["at"] else { return 0 }
+        return time
+    }
+
+    /// Adds what `other` has and this lacks; what is here already stays. Signer IDs are compared identity by identity, and the
+    /// one saved later stays. USDT contacts, sent requests and what was taken over from Bitkit 3.2 are added entry by entry
+    /// and field by field, where a payment ends as the one that knows more of it says, and a part this version doesn't know as
+    /// a whole.
     mutating func add(_ other: PaykitWalletBackup) {
-        let missing = missing(from: other)
-        let signerIds = signerIds.merging(missing.signerIds) { _, added in added }
-        parts.merge(missing.parts) { _, added in added }
-        self.signerIds = signerIds
-    }
-
-    private static func missing(from other: [String: JSONValue], in own: [String: JSONValue]) -> [String: JSONValue] {
-        other.filter { $0.value != .null && (own[$0.key] ?? .null) == .null }
+        for (name, theirs) in other.parts where theirs != .null {
+            let own = parts[name] ?? .null
+            parts[name] = switch (name, own, theirs) {
+            case let (Part.signerIds, .object(own), .object(theirs)):
+                .object(own.merging(theirs) { Self.savedAt($1) > Self.savedAt($0) ? $1 : $0 })
+            case let (Part.receipts, .array(own), .array(theirs)):
+                .array(own + theirs.filter { [here = Set(own)] in !here.contains($0) })
+            case (Part.usdtContacts, _, _), (Part.sentRequests, _, _):
+                own.addingMissing(from: theirs)
+            case (Part.legacyImport, _, _):
+                Self.settlingPayments(in: own.addingMissing(from: theirs), from: theirs)
+            default:
+                own == .null ? theirs : own
+            }
+        }
     }
 }
 
@@ -81,6 +219,11 @@ struct PaykitWalletBackupStore: Sendable {
         changedSubject.eraseToAnyPublisher()
     }
 
+    /// Asks for a wallet backup for a record that is kept elsewhere on this device.
+    static func recordsChanged() {
+        changedSubject.send()
+    }
+
     func current() throws -> PaykitWalletBackup {
         try load().map { try JSONDecoder().decode(PaykitWalletBackup.self, from: $0) } ?? PaykitWalletBackup()
     }
@@ -96,7 +239,7 @@ struct PaykitWalletBackupStore: Sendable {
             return true
         }
         if isChanged {
-            Self.changedSubject.send()
+            Self.recordsChanged()
         }
     }
 }

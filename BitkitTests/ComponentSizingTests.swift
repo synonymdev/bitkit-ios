@@ -1,5 +1,7 @@
 @testable import Bitkit
 import BitkitCore
+import struct Paykit.OneTimeRequest
+import struct Paykit.RequestId
 import SwiftUI
 import XCTest
 
@@ -40,6 +42,33 @@ final class ComponentSizingTests: XCTestCase {
             let oneLine = height(of: dismiss, width: 1000, size: .accessibility5) + height(of: pay, width: 1000, size: .accessibility5)
             XCTAssertEqual(height(of: both, width: 288, size: .accessibility5), oneLine + 16, accuracy: 1)
             XCTAssertEqual(height(of: PaymentRequestActions { pay }, width: 288, size: .large), size.height, accuracy: 1)
+        }
+    }
+
+    func testACardShowsTheWholeWarningThatItsRequestMayBePaid() {
+        let entry = PaymentRequestEntry.incoming(PaykitIncomingRequest(
+            OneTimeRequest(
+                id: RequestId(payee: Data([7]), requestHash: Data([1])), record: Data([1]), amount: PaykitBitcoin.amount(sats: 1500),
+                paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open, held: nil, manualOnly: true, divergent: false,
+                receipt: nil
+            ),
+            payee: "pubkypayee"
+        ), needsCheck: true)
+        func card(_ status: String) -> some View {
+            PaymentRequestCard(request: entry, status: status)
+                .environmentObject(ContactsManager())
+                .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+                .environmentObject(SettingsViewModel.shared)
+        }
+        func text(_ status: String) -> some View {
+            CaptionMText(status).fixedSize(horizontal: false, vertical: true)
+        }
+
+        XCTAssertEqual(entry.statusText, t("wallet__payment_request_needs_check"))
+        for size in [DynamicTypeSize.large, .accessibility5] {
+            let grown = height(of: card(entry.statusText), width: 280, size: size) - height(of: card("Paid"), width: 280, size: size)
+            let needed = height(of: text(entry.statusText), width: 248, size: size) - height(of: text("Paid"), width: 248, size: size)
+            XCTAssertGreaterThanOrEqual(grown, needed - 1, "\(size)")
         }
     }
 

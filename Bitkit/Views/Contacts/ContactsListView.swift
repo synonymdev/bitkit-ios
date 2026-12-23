@@ -30,7 +30,7 @@ struct ContactsListView: View {
             Group {
                 if contactsManager.isAwaitingFirstLoad || (isRetrying && contactsManager.contacts.isEmpty) {
                     loadingContent
-                } else if contactsManager.contacts.isEmpty, let errorMessage = contactsManager.loadErrorMessage {
+                } else if !isRetrying, let errorMessage = contactsManager.listLoadError {
                     errorContent(message: errorMessage)
                 } else if contactsManager.contacts.isEmpty && !contactsManager.isLoading && !isSearching {
                     emptyContent
@@ -61,7 +61,7 @@ struct ContactsListView: View {
         .onDisappear {
             visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.
-            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(for: visit) }
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
         // Contacts can arrive from any load, such as the one an opened wallet starts, not only this screen's.
         .onChange(of: contactsManager.contacts.isEmpty) { _, isEmpty in
@@ -265,6 +265,8 @@ struct ContactsListView: View {
     private func retry() {
         guard !isRetrying else { return }
         isRetrying = true
+        // A shop that waits for an earlier sign-in doesn't come back with this one.
+        PaykitRingShopApproval.shared.signInEnded()
         Task { [visit] in
             defer {
                 if visit === self.visit {
@@ -333,10 +335,13 @@ struct ContactsListView: View {
 
             if !contactsManager.contacts.isEmpty {
                 app.hasSeenContactsIntro = true
+            }
+            // Before the first load the list's place shows the error.
+            if !contactsManager.contacts.isEmpty, contactsManager.hasLoaded {
                 app.toast(
                     type: .error,
                     title: t("contacts__error_loading"),
-                    description: error.localizedDescription
+                    description: AppViewModel.toastDescription(for: error)
                 )
             }
         }
