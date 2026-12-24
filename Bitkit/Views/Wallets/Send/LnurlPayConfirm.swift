@@ -17,6 +17,7 @@ struct LnurlPayConfirm: View {
     /// True while the send sheet is still choosing the funding source.
     var isSetupPending = false
     var firstPayment: SubscriptionFirstPayment?
+    var paykit: PaykitRequestsHost = PaykitWalletRequests.shared
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
@@ -334,17 +335,23 @@ struct LnurlPayConfirm: View {
 
     /// The LNURL is asked for its invoice, with the comment, before Paykit pays.
     private func payContact(_ context: ContactPaymentContext, sats: UInt64, uri: String) async throws {
-        let send = PaykitSend(context: context)
+        let send = PaykitSend(context: context, host: paykit)
         do {
             let plan = try send.plan(lnurlSats: sats, comment: comment, tags: tagManager.selectedTagsArray)
-            guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else { return }
+            guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else {
+                // Uncovers this screen, which no other one follows.
+                if firstPayment != nil {
+                    throw CancellationError()
+                }
+                return
+            }
             let route = await send.route(
                 after: payment, retryRoute: .lnurlPayConfirm, routingCacheResetAttempted: routingCacheResetAttempted
             )
             await send.follow(payment, to: route, in: app)
             navigationPath.append(route)
-        } catch is CancellationError {
-            return
+        } catch let error as CancellationError {
+            throw error
         } catch let error as PaykitDestinationChanged {
             throw error
         } catch {

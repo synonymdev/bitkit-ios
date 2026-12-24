@@ -1399,8 +1399,9 @@ final class BackupServiceTests: XCTestCase {
                 BackupCategory.wallet.rawValue: pending,
                 BackupCategory.metadata.rawValue: pending,
             ]), forKey: "backupStatuses")
-            let walletFailed = expectation(description: "Scheduled wallet attempt failed")
             let held = expectation(description: "Failed metadata job still occupies its slot")
+            // The wallet's own scheduled attempt ends before the server recovers, so it can't take the recovery's place.
+            let walletFailed = expectation(description: "Scheduled wallet attempt failed")
             let completed = expectation(description: "Pending metadata resumes only in its active generation")
             completed.isInverted = stopBeforeRetirement
             let (retirement, releaseRetirement) = AsyncStream<Void>.makeStream()

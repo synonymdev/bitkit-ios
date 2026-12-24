@@ -197,7 +197,7 @@ struct CreateProfileView: View {
         }
 
         do {
-            let profile = try await PubkyAppProfileStore.shared.load(publicKey: publicKey)
+            let profile = try await pubkyProfile.loadProfileToRestore(publicKey: publicKey)
             remoteLookupFailed = false
             return profile
         } catch PubkyServiceError.profileNotFound {
