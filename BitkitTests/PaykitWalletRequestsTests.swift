@@ -5886,6 +5886,36 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// The pass after a whole read can run late, as while the payments are resumed, and a read can end during the last check.
+    func testNothingIsPaidOnceANewerReadLeftMoreOfTheFeed() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        var request = try oneTime(payee: key(5).bytes)
+        request.manualOnly = false
+        await wallet.set(allowances: [allowance(from: request.id.payee)])
+        await wallet.set(requests: [request])
+        let host = host(destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
+        let automatic = automaticPayments(by: host)
+        host.noteRead(wallet, end: .complete)
+        host.noteRead(wallet, end: .more)
+        await wallet.set(readEnds: [.more])
+
+        await automatic.afterReceive(wallet, isReconciled: true).value
+
+        host.noteRead(wallet, end: .complete)
+        let duringTheCheck = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: {
+            host.noteRead(wallet, end: .more)
+            return true
+        })
+        XCTAssertEqual(duringTheCheck, .refused(code: "read_again"))
+        var calls = await wallet.allowancePayCalls.count
+        XCTAssertEqual(calls, 0, "Its cancellation may be further on")
+
+        host.noteRead(wallet, end: .complete)
+        await automatic.afterReceive(wallet, isReconciled: true).value
+        calls = await wallet.allowancePayCalls.count
+        XCTAssertEqual(calls, 1)
+    }
+
     func testARequestInAReadThatLeftMoreIsListedToPayByHandThoughNoPassRan() async throws {
         let wallet = try XCTUnwrap(wallet)
         var request = try oneTime(payee: key(5).bytes)
