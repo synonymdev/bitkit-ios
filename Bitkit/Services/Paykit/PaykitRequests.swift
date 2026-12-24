@@ -143,6 +143,12 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
         status = .requested
     }
 
+    /// The app that sent it was removed from the identity, so nobody can pay it any more. Only one still open ends with that.
+    mutating func endWithItsApp(at now: Date) {
+        guard [.sending, .requested].contains(shownStatus(at: now)) else { return }
+        status = .cancelled
+    }
+
     /// How long after its expiry a dollar request still takes a payment at its fixed rate, so one made in time can confirm.
     private static let confirmationMs: UInt64 = 24 * 60 * 60 * 1000
 

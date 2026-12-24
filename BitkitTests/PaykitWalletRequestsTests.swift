@@ -3669,6 +3669,43 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(calls, ["receive"])
     }
 
+    /// The identity's next app decides what the send of the one before left unclear.
+    func testAnUnclearSendOfARemovedAppThatWentOutIsCanceledUnlessItWasPaid() async throws {
+        let payer = try key(2)
+        let hash = Data(repeating: 5, count: 32)
+        let draft = RequestDraft(
+            amount: PaykitBitcoin.amount(sats: 1500),
+            destination: .endpoints(endpoints: [ListEndpoint(identifier: "btc-regtest-p2wpkh", payload: "bcrt1qsent")]), paymentReference: "Coffee",
+            proposalExpiresAtMs: nil, paymentDeadlineMs: nil, acceptedEndpointIdentifiers: nil, conversion: nil, recurrence: nil,
+            periodDeadlineS: nil, perPeriodEndpoints: false, metadataJson: nil, inviteCode: nil
+        )
+        // The app that sent it, its record's status, whether it expired, and what it shows. The open wallet's app is 7.
+        let cases: [(app: UInt8?, record: PayeeStatus?, isExpired: Bool, shown: PaykitSentRequest.Status)] = [
+            (4, .requested, false, .cancelled), (4, .receipted, false, .paid), (4, .requested, true, .expired), (4, nil, false, .failed),
+            (7, .requested, false, .requested), (nil, .requested, false, .requested),
+        ]
+        for (app, status, isExpired, shown) in cases {
+            var order = PaykitSentRequest(
+                id: UUID(), payer: payer.publicKey, sats: 1500, note: "Coffee", createdAt: paidAt,
+                expiresAt: paidAt.addingTimeInterval(isExpired ? 1 : 60), invoice: nil, address: "bcrt1qsent"
+            )
+            order.appId = app.map { Data([$0]) }
+            orders = PaykitMemorySentRequests([order])
+            wallet = FakeWallet(plans: plans, orders: orders)
+            var record = Self.record(of: (payer.bytes, draft), hash: hash)
+            record.status = status ?? .requested
+            await wallet.set(activity: [status == nil ? [] : [record]])
+            let host = host(now: { [paidAt] in paidAt.addingTimeInterval(2) })
+
+            await host.afterReceive(wallet)
+            await host.afterReceive(wallet)
+
+            let name = "app \(app.map(String.init) ?? "unknown"), \(status.map { "\($0)" } ?? "no record"), expired: \(isExpired)"
+            XCTAssertEqual(orders.saved.map { $0.shownStatus(at: paidAt.addingTimeInterval(2)) }, [shown], name)
+            XCTAssertEqual(orders.saved.map(\.requestHash), [status == nil ? nil : hash], name)
+        }
+    }
+
     func testOfTwoUnclearSendsToOnePayerForOneAmountOnlyTheOneWithARecordWasSent() async throws {
         let payer = try key(2)
         let hash = Data(repeating: 5, count: 32)
