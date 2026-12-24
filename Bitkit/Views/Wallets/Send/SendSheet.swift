@@ -119,6 +119,11 @@ final class SendPresentationState {
         confirmSwipeHolds > 0
     }
 
+    /// The sheet can't be dragged away while a swipe runs, nor while a USDT payment is sent, until its result shows.
+    var holdsDrag: Bool {
+        isConfirmLocked || usdtSend.payment?.isBusy == true
+    }
+
     /// Swipes still running, Confirm shown or not: the sync overlay can replace Confirm while a swipe's authentication
     /// waits, and the swipe then pays from the source it was approved with.
     var runningConfirmSwipes = 0
@@ -304,7 +309,7 @@ struct SendSheet: View {
 
     let config: SendSheetItem
     let isEmbedded: Bool
-    /// Tells a sheet embedding this flow when Confirm holds the drag, as its own dismiss rule wins.
+    /// Tells a sheet embedding this flow when the flow holds the drag, as that sheet's own dismiss rule wins.
     var onConfirmLockChange: (Bool) -> Void = { _ in }
 
     @State private var flow: SendPresentationState
@@ -952,15 +957,17 @@ struct SendSheet: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
-        .interactiveDismissDisabled(!hwSend.canLeave || flow.isConfirmLocked)
+        .interactiveDismissDisabled(!hwSend.canLeave || flow.holdsDrag)
         .onChange(of: flow.swipeHoldsSource) { _, holds in
             // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
             if !holds {
                 runDeferredSpendingRecheck()
             }
         }
-        .onChange(of: flow.isConfirmLocked) { _, isLocked in
-            onConfirmLockChange(isLocked)
+        .onChange(of: flow.holdsDrag) { _, holds in
+            onConfirmLockChange(holds)
+        }
+        .onChange(of: flow.isConfirmLocked) {
             runDeferredSpendingRecheck()
         }
         .sheet(isPresented: reconnectPairingBinding) {
