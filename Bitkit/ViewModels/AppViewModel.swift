@@ -932,7 +932,7 @@ extension AppViewModel {
         let context: ContactPaymentContext
         /// How the user was told that it ended, nil until then.
         var isPaid: Bool?
-        /// How Paykit says that it ended, which its screen still has to show.
+        /// How it ended, which its screen still has to show.
         var unshownEnd: Bool?
     }
 
@@ -983,9 +983,13 @@ extension AppViewModel {
         for (attemptId, followed) in followedPayments where !ownsContactPaymentContext(followed.context) {
             guard let isPaid = followed.unshownEnd else { continue }
             followedPayments[attemptId]?.unshownEnd = nil
-            guard followed.isPaid != isPaid else { continue }
-            followedPayments[attemptId]?.isPaid = isPaid
-            PaykitAppOutcomeEffects.show(isPaid ? .paid : .failed)
+            if followed.paymentHash != nil {
+                toastPaymentEnd(isPaid: isPaid)
+            } else if followed.isPaid == nil || (isPaid && followed.isPaid == false) {
+                // One shown as failed can still turn out paid, but not the other way round.
+                followedPayments[attemptId]?.isPaid = isPaid
+                PaykitAppOutcomeEffects.show(isPaid ? .paid : .failed)
+            }
         }
     }
 
@@ -1009,7 +1013,9 @@ extension AppViewModel {
             return true
         }
         followedPayments[attemptId]?.isPaid = resolution.success
-        return !ownsContactPaymentContext(followed.context)
+        guard ownsContactPaymentContext(followed.context) else { return true }
+        followedPayments[attemptId]?.unshownEnd = resolution.success
+        return false
     }
 
     private func toastPaymentEnd(isPaid: Bool) {
@@ -1034,6 +1040,9 @@ extension AppViewModel {
     @discardableResult
     func consumeSendSheetPendingResolution(paymentHash hash: String) -> SendSheetPendingResolution? {
         guard sendSheetPendingResolutions[hash] != nil else { return nil }
+        for (attemptId, followed) in followedPayments where followed.paymentHash == hash {
+            followedPayments[attemptId]?.unshownEnd = nil
+        }
         return sendSheetPendingResolutions.removeValue(forKey: hash)
     }
 
