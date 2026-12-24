@@ -394,19 +394,21 @@ final class PaykitContactPreviewTests: XCTestCase {
         )
         let invoice = OnChainInvoice(address: address, amountSatoshis: 1500, label: nil, message: nil, params: nil)
         app.scannedOnchainInvoice = invoice
-        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+        XCTAssertEqual(app.reviewedSendGeneration(ownsSend: true), app.sendStateGeneration)
 
         let link = Task { try await app.handleDeepLinkData("bitcoin:\(otherAddress)?amount=0.00001500") }
         await fulfillment(of: [decoding], timeout: 3)
-        XCTAssertNil(app.reviewedSendGeneration, "Nothing is shown to swipe for, and the link still waits for its review")
+        XCTAssertNil(app.reviewedSendGeneration(ownsSend: true), "Nothing is shown to swipe for, and the link still waits for its review")
 
         try XCTUnwrap(decoded).resume(returning: .onChain(invoice: invoice))
         try await link.value
-        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+        XCTAssertEqual(app.reviewedSendGeneration(ownsSend: true), app.sendStateGeneration)
     }
 
-    /// The review before the link slides out first, over the link's address and its own amount.
+    /// The review before the link stays until the link's opens, over the link's address and its own amount.
     func testAReviewThatSlidesOutForALinkTakesNoSwipe() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let stores = PaykitStoreBackups(directory: FileManager.default.temporaryDirectory)
         let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: stores)
         let wallet = WalletViewModel()
@@ -428,18 +430,27 @@ final class PaykitContactPreviewTests: XCTestCase {
         app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 2000, label: nil, message: nil, params: nil)
         wallet.sendAmountSats = 2000
         sheets.showSheet(.send, data: SendConfig(view: .confirm))
-        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+        func reviewed(by sheet: SheetConfiguration) -> UUID? {
+            app.reviewedSendGeneration(ownsSend: sheet.sendState?.ownsSendState(of: app, presentationID: sheet.presentationID) == true)
+        }
+        let review = try XCTUnwrap(sheets.activeSheetConfiguration)
+        XCTAssertEqual(reviewed(by: review), app.sendStateGeneration)
 
-        try await app.handleDeepLinkData("bitcoin:\(otherAddress)?amount=0.00005")
-        PaymentNavigationHelper.openPaymentSheet(
-            app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()), settings: .shared, sheetViewModel: sheets
-        )
-        XCTAssertEqual(app.scannedOnchainInvoice?.address, otherAddress)
-        XCTAssertEqual(wallet.sendAmountSats, 2000)
-        XCTAssertNil(app.reviewedSendGeneration, "It would pay the link's address with the 2,000 sats of the review before")
+        // The second link opens while the review still slides out for the first.
+        for link in 1 ... 2 {
+            try await app.handleDeepLinkData("bitcoin:\(otherAddress)?amount=0.00005")
+            XCTAssertNil(reviewed(by: review), "Link \(link) is decoded, and its review doesn't open yet")
+            PaymentNavigationHelper.openPaymentSheet(
+                app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()), settings: .shared, sheetViewModel: sheets
+            )
+            XCTAssertEqual(app.scannedOnchainInvoice?.address, otherAddress)
+            XCTAssertEqual(wallet.sendAmountSats, 2000)
+            XCTAssertNil(reviewed(by: review), "It would pay the address of link \(link) with the 2,000 sats of the review before")
+        }
 
         await eventually("the link's review opens") { sheets.activeSheetConfiguration != nil }
-        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+        let linkReview = try XCTUnwrap(sheets.activeSheetConfiguration)
+        XCTAssertEqual(reviewed(by: linkReview), app.sendStateGeneration)
     }
 
     func testAHardwareWalletIsNoLongerTheSourceOnceTheContactTakesOnlyLightning() async throws {

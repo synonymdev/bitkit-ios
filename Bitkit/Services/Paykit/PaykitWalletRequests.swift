@@ -1420,7 +1420,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// What this wallet sold, once its feed was read to the end; nil while something may still be missing.
     private func activityOfWholeFeed(_ wallet: PaykitRequestsWallet) async throws -> Activity? {
         for _ in 0 ..< Self.maxFeedReads {
-            switch try await wallet.catchUp() {
+            let end = try await wallet.catchUp()
+            await stopEndedPayments(wallet)
+            switch end {
             case .complete:
                 return try await ownActivity(wallet)
             case .deferred, .stopped, .incomplete: return nil

@@ -212,7 +212,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// paid without waiting for the feed's next read. A wallet whose first read isn't done yet pays after it.
     @discardableResult
     func payWaiting() async -> Task<Void, Never>? {
-        guard let wallet = await wallet() else { return nil }
+        guard !PaykitWalletPause.shared.stands, let wallet = await wallet() else { return nil }
         return lock.withLock { reconciled === wallet as AnyObject ? startPass(wallet) : nil }
     }
 

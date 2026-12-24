@@ -3,18 +3,27 @@ import SwiftUI
 
 struct HwSendSignView: View {
     @EnvironmentObject private var app: AppViewModel
-    @EnvironmentObject private var tagManager: TagManager
-    @EnvironmentObject private var wallet: WalletViewModel
     @Environment(HwWalletManager.self) private var hwWalletManager
 
     @Binding var navigationPath: [SendRoute]
     @Binding var isSubmittingPayment: Bool
     let hwSend: HwSendCoordinator
+    /// What this screen shows and signs: the reviewed send it opened with. A link opened since replaces the app's.
+    @State var send: ReviewedSend?
     /// Shows the review of where the payment goes now, once the payee's details changed since the one approved.
     var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
     @State private var signingTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
     @State private var hasRetainedRetry = false
+
+    struct ReviewedSend {
+        let address: String
+        let sats: UInt64
+        let satsPerVbyte: UInt32?
+        let contact: ContactPaymentContext?
+        let destination: PaykitDestination?
+        let tags: [String]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -23,9 +32,9 @@ struct HwSendSignView: View {
                 showBackButton: hwSend.canLeave
             )
 
-            if let invoice = app.scannedOnchainInvoice {
+            if let send {
                 MoneyStack(
-                    sats: Int(wallet.sendAmountSats ?? invoice.amountSatoshis),
+                    sats: Int(send.sats),
                     showSymbol: true,
                     testIdPrefix: "HardwareSendSignAmount"
                 )
@@ -37,15 +46,15 @@ struct HwSendSignView: View {
                 // otherwise two even halves instead of a wrap that leaves a character or two alone on line 2. At text
                 // sizes where even a half does not fit, it wraps as plain text rather than rewrapping each half.
                 ViewThatFits(in: .horizontal) {
-                    BodySSBText(invoice.address, contextualAlternates: false)
+                    BodySSBText(send.address, contextualAlternates: false)
                         .lineLimit(1)
-                    BodySSBText(invoice.address.splitIntoTwoBalancedLines, contextualAlternates: false)
+                    BodySSBText(send.address.splitIntoTwoBalancedLines, contextualAlternates: false)
                         .fixedSize(horizontal: false, vertical: true)
-                    BodySSBText(invoice.address, contextualAlternates: false)
+                    BodySSBText(send.address, contextualAlternates: false)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 // VoiceOver and the journeys read the address, not the inserted line break.
-                .accessibilityLabel(invoice.address)
+                .accessibilityLabel(send.address)
                 .padding(.top, 8)
 
                 Divider()
@@ -86,8 +95,8 @@ struct HwSendSignView: View {
             )
         }
         .task(id: hwSend.isSigning) {
-            guard !hwSend.isSigning, let invoice = app.scannedOnchainInvoice, let amount = wallet.sendAmountSats else { return }
-            let retained = await hwSend.retainedRebroadcastTx(address: invoice.address, sats: amount)
+            guard !hwSend.isSigning, let send else { return }
+            let retained = await hwSend.retainedRebroadcastTx(address: send.address, sats: send.sats)
             guard !Task.isCancelled else { return }
             hasRetainedRetry = retained != nil
         }
@@ -126,22 +135,18 @@ struct HwSendSignView: View {
                 isSubmittingPayment = false
                 signingTask = nil
             }
-            guard let invoice = app.scannedOnchainInvoice,
-                  let amount = wallet.sendAmountSats,
-                  let walletId = hwSend.walletId
-            else {
+            guard let send, let walletId = hwSend.walletId else {
                 app.toast(type: .error, title: t("common__error"), description: t("other__try_again"))
                 return
             }
-            let tags = tagManager.selectedTagsArray
-            let contact = app.contactPaymentContext
+            let contact = send.contact
             // Where a Paykit payment that may have gone out is followed, once its broadcast had no clear answer.
             var openRoute: SendRoute?
 
             do {
-                let retainedSignedTx = await hwSend.retainedRebroadcastTx(address: invoice.address, sats: amount)
+                let retainedSignedTx = await hwSend.retainedRebroadcastTx(address: send.address, sats: send.sats)
                 guard let feeRate = SendConfirmationView.confirmationFeeRate(
-                    retained: retainedSignedTx, selected: wallet.selectedFeeRateSatsPerVByte
+                    retained: retainedSignedTx, selected: send.satsPerVbyte
                 ) else {
                     throw AppError(message: t("other__try_again"), debugMessage: "No fee rate for the hardware send")
                 }
@@ -150,16 +155,16 @@ struct HwSendSignView: View {
                 let result = try await HardwarePaymentOwnership.shared.withHardwarePaymentOwnership(walletId: walletId) {
                     try await hwSend.signAndBroadcast(
                         manager: hwWalletManager,
-                        address: invoice.address,
-                        sats: amount,
+                        address: send.address,
+                        sats: send.sats,
                         satsPerVByte: UInt64(feeRate),
                         beforeBroadcastAttempt: { try Self.checkBroadcastAgain(retainedSignedTx) },
                         broadcast: paykit.map { context in
                             { signed, wasHandedOver in
                                 try await Self.pay(
-                                    signed, wasHandedOver: wasHandedOver, with: PaykitSend(context: context), walletId: walletId, sats: amount,
+                                    signed, wasHandedOver: wasHandedOver, with: PaykitSend(context: context), walletId: walletId, sats: send.sats,
                                     satsPerVbyte: feeRate,
-                                    destination: app.paykitDestination, tags: tags, isShown: { app.ownsContactPaymentContext(context) },
+                                    destination: send.destination, tags: send.tags, isShown: { app.ownsContactPaymentContext(context) },
                                     onOpen: { openRoute = $0 }
                                 )
                             }
@@ -168,7 +173,8 @@ struct HwSendSignView: View {
                 }
                 if paykit == nil {
                     await Self.recordPaymentResult(
-                        result, walletId: walletId, address: invoice.address, amount: amount, contactPublicKey: contact?.publicKey, tags: tags
+                        result, walletId: walletId, address: send.address, amount: send.sats, contactPublicKey: contact?.publicKey,
+                        tags: send.tags
                     )
                 }
                 hwSend.completeBroadcast()
@@ -320,5 +326,17 @@ struct HwSendSignView: View {
         }
 
         Logger.info("Hardware onchain send result txid: \(result.txId)")
+    }
+}
+
+@MainActor
+extension HwSendSignView.ReviewedSend {
+    /// The app's send as it is now; nil when it isn't on-chain.
+    init?(app: AppViewModel, wallet: WalletViewModel, tags: [String]) {
+        guard let invoice = app.scannedOnchainInvoice else { return nil }
+        self.init(
+            address: invoice.address, sats: wallet.sendAmountSats ?? invoice.amountSatoshis, satsPerVbyte: wallet.selectedFeeRateSatsPerVByte,
+            contact: app.contactPaymentContext, destination: app.paykitDestination, tags: tags
+        )
     }
 }

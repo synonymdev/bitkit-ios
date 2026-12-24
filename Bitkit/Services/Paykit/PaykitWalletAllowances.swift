@@ -238,6 +238,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let storeChanged: @Sendable () -> Void
     /// As `storeChanged` when the call can have left a message all the same. `isRepeated` when the feed makes it again.
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
+    /// Has the requests show what a read of the feed brought, which can end a payment being prepared.
+    private let showRead: @Sendable (PaykitAllowancesWallet) async -> Void
     private let isAway: @Sendable () -> Bool
     private let reads = PaykitWalletReads.shared
     private let lock = NSLock()
@@ -260,6 +262,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             PaykitWalletService.callEnded()
         },
         callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callEnded($0, isRepeated: $1) },
+        showRead: @escaping @Sendable (PaykitAllowancesWallet) async -> Void = { wallet in
+            guard let wallet = wallet as? NativeWallet else { return }
+            await PaykitWalletRequests.shared.showRead(of: wallet)
+        },
         isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
         self.isAway = isAway
@@ -272,6 +278,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         self.tell = tell
         self.storeChanged = storeChanged
         self.callFailed = callFailed
+        self.showRead = showRead
     }
 
     static func tell(_ event: PaykitAllowanceEvent) {
@@ -318,6 +325,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard case .OutcomeUnknown = error else { throw error }
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
             _ = try? await wallet.catchUp()
+            await showRead(wallet)
             storeChanged()
             notifyChanged()
             return

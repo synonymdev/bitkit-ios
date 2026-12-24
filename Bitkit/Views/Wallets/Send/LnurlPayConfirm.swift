@@ -23,6 +23,8 @@ struct LnurlPayConfirm: View {
     var onRunChange: (Bool) -> Void = { _ in }
     /// Shows the review of where the payment goes now, once the payee's details changed since this one.
     var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
+    /// False once a link took Send over from this review.
+    var ownsSend: () -> Bool = { true }
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -217,7 +219,7 @@ struct LnurlPayConfirm: View {
 
     private func authorizeAndPerformPayment() async throws {
         let reviewedDestination = app.paykitDestination
-        guard let reviewedGeneration = app.reviewedSendGeneration else { throw CancellationError() }
+        guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100, Self.isOver100Usd(app: app, wallet: wallet, currency: currency) {
             showWarningAlert = true
@@ -229,6 +231,8 @@ struct LnurlPayConfirm: View {
             }
             // User confirmed, continue with authentication if needed
         }
+        // A link opened meanwhile is authorized on its own review.
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
 
         // Check if authentication is required for payments
         if settings.requirePinForPayments && settings.pinEnabled {
@@ -320,8 +324,8 @@ struct LnurlPayConfirm: View {
         } catch is PaymentTimeoutError {
             // onTimeout callback already navigated to .pending; suppress throw
             return
-        } catch is CancellationError {
-            return
+        } catch let error as CancellationError {
+            throw error
         } catch {
             Logger.error("LNURL payment failed: \(error)")
 

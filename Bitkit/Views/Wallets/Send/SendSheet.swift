@@ -230,6 +230,13 @@ final class SendPresentationState {
         return SendSheet.didReturnToContactPicker(root: root, oldPath: oldPath, newPath: newPath)
     }
 
+    /// Whether Send still holds what this sheet opened with or scanned itself. A link takes Send over while the sheet is open.
+    @MainActor
+    func ownsSendState(of app: AppViewModel, presentationID: UUID?) -> Bool {
+        ownedSendStateGeneration == app.sendStateGeneration ||
+            (app.sendStateOwnerID != nil && app.sendStateOwnerID == presentationID)
+    }
+
     /// Releases the context the last picked contact claimed and resets this send's per-payment flags.
     /// Returns whether the selection's leftover state was dropped, so the caller clears the amount, tags and fee state too.
     /// The recorded context is forgotten only after a release or once it no longer is the active context.
@@ -1224,8 +1231,7 @@ struct SendSheet: View {
     }
 
     private var ownsSendState: Bool {
-        flow.ownedSendStateGeneration == app.sendStateGeneration ||
-            (app.sendStateOwnerID != nil && app.sendStateOwnerID == config.presentationID)
+        flow.ownsSendState(of: app, presentationID: config.presentationID)
     }
 
     private func cleanup() {
@@ -2098,11 +2104,13 @@ struct SendSheet: View {
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
                 onContactRouteSettled: { flow.settledContactRoute = SettledContactRoute(generation: app.sendStateGeneration, source: $0) },
-                onDestinationChanged: { await reviewChangedDestination($0) }
+                onDestinationChanged: { await reviewChangedDestination($0) },
+                ownsSend: { ownsSendState }
             )
         case .hardwareSign:
             HwSendSignView(
                 navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend,
+                send: .init(app: app, wallet: wallet, tags: tagManager.selectedTagsArray),
                 onDestinationChanged: { await reviewChangedDestination($0) }
             )
         case .feeRate:
@@ -2134,6 +2142,7 @@ struct SendSheet: View {
                 retryRoute: retryRoute,
                 paymentRequest: paymentRequest,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                ownsSend: { ownsSendState },
                 navigationPath: $flow.navigationPath
             )
         case let .sparkWithdrawalPending(attempt):
@@ -2203,7 +2212,8 @@ struct SendSheet: View {
                 firstPayment: config.preparation?.firstPayment,
                 onLockChange: { flow.confirmSwipeHolds += $0 ? 1 : -1 },
                 onRunChange: { flow.runningConfirmSwipes += $0 ? 1 : -1 },
-                onDestinationChanged: { await reviewChangedDestination($0) }
+                onDestinationChanged: { await reviewChangedDestination($0) },
+                ownsSend: { ownsSendState }
             )
         case .lnurlWithdrawAmount:
             LnurlWithdrawAmount {

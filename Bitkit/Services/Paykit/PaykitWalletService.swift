@@ -571,6 +571,10 @@ final class PaykitWalletService: Sendable {
         guard let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
               PubkyPublicKeyFormat.matches(marker.identity, identity)
         else { return }
+        // Before the wallet backup keeps them, which doesn't say which app sent one. The phone that took over goes on with its own.
+        if let appId = marker.appId, !PaykitWalletPause.shared.stands {
+            PaykitWalletRequests.shared.appWasRemoved(appId)
+        }
         keepBackedUpRecords()
         try removeStore()
         try Keychain.delete(key: .paykitEnrollment)
@@ -598,8 +602,9 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Opens the wallet before its profile is deleted, as only the open one tells which subscriptions still run. Throws while
-    /// one that opened on this phone before stays closed just because a server can't be reached, or doesn't open in time. One
-    /// that can't be opened here for another reason keeps nobody from deleting the profile.
+    /// one that opened on this phone before stays closed just because a server can't be reached or the notification extension
+    /// has its store, or doesn't open in time. One that can't be opened here for another reason keeps nobody from deleting the
+    /// profile.
     static func openBeforeProfileDeletion(
         isEnrolled: () -> Bool = { heldIdentity().flatMap { enrollment(of: $0) }?.appId != nil },
         within timeout: Duration = .seconds(30),
@@ -608,7 +613,7 @@ final class PaykitWalletService: Sendable {
         let answer = await withDeadline(timeout) { await start() }
         guard isEnrolled() else { return }
         guard let answer else { throw PaykitRequestsError.walletUnavailable }
-        if let failure = answer, couldNotReach(failure) {
+        if let failure = answer, couldNotReach(failure) || PaykitWalletWake.isInUse(failure) {
             throw failure
         }
     }
