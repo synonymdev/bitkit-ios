@@ -105,10 +105,19 @@ final class PaykitAttemptLookupsTests: XCTestCase {
     }
 
     @MainActor func testATransactionOfTheNodeHasTheOpenPaymentsLookedUp() async throws {
-        let node = Bitkit.LightningService.shared
-        let (received, confirmed) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed)
-        defer { (node.onchainTransactionReceived, node.onchainTransactionConfirmed) = (received, confirmed) }
-        let wallet = WalletViewModel()
+        let (node, spark) = (Bitkit.LightningService.shared, SparkManager.shared)
+        let (received, confirmed, stored) = (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored)
+        let (started, urls, railSupported) = (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported)
+        let stateChanged = spark.onStateChanged
+        defer {
+            (node.onchainTransactionReceived, node.onchainTransactionConfirmed, node.onchainActivityStored) = (received, confirmed, stored)
+            (node.nodeStarted, node.savedServerUrls, node.channelFreeRailSupported) = (started, urls, railSupported)
+            spark.onStateChanged = stateChanged
+        }
+        let wallet = WalletViewModel(
+            transferService: Bitkit.TransferService(lightningService: node), sheetViewModel: SheetViewModel(),
+            feeEstimatesManager: FeeEstimatesManager(), onchainAttemptService: OnchainSendAttemptService(store: MemoryAttemptStore())
+        )
         try await assertLooksUpOpenAttempts("received") { await node.onchainTransactionReceived?("txid") }
         try await assertLooksUpOpenAttempts("confirmed") { await node.onchainTransactionConfirmed?("txid") }
         withExtendedLifetime(wallet) {}
