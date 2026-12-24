@@ -102,7 +102,7 @@ struct ProfileView: View {
         .onDisappear {
             visit.end()
             // As on the choice screen, leaving ends the wait for Ring that a retry started.
-            Task { await PaykitWalletService.shared.ringSignIn.pause() }
+            Task { [visit] in await PaykitWalletService.shared.ringSignIn.pause(visit) }
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
