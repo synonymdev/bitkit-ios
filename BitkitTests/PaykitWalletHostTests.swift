@@ -3513,6 +3513,33 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// A restored wallet pays nothing until its reconciliation is over, which needs only more reads. The one after it asks the
+    /// contacts to send again what the wallet lacks.
+    func testARestoredWalletReadsOnWithoutNewsUntilItIsReconciled() async throws {
+        let wallet = FeedWallet()
+        wallet.reconciliations = [.later, .later, .done(report: WalletReconciliation(resolved: [], doubtful: [], payerSkipped: false))]
+        let start = ContinuousClock.now
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives == 2 }
+            XCTAssertGreaterThan(ContinuousClock.now - start, .milliseconds(900))
+            try await waitUntil { wallet.receives > 2 }
+            XCTAssertGreaterThan(ContinuousClock.now - start, .milliseconds(2900))
+            try await waitUntil { wallet.receives == 4 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.receives, 4)
+        }
+    }
+
+    func testAReconciliationThatFailedWaitsForTheNextReadThatComesByItself() async throws {
+        let wallet = FeedWallet()
+        wallet.reconciliationError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "try_later"))
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives == 1 }
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertEqual(wallet.receives, 1)
+        }
+    }
+
     /// The first read of the feed holds the wallet for seconds, and what the wallet has needs none.
     func testTheListsShowWhatTheWalletHasBeforeTheFirstReadOfTheFeed() async throws {
         let wallet = FeedWallet()
@@ -3875,14 +3902,14 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAListingThatKeepsFailingIsReadLessOften() {
-        var pauses = PaykitWalletService.ListingPauses()
+        var pauses = PaykitWalletService.ReadPauses()
 
         XCTAssertEqual(
             (0 ..< 7).map { _ in pauses.next() },
             [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30), .seconds(30)]
         )
 
-        pauses.recordsListed()
+        pauses.reset()
 
         XCTAssertEqual(pauses.next(), .seconds(1))
     }
@@ -4372,8 +4399,15 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return RecurringRequestList(entries: [], leftOut: 0)
     }
 
+    /// What the next ones end with; done once there are none left.
+    var reconciliations: [ReconciliationFinish] = []
+    var reconciliationError: Error?
+
     override func finishReconciliation() async throws -> ReconciliationFinish {
-        .done(report: nil)
+        if let reconciliationError {
+            throw reconciliationError
+        }
+        return reconciliations.isEmpty ? .done(report: nil) : reconciliations.removeFirst()
     }
 
     override func appId() async throws -> Data {

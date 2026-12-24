@@ -1326,14 +1326,15 @@ final class PaykitWalletService: Sendable {
         // The lists show what the wallet has before a read of the feed holds it, for longer without a good connection.
         await passes.screenReads.areDone()
         var hasReconciled = false
-        var listingPauses = ListingPauses()
+        var reconciliationPauses = ReadPauses()
+        var listingPauses = ReadPauses()
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             do {
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
                 guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
                 let end = PaykitFeedReadEnd(report)
                 if report.recordsUnlisted == nil {
-                    listingPauses.recordsListed()
+                    listingPauses.reset()
                 }
                 for event in report.events {
                     Logger.debug("Paykit event \(eventName(event.data))", context: context)
@@ -1344,10 +1345,24 @@ final class PaykitWalletService: Sendable {
                 try await acknowledgeHandled(pending, wallet: wallet)
                 guard !Task.isCancelled else { return }
                 let step = feedStep(stopped: report.stopped, more: report.more, recordsUnlisted: report.recordsUnlisted != nil)
+                var earlyRead: Task<Void, Error>?
+                defer { earlyRead?.cancel() }
                 if step != .readAgain {
                     if !hasReconciled {
-                        hasReconciled = await finishReconciliation(wallet)
+                        let finish = await finishReconciliation(wallet)
                         guard !Task.isCancelled else { return }
+                        switch finish {
+                        case .done:
+                            hasReconciled = true
+                        case .later:
+                            // Only the wallet's next reads are missing, and it pays nothing until then.
+                            earlyRead = Task { [pause = reconciliationPauses.next()] in
+                                try await Task.sleep(for: pause)
+                                feedWaker.wake()
+                            }
+                        case nil:
+                            break
+                        }
                     }
                     if [.complete, .deferred].contains(end) {
                         do {
@@ -1405,23 +1420,22 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise.
-    private static func finishReconciliation(_ wallet: NativeWallet) async -> Bool {
+    /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise. Nil when it
+    /// failed.
+    private static func finishReconciliation(_ wallet: NativeWallet) async -> ReconciliationFinish? {
         do {
-            switch try await PaykitWalletReads.shared.changing({ try await wallet.finishReconciliation() }) {
-            case let .done(report):
-                if let report {
-                    // `paymentOutcomes` has the same ones, which are handled after this read.
-                    Logger.info("Reconciled a restored Paykit wallet, resolved=\(report.resolved.count)", context: context)
-                    PaykitStoreBackups.shared.changed()
-                }
-                return true
-            case .later:
-                return false
+            let finish = try await PaykitWalletReads.shared.changing { try await wallet.finishReconciliation() }
+            if case let .done(report?) = finish {
+                // `paymentOutcomes` has the same ones, which are handled after this read.
+                Logger.info("Reconciled a restored Paykit wallet, resolved=\(report.resolved.count)", context: context)
+                PaykitStoreBackups.shared.changed()
+                // The next read asks the contacts to send again what the restored wallet lacks.
+                feedWaker.wake()
             }
+            return finish
         } catch {
             Logger.warn("Paykit reconciliation not finished: \(describe(error))", context: context)
-            return false
+            return nil
         }
     }
 
@@ -1465,9 +1479,9 @@ final class PaykitWalletService: Sendable {
         return true
     }
 
-    /// How long the feed waits before it reads again while the records stay unlisted: twice as long each time, up to
-    /// `retryDelay`, so a listing that keeps failing isn't asked for every second.
-    struct ListingPauses {
+    /// How long the feed waits before it reads again while the records stay unlisted, or a reconciliation needs more reads: twice as
+    /// long each time, up to `retryDelay`, so what keeps failing isn't asked for every second.
+    struct ReadPauses {
         private static let first: Duration = .seconds(1)
         private var pause = first
 
@@ -1476,7 +1490,7 @@ final class PaykitWalletService: Sendable {
             return pause
         }
 
-        mutating func recordsListed() {
+        mutating func reset() {
             pause = Self.first
         }
     }
