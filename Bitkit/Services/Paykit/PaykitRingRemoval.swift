@@ -20,8 +20,8 @@ enum PaykitRingRemoval {
         return marker.isRemoved && PubkyPublicKeyFormat.matches(marker.identity, pubky)
     }
 
-    /// Keeps that the approval of `appId` ended. False when the marker names another approval by now, or the pubky is one made
-    /// in Bitkit, which signs for it itself.
+    /// Keeps that the approval of `appId` ended, without the session Ring granted with it. False when the marker names another
+    /// approval by now, or the pubky is one made in Bitkit, which signs for it itself.
     static func keep(
         appId: Data,
         adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
@@ -31,6 +31,7 @@ enum PaykitRingRemoval {
               marker.appId == appId, PubkyPublicKeyFormat.matches(marker.identity, adopted.pubky)
         else { return false }
         marker.removedAppId = appId
+        marker.forgetRingSession()
         try store.save(marker)
         return true
     }

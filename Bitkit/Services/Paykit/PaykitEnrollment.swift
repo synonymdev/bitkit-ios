@@ -361,8 +361,8 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
     /// The backup to restore, if this device has no wallet of the identity. Throws when it can't be read now, and then
     /// nothing opens: a new wallet in its place would lose what it holds.
     let backup: () async throws -> PaykitStoreBackup.Store?
-    /// Deletes the store and its marker.
-    let removeStore: () throws -> Void
+    /// Deletes the store of `endedApp`, which was removed or left, and its marker.
+    let removeStore: (_ endedApp: Data?) throws -> Void
 
     func open(
         identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
@@ -387,7 +387,7 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             }
         } catch where PaykitSdkEnrollmentSteps.hasLeft(error) {
             // The app was closed in the middle of a profile deletion, before the store was deleted.
-            try removeStore()
+            try removeStore(flow.stateStore.load()?.appId)
             return try await enroll(restoringSigner)
         }
         do {
@@ -420,7 +420,7 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         }
         Logger.warn("The restored Paykit app was removed from its identity, enrolling a new one", context: "PaykitWalletService")
         await flow.steps.close(wallet)
-        try removeStore()
+        try removeStore(flow.stateStore.load()?.appId)
         // The signer this opening brought back went with the store, so bringing it back once more takes signing from nobody.
         return try await enroll(isSignerBack ? { try await $0() } : restoringSigner)
     }

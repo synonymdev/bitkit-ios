@@ -25,7 +25,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var removedAppId: Data?
     /// Set by an enrollment until the new app first read its feed to the end: only then does it know whom the user blocked.
     var awaitsFirstRead: Bool?
-    /// Set once a sign-out ended `ringSession`. The app stays the one Ring approved, and writes through the identity's own session.
+    /// Set once a sign-out, or the app's removal, ended `ringSession`. The app stays the one Ring approved, and writes through the
+    /// identity's own session.
     var ringSessionEnded: Bool?
 
     /// Whether Pubky Ring approved the app, so Ring signs for its identity.
@@ -47,6 +48,12 @@ struct PaykitEnrollmentState: Codable, Equatable {
 
     func matches(identity: String, scopes: String) -> Bool {
         self.identity == identity && self.scopes == scopes
+    }
+
+    mutating func forgetRingSession() {
+        guard ringSession != nil else { return }
+        ringSession = nil
+        ringSessionEnded = true
     }
 
     static func secureRandom(_ count: Int) throws -> Data {
@@ -75,8 +82,7 @@ extension PaykitEnrollmentStateStore {
     /// Forgets the session Pubky Ring granted the app, and answers with it.
     func endRingSession() throws -> String? {
         guard var state = try load(), let session = state.ringSession else { return nil }
-        state.ringSession = nil
-        state.ringSessionEnded = true
+        state.forgetRingSession()
         try save(state)
         return session
     }

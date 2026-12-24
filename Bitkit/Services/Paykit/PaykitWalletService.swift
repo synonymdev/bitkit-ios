@@ -488,15 +488,17 @@ final class PaykitWalletService: Sendable {
             guard try PubkyPublicKeyFormat.matches(marker.load()?.identity, identity), let session = try marker.endRingSession()
             else { return }
             let revoke = revokeRingSession
-            Task.detached {
-                do {
-                    try await revoke(session)
-                } catch {
-                    Logger.warn("The session Pubky Ring granted not ended: \(describe(error))", context: context)
-                }
-            }
+            Task.detached { await endOnServer(session, revoke) }
         } catch {
             Logger.warn("The session Pubky Ring granted not forgotten: \(describe(error))", context: context)
+        }
+    }
+
+    private static func endOnServer(_ session: String, _ revoke: @Sendable (String) async throws -> Void) async {
+        do {
+            try await revoke(session)
+        } catch {
+            Logger.warn("The session Pubky Ring granted not ended: \(describe(error))", context: context)
         }
     }
 
@@ -1057,7 +1059,13 @@ final class PaykitWalletService: Sendable {
                 try attempt.check()
                 return backup
             },
-            removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true)) }
+            removeStore: { endedApp in
+                // Before the wallet backup keeps them, which doesn't say which app sent one.
+                if let endedApp {
+                    PaykitWalletRequests.shared.appWasRemoved(endedApp)
+                }
+                try clear(StoreReset(removeStore: true, dropMarker: true))
+            }
         )
         let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
             try await opening.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
@@ -1470,7 +1478,7 @@ final class PaykitWalletService: Sendable {
     /// A removed app has nothing more to read. False only while its removal couldn't be kept, which the next read tries again.
     private static func removalEndsFeed(of wallet: NativeWallet) async -> Bool {
         do {
-            if try await !keepRemoval(of: wallet) {
+            if try await !keepRemoval(of: wallet.appId()) {
                 Logger.warn("This app was removed from its identity, feed ended", context: context)
             }
             return true
@@ -1480,10 +1488,9 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// Keeps that Pubky Ring removed this app and closes the wallet, whose feed ends with this. A pubky made in Bitkit, which
-    /// signs for it itself, gets a new app at once instead.
-    private static func keepRemoval(of wallet: NativeWallet) async throws -> Bool {
-        let appId = try await wallet.appId()
+    /// Keeps that Pubky Ring removed this app, closes the wallet, whose feed ends with this, and ends the session Ring granted.
+    /// A pubky made in Bitkit, which signs for it itself, gets a new app at once instead.
+    static func keepRemoval(of appId: Data) async throws -> Bool {
         await shared.ringSignIn.end(appId: appId)
         PaykitWalletRequests.shared.appWasRemoved(appId)
         if AdoptedPubkyReference.current == nil {
@@ -1496,13 +1503,18 @@ final class PaykitWalletService: Sendable {
             }
             return true
         }
+        let session = try KeychainPaykitEnrollmentStateStore().load()?.ringSession
         guard try PaykitRingRemoval.keep(appId: appId) else { return false }
         Logger.warn("Pubky Ring removed this app, wallet closed", context: context)
         NotificationCenter.default.post(name: PaykitRingRemoval.removedNotification, object: nil)
         // Not awaited: the close waits for the feed. Only the wallet, since a sign-in through Ring may be under way.
+        let revoke = revokeRingSession
         Task.detached {
             await shared.lifecycle.shutdown()
             await forgetIdentityState()
+            if let session {
+                await endOnServer(session, revoke)
+            }
         }
         return true
     }

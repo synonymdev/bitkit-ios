@@ -1429,6 +1429,25 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(opens.appId, Data([4]))
     }
 
+    func testAnAppPubkyRingRemovedLeavesNoSessionBehind() async throws {
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
+        let (marker, _) = try ringMarker(of: identity)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, identity)
+        let isServerTold = expectation(description: "The server ends the session")
+        PaykitWalletService.revokeRingSession = { session in
+            XCTAssertEqual(session, "ring")
+            isServerTold.fulfill()
+        }
+
+        let isKept = try await PaykitWalletService.keepRemoval(of: Data([4]))
+
+        XCTAssertTrue(isKept)
+        await fulfillment(of: [isServerTold], timeout: 5)
+        let left = try marker.load()
+        XCTAssertNil(left?.ringSession)
+        XCTAssertEqual(left?.isRemoved, true)
+    }
+
     /// A slow sign-out can get to the session once another pubky signed in, and a sign-out leaves its marker here.
     func testASignOutLeavesTheRingSessionOfAnotherPubky() async throws {
         let (marker, kept) = try ringMarker(of: PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32)))
