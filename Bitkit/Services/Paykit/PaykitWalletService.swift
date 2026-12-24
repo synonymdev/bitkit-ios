@@ -979,7 +979,7 @@ final class PaykitWalletService: Sendable {
             throw PaykitRingRemoval.RemovedByRing()
         }
         if let identity = adopted.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
-           let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
+           let opened = try await PaykitRingWallet.open(pubky: identity, adopted: adopted, attempt: attempt)
         {
             opens(
                 signingWallet(opened.wallet, host: opened.host, publicKey: identity, store: opened.store), store: opened.store,
