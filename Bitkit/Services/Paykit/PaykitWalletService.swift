@@ -1080,6 +1080,7 @@ final class PaykitWalletService: Sendable {
     private static func keepRemoval(of wallet: NativeWallet) async throws -> Bool {
         let appId = try await wallet.appId()
         await shared.ringSignIn.end(appId: appId)
+        PaykitWalletRequests.shared.appWasRemoved(appId)
         if AdoptedPubkyReference.current == nil {
             guard try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: appId) else { return false }
             Logger.warn("This app was removed from its identity, enrolling a new one", context: context)

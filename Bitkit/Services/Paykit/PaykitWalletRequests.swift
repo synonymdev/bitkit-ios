@@ -21,6 +21,7 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet {
     func rejectRequest(id: RequestId, reason: String?) async throws -> String
     func cancelRequest(id: RequestId, reason: String?) async throws -> String
     func sendRequest(to: Data, draft: RequestDraft) async throws -> SentRequest
+    func appId() async throws -> Data
     func payeeActivity() async throws -> PayeeActivityList
     func cancelSentRequest(record: Data, reason: String?) async throws -> String
     func confirmPayment(record: Data, details: ReceiptDetails?) async throws -> String?
@@ -1060,8 +1061,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         )
         order.usdCents = price.asset == .usd ? price.atomic : nil
         order.usdtUnits = offer.usdtUnits
+        let wallet = try await openWallet()
+        order.appId = try? await wallet.appId()
         return try await send(
-            order, from: openWallet(), amount: price.wire, endpoints: offer.endpoints,
+            order, from: wallet, amount: price.wire, endpoints: offer.endpoints,
             conversion: offer.rates.isEmpty ? nil : .fixed(rates: offer.rates)
         )
     }
@@ -1301,6 +1304,24 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         storeChanged()
         try setCancelled(id)
         notifyChanged()
+    }
+
+    /// Ends the open requests of an app that was removed from its identity, as nobody can pay them any more. Paykit's record of
+    /// one reads requested to the identity's next app too. One paid before still shows it, and one whose send is unclear stays
+    /// for the feed to decide.
+    func appWasRemoved(_ appId: Data) {
+        let date = now()
+        do {
+            try mutateOrders { orders in
+                for index in orders.indices where orders[index].appId == appId && !orders[index].isSendUnclear {
+                    guard [.sending, .requested].contains(orders[index].shownStatus(at: date)) else { continue }
+                    orders[index].status = .cancelled
+                }
+            }
+            notifyChanged()
+        } catch {
+            Logger.warn("The requests of a removed Paykit app not ended: \(error)", context: Self.context)
+        }
     }
 
     // MARK: Feed
