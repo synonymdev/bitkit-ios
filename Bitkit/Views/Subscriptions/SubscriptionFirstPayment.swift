@@ -4,12 +4,20 @@ import SwiftUI
 @Observable @MainActor
 final class SubscriptionFirstPayment {
     let subscription: PaykitSubscription
+    /// The request the user approved with it.
+    private let request: PaykitIncomingRequest.ID
     /// False once the user has to look at its review, which then asks for a swipe as any other.
     private(set) var isAutomatic = true
     private var hasStarted = false
 
-    init(_ subscription: PaykitSubscription) {
+    init(_ subscription: PaykitSubscription, request: PaykitIncomingRequest.ID) {
         self.subscription = subscription
+        self.request = request
+    }
+
+    /// Whether Send still pays the request approved. A link opened meanwhile puts its own payment there, which needs its review.
+    func pays(_ context: ContactPaymentContext?) -> Bool {
+        context?.incomingPaymentRequest?.id == request
     }
 
     /// Makes the payment, once. One that `canPay` says needs its review, or that threw, is left to the user.

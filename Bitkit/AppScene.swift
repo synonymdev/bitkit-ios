@@ -1674,7 +1674,7 @@ struct AppScene: View {
             request: request,
             session: pubkyProfile.currentSession,
             openingId: openingId,
-            firstPayment: firstPayment.map { SubscriptionFirstPayment($0.subscription) }
+            firstPayment: firstPayment.map { SubscriptionFirstPayment($0.subscription, request: request.id) }
         )
         paymentRequestPreparation = preparation
         sheets.showSheet(.send, data: SendConfig(

@@ -7,7 +7,11 @@
         @StateObject private var manager = PendingContactImportManager()
         @StateObject private var app = AppViewModel()
         @StateObject private var navigation = NavigationViewModel()
-        @StateObject private var profile = PubkyProfileManager()
+        @StateObject private var profile = {
+            let profile = PubkyProfileManager()
+            profile.publicKey = PendingContactImportManager.ownKey
+            return profile
+        }()
 
         var body: some View {
             VStack(spacing: 8) {
@@ -76,6 +80,7 @@
         /// Keys of the form a Paykit save takes; the UI test names them the same way.
         static let aliceKey = "pubky" + String(repeating: "a", count: 52)
         static let bobKey = "pubky" + String(repeating: "b", count: 52)
+        static let ownKey = "pubky" + String(repeating: "y", count: 52)
 
         @Published private(set) var importCount = 0
         @Published private(set) var savedKeys: [String] = []

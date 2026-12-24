@@ -83,6 +83,7 @@ final class LnurlPayConfirmTests: XCTestCase {
             minSendable: 222_222, maxSendable: 222_222,
             metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
         )
+        app.contactPaymentContext = requestContext(lnurl: "https://example.com/pay", sats: 223)
         let payment = try firstPayment(sats: 223)
         let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
         let (wallet, sheets) = (WalletViewModel(), SheetViewModel())
@@ -166,12 +167,12 @@ final class LnurlPayConfirmTests: XCTestCase {
                 metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
             )
             app.selectedWalletToPayFrom = .lightning
-            app.contactPaymentContext = contactContext(lnurl: lnurl, sats: 222)
+            app.contactPaymentContext = requestContext(lnurl: lnurl, sats: 222)
             let host = AnsweringHost()
             host.answer = answer
             host.whilePaying = { @MainActor [self] in
                 if isScreenGone {
-                    app.contactPaymentContext = contactContext(lnurl: lnurl, sats: 222)
+                    app.contactPaymentContext = requestContext(lnurl: lnurl, sats: 222)
                 }
             }
             let payment = try firstPayment(sats: 222)
@@ -212,8 +213,98 @@ final class LnurlPayConfirmTests: XCTestCase {
         }
     }
 
-    private func contactContext(lnurl: String, sats: UInt64) -> ContactPaymentContext {
-        ContactPaymentContext(publicKey: "pubkycontact", destinations: [PaykitDestination(
+    /// The first payment's screen is still there when a link's payment is.
+    func testALinkOpenedBeforeAFirstPaymentGoesOutIsNotPaid() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = true
+        settings.requirePinForPayments = true
+        settings.useBiometrics = false
+        func data(_ lnurl: String, sats: UInt64) -> LnurlPayData {
+            LnurlPayData(
+                uri: lnurl, callback: "https://example.com/callback", minSendable: sats * 1000, maxSendable: sats * 1000,
+                metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
+        }
+        for isAskingForPin in [false, true] {
+            let app = AppViewModel()
+            app.lnurlPayData = data("https://example.com/pay", sats: 222)
+            app.selectedWalletToPayFrom = .lightning
+            app.contactPaymentContext = requestContext(lnurl: "https://example.com/pay", sats: 222)
+            func openLink() {
+                app.resetSendState()
+                app.lnurlPayData = data("https://example.com/link", sats: 7000)
+                app.selectedWalletToPayFrom = .lightning
+            }
+            let paykit = AnsweringHost()
+            let payment = try firstPayment(sats: 222)
+            let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
+            let (wallet, sheets) = (WalletViewModel(), SheetViewModel())
+            var pinRequests = 0
+            func makeView(isSetupPending: Bool) -> some View {
+                LnurlPayConfirm(
+                    navigationPath: Binding(get: { flow.navigationPath }, set: { flow.navigationPath = $0 }),
+                    isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
+                    requestPinCheck: {
+                        pinRequests += 1
+                        openLink()
+                        return isAskingForPin
+                    },
+                    routingCacheResetAttempted: false,
+                    isSetupPending: isSetupPending,
+                    firstPayment: payment,
+                    paykit: paykit
+                )
+                .environmentObject(app)
+                .environmentObject(wallet)
+                .environmentObject(sheets)
+                .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+                .environmentObject(settings)
+                .environmentObject(TagManager())
+                .environmentObject(ContactsManager())
+            }
+            let host = UIHostingController(rootView: makeView(isSetupPending: true))
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            if !isAskingForPin {
+                openLink()
+            }
+
+            host.rootView = makeView(isSetupPending: false)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while payment.isAutomatic, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+
+            XCTAssertEqual(pinRequests, isAskingForPin ? 1 : 0)
+            XCTAssertTrue(paykit.paid.isEmpty)
+            XCTAssertFalse(payment.isAutomatic, "The link's payment asks for a swipe")
+            XCTAssertFalse(flow.isSubmittingPayment)
+            XCTAssertTrue(flow.navigationPath.isEmpty)
+            XCTAssertEqual(app.lnurlPayData?.uri, "https://example.com/link")
+        }
+    }
+
+    private let requestId = RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32))
+
+    private func requestContext(lnurl: String, sats: UInt64) -> ContactPaymentContext {
+        let request = PaykitIncomingRequest(
+            OneTimeRequest(
+                id: requestId, record: Data([3]), amount: PaykitBitcoin.amount(sats: sats), paymentReference: "Gym", label: nil,
+                proposalExpiresAtMs: nil, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+            ),
+            payee: "pubkycontact"
+        )
+        return ContactPaymentContext(publicKey: "pubkycontact", incomingPaymentRequest: request, destinations: [PaykitDestination(
             appId: Data([4]), endpoint: PaykitBitcoin.lightningLnurl, payload: lnurl, payloadHash: Data(lnurl.utf8),
             amount: PaykitBitcoin.amount(sats: sats)
         )])
@@ -222,10 +313,10 @@ final class LnurlPayConfirmTests: XCTestCase {
     private func firstPayment(sats: UInt64) throws -> SubscriptionFirstPayment {
         let startMs = Date().paykitMs
         return try SubscriptionFirstPayment(XCTUnwrap(PaykitSubscription(RecurringRequest(
-            id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            id: requestId, record: Data([3]),
             amount: PaykitBitcoin.amount(sats: sats), paymentReference: "Gym", proposalExpiresAtMs: nil, acceptanceCreatedAtMs: nil,
             status: .open, recurrence: Recurrence(every: 1, unit: .month, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
-        ), payee: "pubkycontact")))
+        ), payee: "pubkycontact")), request: .init(request: requestId))
     }
 
     func testAmountScreenSurvivesContextResetDuringDismissal() async {
