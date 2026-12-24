@@ -97,11 +97,11 @@ enum PaymentRequestEndpoints {
         if rails.contains(.spending) {
             let lifetime = max(60, expiresAt.timeIntervalSince(now).rounded(.up))
             let description = note.utf8.count <= maxInvoiceDescriptionBytes ? note : ""
-            let bolt11 = try await invoice(sats, description, UInt32(min(lifetime, Double(UInt32.max))))
+            let bolt11 = try await made { try await invoice(sats, description, UInt32(min(lifetime, Double(UInt32.max)))) }
             endpoints.append(ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: bolt11))
         }
         if rails.contains(.savings) {
-            let onchain = try await address()
+            let onchain = try await made(address)
             if let identifier = PaykitBitcoin.onchainIdentifier(address: onchain) {
                 endpoints.append(ListEndpoint(identifier: identifier, payload: onchain))
             } else {
@@ -109,9 +109,28 @@ enum PaymentRequestEndpoints {
             }
         }
         if rails.contains(.usdt) {
-            try await endpoints.append(ListEndpoint(identifier: PaykitUsdt.identifier, payload: usdtAddress()))
+            try await endpoints.append(ListEndpoint(identifier: PaykitUsdt.identifier, payload: made(usdtAddress)))
         }
         return endpoints
+    }
+
+    private static func made(_ payload: () async throws -> String) async throws -> String {
+        do {
+            return try await payload()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw PaymentRequestEndpointError(cause: error)
+        }
+    }
+}
+
+/// An invoice or address the request offers couldn't be made, as without a connection. Its own text is a raw detail.
+struct PaymentRequestEndpointError: LocalizedError {
+    let cause: Error
+
+    var errorDescription: String? {
+        t("other__try_again")
     }
 }
 

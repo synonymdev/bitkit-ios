@@ -60,7 +60,8 @@ struct PaykitSavingsRetry {
         return [.payable, .held, .beingPaid, .mayBePaid].contains(request.status) && !request.isExpired(at: Date())
     }
 
+    /// The request the payment is for, unless it is a period its subscription no longer asks for.
     private func request(_ paysFor: String) async -> PaykitIncomingRequest? {
-        try? await host.incomingRequests().first { $0.id.journalKey == paysFor }
+        try? await host.incomingRequests().first { $0.id.journalKey == paysFor && $0.isAskedFor }
     }
 }
