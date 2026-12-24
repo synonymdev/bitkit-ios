@@ -31,7 +31,10 @@ final class PaykitAttemptLookups: @unchecked Sendable {
         lock.withLock { self.waking = waking }
         attemptMayHaveChanged()
         var timer: Task<Void, Never>?
-        defer { timer?.cancel() }
+        defer {
+            timer?.cancel()
+            lock.withLock { self.waking = nil }
+        }
         var pause = Self.firstPause
         for await _ in wakes {
             timer?.cancel()
@@ -47,7 +50,7 @@ final class PaykitAttemptLookups: @unchecked Sendable {
             guard !attempts.isEmpty else { continue }
             pause = isNew ? Self.firstPause : min(pause * 2, Self.longestPause)
             timer = Task { [sleep, pause] in
-                guard await (try? sleep(pause)) != nil else { return }
+                guard await (try? sleep(pause)) != nil, !Task.isCancelled else { return }
                 waking.yield()
             }
         }
