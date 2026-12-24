@@ -88,9 +88,21 @@ final class UsdtSendFailureTests: XCTestCase {
         XCTAssertFalse(payment.isAutomatic, "The swipe is reset")
     }
 
+    func testAFirstPaymentIsNotMadeForAnotherPaymentThatCameMeanwhile() async throws {
+        let app = AppViewModel()
+        var paid: [String] = []
+
+        let payment = try await payRequest(in: app, core: CountingUsdtWallet(noPointer: .init()), whileQuoting: {
+            app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkyother")
+        }, sendPayment: { paid.append($0.id) })
+
+        XCTAssertEqual(paid, [])
+        XCTAssertFalse(payment.isAutomatic, "It waits for its own swipe")
+    }
+
     /// Has Send pay a request for 1 USDT by itself, as the first payment of a subscription, and waits for its end.
     private func payRequest(
-        in app: AppViewModel, core: UsdtWallet, sendPayment: ((UsdtQuote) async throws -> Void)?
+        in app: AppViewModel, core: UsdtWallet, whileQuoting: @escaping () -> Void = {}, sendPayment: ((UsdtQuote) async throws -> Void)?
     ) async throws -> SubscriptionFirstPayment {
         try XCTSkipUnless(Env.isUsdtEnabled)
         snapshotAppDefaultsDomain()
@@ -123,7 +135,8 @@ final class UsdtSendFailureTests: XCTestCase {
             rootView: UsdtSendView(
                 onDetails: { _ in }, initialRecipient: "recipient", initialAmount: "1", embedded: true, paymentContext: context,
                 quotePayment: { recipient, _, _ in
-                    UsdtQuote(
+                    whileQuoting()
+                    return UsdtQuote(
                         bridgeProvider: nil, id: "quote", recipient: recipient, destination: .arbitrum, amount: 1_000_000,
                         receivedAmount: 1_000_000, maximumFee: 20, expiresAt: UInt64.max
                     )
