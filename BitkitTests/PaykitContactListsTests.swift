@@ -1743,6 +1743,37 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
+    func testAContactWhoseSaveLostOnlyItsAnswerGetsAList() async throws {
+        let alice = try key(1)
+        let saves: [(name: String, run: @Sendable (PaykitWalletContacts) async throws -> Void)] = [
+            ("by the user", { try await $0.saveContact(publicKey: alice.publicKey) }),
+            ("by the app", {
+                _ = try await $0.saveContactUnlessBlocked(publicKey: alice.publicKey, isDeleted: { false }, isStillCurrent: { true })
+            }),
+        ]
+        for save in saves {
+            try? FileManager.default.removeItem(at: file)
+            let wallet = try makeWallet([])
+            let lists = makeLists()
+            await receive(lists, wallet)
+            await wallet.duringNextKeep {
+                await wallet.set(contacts: [alice.bytes])
+                throw Offline()
+            }
+
+            do {
+                try await save.run(PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, lists: lists))
+                XCTFail("The save must fail")
+            } catch is Offline {}
+            await lists.passEnded()
+
+            let published = await wallet.published
+            XCTAssertEqual(published.map(\.recipient), [alice.bytes], save.name)
+            let isContact = try await lists.isContact(alice.publicKey, in: wallet)
+            XCTAssertTrue(isContact, save.name)
+        }
+    }
+
     func testAContactRemovedOrBlockedRightAfterTheirSaveGetsNoList() async throws {
         let alice = try key(1)
         let endings: [@Sendable (PaykitWalletContacts) async throws -> Void] = [

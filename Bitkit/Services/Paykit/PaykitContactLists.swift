@@ -353,9 +353,10 @@ actor PaykitContactLists {
         startPass()
     }
 
-    /// A list made for them stays for the next save.
+    /// A list made for them stays for the next save. They may be a contact all the same, when only the answer was lost.
     func contactNotSaved(_ publicKey: String) {
         added[Self.key(publicKey)] = nil
+        contactsChanged()
         startPass()
     }
 
