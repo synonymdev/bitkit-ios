@@ -1281,6 +1281,9 @@ struct UsdtSendView: View {
         do {
             if let sendPayment {
                 try await sendPayment(quote)
+            } else if embedded {
+                // A link took Send over. Paid without Paykit, the request would stay open and could be paid again.
+                throw CancellationError()
             } else {
                 try await usdt.send(quote)
             }
