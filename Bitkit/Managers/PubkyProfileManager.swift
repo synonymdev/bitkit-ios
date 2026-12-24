@@ -1359,6 +1359,8 @@ class PubkyProfileManager: ObservableObject {
     }
 
     func performProfileDeletion(_ operation: () async throws -> Void) async throws {
+        // Only an open wallet tells which subscriptions still run, and none opens once the deletion is under way.
+        await Self.openPaykitWallet()
         try Task.checkCancellation()
         guard !Self.isProfileDeletionInFlight, Self.sessionMutationCount == 0, initializationTask == nil else {
             throw PubkyServiceError.identityChanged
@@ -2044,6 +2046,13 @@ class PubkyProfileManager: ObservableObject {
     static var startPaykitWallet: @MainActor () -> Void = {
         guard !Env.isUnitTest else { return }
         Task.detached { await PaykitWalletService.shared.start() }
+    }
+
+    /// Returns once the Paykit wallet is open or nothing can open it now, at the latest after the time a contact link waits for
+    /// it; a test seam.
+    static var openPaykitWallet: @MainActor () async -> Void = {
+        guard !Env.isUnitTest else { return }
+        _ = await withDeadline(.seconds(30)) { await PaykitWalletService.shared.start() }
     }
 
     /// Publishes where anyone can pay, which waits for the profile of a new pubky; a test seam.

@@ -2,6 +2,7 @@
 import enum BitkitCore.PubkyError
 import struct BitkitCore.PubkyGrantSession
 import Combine
+import os
 import enum Paykit.WalletError
 import UIKit
 import XCTest
@@ -837,6 +838,36 @@ final class PubkyProfileManagerTests: XCTestCase {
                 XCTAssertEqual(manager.currentSession, session)
                 XCTAssertFalse(manager.isDeletingProfile)
             }
+        }
+    }
+
+    @MainActor
+    func testADeletionWaitsForTheWalletToTellOfARunningSubscription() async throws {
+        let savedOpen = PubkyProfileManager.openPaykitWallet
+        defer { PubkyProfileManager.openPaykitWallet = savedOpen }
+        try await withEmptyIdentityStorage {
+            let isWalletOpen = OSAllocatedUnfairLock(initialState: false)
+            PubkyProfileManager.openPaykitWallet = {
+                XCTAssertFalse(PubkyProfileManager.isProfileDeletionInFlight, "No wallet opens during a deletion")
+                await Task.yield()
+                isWalletOpen.withLock { $0 = true }
+            }
+            let manager = PubkyProfileManager(
+                profileDeleter: { _ in XCTFail("A refused deletion must not reach profile storage") },
+                activeSubscriptionEnds: { isWalletOpen.withLock { $0 } ? [nil] : [] }
+            )
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+
+            do {
+                try await manager.performProfileDeletion { try await manager.deleteProfile(expectedSession: session) }
+                XCTFail("Expected the deletion to be refused")
+            } catch {
+                XCTAssertEqual(error as? PaykitContactsError, .activeSubscription(endsAt: nil))
+            }
+
+            XCTAssertEqual(manager.currentSession, session)
         }
     }
 
