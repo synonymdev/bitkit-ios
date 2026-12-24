@@ -546,6 +546,24 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
+    /// The invoice names no way in through a channel that came later, and the first one can be out of inbound.
+    func testAnInvoiceOfTheChannelsIsReplacedOnceWhenAnotherChannelBecameReady() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        makeInvoices(onSpark: false, ready: ["channel"])
+        await receive(lists, wallet)
+
+        var counts: [Int] = []
+        for ready in [["channel", "spark"], ["channel", "spark", "channel2"], ["channel2"], ["channel", "channel2"]] as [Set<String>] {
+            makeInvoices(onSpark: false, ready: ready)
+            await receive(lists, wallet)
+            await receive(lists, wallet)
+            await counts.append(wallet.published.count)
+        }
+
+        XCTAssertEqual(counts, [1, 2, 2, 2])
+    }
+
     func testAnInboundThatMovesAroundTheLimitReplacesAListAtMostOnceADay() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()

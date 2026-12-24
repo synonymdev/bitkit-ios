@@ -179,10 +179,15 @@ actor PaykitContactLists {
         }
 
         /// Whether the invoice is on Spark and would now go to the channels, or the other way round. At once when one of them
-        /// became ready since, else once a day, as the channels' inbound can move around the limit all the time.
+        /// became ready since, else once a day, as the channels' inbound can move around the limit all the time. One of the
+        /// channels also when another channel became ready since, as it names no way in through that one.
         func moved(_ invoice: PaykitContactListRecords.Invoice, madeAt: UInt64, now: UInt64) -> Bool {
-            guard let goesToSpark, goesToSpark != invoice.isRail else { return false }
-            return !ready.isSubset(of: invoice.readyRails ?? []) || madeAt + PaykitContactLists.railPauseSecs <= now
+            guard let goesToSpark else { return false }
+            let newlyReady = ready.subtracting(invoice.readyRails ?? [])
+            guard goesToSpark == invoice.isRail else {
+                return !newlyReady.isEmpty || madeAt + PaykitContactLists.railPauseSecs <= now
+            }
+            return !invoice.isRail && invoice.readyRails != nil && newlyReady.contains { $0 != "spark" }
         }
     }
 
