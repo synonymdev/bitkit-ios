@@ -100,8 +100,12 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             do {
                 try await run(.open(attempt))
             } catch {
-                if attempt.isCurrent, reopening == nil, PaykitWalletService.couldNotReach(error) {
-                    reopening = Task { await reopen(after: error) }
+                if attempt.isCurrent {
+                    if !mayOpenLater(after: error) {
+                        endReopening()
+                    } else if reopening == nil {
+                        reopening = Task { await reopen(after: error) }
+                    }
                 }
                 return error
             }
@@ -270,6 +274,12 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         operations.feedEnded()
     }
 
+    /// As `staysClosed`, and a start that failed before isn't made again by itself either.
+    private func endReopening() {
+        staysClosed()
+        comesBack(false)
+    }
+
     /// Returns once no start, shutdown or wipe runs or waits for one that does.
     func stepsEnded() async {
         while let last = tail {
@@ -362,9 +372,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         do {
             guard let opened = try await operations.open(attempt) else {
                 if attempt.isCurrent {
-                    staysClosed()
-                    // A start that failed before isn't made again by itself either.
-                    comesBack(false)
+                    endReopening()
                 }
                 await operations.nothingToOpen()
                 return

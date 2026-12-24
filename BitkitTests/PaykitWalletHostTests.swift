@@ -2665,6 +2665,33 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         await lifecycle.shutdown()
     }
 
+    func testAFailedStartIsNotMadeAgainByItselfOnceALaterStartIsRefusedForGood() async throws {
+        let openings = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                let name = openings.opening(attempt)
+                openings.record(name)
+                switch name {
+                case "wallet1": throw PubkyError.Transport(reason: "offline")
+                case "wallet2": throw WalletError.UpdateRequired
+                default: return name
+                }
+            },
+            close: { _ in },
+            feed: { _, _ in },
+            removeStore: {}
+        ))
+        await lifecycle.start()
+        await lifecycle.start()
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(openings.events, ["wallet1", "wallet2"])
+
+        await lifecycle.start()
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet3", "The next start still opens it")
+        await lifecycle.shutdown()
+    }
+
     func testAFailedStartIsNotMadeAgainByItselfOffScreenOrAfterASignOut() async throws {
         let offline = PubkyError.Transport(reason: "offline")
         let starts = await startsThatFail([offline, offline])
@@ -2847,6 +2874,31 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
         XCTAssertFalse(recorder.events.contains("wallet3"))
         XCTAssertFalse(lifecycle.isAway, "The wallet counts as any other closed one")
+    }
+
+    func testAWalletAStartIsRefusedForGoodAfterAReturnIsGoneAtOnce() async throws {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            recorder.record(name)
+            switch name {
+            case "wallet2": throw PubkyError.Transport(reason: "offline")
+            case "wallet3": throw WalletError.UpdateRequired
+            default: return name
+            }
+        })
+        await lifecycle.start()
+        await lifecycle.pause()
+        await lifecycle.resume()
+        await waitUntil { recorder.events.contains("wallet2") }
+        await lifecycle.stepsEnded()
+
+        await lifecycle.start()
+
+        XCTAssertFalse(lifecycle.isAway, "The wallet counts as any other closed one")
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertFalse(recorder.events.contains("wallet4"))
+        XCTAssertEqual(recorder.events.filter { $0 == "forgotten" }.count, 1)
     }
 
     func testASignOutAfterAReturnThatFailedToReopenTakesListsAndEndpointsBackThroughTheInstalledWallet() async {
