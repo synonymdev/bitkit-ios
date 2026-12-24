@@ -617,7 +617,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let payer = try await openDestinations()
         // Its terms never change, so any answer that has it tells them.
         let request = try await reads.requests(of: openWallet()).entries.first { $0.id == id }
-        return try await destinations(PaykitPreview(hasRates: request?.conversion != nil), held: held) {
+        let paysFor = PaykitIncomingRequest.ID(request: id).journalKey
+        return try await destinations(PaykitPreview(hasRates: request?.conversion != nil, paysFor: paysFor), held: held) {
             try await payer.requestDestinationPreview(id: id, options: $0)
         }
     }
@@ -633,7 +634,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let wallet = try await openWallet()
         await readFeedUnlessFresh(wallet)
         let recurring = try await reads.recurringRequests(of: wallet).entries.first { $0.id == id }
-        return try await destinations(PaykitPreview(hasRates: recurring?.conversion != nil), held: held) {
+        let paysFor = PaykitIncomingRequest.ID(request: id, periodStart: period.startsAt).journalKey
+        return try await destinations(PaykitPreview(hasRates: recurring?.conversion != nil, paysFor: paysFor), held: held) {
             try await payer.periodDestinationPreview(id: id, period: period, options: $0)
         }
     }

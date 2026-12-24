@@ -533,6 +533,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         }
         let payable = candidates.filter {
             isPayable($0, amount: amount, judgesAmount: preview.judgesAmount, hasRates: preview.hasRates)
+                && !isPaidByAnother($0, paysFor: preview.paysFor)
         }
         let withoutUsdt = payable.filter { $0.identifier != PaykitUsdt.identifier }
         return (usdt.isTurnedOn() || withoutUsdt.isEmpty ? payable : withoutUsdt)
@@ -559,6 +560,15 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         return rail == .onchain
             ? PaykitBitcoin.isAddress(candidate.payload, of: candidate.identifier)
             : lightningRefusal(candidate.identifier, payload: candidate.payload, msats: judgesAmount ? msats : nil) == nil
+    }
+
+    /// Whether the candidate is an invoice that another payment than the one for `paysFor` paid, as a contact can still list
+    /// it, and an invoice is paid once.
+    private func isPaidByAnother(_ candidate: EndpointCandidate, paysFor: String?) -> Bool {
+        guard candidate.identifier == PaykitBitcoin.lightningBolt11, let hash = rails.paymentHash(bolt11: candidate.payload) else {
+            return false
+        }
+        return (try? journal.hasPaidInvoice(hash, notFor: paysFor)) == true
     }
 
     /// Why a Lightning endpoint can't be paid `msats`, as far as the wallet knows without asking anyone; nil also while

@@ -2197,7 +2197,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(calls.first?.options.confirmedRefusals.first === held)
         XCTAssertEqual(calls.last?.options.confirmedRefusals.isEmpty, true)
         let (previews, hadPlan, asked) = await (destinations.previews, destinations.hadPlan, destinations.asked)
-        XCTAssertEqual(previews, [PaykitPreview()])
+        XCTAssertEqual(previews, [PaykitPreview(paysFor: request.id.journalKey)])
         XCTAssertFalse(hadPlan, "Nothing could be paid while the review was made")
         XCTAssertTrue(asked.allSatisfy { $0.endpoint == nil && $0.expectedPayloadHash == nil }, "Paykit takes no such name in a preview")
     }
@@ -2219,7 +2219,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
 
         let previews = await destinations.previews
-        XCTAssertEqual(previews, [PaykitPreview(), PaykitPreview(hasRates: true), PaykitPreview()])
+        let paysFor = PaykitIncomingRequest.ID(request: plain.id).journalKey
+        XCTAssertEqual(previews, [PaykitPreview(paysFor: paysFor), PaykitPreview(hasRates: true, paysFor: paysFor), PaykitPreview()])
     }
 
     func testOnePreviewListsEveryWayToPayWithWhatTheReviewShows() async throws {
@@ -5257,9 +5258,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let reviewed = try XCTUnwrap(offered.last)
         _ = try await host.pay(due, plan: PaykitPaymentPlan(rail: .lightning, amountSats: 1500, destination: reviewed))
 
-        let (asked, previewed) = await (destinations.periods, destinations.asked)
+        let (asked, previewed, previews) = await (destinations.periods, destinations.asked, destinations.previews)
         XCTAssertEqual(asked.map(\.id), [due.requestId])
         XCTAssertEqual(asked.map(\.period), [period])
+        XCTAssertEqual(previews, [PaykitPreview(paysFor: due.id.journalKey)])
         XCTAssertEqual(previewed.map(\.confirmedRefusals.count), [1], "What the review says of the restore")
         let calls = await wallet.periodCalls
         XCTAssertEqual(calls.map(\.period), [period])

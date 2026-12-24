@@ -260,6 +260,13 @@ final class PaykitMethodJournal: @unchecked Sendable {
         }
     }
 
+    /// Whether a payment paid the invoice of `paymentHash` for another request or period than `paysFor`, or without one.
+    func hasPaidInvoice(_ paymentHash: String, notFor paysFor: String?) throws -> Bool {
+        try attempts().contains {
+            $0.state == .paid && ($0.paysFor == nil || $0.paysFor != paysFor) && Self.isSameHash($0.paymentHash, paymentHash)
+        }
+    }
+
     /// Whether `attempt` is the latest to send its invoice: a rail admitted it, and no attempt sent the invoice after it.
     func isLatestLightningSender(_ attempt: PaykitMethodAttempt) throws -> Bool {
         guard attempt.lightningSentOn != nil, let order = attempt.lightningSendOrder, let hash = attempt.paymentHash else {

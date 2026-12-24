@@ -292,6 +292,9 @@ struct PaykitPreview: Equatable {
     var judgesAmount = true
     /// Whether the payment is of a request that agreed rates, by which Paykit works out what another asset's endpoint gets.
     var hasRates = false
+    /// The request, or the Billing Period of one, the payment is for, as in `PaykitPaymentPlan`; nil when paying a contact
+    /// without one.
+    var paysFor: String?
 }
 
 /// The Billing Period due at once, and the ways it could be paid when the user accepted its subscription.
