@@ -307,6 +307,15 @@ final class PaykitWalletService: Sendable {
         PaykitAttemptLookups.shared.attemptMayHaveChanged()
     }
 
+    /// Whether `failure` kept the wallet closed only because a server couldn't be reached or has to be waited for.
+    static func couldNotReach(_ failure: Error) -> Bool {
+        switch failure {
+        case WalletError.RetryLater: true
+        case let WalletError.OutcomeUnknown(failure): failure.code() == "transport_no_answer"
+        default: BackupService.isTemporaryBackupFailure(failure)
+        }
+    }
+
     /// Whether `error` proves that the identity's signer removed this app: the one place that decides it. Only `app_removed`
     /// does. `dispatch_not_current` also comes from a Dispatch set back to an older state, `gone`, a stopped report and the
     /// event `Removed` from one that lost the identity, and `left` is this app's own leave.
@@ -452,6 +461,22 @@ final class PaykitWalletService: Sendable {
         await PaykitPublicEndpoints.shared.markStale()
         guard !PaykitWalletPause.shared.stands, let (wallet, attempt) = await lifecycle.openWallet() else { return }
         await PaykitPublicEndpoints.shared.sync(wallet, in: attempt)
+    }
+
+    /// Opens the wallet before its profile is deleted, as only the open one tells which subscriptions still run. Throws while
+    /// one that opened on this phone before stays closed just because a server can't be reached, or doesn't open in time. One
+    /// that can't be opened here for another reason keeps nobody from deleting the profile.
+    static func openBeforeProfileDeletion(
+        isEnrolled: () -> Bool = { heldIdentity().flatMap { enrollment(of: $0) }?.appId != nil },
+        within timeout: Duration = .seconds(30),
+        start: @escaping () async -> Error? = { await shared.start() }
+    ) async throws {
+        let answer = await withDeadline(timeout) { await start() }
+        guard isEnrolled() else { return }
+        guard let answer else { throw PaykitRequestsError.walletUnavailable }
+        if let failure = answer, couldNotReach(failure) {
+            throw failure
+        }
     }
 
     /// Carries on here with the wallet another phone took over. Only the user's tap calls it.
@@ -1035,9 +1060,10 @@ final class PaykitWalletService: Sendable {
                 // The next feed doesn't join a wait on this one.
                 feedWaker.reset()
             }
-            if PaykitWalletPause.shared.stands, !Task.isCancelled {
-                await standStill(wallet)
-            }
+        }
+        // Only now, as a Paykit call goes on when its task is cancelled, and what follows it could remind and pay again.
+        if PaykitWalletPause.shared.stands, !Task.isCancelled {
+            await standStill(wallet)
         }
     }
 
@@ -1099,7 +1125,7 @@ final class PaykitWalletService: Sendable {
         guard !PaykitWalletPause.shared.stands else { return }
         _ = await withDeadline(flushLimit) {
             do {
-                try await wallet.flush()
+                try await PaykitWalletReads.shared.changing { try await wallet.flush() }
             } catch WalletError.Closed {
                 // Closing the wallet ends it, and the next start sends what is left.
             } catch {

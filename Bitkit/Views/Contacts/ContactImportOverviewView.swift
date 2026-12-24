@@ -172,7 +172,7 @@ struct ContactImportOverviewView: View {
     // MARK: - Actions
 
     private func importAllContacts() async {
-        guard !isImporting else { return }
+        guard !isImporting, app.sessionForContactChange(pubkyProfile) != nil else { return }
         isImporting = true
         defer { isImporting = false }
         let token = contactsManager.importGeneration
