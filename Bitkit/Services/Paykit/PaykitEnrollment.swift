@@ -215,6 +215,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         var state = state
         state.appId = appId
         state.awaitsFirstRead = true
+        state.awaitsReconciliation = true
         do {
             try stateStore.save(state)
         } catch is CancellationError {

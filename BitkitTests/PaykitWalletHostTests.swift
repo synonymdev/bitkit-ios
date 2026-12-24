@@ -3471,6 +3471,61 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
+    private func markerThatAwaitsReconciliation() -> PaykitEnrollmentState {
+        var marker = PaykitEnrollmentState(reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]))
+        marker.awaitsFirstRead = true
+        marker.awaitsReconciliation = true
+        return marker
+    }
+
+    /// The public endpoints read the notices before it, the feed after it.
+    private func untilAReconciliationHadItsTurn(_ wallet: FeedWallet) async throws {
+        try await waitUntil { wallet.count(of: "notices") == 2 }
+    }
+
+    func testANewAppReconcilesOnceInTheBackgroundAfterItsFirstWholeRead() async throws {
+        let store = KeychainPaykitEnrollmentStateStore()
+        try store.save(markerThatAwaitsReconciliation())
+        let (enrolled, openedLater) = (FeedWallet(), FeedWallet())
+
+        for wallet in [enrolled, openedLater] {
+            try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+                try await untilAReconciliationHadItsTurn(wallet)
+            }
+            let marker = try XCTUnwrap(store.load())
+            XCTAssertNil(marker.awaitsReconciliation)
+            XCTAssertNil(marker.awaitsFirstRead)
+        }
+
+        XCTAssertEqual([enrolled, openedLater].map { $0.count(of: "reconcile") }, [1, 0])
+        let calls = enrolled.calls.withLock { $0 }
+        let (read, reconciled) = try (XCTUnwrap(calls.firstIndex(of: "receive")), XCTUnwrap(calls.firstIndex(of: "reconcile")))
+        XCTAssertLessThan(read, reconciled)
+    }
+
+    func testAReconciliationThatCantRunNowWaitsForALaterOpening() async throws {
+        defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
+        let store = KeychainPaykitEnrollmentStateStore()
+        let cases: [(name: String, stopped: Bool, paying: Bool, nodeRuns: Bool, error: Error?)] = [
+            ("the feed isn't read to its end", true, false, true, nil), ("the user pays", false, true, true, nil),
+            ("the node doesn't run", false, false, false, nil),
+            ("no connection", false, false, true, WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport_no_connection"))),
+        ]
+        for (name, isStopped, isPaying, nodeRuns, error) in cases {
+            try store.save(markerThatAwaitsReconciliation())
+            let wallet = FeedWallet(isStopped: isStopped)
+            wallet.reconcileError = error
+            PaykitStoreBackups.shared.isPayScreenOpen = isPaying
+
+            try await whileTheFeedRuns(wallet, isNodeRunning: { nodeRuns }) {
+                try await untilAReconciliationHadItsTurn(wallet)
+            }
+
+            XCTAssertEqual(wallet.count(of: "reconcile"), error == nil ? 0 : 1, name)
+            XCTAssertEqual(try store.load()?.awaitsReconciliation, true, name)
+        }
+    }
+
     func testAContactsListIsKeptAndToldWhileAnotherCallHoldsTheWallet() async throws {
         let records = try PaykitContactListFile.live.load()
         addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
@@ -4735,6 +4790,16 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             throw resumeError
         }
         return []
+    }
+
+    var reconcileError: Error?
+
+    override func reconcile() async throws -> WalletReconciliation {
+        calls.withLock { $0.append("reconcile") }
+        if let reconcileError {
+            throw reconcileError
+        }
+        return WalletReconciliation(resolved: [], doubtful: [], payerSkipped: false)
     }
 
     override func payments() async throws -> [PaymentEntry] {

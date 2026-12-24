@@ -1226,7 +1226,7 @@ final class PaykitWalletService: Sendable {
                     guard !Task.isCancelled else { return }
                     await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
                 }
-                beside.addTask { await publish(after: publishable, wallet, attempt: attempt) }
+                beside.addTask { await publish(after: publishable, wallet, attempt: attempt, passes, isNodeRunning: isNodeRunning) }
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
                     if let read {
                         lastReads.ended(read)
@@ -1282,12 +1282,22 @@ final class PaykitWalletService: Sendable {
         })
     }
 
-    /// `reads` says of each read whether no more is left to read at once. Only then are the public endpoints brought up to date.
-    private static func publish(after reads: AsyncStream<Bool>, _ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
+    /// `reads` says of each read whether no more is left to read at once. Only then are the public endpoints brought up to date, and
+    /// is a new app reconciled.
+    private static func publish(
+        after reads: AsyncStream<Bool>, _ wallet: NativeWallet, attempt: PaykitOpenAttempt, _ passes: PaykitSendPasses,
+        isNodeRunning: @Sendable () -> Bool
+    ) async {
+        var mayReconcile = true
         for await isAtEnd in reads {
             if isAtEnd {
                 await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
                 guard !Task.isCancelled else { return }
+                // The payment method can tell of a payment only while the node runs.
+                if mayReconcile, isNodeRunning() {
+                    mayReconcile = await reconcileNewApp(wallet, attempt: attempt, passes)
+                    guard !Task.isCancelled else { return }
+                }
             }
             do {
                 for notice in try await wallet.notices() {
@@ -1297,6 +1307,25 @@ final class PaykitWalletService: Sendable {
                 Logger.warn("Paykit notices not read: \(describe(error))", context: context)
             }
         }
+    }
+
+    /// Has Paykit compare a new app with what the identity's other apps did, once it read its feed to the end and while nobody waits
+    /// for the wallet. Answers whether to ask again after the next read. After a failure a later opening asks again.
+    private static func reconcileNewApp(_ wallet: NativeWallet, attempt: PaykitOpenAttempt, _ passes: PaykitSendPasses) async -> Bool {
+        let marker = PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt)
+        do {
+            guard let state = try marker.load(), state.awaitsReconciliation == true else { return false }
+            guard state.awaitsFirstRead != true else { return true }
+            await PaykitScreenReads.shared.areDone()
+            guard !Task.isCancelled, !PaykitStoreBackups.shared.isPayScreenOpen else { return true }
+            // It only queues what it has for contacts, also when it fails.
+            defer { passes.ask() }
+            try await PaykitWalletRequests.shared.reconcile(wallet)
+            try marker.wasReconciled()
+        } catch {
+            Logger.warn("A new Paykit app not reconciled: \(describe(error))", context: context)
+        }
+        return false
     }
 
     /// One pass over what waits to be sent. A Paykit call goes on when its task is cancelled, so the close of the wallet, which

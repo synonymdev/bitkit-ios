@@ -40,6 +40,7 @@ protocol PaykitRequestsWallet: PaykitIdentityWallet, PaykitRequestReading {
     func paymentOutcomes() async throws -> [PaymentOutcome]
     func acknowledgePaymentOutcome(outcome: PaymentOutcome) async throws
     func resumePayments() async throws -> [PaymentOutcome]
+    func reconcile() async throws -> WalletReconciliation
     func messageDelivery(msgId: String) async throws -> MessageDelivery?
     /// Reads the feed once.
     @discardableResult
@@ -1648,6 +1649,23 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         return try await reads.payments(of: wallet)
+    }
+
+    /// Has Paykit compare this wallet with what the identity's other apps did, and acts on what that settled.
+    func reconcile(_ wallet: PaykitRequestsWallet) async throws {
+        // Also when it fails, as it can have settled some of them.
+        defer {
+            reads.expire()
+            notifyChanged()
+        }
+        let report = try await wallet.reconcile()
+        Logger.info("Reconciled a new Paykit app, resolved=\(report.resolved.count) doubtful=\(report.doubtful.count)", context: Self.context)
+        reads.expire()
+        do {
+            try await handleOutcomes(fromFeed: report.resolved, wallet: wallet)
+        } catch {
+            Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
     }
 
     /// Marks the sent requests whose money arrived, with or without a proof. Runs when this wallet's payments change, after

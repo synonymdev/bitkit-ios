@@ -25,6 +25,8 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var removedAppId: Data?
     /// Set by an enrollment until the new app first read its feed to the end: only then does it know whom the user blocked.
     var awaitsFirstRead: Bool?
+    /// Set by an enrollment until Paykit compared the new app once with what the identity's other apps did.
+    var awaitsReconciliation: Bool?
     /// Set once a sign-out, or the app's removal, ended `ringSession`. The app stays the one Ring approved, and writes through the
     /// identity's own session.
     var ringSessionEnded: Bool?
@@ -85,6 +87,13 @@ extension PaykitEnrollmentStateStore {
         state.forgetRingSession()
         try save(state)
         return session
+    }
+
+    /// Paykit compared the new app with what the identity's other apps did.
+    func wasReconciled() throws {
+        guard var state = try load(), state.awaitsReconciliation == true else { return }
+        state.awaitsReconciliation = nil
+        try save(state)
     }
 
     /// The app read its feed to the end.

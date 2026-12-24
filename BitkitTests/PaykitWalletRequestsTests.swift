@@ -513,6 +513,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
             changesDuringResume = true
         }
 
+        private(set) var reconciles = 0
+        private var reconciled: [PaymentOutcome]?
+
+        /// What the next reconciliations resolve; they fail with nil.
+        func set(reconciled: [PaymentOutcome]?) {
+            self.reconciled = reconciled
+        }
+
+        func reconcile() async throws -> WalletReconciliation {
+            reconciles += 1
+            guard let reconciled else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")) }
+            outcomes = reconciled
+            return WalletReconciliation(resolved: reconciled, doubtful: [], payerSkipped: false)
+        }
+
         func resumePayments() async throws -> [PaymentOutcome] {
             resumes += 1
             if let resumeError {
@@ -5621,6 +5636,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTFail("It counts as one that asked nothing")
         } catch {}
         await fulfillment(of: [told], timeout: 5)
+    }
+
+    func testAReconciliationActsOnWhatItResolvedAndHasTheListsReadAnew() async throws {
+        let outcome = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        let host = host()
+        _ = try await host.incomingRequests()
+        await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
+        await wallet.set(reconciled: [outcome])
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+        told.assertForOverFulfill = false
+
+        try await host.reconcile(wallet)
+
+        await fulfillment(of: [told], timeout: 5)
+        let acknowledged = await wallet.acknowledged
+        XCTAssertEqual(acknowledged, [outcome])
+        _ = try await host.incomingRequests()
+        let reads = try await reads()
+        XCTAssertEqual(reads["requests"], 2)
     }
 
     func testOnlyAPaymentThatPaykitDidNotDecideHasItAskAtOnce() async throws {
