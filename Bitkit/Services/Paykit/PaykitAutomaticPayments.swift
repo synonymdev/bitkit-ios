@@ -162,10 +162,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     // MARK: Feed
 
     /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
-    /// would hold up. One pass at a time.
+    /// would hold up. One pass at a time, and none once another phone took over.
     @discardableResult
     func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, isDeferred: Bool = false) -> Task<Void, Never> {
-        lock.withLock {
+        guard !PaykitWalletPause.shared.stands else { return Task {} }
+        return lock.withLock {
             reconciled = isReconciled ? wallet as AnyObject : nil
             isAnswerDeferred = isDeferred
             return startPass(wallet)

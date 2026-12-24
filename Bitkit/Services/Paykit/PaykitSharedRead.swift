@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Paykit
 
 /// One answer of the wallet for all who ask it for the same, as the lists, the bell and the request sheet do when they hear of news:
@@ -67,6 +68,12 @@ final class PaykitWalletReads: Sendable {
     private let recurring = PaykitSharedRead<RecurringRequestList> { $0.leftOut == 0 }
     private let payments = PaykitSharedRead<[PaymentEntry]>()
     private let blocked = PaykitSharedRead<[Data]>()
+    private let expired = OSAllocatedUnfairLock(initialState: 0)
+
+    /// How often something may have changed so far.
+    var changes: Int {
+        expired.withLock { $0 }
+    }
 
     func requests(of wallet: PaykitRequestReading) async throws -> OneTimeRequestList {
         try await oneTime.value(of: wallet as AnyObject) { try await wallet.requests() }
@@ -86,9 +93,15 @@ final class PaykitWalletReads: Sendable {
 
     /// The wallet can list something else from now on. No screen reloads for that alone.
     func expire() {
+        expired.withLock { $0 += 1 }
+        payments.expire()
+        expireAllButPayments()
+    }
+
+    /// After a call that can have changed anything but the payments, which take the longest to read.
+    func expireAllButPayments() {
         oneTime.expire()
         recurring.expire()
-        payments.expire()
         blocked.expire()
     }
 
