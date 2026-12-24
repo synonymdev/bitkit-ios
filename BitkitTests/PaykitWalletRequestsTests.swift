@@ -2764,6 +2764,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaymentRequestObstacle(refusal: "deadline_passed"), .expired)
     }
 
+    func testARequestPaidOrEndedMeanwhileSaysSoAndIsReadAgain() async throws {
+        let ends: [(code: String, status: OneTimeRequestStatus, shown: PaykitIncomingRequest.Status, text: String)] = [
+            ("already_paid", .paid, .paid, "This request is already paid."),
+            ("cancelled", .cancelled, .cancelled, "The payment request is no longer available."),
+            ("rejected", .rejected, .declined, "The payment request is no longer available."),
+        ]
+        for (code, status, shown, text) in ends {
+            var request = try oneTime(payee: key(1).bytes)
+            await wallet.set(requests: [request])
+            await wallet.set(payResult: PaymentResult(
+                decision: .error(error: .Permanent(failure: PaykitFakeFailure(code: code))), publicFailures: []
+            ))
+            let host = host()
+            let before = try await host.incomingRequests()
+            XCTAssertEqual(before.map(\.status), [.payable], code)
+            request.status = status
+            await wallet.set(requests: [request])
+
+            let result = try await host.pay(requestId, plan: lightningPlan).result
+
+            XCTAssertEqual(result, .refused(code: code))
+            let after = try await host.incomingRequests()
+            XCTAssertEqual(after.map(\.status), [shown], code)
+            let key = PaymentRequestDisplay.refusalKey(code, isRequest: true, otherwise: "other")
+            XCTAssertEqual(LocalizationHelper.inEnglish { t(key) }, text, code)
+        }
+    }
+
     func testAnyOtherRefusalPaysNothingAndIsNeverConfirmed() async throws {
         let refusals: [(PaymentRefusal, String)] = [
             (PaykitFakeRefusal(.blocked(payee: Data([7]), request: requestId, period: nil, amount: PaykitBitcoin.amount(sats: 1500))), "blocked"),

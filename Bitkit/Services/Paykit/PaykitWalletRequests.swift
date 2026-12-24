@@ -418,6 +418,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return addingPaidEndpoints(all)
     }
 
+    /// Has the screens read again what Paykit has just shown to be paid or ended.
+    func foundEnded() {
+        reads.expire()
+        notifyChanged()
+    }
+
     func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {
         reads.expire()
         return try await incomingRequests()
