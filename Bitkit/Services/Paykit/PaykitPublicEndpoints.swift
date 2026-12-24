@@ -377,6 +377,7 @@ actor PaykitPublicEndpoints {
     private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
         var hasRead = false
         while (try? Self.check(generation)) != nil {
+            let version = PaykitWalletPause.shared.version
             do {
                 // The empty set also when the own copy is empty already: that one only says that a withdrawal was
                 // signed, and the edit may first read a newer record that offers endpoints again.
@@ -400,7 +401,7 @@ actor PaykitPublicEndpoints {
                 Logger.warn("Public Paykit endpoints not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
                 // Told apart first, so the pause is noted: the endpoints are the other phone's now. Those of an app that its signer
                 // took off the identity went with it.
-                if PaykitWalletPause.shared.isTold(by: error) || PaykitWalletService.isRemoved(error) || Self.isFinal(error) {
+                if PaykitWalletPause.shared.isTold(by: error, at: version) || PaykitWalletService.isRemoved(error) || Self.isFinal(error) {
                     return
                 }
                 // Paykit read the feed for it and isn't at its end yet, or its signer has to renew the app first. One read of its own

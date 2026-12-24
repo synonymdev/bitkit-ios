@@ -1184,6 +1184,7 @@ final class PaykitWalletService: Sendable {
     /// cancels this one, doesn't wait for it here. What it didn't send stays queued.
     private static func sendWaiting(_ wallet: NativeWallet) async {
         guard !PaykitWalletPause.shared.stands else { return }
+        let version = PaykitWalletPause.shared.version
         _ = await withDeadline(flushLimit) {
             do {
                 try await wallet.flush()
@@ -1192,7 +1193,7 @@ final class PaykitWalletService: Sendable {
             } catch {
                 guard !Task.isCancelled else { return }
                 Logger.warn("What waits for contacts not sent: \(describe(error))", context: context)
-                if PaykitWalletPause.shared.isTold(by: error) || isRemoved(error) {
+                if PaykitWalletPause.shared.isTold(by: error, at: version) || isRemoved(error) {
                     // Its next read ends the feed.
                     feedWaker.wake()
                 }

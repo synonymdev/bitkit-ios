@@ -1275,6 +1275,23 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         XCTAssertEqual(sets, [], "Nothing is withdrawn once its time is over")
     }
 
+    /// The refusal of a wallet that was closed since, as when this phone took the wallet back.
+    func testALateRefusalOfAClosedWalletPausesNothing() async {
+        defer { PaykitWalletPause.shared.set(false) }
+        let endpoints = PaykitPublicEndpoints(sources: FakeSources(address: address).sources, defaults: defaults)
+        let wallet = FakePublicWallet()
+        await wallet.holdNextRefusal()
+        await wallet.standStill()
+        let withdrawal = Task { await endpoints.withdraw(wallet) }
+        await wallet.waitUntilEditIsHeld()
+
+        PaykitWalletPause.shared.set(false)
+        await wallet.releaseEdit()
+        await withdrawal.value
+
+        XCTAssertFalse(PaykitWalletPause.shared.stands)
+    }
+
     func testAnOwedWithdrawalGoesOnWhenTheProfileIsDeletedOrTheUserSignsOut() async {
         let source = FakeSources(address: address)
         let endpoints = PaykitPublicEndpoints(sources: source.sources, defaults: defaults)
@@ -1440,6 +1457,12 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
         holdsNextEdit = true
     }
 
+    private var holdsNextRefusal = false
+
+    func holdNextRefusal() {
+        holdsNextRefusal = true
+    }
+
     func waitUntilEditIsHeld() async {
         while heldEdit == nil {
             await Task.yield()
@@ -1573,7 +1596,15 @@ private actor FakePublicWallet: PaykitPublicEndpointsWallet {
     }
 
     func setPublicEndpoints(endpoints: [PublicEndpoint], expiresAtMs: UInt64?) async throws -> PublicationState {
-        try beginEdit()
+        do {
+            try beginEdit()
+        } catch {
+            if holdsNextRefusal {
+                holdsNextRefusal = false
+                await withCheckedContinuation { heldEdit = $0 }
+            }
+            throw error
+        }
         if holdsNextEdit {
             holdsNextEdit = false
             // Like a Paykit call, this edit ignores cancellation.
