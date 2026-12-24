@@ -845,7 +845,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         chain.error = Self.refusal("min relay fee not met")
         chain.whileBroadcasting = { [defaults] in defaults?.set(Data("unreadable".utf8), forKey: PaykitRailOnchainSends.key) }
 
-        await assertInDoubt { _ = try await self.broadcast(.paying([(self.address, 1500)])) }
+        await assertInDoubt { _ = try await self.broadcast(.paying([(self.address, UInt64(1500))])) }
     }
 
     /// Paid again with the same coins at the same fee, a hardware wallet signs the very same transaction.
