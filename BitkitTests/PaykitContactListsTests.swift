@@ -1644,6 +1644,28 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
+    func testAContactAddedWhileTheOthersGetNewListsGoesBeforeTheRestOfThem() async throws {
+        let (alice, bob, carol) = try (key(1), key(2), key(3))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, lists: lists)
+        await receive(lists, wallet)
+        let first = await wallet.published.map(\.recipient)
+
+        source.update { $0.rails.openChannels = [] }
+        let isSending = expectation(description: "the first of them is sent")
+        await wallet.holdNextPublish { isSending.fulfill() }
+        await lists.afterReceive(wallet)
+        await fulfillment(of: [isSending], timeout: 5)
+        source.update { $0.rails.openChannels = [7] }
+        try await contacts.saveContact(publicKey: carol.publicKey)
+        await wallet.releasePublish()
+        await lists.passEnded()
+
+        let published = await wallet.published
+        XCTAssertEqual(published.dropFirst(2).map(\.recipient), [first[0], carol.bytes, first[1]])
+    }
+
     func testASavedContactsListGoesOutWithoutABackupServer() async throws {
         let alice = try key(1)
         let wallet = try makeWallet([])
