@@ -1833,12 +1833,14 @@ struct SendConfirmationView: View {
     private func performPayment(reviewedFeeSats: UInt64) async throws {
         isSubmittingPayment = true
         defer { isSubmittingPayment = false }
+        // Read before the first wait, as a link opened meanwhile replaces it.
         let generation = app.sendStateGeneration
+        let lightningInvoice = app.selectedWalletToPayFrom == .lightning ? app.scannedLightningInvoice : nil
         var createdMetadataPaymentId: String? = nil
         var onchainSend: (address: String, requestedSats: UInt64, isMaxAmount: Bool)?
 
         do {
-            if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
+            if let invoice = lightningInvoice {
                 let amount = wallet.sendAmountSats ?? invoice.amountSatoshis
                 try Self.checkLightningAmount(invoiceAmountSats: invoice.amountSatoshis, reviewedAmountSats: amount)
                 // Set the amount for other screens
@@ -1986,7 +1988,7 @@ struct SendConfirmationView: View {
                 error: error,
                 retryRoute: .confirm,
                 routingCacheResetAttempted: routingCacheResetAttempted,
-                paymentRequest: app.selectedWalletToPayFrom == .lightning ? app.scannedLightningInvoice?.bolt11 : nil
+                paymentRequest: lightningInvoice?.bolt11
             )))
         }
     }
