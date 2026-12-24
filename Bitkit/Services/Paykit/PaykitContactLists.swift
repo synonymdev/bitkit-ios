@@ -434,7 +434,14 @@ actor PaykitContactLists {
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires.
     func withdrawAll(_ wallet: PaykitContactsWallet) async {
         walletClosed()
+        let enrollment = try? sources.enrollment()
         try? file.update {
+            // Those of an app of the identity that was removed since are not for this one to take back.
+            if let identity = $0.identity, PubkyPublicKeyFormat.matches(enrollment?.identity, identity),
+               let appId = enrollment?.appId, let givenBy = $0.appId, givenBy != appId
+            {
+                $0.begin(for: identity, appId: appId)
+            }
             $0.withdrawing.formUnion($0.lists.keys)
             $0.lists = [:]
         }

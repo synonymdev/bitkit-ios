@@ -2371,6 +2371,35 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(publishedInAll, 1)
     }
 
+    func testANewAppThatLeavesBeforeItsFirstPassTakesNoListOfTheOneBeforeBack() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let identity = try key(99)
+        let cases: [(enrolled: Key, withdrawn: Set<Data>)] = try [(key(99), []), (key(98), [alice.bytes, bob.bytes])]
+        for (enrolled, withdrawn) in cases {
+            try? FileManager.default.removeItem(at: file)
+            source.update { $0.isReady = true }
+            let wallet = try makeWallet([alice, bob])
+            let lists = makeLists()
+            await receive(lists, wallet)
+            await wallet.failNextWithdrawals([Offline()])
+            await lists.contactRemoved(bob.publicKey, wallet: wallet)
+            await lists.walletClosed()
+
+            var enrollment = try PaykitEnrollmentState.fresh(identity: enrolled.publicKey, scopes: "")
+            enrollment.appId = Data([2])
+            source.update { [enrollment] in
+                $0.enrollment = enrollment
+                $0.isReady = false
+            }
+            let next = FakeWallet(identity: identity.bytes, appId: Data([2]), contacts: [alice.bytes])
+            await receive(lists, next)
+            await lists.withdrawAll(next)
+
+            let taken = await next.withdrawn
+            XCTAssertEqual(Set(taken), withdrawn)
+        }
+    }
+
     func testWhoEverSentThisAppAListIsRememberedUntilAnotherAppOrIdentityTakesOver() async throws {
         let (alice, bob, carol) = try (key(1), key(2), key(3))
         func senders(_ lists: PaykitContactLists) -> [Bool] {
