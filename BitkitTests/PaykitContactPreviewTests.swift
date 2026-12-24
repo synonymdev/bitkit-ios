@@ -56,6 +56,26 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, true, false])
     }
 
+    func testAPubkySavedOnTheWayToTheReviewIsNoLongerPaidAtItsPublicDetails() async throws {
+        open([way(.onchain, address, sats: 1, isPublic: true)])
+        host.contacts = try [XCTUnwrap(app.contactPaymentContext).publicKey]
+        host.contactAnswer = { [listed = way(.onchain, address, sats: 1500, isPublic: true)] _, isPublic in
+            guard isPublic else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+            return [listed]
+        }
+
+        do {
+            _ = try await preview(1500)
+            XCTFail("A saved contact is paid at its own details")
+        } catch {
+            XCTAssertEqual(
+                error as? PaykitSendRefused,
+                PaykitSendRefused(reason: "waiting_for_list", message: t("contacts__pay_private_link_pending"))
+            )
+        }
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false])
+    }
+
     func testAPaymentToAContactsOwnDetailsNeverTurnsPublic() async throws {
         open([way(.onchain, address, sats: 1)])
         host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
@@ -64,7 +84,10 @@ final class PaykitContactPreviewTests: XCTestCase {
             _ = try await preview(1500)
             XCTFail("Its details are used up")
         } catch {
-            XCTAssertEqual(error as? PaykitSendRefused, PaykitSendRefused(reason: "waiting_for_list", message: t("other__try_again")))
+            XCTAssertEqual(
+                error as? PaykitSendRefused,
+                PaykitSendRefused(reason: "waiting_for_list", message: t("contacts__pay_private_link_pending"))
+            )
         }
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false])
     }
