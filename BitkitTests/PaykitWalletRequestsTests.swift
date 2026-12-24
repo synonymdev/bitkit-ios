@@ -1414,6 +1414,86 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// Paykit finishes what it kept at its next read of the feed, so the user must not end the request a second time.
+    func testARequestWhoseEndPaykitKeptCountsAsEnded() async throws {
+        for isKept in [true, false] {
+            let refused = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: isKept ? Data([1]) : nil))
+            let sent = sentOrder()
+            await start(sent, .requested)
+            await wallet.set(rejectError: refused)
+            await wallet.set(cancelError: refused)
+            await wallet.set(cancelSentError: refused)
+            let host = host()
+
+            for (name, end) in [
+                ("decline", { try await host.decline(self.requestId) }), ("end", { try await host.endSubscription(self.requestId) }),
+                ("cancel", { try await host.cancelSentRequest(sent.id) }),
+            ] as [(String, () async throws -> Void)] {
+                do {
+                    try await end()
+                    XCTAssertTrue(isKept, name)
+                } catch is WalletError {
+                    XCTAssertFalse(isKept, name)
+                }
+            }
+
+            XCTAssertEqual(orders.saved.map(\.status), [isKept ? .cancelled : .requested])
+        }
+    }
+
+    private func report(more: Bool = false) -> WalletReceiveReport {
+        WalletReceiveReport(
+            generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, events: [], applied: [],
+            heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
+            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
+            divergent: [], appRecordOwed: nil
+        )
+    }
+
+    /// Their records still call them open until then, as for all the time without a network.
+    func testWhatPaykitKeptAsEndedStaysEndedUntilTheFeedIsReadToItsEnd() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let kept = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1])))
+        await wallet.set(rejectError: kept)
+        await wallet.set(cancelError: kept)
+        var request = try oneTime(payee: key(5).bytes)
+        request.manualOnly = false
+        let running = try recurring(status: .subscribed, payee: key(3).bytes, startsAt: Date().paykitMs - dayMs / 2)
+        let proposal = try recurring(status: .open, payee: key(4).bytes)
+        await wallet.set(requests: [request])
+        await wallet.set(recurring: [running, proposal])
+        await wallet.set(allowances: [allowance(from: request.id.payee)])
+        let app = app()
+        func assertShown(_ requests: [PaykitIncomingRequest.Status], _ subscriptions: [PaykitSubscriptionState], _ name: String) async throws {
+            let shown = try await app.host.incomingRequests()
+            XCTAssertEqual(shown.map(\.status), requests, name)
+            XCTAssertEqual(shown.filter(\.isBeingPaidAutomatically).count, 0, name)
+            let listed = try await app.host.subscriptions()
+            XCTAssertEqual(listed.map(\.lifecycleState), subscriptions, name)
+        }
+        try await assertShown([.payable, .payable], [.activeRecurring, .proposed], "before")
+
+        // A read that began before says nothing about them.
+        _ = try await app.host.reading(wallet) {
+            try await app.host.decline(request.id)
+            try await app.host.endSubscription(running.id)
+            try await app.host.decline(proposal.id)
+            return report()
+        }
+
+        try await assertShown([.declined], [.canceled, .rejected], "offline")
+        _ = await app.host.reading(wallet) { report(more: true) }
+        try await assertShown([.declined], [.canceled, .rejected], "more to read")
+        await app.automatic.afterReceive(wallet, isReconciled: true).value
+        try await assertShown([.declined], [.canceled, .rejected], "after a pass of the automatic payments")
+
+        _ = await app.host.reading(wallet) { report() }
+        await app.automatic.afterReceive(wallet, isReconciled: true).value
+        try await assertShown([.payable, .payable], [.activeRecurring, .proposed], "what Paykit says")
+        let paid = await wallet.allowancePayCalls.count
+        XCTAssertEqual(paid, 0, "The user declined it")
+    }
+
     func testWhatThisWalletDoesItselfAsksForABackupOfTheStore() async throws {
         func asks(_ name: String, _ change: () async throws -> Void) async throws {
             let before = storeChanges.withLock { $0 }
