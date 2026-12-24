@@ -450,7 +450,11 @@ struct PaykitAppApproval: Sendable {
     /// Paykit's own check of the request in `link`. Nothing is signed or sent for it. One that asks for the user's files too is
     /// refused: the screen names a shop's rights alone.
     func review(link: String, signer: PaykitAppSigner) async throws -> ReviewedApp {
-        let app = try await callSigner(signer) { try await $0.reviewApp(identitySecret: $1, link: link) }
+        try await callSigner(signer) { try await Self.review(link, on: $0, identitySecret: $1) }
+    }
+
+    private static func review(_ link: String, on host: PaykitAppApprovalHost, identitySecret: Data) async throws -> ReviewedApp {
+        let app = try await host.reviewApp(identitySecret: identitySecret, link: link)
         guard app.summary().grantPaths.isEmpty else { throw PubkyAuthRequestError.unsupportedAppRequest }
         return app
     }
@@ -472,7 +476,10 @@ struct PaykitAppApproval: Sendable {
         let grants = grants(signer)
         let outcome: AppApprovalOutcome
         do {
-            outcome = try await callSigner(signer) { try await approveReviewed(app, $1, grants) }
+            // A signer that found its records damaged has used up the review, so the yes goes on with a new one.
+            outcome = try await callSigner(signer, again: { host, identitySecret in
+                try await approveReviewed(Self.review(link, on: host, identitySecret: identitySecret), identitySecret, grants)
+            }, { try await approveReviewed(app, $1, grants) })
         } catch let error as WalletError {
             // Only after a storage error can Paykit have kept the approval, and then resuming tells how it ended.
             guard case .Storage = error, let kept = await keptOutcome(of: shop, link: link, signer: signer) else { throw error }
@@ -607,21 +614,22 @@ struct PaykitAppApproval: Sendable {
         }
     }
 
-    /// A call that finds the signer's records on this phone damaged is made again once they are restored. The user hears of it
-    /// only when that fails.
-    func callSigner<T>(
-        _ signer: PaykitAppSigner, _ call: (_ host: PaykitAppApprovalHost, _ identitySecret: Data) async throws -> T
-    ) async throws -> T {
+    typealias SignerCall<T> = (_ host: PaykitAppApprovalHost, _ identitySecret: Data) async throws -> T
+
+    /// A call that finds the signer's records on this phone damaged is made once more after they are restored, as `again` where
+    /// the first one used something up. The user hears of it only when that fails.
+    func callSigner<T>(_ signer: PaykitAppSigner, again: SignerCall<T>? = nil, _ call: SignerCall<T>) async throws -> T {
         var identitySecret = signer.secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
-        func run() async throws -> T {
+        func run(_ call: SignerCall<T>) async throws -> T {
             try await waitingForSigner { try await signer.wallet.run { try await call($0, identitySecret) } }
         }
         do {
-            return try await run()
+            return try await run(call)
         } catch WalletError.SignerRestoreRequired {
             try await restoreSigner(signer)
-            return try await run()
+            guard let again else { return try await run(call) }
+            return try await run(again)
         }
     }
 

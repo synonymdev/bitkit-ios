@@ -847,6 +847,18 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(host.calls, ["review", "restoreSigner", "restoreSigner", "review", "prepare", "approve"])
     }
 
+    func testAnApprovalGoesOnWithANewReviewAfterItsSignerWasRepaired() async throws {
+        let host = FakeAppHost()
+        host.answers = [.failure(WalletError.SignerRestoreRequired), .success(.completed)]
+
+        let outcome = try await approval(host).approve(shop, link: link())
+
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(host.calls, ["review", "prepare", "approve", "restoreSigner", "review", "approve"])
+        XCTAssertEqual(host.approvedReviews, [1, 2])
+        XCTAssertEqual(Set(host.links).count, 1)
+    }
+
     func testASignerThatStaysDamagedIsRepairedOnceForACall() async {
         let host = FakeAppHost()
         host.reviewErrors = [WalletError.SignerRestoreRequired, WalletError.SignerRestoreRequired]
