@@ -77,7 +77,8 @@ class PubkyProfileManager: ObservableObject {
             case reusedRingProfileRefresh(adoptionRevision: UUID)
         }
 
-        let id = UUID()
+        /// Counts the reads in the order they begin.
+        let number: Int
         let kind: Kind
         let publicKey: String
         let generation: Int
@@ -152,6 +153,9 @@ class PubkyProfileManager: ObservableObject {
     /// The last profile read started, until it ends. Only a read whose result can still apply holds back another, so a
     /// read that a write dropped never stops the read that replaces it.
     private var profileReadInFlight: ProfileRead?
+    private var profileReadsBegun = 0
+    /// The number of the read whose result was taken last, so one that began before it no longer applies.
+    private var lastProfileReadTaken = 0
     /// Profile saves started and not returned yet.
     private var profileSavesInFlight = 0
     /// A profile read a save dropped, with the session it was for, which runs again once the last save in flight fails.
@@ -912,19 +916,19 @@ class PubkyProfileManager: ObservableObject {
         ) else { return }
         defer { endProfileRead(read) }
         let resolve = remoteProfileResolver
-        func isStillCurrent() -> Bool {
-            adoptionRevision == Self.sessionRevision && publicKey == adoptedPublicKey && profileWriteGeneration == generation
+        func takesResult() -> Bool {
+            adoptionRevision == Self.sessionRevision && self.takesResult(of: read)
         }
 
         do {
             let refreshedProfile = try await Task.detached {
                 try await resolve(adoptedPublicKey)
             }.value
-            guard isStillCurrent() else { return }
+            guard takesResult() else { return }
             profile = refreshedProfile
             cacheProfileMetadata(refreshedProfile)
         } catch PubkyServiceError.profileNotFound {
-            guard isStillCurrent() else { return }
+            guard takesResult() else { return }
             Logger.info("Adopted Pubky Ring profile no longer exists, starting profile setup", context: "PubkyProfileManager")
             invalidateProfileLoads()
             profile = nil
@@ -1503,16 +1507,9 @@ class PubkyProfileManager: ObservableObject {
             let loadedProfile = try await Task.detached {
                 try await resolve(pk)
             }.value
-            showLoadedProfile(loadedProfile, of: pk, generation: read.generation)
+            showLoadedProfile(loadedProfile, of: read)
         } catch PubkyServiceError.profileNotFound {
-            // A profile deleted on pubky.app is set up again rather than left unreachable.
-            guard publicKey == pk, profileWriteGeneration == read.generation else { return }
-            Logger.info("Profile no longer exists, starting profile setup", context: "PubkyProfileManager")
-            profile = nil
-            if PubkyPublicKeyFormat.matches(cachedProfileOwner, pk) {
-                clearCachedProfileMetadata()
-            }
-            setProfileSetupPending(true)
+            showMissingProfile(of: read)
         } catch {
             Logger.error("Failed to load profile: \(error)", context: "PubkyProfileManager")
         }
@@ -1520,15 +1517,39 @@ class PubkyProfileManager: ObservableObject {
 
     /// The profile Create Profile starts from. The signed-in pubky's shows from then on, as after `loadProfile`.
     func loadProfileToRestore(publicKey pk: String) async throws -> PubkyProfile {
-        let generation = profileWriteGeneration
-        let loadedProfile = try await remoteProfileResolver(pk)
-        showLoadedProfile(loadedProfile, of: pk, generation: generation)
-        return loadedProfile
+        // Runs beside a load in flight, so it isn't the one `profileReadInFlight` holds.
+        let read = newProfileRead(.load, publicKey: pk)
+        do {
+            let loadedProfile = try await remoteProfileResolver(pk)
+            showLoadedProfile(loadedProfile, of: read)
+            return loadedProfile
+        } catch PubkyServiceError.profileNotFound {
+            showMissingProfile(of: read)
+            throw PubkyServiceError.profileNotFound
+        }
     }
 
-    /// Unless the session or the profile changed since the read began.
-    private func showLoadedProfile(_ loadedProfile: PubkyProfile, of pk: String, generation: Int) {
-        guard publicKey == pk, profileWriteGeneration == generation else { return }
+    /// Whether the read's result still tells about the signed-in profile: since it began, neither the session nor the profile
+    /// changed, and no read that began later ended.
+    private func takesResult(of read: ProfileRead) -> Bool {
+        guard publicKey == read.publicKey, profileWriteGeneration == read.generation, read.number > lastProfileReadTaken else { return false }
+        lastProfileReadTaken = read.number
+        return true
+    }
+
+    /// A profile deleted on pubky.app is set up again rather than left unreachable.
+    private func showMissingProfile(of read: ProfileRead) {
+        guard takesResult(of: read) else { return }
+        Logger.info("Profile no longer exists, starting profile setup", context: "PubkyProfileManager")
+        profile = nil
+        if PubkyPublicKeyFormat.matches(cachedProfileOwner, read.publicKey) {
+            clearCachedProfileMetadata()
+        }
+        setProfileSetupPending(true)
+    }
+
+    private func showLoadedProfile(_ loadedProfile: PubkyProfile, of read: ProfileRead) {
+        guard takesResult(of: read) else { return }
         profile = loadedProfile
         readOnlyProfile = nil
         cacheProfileMetadata(loadedProfile)
@@ -1611,14 +1632,19 @@ class PubkyProfileManager: ObservableObject {
     /// already dropped this one.
     private func beginProfileRead(_ kind: ProfileRead.Kind, publicKey: String, generation: Int) -> ProfileRead? {
         guard generation == profileWriteGeneration, applicableProfileRead == nil else { return nil }
-        let read = ProfileRead(kind: kind, publicKey: publicKey, generation: generation)
+        let read = newProfileRead(kind, publicKey: publicKey)
         profileReadInFlight = read
         isLoadingProfile = true
         return read
     }
 
+    private func newProfileRead(_ kind: ProfileRead.Kind, publicKey: String) -> ProfileRead {
+        profileReadsBegun += 1
+        return ProfileRead(number: profileReadsBegun, kind: kind, publicKey: publicKey, generation: profileWriteGeneration)
+    }
+
     private func endProfileRead(_ read: ProfileRead) {
-        guard profileReadInFlight?.id == read.id else { return }
+        guard profileReadInFlight?.number == read.number else { return }
         profileReadInFlight = nil
         isLoadingProfile = false
     }

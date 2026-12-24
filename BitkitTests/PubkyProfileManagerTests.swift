@@ -3023,6 +3023,57 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// Create Profile reads the profile while the load at the start can still run.
+    @MainActor
+    func testAProfileReadNeverReplacesTheResultOfALaterOne() async {
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        PubkyProfileManager.publishPublicEndpoints = {}
+        // The answers of the read that began first and of the later one, nil for none found, and which of them ends first.
+        let cases: [(earlier: String?, later: String?, endsFirst: Int, shown: String?)] = [
+            (nil, "Later", 1, "Later"),
+            ("Earlier", "Later", 1, "Later"),
+            ("Earlier", nil, 1, nil),
+            (nil, "Later", 0, "Later"),
+            ("Earlier", nil, 0, nil),
+        ]
+        for restoresLater in [true, false] {
+            for (earlier, later, endsFirst, shown) in cases {
+                let name = "\(earlier ?? "none"), then \(later ?? "none"), \(endsFirst) first, restores later: \(restoresLater)"
+                await withRestoredProfileDefaults {
+                    UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
+                    let stub = RemoteProfileStub(holdsRequests: true, caseName: name)
+                    let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) })
+                    manager.publicKey = ringKeyA
+                    var reads: [Task<Void, Never>] = []
+                    for restores in [!restoresLater, restoresLater] {
+                        reads.append(Task {
+                            if restores {
+                                _ = try? await manager.loadProfileToRestore(publicKey: ringKeyA)
+                            } else {
+                                await manager.loadProfile()
+                            }
+                        })
+                        await stub.waitForRequests(reads.count)
+                    }
+
+                    for index in [endsFirst, 1 - endsFirst] {
+                        var answer = [earlier, later][index].map { makeProfile(publicKey: ringKeyA, name: $0) }
+                        answer?.revision = "revision"
+                        await stub.setProfile(answer, for: ringKeyA)
+                        await stub.release(request: index)
+                        await reads[index].value
+                    }
+
+                    XCTAssertEqual(manager.profile?.name, shown, name)
+                    XCTAssertEqual(manager.cachedName, shown, name)
+                    XCTAssertEqual(manager.isProfileSetupPending, shown == nil, name)
+                    XCTAssertFalse(manager.isLoadingProfile, name)
+                }
+            }
+        }
+    }
+
     @MainActor
     func testLoadProfileDropsAResultThatPredatesSignOutEvenForTheSameKey() async {
         await withRestoredProfileDefaults {
