@@ -55,6 +55,39 @@ final class PaykitSendPassesTests: XCTestCase {
         XCTAssertEqual(flushCount, 2, "The wallet closed")
     }
 
+    /// A contact who can't be reached holds up the end of a pass, but not the list another contact waits for.
+    func testAPassThatTakesLongHoldsUpNoOther() async throws {
+        let passes = PaykitSendPasses(screenReads: PaykitScreenReads(), patience: .milliseconds(100))
+        let holds = AsyncStream<Void>.makeStream()
+        let ended = OSAllocatedUnfairLock(initialState: 0)
+        let asks = passes.start()
+        let running = Task { [flushes] in
+            await passes.run(asks) {
+                let isFirst = flushes.withLock { count in
+                    count += 1
+                    return count == 1
+                }
+                if isFirst {
+                    // Like a Paykit call, this goes on when its task is cancelled.
+                    await Task { for await _ in holds.stream {} }.value
+                }
+                ended.withLock { $0 += 1 }
+            }
+        }
+
+        passes.ask()
+        try await waitUntil { flushCount == 1 }
+        passes.ask()
+        try await waitUntil { flushCount == 2 && ended.withLock { $0 } == 1 }
+
+        running.cancel()
+        try await Task.sleep(for: .milliseconds(100))
+        holds.continuation.finish()
+        await running.value
+        XCTAssertEqual(ended.withLock { $0 }, 2, "The close of the wallet waits for a pass that goes on")
+        XCTAssertEqual(flushCount, 2)
+    }
+
     func testOnlyAReadWithNewsOrOneThatIsWaitedForStartsAPass() async throws {
         let passes = PaykitSendPasses(screenReads: PaykitScreenReads())
         let asks = passes.start()
