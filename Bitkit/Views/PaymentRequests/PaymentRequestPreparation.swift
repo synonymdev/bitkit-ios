@@ -38,7 +38,8 @@ final class PaymentRequestPreparation {
     /// Takes Send to pay the request, or returns why it can't: Send may still read another payment, which says nothing
     /// about this request.
     func claimSend(for context: ContactPaymentContext, app: AppViewModel) -> PaymentRequestObstacle? {
-        guard !context.destinations.isEmpty, app.claimContactPaymentContext(context) else { return .refused }
+        guard !context.destinations.isEmpty else { return .unavailable }
+        guard app.claimContactPaymentContext(context) else { return .refused }
         paymentContext = context
         return nil
     }
