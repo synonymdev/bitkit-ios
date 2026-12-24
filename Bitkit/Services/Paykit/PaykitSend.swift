@@ -194,8 +194,10 @@ struct PaykitSend {
         case .unknown, .mayBePaid:
             return nil
         case let .refused(code):
-            let otherwise = context.incomingPaymentRequest == nil ? "wallet__contact_pay_refused" : "wallet__payment_request_refused"
-            return PaykitSendRefused(reason: code, message: t(PaymentRequestDisplay.refusalKey(code, otherwise: otherwise)))
+            let isRequest = context.incomingPaymentRequest != nil
+            let otherwise = isRequest ? "wallet__payment_request_refused" : "wallet__contact_pay_refused"
+            let messageKey = PaymentRequestDisplay.refusalKey(code, isRequest: isRequest, otherwise: otherwise)
+            return PaykitSendRefused(reason: code, message: t(messageKey))
         case let .outcome(outcome):
             guard case .failed = PaykitOutcomeRank(outcome) else { return nil }
             guard let refusal = payment.attempt?.refusal, refusal.nodeReason == nil else {

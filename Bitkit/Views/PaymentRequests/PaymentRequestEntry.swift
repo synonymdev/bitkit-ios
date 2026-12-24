@@ -213,13 +213,16 @@ enum PaymentRequestEntry: Identifiable {
 }
 
 enum PaymentRequestDisplay {
-    /// The text for a payment Paykit refused with `code`; `otherwise` is for a refusal without a text of its own.
-    static func refusalKey(_ code: String, otherwise: String) -> String {
-        switch code {
-        case "identity_unconfirmed": "wallet__payment_request_identity_unconfirmed"
-        case "deadline_passed": "wallet__payment_request_expired"
-        case "client_not_now", "value_awaits_key": "wallet__payment_request_waiting_for_details"
-        case "paused": "subscriptions__phone_paused_description"
+    /// The text for a payment Paykit refused with `code`. `otherwise` is for a refusal without a text of its own, and for one
+    /// whose text speaks of the request while a contact is paid without one.
+    static func refusalKey(_ code: String?, isRequest: Bool, otherwise: String) -> String {
+        switch PaymentRequestObstacle(refusal: code) {
+        case .waitingForDetails: "wallet__payment_request_waiting_for_details"
+        case .contactUnchecked: "wallet__payment_request_identity_unconfirmed"
+        case .mayBePaid: "wallet__payment_request_needs_check"
+        case .walletPaused: "subscriptions__phone_paused_description"
+        case .expired where isRequest: "wallet__payment_request_expired"
+        case .unavailable where isRequest: "wallet__payment_request_unavailable"
         default: otherwise
         }
     }
@@ -282,17 +285,29 @@ enum PaymentRequestObstacle {
     case mayBePaid
     case expired
     case unavailable
+    /// Paykit still reads or waits for something, and can pay once it has it.
     case waitingForDetails
+    /// The payee's identity or server can't be reached or checked now.
+    case contactUnchecked
+    /// Any other reason, with nothing sent.
+    case refused
     /// Another phone took over the Paykit wallet.
     case walletPaused
 
-    /// What Paykit's refusal to say where a request can be paid means to the user.
+    /// What Paykit's refusal to pay a request, or to say where it can be paid, means to the user.
     init(refusal code: String?) {
         switch code {
-        case "waiting_for_list", "waiting_for_list_clock_behind", "client_not_now", "value_awaits_key": self = .waitingForDetails
-        case "may_be_paid", "may_be_paid_reconcile": self = .mayBePaid
-        case "deadline_passed": self = .expired
-        default: self = .unavailable
+        case "waiting_for_list", "waiting_for_list_clock_behind", "records_unlisted", "records_not_listed", "read_again", "call_again",
+             "client_not_now", "scope_keys_awaited", "value_awaits_key", "no_service_time":
+            self = .waitingForDetails
+        case "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable": self = .contactUnchecked
+        case "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet": self = .mayBePaid
+        case "deadline_passed", "payment_time_outside": self = .expired
+        case "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found", "blocked",
+             "counterparty_blocked":
+            self = .unavailable
+        case "paused": self = .walletPaused
+        default: self = .refused
         }
     }
 
@@ -322,6 +337,16 @@ enum PaymentRequestObstacle {
             app.toast(
                 type: .info, title: t("wallet__payment_request"), description: t("wallet__payment_request_waiting_for_details"),
                 accessibilityIdentifier: "PaymentRequestWaitingForDetailsToast"
+            )
+        case .contactUnchecked:
+            app.toast(
+                type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_identity_unconfirmed"),
+                accessibilityIdentifier: "PaymentRequestContactToast"
+            )
+        case .refused:
+            app.toast(
+                type: .error, title: t("wallet__payment_request"), description: t("wallet__payment_request_refused"),
+                accessibilityIdentifier: "PaymentRequestRefusedToast"
             )
         case .walletPaused:
             app.toastWalletPaused()

@@ -102,7 +102,7 @@ enum PaykitContactPayment: Equatable {
             } else {
                 "wallet__contact_pay_refused"
             }
-            return PaymentRequestDisplay.refusalKey(code ?? "", otherwise: otherwise)
+            return PaymentRequestDisplay.refusalKey(code, isRequest: false, otherwise: otherwise)
         }
     }
 

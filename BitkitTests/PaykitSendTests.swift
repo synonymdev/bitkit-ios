@@ -371,6 +371,51 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(failure.incomingPaymentRequestId, request.incomingPaymentRequest?.id)
     }
 
+    // MARK: What a refusal says
+
+    func testARefusalSaysTheSameWhenPayingAndWhenOpeningARequestAndNamesNoRequestToAContact() {
+        let refused = "wallet__contact_pay_refused"
+        let cases: [(codes: [String], request: String, contact: String)] = [
+            (
+                [
+                    "waiting_for_list", "records_unlisted", "records_not_listed", "read_again", "call_again", "client_not_now",
+                    "scope_keys_awaited", "value_awaits_key", "no_service_time",
+                ],
+                "wallet__payment_request_waiting_for_details", "wallet__payment_request_waiting_for_details"
+            ),
+            (
+                ["identity_unconfirmed", "identity_unavailable", "dispatch_unavailable"],
+                "wallet__payment_request_identity_unconfirmed", "wallet__payment_request_identity_unconfirmed"
+            ),
+            (
+                ["may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet"],
+                "wallet__payment_request_needs_check", "wallet__payment_request_needs_check"
+            ),
+            (["deadline_passed", "payment_time_outside"], "wallet__payment_request_expired", refused),
+            (
+                [
+                    "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found", "blocked",
+                    "counterparty_blocked",
+                ],
+                "wallet__payment_request_unavailable", refused
+            ),
+            (["transport", "anything_else"], "wallet__payment_request_refused", refused),
+        ]
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+
+        for (codes, requestKey, contactKey) in cases {
+            for code in codes {
+                let refusal = PaykitPayment(result: .refused(code: code), attempt: nil)
+                XCTAssertEqual((send(request).failure(refusal) as? PaykitSendRefused)?.message, t(requestKey), code)
+                XCTAssertEqual((send(contact).failure(refusal) as? PaykitSendRefused)?.message, t(contactKey), code)
+
+                ToastWindowManager.shared.hideToast()
+                PaymentRequestObstacle(refusal: code).toast(in: AppViewModel())
+                XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, t(requestKey), code)
+            }
+        }
+    }
+
     // MARK: Paying a contact without a request
 
     /// Who never sent a list may not have added this wallet back, so it isn't waited for.
@@ -468,7 +513,10 @@ final class PaykitSendTests: XCTestCase {
             (.RetryLater(failure: failure("transport")), "other__try_again"),
             (.RetryLater(failure: failure("homeserver")), "other__try_again"),
             (.RetryLater(failure: failure("client_not_now")), "wallet__payment_request_waiting_for_details"),
+            (.RetryLater(failure: failure("read_again")), "wallet__payment_request_waiting_for_details"),
             (.NeedsUser(failure: failure("identity_unconfirmed")), "wallet__payment_request_identity_unconfirmed"),
+            (.RetryLater(failure: failure("identity_unavailable")), "wallet__payment_request_identity_unconfirmed"),
+            (.RetryLater(failure: failure("dispatch_unavailable")), "wallet__payment_request_identity_unconfirmed"),
             (.NotSent(failure: failure("unsupported_endpoint")), "slashtags__error_pay_not_opened_msg"),
             (.Permanent(failure: failure("anything_else")), "wallet__contact_pay_refused"),
         ]
