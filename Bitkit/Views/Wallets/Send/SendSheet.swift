@@ -2249,7 +2249,9 @@ struct SendSheet: View {
     /// goes now. The user approves that one anew.
     private func reviewChangedDestination(_ context: ContactPaymentContext) async {
         if let request = context.incomingPaymentRequest {
-            await retryIncomingPaymentRequest(request.id)
+            if await !retryIncomingPaymentRequest(request.id) {
+                sheets.hideSheetIfActive(.send, reason: "The request whose payment details changed can't be paid any more")
+            }
             return
         }
         guard isCurrentPresentation else { return }
@@ -2398,21 +2400,23 @@ struct SendSheet: View {
         flow.rootRouteGeneration &+= 1
     }
 
-    /// Opens the request again with the ways to pay it now, unless it can't be paid any more.
-    private func retryIncomingPaymentRequest(_ requestId: PaykitIncomingRequest.ID) async {
+    /// Opens the request again with the ways to pay it now. False, after the user was told why, when it can't be paid any more.
+    @discardableResult
+    private func retryIncomingPaymentRequest(_ requestId: PaykitIncomingRequest.ID) async -> Bool {
         // The payment that failed can have changed it.
         await paymentRequests.load()
-        guard isCurrentPresentation else { return }
+        guard isCurrentPresentation else { return true }
         if let obstacle = paymentRequests.obstacle(toPaying: requestId) {
             obstacle.toast(in: app)
-            return
+            return false
         }
-        guard let request = paymentRequests.incoming.first(where: { $0.id == requestId }) else { return }
+        guard let request = paymentRequests.incoming.first(where: { $0.id == requestId }) else { return true }
         app.resetSendState(ownerID: config.presentationID)
         wallet.resetSendState(speed: settings.defaultTransactionSpeed)
         paymentRequests.open(
             request, inPlaceOfSheetIn: sheets, reason: "Retrying incoming payment request with fresh payment details"
         )
+        return true
     }
 }
 
