@@ -79,6 +79,8 @@ actor ReceiveAddressReservationStore {
     private var ledger: Ledger
     /// Moves on at each clear or restore, so a public address resolved across one is not saved over it.
     private var generation = 0
+    /// By address, the latest backup made for one of a request that wasn't sent yet: true once it holds the address.
+    private var requestAddressBackups: [String: Task<Bool, Never>] = [:]
 
     init(defaults: UserDefaults = .standard, operations: AddressOperations = .live) {
         self.defaults = defaults
@@ -196,7 +198,9 @@ actor ReceiveAddressReservationStore {
             return published.contains(address) || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
         }
         let history = ledger.contactAssignmentHistory
-        ledger.unsentAddresses = unsent.subtracting(history.values.joined().filter(isGivenUp).compactMap(\.address))
+        let givenUp = history.values.joined().filter(isGivenUp).compactMap(\.address)
+        ledger.unsentAddresses = unsent.subtracting(givenUp)
+        ledger.unsentRequestAddresses?.subtract(givenUp)
         ledger.contactAssignmentHistory = history.mapValues { $0.filter { !isGivenUp($0) } }.filter { !$0.value.isEmpty }
     }
 
@@ -247,6 +251,7 @@ actor ReceiveAddressReservationStore {
     func clear() {
         walletEpoch.withLock { $0 += 1 }
         generation += 1
+        requestAddressBackups = [:]
         defaults.removeObject(forKey: Self.legacyPublicAddressesKey)
         ledger = .empty
         defaults.removeObject(forKey: Self.defaultsKey)
@@ -385,9 +390,10 @@ actor ReceiveAddressReservationStore {
 
     /// An address for `contact`'s next payment list or for a request to them, reserved for good and recorded as theirs before
     /// the caller can send it: they keep it, paid or not, so neither Receive nor another list or request ever offers it
-    /// again, also after a restore. One `isForList` is told to nobody before `startSending`.
+    /// again, also after a restore. One `isForList` is told to nobody before `startSending`, one `isForRequest`
+    /// before `newRequestAddress` gives it out.
     func newAddress(
-        for contact: String, addressType: LDKNode.AddressType? = nil, isForList: Bool = false,
+        for contact: String, addressType: LDKNode.AddressType? = nil, isForList: Bool = false, isForRequest: Bool = false,
         isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws -> String {
         guard let contact = PubkyPublicKeyFormat.normalized(contact) else {
@@ -399,22 +405,92 @@ actor ReceiveAddressReservationStore {
         ledger.contactAssignmentHistory[contact, default: []].append(
             PaykitGivenAddress(addressType: addressType.stringValue, receiveIndex: info.index, address: info.address)
         )
-        if isForList {
+        if isForList || isForRequest {
             ledger.unsentAddresses = (ledger.unsentAddresses ?? []).union([info.address])
+        }
+        if isForRequest {
+            ledger.unsentRequestAddresses = (ledger.unsentRequestAddresses ?? []).union([info.address])
         }
         persist()
         Self.walletBackupDataChangedSubject.send()
         return info.address
     }
 
-    /// An address for a request to `contact`. Returns once a backup of the wallet holds it, or can't be made in time: a wallet
-    /// restored from an earlier one could give the address away again, and the payment would count for the wrong request.
+    /// Makes the address for the app wallet's next request to `contact` while the user still fills it in, whatever screen
+    /// shows meanwhile.
+    nonisolated static func prepareRequestAddressForWallet(for contact: String) {
+        Task { await shared.prepareRequestAddress(for: contact, isCurrent: shared.walletCheck()) }
+    }
+
+    /// Makes the address for the next request to `contact` and starts to back it up, so that sending waits for neither. It
+    /// stays for the next request to them while none was sent. When it can't be made, sending makes it.
+    func prepareRequestAddress(
+        for contact: String, isCurrent: @escaping @Sendable () -> Bool = { true },
+        backUp: @escaping () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending(within: .seconds(30)) }
+    ) async {
+        do {
+            let address = try await unsentRequestAddress(for: contact, isCurrent: isCurrent)
+            backUpRequestAddress(address, by: backUp)
+        } catch {
+            Logger.debug("No address ahead of a payment request: \(error)", context: "ReceiveAddressReservationStore")
+        }
+    }
+
+    /// The address for a request to `contact`, never for another one from then on, whatever becomes of the send. Returns once
+    /// a backup of the wallet holds it, or can't be made in `timeout`: a wallet restored from an earlier one could give the
+    /// address away again, and the payment would count for the wrong request.
     func newRequestAddress(
-        for contact: String, backUp: () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending() }
+        for contact: String, within timeout: Duration = .seconds(3),
+        backUp: @escaping () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending() }
     ) async throws -> String {
-        let address = try await newAddress(for: contact)
-        _ = await backUp()
-        return address
+        let started = walletEpoch.withLock { $0 }
+        let isCurrent: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == started }
+        while true {
+            let address = try await unsentRequestAddress(for: contact, isCurrent: isCurrent)
+            let backup = backUpRequestAddress(address, by: backUp)
+            _ = await withDeadline(timeout) { await backup.value }
+            try Task.checkCancellation()
+            // Meanwhile another request can have taken it, or the backup found that another phone has it too.
+            if ledger.unsentRequestAddresses?.remove(address) != nil {
+                ledger.unsentAddresses?.remove(address)
+                requestAddressBackups[address] = nil
+                persist()
+                return address
+            }
+        }
+    }
+
+    /// The address made for a request to `contact` that wasn't sent, of the type selected now and not paid, else a new one.
+    private func unsentRequestAddress(for contact: String, isCurrent: @escaping @Sendable () -> Bool) async throws -> String {
+        let started = generation
+        try check(started, isCurrent)
+        let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
+        let unsent = ledger.unsentRequestAddresses ?? []
+        let given = PubkyPublicKeyFormat.normalized(contact).flatMap { ledger.contactAssignmentHistory[$0] } ?? []
+        for entry in given where entry.addressType == addressType.stringValue {
+            guard let address = entry.address, unsent.contains(address) else { continue }
+            // Another phone on this wallet can have given it out before the two joined their records.
+            let isUsed = try await operations.isUsed(address)
+            try check(started, isCurrent)
+            if !isUsed {
+                return address
+            }
+        }
+        return try await newAddress(for: contact, addressType: addressType, isForRequest: true, isCurrent: isCurrent)
+    }
+
+    /// Joins the backup under way for `address`, and makes one unless that holds it.
+    @discardableResult
+    private func backUpRequestAddress(_ address: String, by backUp: @escaping () async -> Bool) -> Task<Bool, Never> {
+        let earlier = requestAddressBackups[address]
+        let backup = Task {
+            if await earlier?.value == true {
+                return true
+            }
+            return await backUp()
+        }
+        requestAddressBackups[address] = backup
+        return backup
     }
 
     /// Whether no other phone on this wallet may have given out `address`, which `contact` was given here. Every address given
@@ -671,8 +747,11 @@ actor ReceiveAddressReservationStore {
         var contactAssignmentHistory: [String: [PaykitGivenAddress]]
         var restoredReservedReceiveIndexCeilingsByAddressType: [String: UInt32]
         var publicAssignments: [String: StoredAssignment]?
-        /// Those in the history whose payment list never started to go out, so no contact knows them. On this device only.
+        /// Those in the history whose payment list or request never started to go out, so no contact knows them. On this device
+        /// only.
         var unsentAddresses: Set<String>?
+        /// Those of them made for a request, which the next request to their contact takes.
+        var unsentRequestAddresses: Set<String>?
 
         func keepingCurrentAssignmentsAsGiven() -> Ledger {
             var ledger = self
