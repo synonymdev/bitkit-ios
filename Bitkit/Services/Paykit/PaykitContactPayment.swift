@@ -53,22 +53,25 @@ enum PaykitContactPayment: Equatable {
 
     /// Asks for the contact's own details for this wallet, and for its public ones only when `isPaidPublicly`.
     static func privateFirst(
-        _ publicKey: String, host: PaykitRequestsHost, _ ask: (_ isPublic: Bool) async throws -> [PaykitDestination]
+        _ publicKey: String, sharedOwn: Bool = false, host: PaykitRequestsHost, _ ask: (_ isPublic: Bool) async throws -> [PaykitDestination]
     ) async throws -> [PaykitDestination] {
         do {
             return try await ask(false)
         } catch let error as WalletError {
-            guard try await isPaidPublicly(publicKey, refusal: error, host: host) else { throw error }
+            guard try await isPaidPublicly(publicKey, sharedOwn: sharedOwn, refusal: error, host: host) else { throw error }
             return try await ask(true)
         }
     }
 
-    /// Whether the contact is paid at its public details, as Paykit refused its own ones with `refusal`. A saved contact is
-    /// only when its apps send no private lists: any other may have none that can be used yet, or any more.
-    static func isPaidPublicly(_ publicKey: String, refusal: WalletError, host: PaykitRequestsHost) async throws -> Bool {
+    /// Whether the contact is paid at its public details, as Paykit refused its own ones with `refusal`. A saved contact, and one
+    /// that `sharedOwn` with this payment before, is only when its apps send no private lists: any other may have none that can be
+    /// used yet, or any more.
+    static func isPaidPublicly(
+        _ publicKey: String, sharedOwn: Bool = false, refusal: WalletError, host: PaykitRequestsHost
+    ) async throws -> Bool {
         switch code(refusal) {
         case "no_private_lists": true
-        case "waiting_for_list", "no_destination": try await !host.isContact(publicKey)
+        case "waiting_for_list", "no_destination": sharedOwn ? false : try await !host.isContact(publicKey)
         default: false
         }
     }

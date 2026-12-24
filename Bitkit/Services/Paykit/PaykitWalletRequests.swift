@@ -905,6 +905,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return try await !destinations(
                 ofContact: publicKey, amount: destination.amount, isEntered: true, isPublic: destination.isPublic
             ).contains { $0.endpoint == destination.endpoint && $0.payload == destination.payload }
+        } catch let error as WalletError where Self.failure(of: error)?.code() == "no_private_lists" {
+            return true
         } catch {
             Logger.warn("A contact's details not read again: \(PaykitWalletService.describe(error))", context: Self.context)
             return false

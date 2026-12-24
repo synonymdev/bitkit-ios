@@ -40,9 +40,9 @@ extension AppViewModel {
         let fresh: [PaykitDestination]
         do {
             // A contact paid at its public details may have shared its own since.
-            fresh = asked.first?.isPublic == true
-                ? try await PaykitContactPayment.privateFirst(context.publicKey, host: host, destinations)
-                : try await destinations(isPublic: false)
+            fresh = try await PaykitContactPayment.privateFirst(
+                context.publicKey, sharedOwn: asked.first?.isPublic != true, host: host, destinations
+            )
         } catch let error as WalletError {
             throw PaykitSendRefused(
                 reason: PaykitWalletRequests.failure(of: error)?.code() ?? "no preview", message: t(PaykitContactPayment.messageKey(for: error))
