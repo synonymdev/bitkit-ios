@@ -2403,10 +2403,9 @@ struct SendSheet: View {
         guard let request = paymentRequests.incoming.first(where: { $0.id == requestId }) else { return }
         app.resetSendState(ownerID: config.presentationID)
         wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-        let paymentRequests = paymentRequests
-        sheets.hideSheetBeforePerforming(reason: "Retrying incoming payment request with fresh payment details") {
-            paymentRequests.open(request)
-        }
+        paymentRequests.open(
+            request, inPlaceOfSheetIn: sheets, reason: "Retrying incoming payment request with fresh payment details"
+        )
     }
 }
 

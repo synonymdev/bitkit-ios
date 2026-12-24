@@ -328,14 +328,7 @@ struct PaymentRequestsSheet: View {
 
     private func pay(_ entry: PaymentRequestEntry) {
         guard let request = entry.actionable else { return }
-        // Closing the sheet first would leave nothing on screen behind the toast.
-        if let obstacle = paymentRequests.obstacle(toPaying: request.id) {
-            obstacle.toast(in: app)
-            return
-        }
-        sheets.hideSheetBeforePerforming(reason: "Paying payment request") {
-            paymentRequests.pay(request, app: app, sheets: sheets)
-        }
+        paymentRequests.pay(request, app: app, sheets: sheets)
     }
 }
 
@@ -535,12 +528,13 @@ struct PaymentRequestsView: View {
 }
 
 extension PaymentRequestsModel {
-    /// Opens the request to pay it, or says why it can't be.
+    /// Opens the request to pay it, or says why it can't be. The sheet that lists it closes only for the first, as closing it
+    /// for both would leave nothing on screen behind the toast.
     func pay(_ request: PaykitIncomingRequest, app: AppViewModel, sheets: SheetViewModel) {
         if let obstacle = obstacle(toPaying: request.id) {
             obstacle.toast(in: app)
         } else {
-            open(request)
+            open(request, inPlaceOfSheetIn: sheets, reason: "Paying payment request")
         }
     }
 

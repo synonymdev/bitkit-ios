@@ -130,7 +130,7 @@ struct AppScene: View {
     @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
     /// The Paykit wallet's shutdown the Dev Settings switch asked for last.
     @State private var paykitShutdown: Task<Void, Never>?
-    @State private var paymentRequests = PaymentRequestsModel()
+    @State private var paymentRequests: PaymentRequestsModel
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
     @State private var hasPendingExpiryToast = false
@@ -188,6 +188,7 @@ struct AppScene: View {
         _wallet = StateObject(wrappedValue: walletVm)
         _currency = StateObject(wrappedValue: CurrencyViewModel())
         _feeEstimatesManager = StateObject(wrappedValue: feeEstimatesManager)
+        _paymentRequests = State(initialValue: PaymentRequestsModel(prepareFeeRates: { feeEstimatesManager.prepareRefresh() }))
         _activity = StateObject(wrappedValue: ActivityListViewModel(transferService: transferService))
 
         // Created ahead of `transfer` so the hardware-wallet transfer flow can reach the funding
@@ -451,9 +452,7 @@ struct AppScene: View {
                 Task { await PaykitAutomaticPayments.shared.payWaiting() }
             }
             .onChange(of: paymentRequests.opening?.id) {
-                guard let opening = paymentRequests.opening,
-                      !openPaymentRequest(opening.request, openingId: opening.id, firstPayment: opening.firstPayment)
-                else { return }
+                guard let opening = paymentRequests.opening, !openPaymentRequest(opening.request, opening: opening) else { return }
                 paymentRequests.endOpening(opening.id)
             }
             .onChange(of: isPaymentRequestPreparationInvalid) { _, isInvalid in
@@ -1655,18 +1654,15 @@ struct AppScene: View {
     }
 
     /// Shows the request in Send at once, which turns into its review once the ways to pay it are known. Only one the user
-    /// opened, so without `destinations`, says why it can't be paid now; one that opened by itself tries again later. Returns
-    /// whether Send shows it.
+    /// opened, so with an `opening`, says why it can't be paid now; one that opened by itself, with its `destinations`, tries
+    /// again later. Returns whether Send shows it.
     @discardableResult
     private func openPaymentRequest(
-        _ request: PaykitIncomingRequest,
-        openingId: PaymentRequestsModel.Opening.ID? = nil,
-        firstPayment: PaykitFirstPayment? = nil,
-        destinations: [PaykitDestination]? = nil
+        _ request: PaykitIncomingRequest, opening: PaymentRequestsModel.Opening? = nil, destinations: [PaykitDestination] = []
     ) -> Bool {
         guard sheets.activeSheetConfiguration == nil, !sheets.isReplacingSheet else { return false }
-        if let obstacle = paymentRequests.obstacle(toPaying: request.id, opensByItself: destinations != nil) {
-            if destinations == nil {
+        if let obstacle = paymentRequests.obstacle(toPaying: request.id, opensByItself: opening == nil) {
+            if opening != nil {
                 obstacle.toast(in: app)
             }
             return false
@@ -1674,8 +1670,8 @@ struct AppScene: View {
         let preparation = PaymentRequestPreparation(
             request: request,
             identity: PaykitWalletService.openWalletIdentity,
-            openingId: openingId,
-            firstPayment: firstPayment.map { SubscriptionFirstPayment($0.subscription, request: request.id) }
+            openingId: opening?.id,
+            firstPayment: opening?.firstPayment.map { SubscriptionFirstPayment($0.subscription, request: request.id) }
         )
         paymentRequestPreparation = preparation
         sheets.showSheet(.send, data: SendConfig(
@@ -1684,14 +1680,14 @@ struct AppScene: View {
             onDismiss: { preparation.dismiss(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed) }
         ))
         Task {
-            let obstacle = await prepare(request, for: preparation, destinations: destinations ?? firstPayment?.destinations)
+            let obstacle = await prepare(request, for: preparation) { try await opening?.destinations.value ?? destinations }
             guard preparation.resolvedRoute == nil else {
                 paymentRequests.endOpening(preparation.openingId)
                 return
             }
             let wasCurrent = isCurrent(preparation)
             endPaymentRequestPreparation(preparation)
-            if wasCurrent, destinations == nil {
+            if wasCurrent, opening != nil {
                 obstacle?.toast(in: app)
                 if obstacle == .alreadyPaid || obstacle == .unavailable {
                     PaykitWalletRequests.shared.foundEnded()
@@ -1703,14 +1699,10 @@ struct AppScene: View {
 
     /// Resolves the request to its review. Returns why it can't be paid now, or nil when it can or the user was told already.
     private func prepare(
-        _ request: PaykitIncomingRequest, for preparation: PaymentRequestPreparation, destinations known: [PaykitDestination]?
+        _ request: PaykitIncomingRequest, for preparation: PaymentRequestPreparation, destinations: () async throws -> [PaykitDestination]
     ) async -> PaymentRequestObstacle? {
         do {
-            let destinations = if let known {
-                known
-            } else {
-                try await PaykitWalletRequests.shared.destinations(of: request)
-            }
+            let destinations = try await destinations()
             guard isCurrent(preparation) else { return nil }
             let context = ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: destinations)
             if let obstacle = preparation.claimSend(for: context, app: app) {
