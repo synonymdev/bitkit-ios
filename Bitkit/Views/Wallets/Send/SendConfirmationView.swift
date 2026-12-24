@@ -1175,10 +1175,13 @@ struct SendConfirmationView: View {
 
         if isAutomatic {
             await settleTransactionFee()
-            if Self.automaticPaymentLacksFee(walletType: app.selectedWalletToPayFrom, transactionFee: transactionFee) {
-                showManualConfirmation(reason: "onchain fee unknown")
-                return
-            }
+        }
+        // A link opened meanwhile isn't a failure of this payment. It has its own review, so no step of this swipe shows or
+        // approves anything for it.
+        try app.ensurePaysReviewed(of: reviewedGeneration)
+        if isAutomatic, Self.automaticPaymentLacksFee(walletType: app.selectedWalletToPayFrom, transactionFee: transactionFee) {
+            showManualConfirmation(reason: "onchain fee unknown")
+            return
         }
 
         if try await showEarlierSendIfRepeat() {
@@ -1190,6 +1193,7 @@ struct SendConfirmationView: View {
 
         // Validate payment and show warnings if needed
         let warnings = await validatePayment()
+        try app.ensurePaysReviewed(of: reviewedGeneration)
         if !warnings.isEmpty {
             let shouldProceed = try await showWarnings(warnings)
             if !shouldProceed {
@@ -1197,7 +1201,6 @@ struct SendConfirmationView: View {
             }
         }
 
-        // A link opened meanwhile isn't a failure of this payment, and is authorized on its own review.
         try app.ensurePaysReviewed(of: reviewedGeneration)
 
         if hwSend.isActive {

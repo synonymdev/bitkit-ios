@@ -1172,6 +1172,73 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(reviewed(by: linkReview), app.sendStateGeneration)
     }
 
+    /// The first payment of a subscription only stands in for the swipe, which a test can't make.
+    func testALinkOpenedWhileASwipeIsCheckedShowsNoEarlierSendOrWarningOfItsOwn() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = false
+        settings.coinSelectionMethod = .autopilot
+        let link = LightningInvoice(
+            bolt11: "lnbcrt-link", paymentHash: Data(repeating: 9, count: 32), amountSatoshis: 7000, timestampSeconds: 0, expirySeconds: 0,
+            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        // Named with the module, as these tests compile their own copy of the service, which the screen doesn't use.
+        let activity = Bitkit.CoreService.shared.activity
+        let id = link.paymentHash.hex
+        try await activity.insert(.lightning(LightningActivity(
+            walletId: WalletScope.default, id: id, txType: .sent, status: .succeeded, value: 7000, fee: nil, invoice: link.bolt11,
+            message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+        )))
+        addTeardownBlock { _ = try await activity.delete(id: id) }
+
+        for isHardware in [false, true] {
+            let name = isHardware ? "while the hardware wallet's earlier send is read" : "while the mining fee is read"
+            let (app, wallet, sheets) = (AppViewModel(), ControlledSendWallet(operation: .fee), SheetViewModel())
+            let setup = SendConfirmationTestSetup()
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkytest", isInitialSubscriptionPayment: true)
+            app.scannedOnchainInvoice = invoice
+            app.selectedWalletToPayFrom = .onchain
+            (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
+            // The link asks for more than half of the Spending balance, which warns.
+            (wallet.totalLightningSats, wallet.totalOnchainSats) = (10000, 1_000_000)
+            let generation = app.sendStateGeneration
+            let opensLink: @MainActor @Sendable () -> Void = {
+                guard app.sendStateGeneration == generation else { return }
+                app.resetSendState()
+                app.scannedLightningInvoice = link
+                app.selectedWalletToPayFrom = .lightning
+                wallet.sendAmountSats = link.amountSatoshis
+            }
+            let hwSend = HwSendCoordinator(retainedSends: HwRetainedSendService(store: AnsweringRetainedSends(whileLoading: opensLink)))
+            setup.ownsSend = {
+                wallet.whileCalculatingFee = {
+                    if isHardware {
+                        hwSend.selectWallet("hw1", initialAvailableSats: 1_000_000)
+                    } else {
+                        opensLink()
+                    }
+                }
+                return app.sendStateGeneration == generation
+            }
+            setup.isPending = false
+            var path: [SendRoute] = []
+            let window = host(
+                app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup, hwSend: hwSend
+            )
+            defer { close(window) }
+
+            await eventually("\(name): the swipe is reset") { setup.endedRuns == 1 }
+            XCTAssertNil(app.contactPaymentContext, "\(name): the link took Send over")
+            XCTAssertEqual(path, [], name)
+            XCTAssertNil(window.rootViewController?.presentedViewController, name)
+            XCTAssertEqual(wallet.payments, [], name)
+        }
+    }
+
     func testARefusedPaymentLeavesNoContactForItsInvoice() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -1586,6 +1653,19 @@ private final class SendConfirmationTestNavigation {
     }
 }
 
+/// Holds no earlier send of a hardware wallet, and runs `whileLoading` each time one is looked for.
+private struct AnsweringRetainedSends: HwRetainedSendStoring {
+    let whileLoading: @MainActor @Sendable () -> Void
+
+    func load(walletId _: String) throws -> HwRetainedSend? {
+        DispatchQueue.main.sync { MainActor.assumeIsolated { whileLoading() } }
+        return nil
+    }
+
+    func save(_: HwRetainedSend) throws {}
+    func delete(walletId _: String) throws {}
+}
+
 @MainActor
 private final class ControlledSendWallet: WalletViewModel {
     enum Operation { case fee, manualUtxos, selection }
@@ -1611,6 +1691,7 @@ private final class ControlledSendWallet: WalletViewModel {
     private(set) var lightningRequests = 0
     /// Refuses a Lightning payment before its last check, so nothing goes out.
     var lightningRefusal: Error?
+    var whileCalculatingFee: () -> Void = {}
     /// How a Lightning payment that went out ends.
     var lightningEnd: Error = CancellationError()
 
@@ -1668,6 +1749,7 @@ private final class ControlledSendWallet: WalletViewModel {
                                     utxosToSpend: [SpendableUtxo]? = nil) async throws -> UInt64
     {
         feeUtxos = utxosToSpend
+        whileCalculatingFee()
         if failsFeeCalculation {
             throw Bitkit.AppError(message: "Insufficient funds for fee", debugMessage: nil)
         }
