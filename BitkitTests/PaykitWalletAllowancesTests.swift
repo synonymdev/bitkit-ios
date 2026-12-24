@@ -262,6 +262,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
     /// How often a backup of the store was asked for.
     private let storeChanges = OSAllocatedUnfairLock(initialState: 0)
+    private let shownReads = OSAllocatedUnfairLock(initialState: 0)
     /// Whether each call that failed is one the feed repeats after its next read.
     private let failedCalls = OSAllocatedUnfairLock(initialState: [Bool]())
     private let identity = Data(repeating: 4, count: 32)
@@ -289,7 +290,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     private func host(identity: Data? = nil) -> PaykitWalletAllowances {
-        let (wallet, told, isEnabled, storeChanges, failedCalls) = (wallet, told, isEnabled, storeChanges, failedCalls)
+        let (wallet, told, isEnabled, storeChanges, failedCalls, shownReads) = (wallet, told, isEnabled, storeChanges, failedCalls, shownReads)
         let open = identity ?? self.identity
         let automaticFile = PaykitStateFile<PaykitAutomaticPaymentState>(
             url: stateFile.url.deletingLastPathComponent().appendingPathComponent("automatic.json")
@@ -300,7 +301,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             isEnabled: { isEnabled.withLock { $0 } },
             tell: { event in told.withLock { $0.append(event) } },
             storeChanged: { storeChanges.withLock { $0 += 1 } },
-            callFailed: { _, isRepeated in failedCalls.withLock { $0.append(isRepeated) } }
+            callFailed: { _, isRepeated in failedCalls.withLock { $0.append(isRepeated) } },
+            showRead: { _ in shownReads.withLock { $0 += 1 } }
         )
     }
 
@@ -650,6 +652,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
         XCTAssertEqual(proposals, 1)
         XCTAssertEqual(calls, ["catchUp"])
+        XCTAssertEqual(shownReads.withLock { $0 }, 1, "What the read brought for the requests shows, and stops the payments it ended")
         XCTAssertEqual(model.entries.map(\.record), [Data([1])])
     }
 

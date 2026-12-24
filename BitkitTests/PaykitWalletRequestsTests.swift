@@ -1656,6 +1656,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let contacts = PaykitWalletContacts(wallet: { wallet })
 
+        // Before the payments, as looking up such a send reads the requests itself while one is being paid.
+        try await expires("send that fails") {
+            _ = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
+        }
         try await expires("payment") { _ = try await host.pay(requestId, plan: lightningPlan) }
         await wallet.set(payError: URLError(.timedOut))
         try await expires("payment that throws") { _ = try await host.pay(requestId, plan: lightningPlan) }
@@ -1668,9 +1672,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await expires("end") { try await host.endSubscription(requestId) }
         await wallet.set(cancelError: refused)
         try await expires("end that fails") { try await host.endSubscription(requestId) }
-        try await expires("send that fails") {
-            _ = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
-        }
         var sent = sentOrder(to: payer.publicKey)
         sent.record = Data([5])
         try orders.save([sent])
@@ -1949,6 +1950,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let paid = try await host.pay(other.id, plan: lightningPlan).result
 
         XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")))
+        XCTAssertEqual(reviewed.refusal, .requestClosed)
+    }
+
+    /// A request sent without an answer reads the feed too, to look it up there.
+    func testAPaymentBeingPreparedStopsOnceTheReadForASentRequestBringsTheEndOfItsRequest() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (seller, payer) = try (key(5), key(2).publicKey)
+        await wallet.set(requests: [request(from: seller.bytes)])
+        let host = host()
+        let incoming = try await host.incomingRequests()
+        let reviewed = try host.review(XCTUnwrap(incoming.first))
+        let cancelled = request(from: seller.bytes, status: .cancelled)
+        await wallet.set(duringCatchUp: { await wallet.set(requests: [cancelled]) })
+        await wallet.set(sendResult: .failure(WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "maybe_sent"))))
+
+        _ = try? await host.sendRequest(to: payer, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
+
         XCTAssertEqual(reviewed.refusal, .requestClosed)
     }
 
