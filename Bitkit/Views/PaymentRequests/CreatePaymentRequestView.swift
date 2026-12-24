@@ -56,6 +56,19 @@ enum PaymentRequestEndpoints {
         return priced.isEmpty ? rails : priced
     }
 
+    /// Those of the `available` rails that a request offers: all, or the ones with an endpoint in `accepted`, which the user chose.
+    static func offered(_ available: [PaykitPaymentOption], accepted: [String]?) -> [PaykitPaymentOption] {
+        guard let accepted else { return available }
+        return available.filter { !$0.endpoints(in: accepted).isEmpty }
+    }
+
+    /// Whether a request that starts as `draft` offers on-chain, by its amount once it has one.
+    static func startsWithOnchain(_ draft: PaykitPaymentRequestDraft, market: PaykitExchangeRate?, at date: Date) -> Bool {
+        let sats = draft.amount.atomic == 0 ? nil : try? PaykitRequestPricing.sats(for: draft.amount, market: market, at: date)
+        let rails = available(sats: sats, canPriceUsdt: false, canReceiveLightning: false, isUsdtEnabled: false)
+        return offered(rails, accepted: draft.acceptedPaymentEndpointIdentifiers).contains(.savings)
+    }
+
     /// An invoice for exactly `sats` that lives as long as the request, a fresh on-chain address and this wallet's USDT address,
     /// for the chosen rails.
     static func build(
@@ -569,6 +582,10 @@ struct PaymentRequestAmountView: View {
         .padding(.horizontal, 16)
         .sheetBackground()
         .navigationBarHidden(true)
+        .onAppear {
+            guard let target, PaymentRequestEndpoints.startsWithOnchain(initialDraft, market: currency.paykitRate, at: Date()) else { return }
+            ReceiveAddressReservationStore.prepareRequestAddressForWallet(for: target.publicKey)
+        }
         .task {
             guard !didLoadAmount else { return }
             didLoadAmount = true
@@ -707,7 +724,9 @@ struct PaymentRequestDetailsView: View {
             if initialDraft.expiresAt > Date() {
                 expiration = .closest(to: initialDraft.expiresAt, from: Date())
             }
+            prepareAddress()
         }
+        .onChange(of: offeredOptions.contains(.savings)) { prepareAddress() }
         .onChange(of: note) { _, value in
             if !PaykitPaymentReference.fits(value) {
                 note = PaykitPaymentReference.capped(value)
@@ -758,6 +777,17 @@ struct PaymentRequestDetailsView: View {
 
     private var selectedEnabledEndpoints: [String] {
         enabledEndpoints.filter { restrictedEndpoints?.contains($0) ?? true }
+    }
+
+    /// The rails the request offers when it is sent.
+    private var offeredOptions: [PaykitPaymentOption] {
+        PaymentRequestEndpoints.offered(enabledOptions, accepted: restrictedEndpoints)
+    }
+
+    /// One already made on the amount screen stays.
+    private func prepareAddress() {
+        guard offeredOptions.contains(.savings) else { return }
+        ReceiveAddressReservationStore.prepareRequestAddressForWallet(for: target.publicKey)
     }
 
     private var acceptedMethods: some View {
@@ -842,7 +872,7 @@ struct PaymentRequestDetailsView: View {
         let draft = currentDraft
         let selected = selectedEnabledEndpoints
         do {
-            let rails = enabledOptions.filter { !$0.endpoints(in: selected).isEmpty }
+            let rails = offeredOptions
             // One rate and one time for the invoice and the terms, so that both ask for the same sats.
             let market = currency.paykitRate
             let quotedAt = Date()
