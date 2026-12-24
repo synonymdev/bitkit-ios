@@ -39,6 +39,8 @@ final class PaykitRingShopApproval {
         case cancelled
         /// Ring refused the link for good.
         case refused
+        /// As `refused`, since another app the pubky approved has the shop's label.
+        case labelTaken
         /// Ring didn't open or its approval didn't go through. The link can be tried again.
         case failed
         /// The link can't be used anymore, so the user starts again from the shop.
@@ -166,9 +168,15 @@ final class PaykitRingShopApproval {
     /// Takes note of a return from Ring; nil when it isn't the one of the link Ring has.
     func receive(_ url: URL) -> (link: String, ending: Ending)? {
         guard let state = load(), state.step == .waiting, let returned = PaykitRingReturn(url, nonce: state.returnNonce) else { return nil }
-        guard returned != .cancelled, returned != .refused else {
+        let refusal: Ending? = switch returned {
+        case .cancelled: .cancelled
+        case .refused: .refused
+        case .labelTaken: .labelTaken
+        case .sent, .unconfirmed, .failed, .pending: nil
+        }
+        if let refusal {
             end()
-            return (state.link, returned == .cancelled ? .cancelled : .refused)
+            return (state.link, refusal)
         }
         guard isUsable(state) else {
             end()
@@ -177,7 +185,7 @@ final class PaykitRingShopApproval {
         return switch returned {
         case .sent: (state.link, advance(state, to: .approved) ? .approved : .failed)
         case .unconfirmed: (state.link, advance(state, to: .unconfirmed) ? .unconfirmed : .failed)
-        case .cancelled, .refused, .failed, .pending: (state.link, .failed)
+        case .cancelled, .refused, .labelTaken, .failed, .pending: (state.link, .failed)
         }
     }
 

@@ -72,7 +72,7 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
         t("pubky_auth__service_sign_in_again")
     case PaykitAppApprovalError.unconfirmed:
         t("pubky_auth__service_unconfirmed")
-    case PaykitAppApprovalError.labelTaken:
+    case PaykitAppApprovalError.labelTaken, PaykitRingShopApproval.Ending.labelTaken:
         t("pubky_auth__service_label_taken")
     case WalletError.NotSigner:
         t("pubky_auth__service_other_signer")
@@ -92,7 +92,7 @@ func pubkyAuthEndsShopLink(_ error: Error) -> Bool {
     switch error {
     case PaykitAppApprovalError.dropped, PaykitAppApprovalError.unconfirmed, PaykitAppApprovalError.labelTaken,
          WalletError.ApprovalRefused, PaykitRingShopApproval.Ending.refused, PaykitRingShopApproval.Ending.timedOut,
-         PaykitRingShopApproval.Ending.unusable: true
+         PaykitRingShopApproval.Ending.labelTaken, PaykitRingShopApproval.Ending.unusable: true
     default: pubkyAuthIsUnusableShopLink(error) || PaykitShopConnection.isBeforeSending(error)
     }
 }

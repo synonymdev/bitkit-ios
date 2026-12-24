@@ -1026,6 +1026,7 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
             (.approved, nil, false, true), (.unconfirmed, nil, false, true), (.signedIn, nil, false, true), (.cancelled, nil, false, false),
             (.refused, "pubky_auth__service_sign_in_again", true, false), (.failed, "other__try_again", false, false),
             (.timedOut, "pubky_auth__service_sign_in_again", true, false),
+            (.labelTaken, "pubky_auth__service_label_taken", true, false),
             (.unusable, "pubky_auth__service_sign_in_again", true, false),
         ]
         for (ending, toast, closes, opens) in answers {

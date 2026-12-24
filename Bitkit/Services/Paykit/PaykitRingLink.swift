@@ -42,6 +42,8 @@ enum PaykitRingReturn: Equatable {
     case cancelled
     /// Ring refused the request for good.
     case refused
+    /// As `refused`, since another app the pubky approved has the shop's label.
+    case labelTaken
     /// Ring keeps the approval and sends it later.
     case pending
     /// Ring sent its approval, but couldn't confirm that it arrived.
@@ -52,6 +54,7 @@ enum PaykitRingReturn: Equatable {
     private static let refusedPrefix = "dispatch-refused/"
     private static let pendingPrefix = "dispatch-pending/"
     private static let unconfirmedDelivery = "dispatch-pending/unconfirmed"
+    private static let takenLabel = "dispatch-refused/label-taken"
     /// The one refusal after which approving the same request again may succeed.
     private static let retryableRefusal = "dispatch-refused/first-enrollment-held"
 
@@ -75,6 +78,9 @@ enum PaykitRingReturn: Equatable {
     private static func error(_ code: String) -> Self {
         if code.hasPrefix(pendingPrefix) {
             return code == unconfirmedDelivery ? .unconfirmed : .pending
+        }
+        if code == takenLabel {
+            return .labelTaken
         }
         return code.hasPrefix(refusedPrefix) && code != retryableRefusal ? .refused : .failed
     }
