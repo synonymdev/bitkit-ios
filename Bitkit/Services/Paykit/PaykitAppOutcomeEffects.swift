@@ -173,7 +173,7 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     @MainActor
-    private static func show(_ notice: Notice) {
+    static func show(_ notice: Notice) {
         guard !ToastWindowManager.areToastsDisabled() else { return }
         switch notice {
         case .paid:

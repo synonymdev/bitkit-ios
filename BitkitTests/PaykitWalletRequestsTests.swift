@@ -140,8 +140,17 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         private(set) var blockedReads = 0
 
+        private var blockedError: Error?
+
+        func set(blockedError: Error) {
+            self.blockedError = blockedError
+        }
+
         func blockedCounterparties() async throws -> [Data] {
             blockedReads += 1
+            if let blockedError {
+                throw blockedError
+            }
             return Array(blocked)
         }
 
@@ -1924,6 +1933,38 @@ final class PaykitWalletRequestsTests: XCTestCase {
             try await end(host)
             XCTAssertEqual(reviewed.refusal, .requestClosed, name)
         }
+    }
+
+    /// The payment of another request reads the feed too, right before it goes out.
+    func testAPaymentBeingPreparedStopsOnceAnotherOnesReadBringsTheEndOfItsRequest() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let (seller, other) = try (key(5), oneTime(payee: key(6).bytes))
+        await wallet.set(requests: [request(from: seller.bytes), other])
+        let host = host()
+        let incoming = try await host.incomingRequests()
+        let reviewed = try host.review(XCTUnwrap(incoming.first { $0.requestId.payee == seller.bytes }))
+        let cancelled = request(from: seller.bytes, status: .cancelled)
+        await wallet.set(duringCatchUp: { await wallet.set(requests: [cancelled, other]) })
+
+        let paid = try await host.pay(other.id, plan: lightningPlan).result
+
+        XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")))
+        XCTAssertEqual(reviewed.refusal, .requestClosed)
+    }
+
+    func testAPaymentGoesOutThoughWhatItsReadEndedCantBeLookedUp() async throws {
+        let seller = try key(5)
+        await wallet.set(requests: [request(from: seller.bytes)])
+        let host = host()
+        let incoming = try await host.incomingRequests()
+        let reviewed = try host.review(XCTUnwrap(incoming.first))
+        await wallet.set(duringCatchUp: { PaykitWalletReads.shared.expire() })
+        await wallet.set(blockedError: URLError(.timedOut))
+
+        let paid = try await host.pay(request(from: seller.bytes).id, plan: lightningPlan).result
+
+        XCTAssertEqual(paid, .outcome(.pending(attemptId: "a1")))
+        XCTAssertNil(reviewed.refusal)
     }
 
     func testAPaymentDeadlineThatPassesWhileTheSendWaitsStopsThePayment() async throws {
@@ -4063,6 +4104,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")]])
         await host.afterReceive(wallet)
         XCTAssertEqual(orders.saved.map(\.status), [.paid], "Paid before the app was removed")
+    }
+
+    /// Its removal can fail to end them, and leaves one that is still being sent.
+    func testTheNextAppEndsTheRequestsARemovedOneLeftOpen() async {
+        // The app that sent it, its record's status and what it shows. The open wallet's app is 7.
+        let cases: [(app: UInt8?, record: PayeeStatus, shown: PaykitSentRequest.Status)] = [
+            (4, .requested, .cancelled), (4, .receipted, .paid), (7, .requested, .requested), (nil, .requested, .requested),
+        ]
+        for (app, status, shown) in cases {
+            var order = sentOrder()
+            order.appId = app.map { Data([$0]) }
+            await start(order, status)
+
+            await host().afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.map(\.status), [shown], "app \(app.map(String.init) ?? "unknown"), \(status)")
+        }
     }
 
     func testARequestPaidWithoutAProofShowsPaidAndIsCancelledAtThePayerAnHourLater() async {
