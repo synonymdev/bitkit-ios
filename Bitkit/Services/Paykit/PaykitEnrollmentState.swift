@@ -14,7 +14,7 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var appId: Data?
     var identity: String?
     var scopes: String?
-    /// The homeserver session Pubky Ring granted with its approval, for an identity Ring manages.
+    /// The homeserver session Pubky Ring granted with its approval, for an identity Ring manages, until that signs out.
     var ringSession: String?
     /// Set from a restore out of the wallet backup until the restored app read its feed to the end and signs again.
     var isRestoring: Bool?
@@ -25,6 +25,13 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var removedAppId: Data?
     /// Set by an enrollment until the new app first read its feed to the end: only then does it know whom the user blocked.
     var awaitsFirstRead: Bool?
+    /// Set once a sign-out ended `ringSession`. The app stays the one Ring approved, and writes through the identity's own session.
+    var ringSessionEnded: Bool?
+
+    /// Whether Pubky Ring approved the app, so Ring signs for its identity.
+    var isRingApproved: Bool {
+        ringSession != nil || ringSessionEnded == true
+    }
 
     var isRemoved: Bool {
         appId != nil && removedAppId == appId
@@ -63,6 +70,15 @@ extension PaykitEnrollmentStateStore {
         // Its reference would open the removed app again.
         try save(.fresh(identity: identity, scopes: scopes))
         return true
+    }
+
+    /// Forgets the session Pubky Ring granted the app, and answers with it.
+    func endRingSession() throws -> String? {
+        guard var state = try load(), let session = state.ringSession else { return nil }
+        state.ringSession = nil
+        state.ringSessionEnded = true
+        try save(state)
+        return session
     }
 
     /// The app read its feed to the end.

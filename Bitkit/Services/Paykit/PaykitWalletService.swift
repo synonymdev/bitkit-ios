@@ -240,7 +240,7 @@ final class PaykitWalletService: Sendable {
     /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying
     /// them. With no wallet open the one installed for it opens for that and the payment lists alone. That signs with the Pubky
     /// session, so it runs before the session goes, and once no start can open another wallet. It gets the time
-    /// `remoteCleanup` has left; a wipe passes the one its other remote steps share.
+    /// `remoteCleanup` has left; a wipe passes the one its other remote steps share. The session Pubky Ring granted goes after it.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
         await shutdown(identityLeaves: identityLeaves, appLeaves: false, remoteCleanup: remoteCleanup)
     }
@@ -283,6 +283,9 @@ final class PaykitWalletService: Sendable {
                 } ?? nil
             }
         }, then: {
+            if identityLeaves {
+                Self.endRingSession()
+            }
             if appLeaves {
                 try Self.removeLeftStore(of: identity)
             }
@@ -290,6 +293,23 @@ final class PaykitWalletService: Sendable {
         let stoodStill = PaykitWalletPause.shared.stands
         await Self.forgetIdentityState()
         return stoodStill
+    }
+
+    /// The session goes from this phone at once, so the wallet's next opening writes through the identity's own one, which needs
+    /// no approval in Ring. The server is told beside it, as nobody waits for that.
+    private static func endRingSession() {
+        do {
+            guard let session = try KeychainPaykitEnrollmentStateStore().endRingSession() else { return }
+            Task.detached {
+                do {
+                    try await PaykitRingWallet.revoke(session)
+                } catch {
+                    Logger.warn("The session Pubky Ring granted not ended: \(describe(error))", context: context)
+                }
+            }
+        } catch {
+            Logger.warn("The session Pubky Ring granted not forgotten: \(describe(error))", context: context)
+        }
     }
 
     /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's

@@ -21,6 +21,7 @@ final class PaykitRingWalletTests: XCTestCase {
         }
 
         XCTAssertTrue(opens(approved))
+        XCTAssertTrue(opens(changed { ($0.ringSession, $0.ringSessionEnded) = (nil, true) }), "Its identity signed out since")
         XCTAssertFalse(opens(nil))
         XCTAssertFalse(opens(approved, databaseExists: false))
         XCTAssertFalse(opens(changed { $0.identity = Self.otherPubky }))

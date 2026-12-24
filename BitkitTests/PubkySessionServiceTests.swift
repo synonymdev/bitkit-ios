@@ -1081,6 +1081,27 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(backupsRemoved, [Data([4])])
     }
 
+    /// The next sign-in opens the same app, with the identity's own session and without asking Ring.
+    func testOnlyASignOutEndsTheSessionPubkyRingGranted() async throws {
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
+        var kept = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        kept.appId = Data([4])
+        kept.ringSession = "ring"
+        let marker = KeychainPaykitEnrollmentStateStore()
+        try marker.save(kept)
+        try signOutLocally()
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, identity)
+
+        await PaykitWalletService.shared.shutdown(identityLeaves: false)
+        XCTAssertEqual(try marker.load(), kept)
+
+        await PaykitWalletService.shared.shutdown(identityLeaves: true)
+        let left = try marker.load()
+        XCTAssertNil(left?.ringSession)
+        let opens = try XCTUnwrap(PaykitRingWallet.enrollment(of: identity, marker: left, databaseExists: true))
+        XCTAssertEqual(opens.appId, Data([4]))
+    }
+
     private func signOutLocally() throws {
         for key in [KeychainEntryType.paykitSession, .pubkySecretKey] {
             try Keychain.delete(key: key)
