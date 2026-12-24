@@ -71,6 +71,24 @@ final class PaymentRequestsModelTests: XCTestCase {
             dismissed.append(request.id)
         }
 
+        /// The requests whose ways to pay were asked for.
+        private(set) var previewed: [RequestId] = []
+        private(set) var cancelledPreviews = 0
+        var destinations: [PaykitDestination] = []
+        /// How long Paykit takes to tell them.
+        var previewDelay = Duration.zero
+
+        func destinations(of id: RequestId, held _: PaymentRefusal?, hasRates _: Bool) async throws -> [PaykitDestination] {
+            previewed.append(id)
+            do {
+                try await Task.sleep(for: previewDelay)
+            } catch {
+                cancelledPreviews += 1
+                throw error
+            }
+            return destinations
+        }
+
         func pay(_: RequestId, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {
             throw PaykitRequestsError.unknownRequest
         }
@@ -921,6 +939,62 @@ final class PaymentRequestsModelTests: XCTestCase {
         isDismissed = await model.dismiss(entry, app: app, isShown: { true })
         XCTAssertTrue(isDismissed)
         XCTAssertEqual(host.declined, [request.requestId])
+    }
+
+    /// The sheet that lists the requests.
+    private func listSheet() -> SheetViewModel {
+        let sheets = SheetViewModel(allowsWalletWork: { true })
+        sheets.showSheet(.paymentRequests)
+        return sheets
+    }
+
+    private func waits(until isMet: () -> Bool) async throws {
+        for _ in 0 ..< 300 where !isMet() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(isMet())
+    }
+
+    func testWhereARequestCanBePaidIsAskedAsTheUserPaysBesideTheSheetsChanging() async throws {
+        host.incoming = [received(1)]
+        await model.load()
+        let sheets = listSheet()
+
+        model.pay(received(1), app: AppViewModel(), sheets: sheets)
+
+        XCTAssertNil(sheets.activeSheetConfiguration)
+        try await waits { !host.previewed.isEmpty }
+        XCTAssertNil(model.opening, "Send opens once the list is away")
+        try await waits { model.opening != nil }
+        XCTAssertEqual(model.opening?.request.id, received(1).id)
+        XCTAssertEqual(host.previewed, [received(1).requestId], "Asked once")
+    }
+
+    func testARequestWhoseSendNeverOpenedStopsAskingWhereItCanBePaid() async throws {
+        host.incoming = [received(1)]
+        host.previewDelay = .seconds(20)
+        await model.load()
+        let sheets = listSheet()
+
+        model.pay(received(1), app: AppViewModel(), sheets: sheets)
+        sheets.showSheet(.receive)
+
+        try await waits { host.cancelledPreviews == 1 }
+        XCTAssertNil(model.opening)
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .receive)
+    }
+
+    func testARequestThatCantBePaidLeavesTheListUp() async throws {
+        host.incoming = [received(1, status: .paid)]
+        await model.load()
+        let sheets = listSheet()
+
+        model.pay(received(1), app: AppViewModel(), sheets: sheets)
+
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .paymentRequests, "A toast alone would leave nothing on screen behind it")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(host.previewed, [])
+        XCTAssertNil(model.opening)
     }
 
     func testASentRequestOfferedBothWaysShowsTheOneThatPaidIt() throws {

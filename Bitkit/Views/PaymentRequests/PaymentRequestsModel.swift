@@ -86,7 +86,9 @@ final class PaymentRequestsModel {
         let id = UUID()
         let request: PaykitIncomingRequest
         /// Set when the swipe that subscribed approved it.
-        var firstPayment: PaykitFirstPayment?
+        let firstPayment: PaykitFirstPayment?
+        /// The ways to pay it now.
+        let destinations: Task<[PaykitDestination], Error>
     }
 
     private let host: PaykitRequestsHost
@@ -203,7 +205,27 @@ final class PaymentRequestsModel {
     }
 
     func open(_ request: PaykitIncomingRequest) {
-        opening = Opening(request: request)
+        opening = prepareOpening(of: request)
+    }
+
+    /// Opens the request once the sheet on screen, if any, is away.
+    func open(
+        _ request: PaykitIncomingRequest, firstPayment: PaykitFirstPayment? = nil, inPlaceOfSheetIn sheets: SheetViewModel, reason: String
+    ) {
+        let opening = prepareOpening(of: request, firstPayment: firstPayment)
+        sheets.hideSheetBeforePerforming(reason: reason, onDiscard: { opening.destinations.cancel() }) {
+            self.opening = opening
+        }
+    }
+
+    /// Asks at once for what the review shows, so that it is there when Send is, or soon after.
+    private func prepareOpening(of request: PaykitIncomingRequest, firstPayment: PaykitFirstPayment? = nil) -> Opening {
+        Opening(request: request, firstPayment: firstPayment, destinations: Task { [host] in
+            if let approved = firstPayment?.destinations {
+                return approved
+            }
+            return try await host.destinations(of: request)
+        })
     }
 
     func isOpening(_ id: PaykitIncomingRequest.ID) -> Bool {
@@ -232,9 +254,9 @@ final class PaymentRequestsModel {
         // The sheet can have closed, or another taken its place, during the load.
         guard sheets.activeSheetConfiguration?.presentationID == presentationID else { return true }
         guard let request = incoming.first(where: { $0.id == payment.request.id && $0.isPayable }) else { return false }
-        sheets.hideSheetBeforePerforming(reason: "Subscription accepted") {
-            self.opening = Opening(request: request, firstPayment: payment.destinations == nil ? nil : payment)
-        }
+        open(
+            request, firstPayment: payment.destinations == nil ? nil : payment, inPlaceOfSheetIn: sheets, reason: "Subscription accepted"
+        )
         return true
     }
 
