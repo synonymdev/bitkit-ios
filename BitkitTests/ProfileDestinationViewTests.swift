@@ -346,6 +346,47 @@ final class ProfileDestinationViewTests: XCTestCase {
         XCTAssertNotNil(manager.profile)
     }
 
+    /// The profile can be made on pubky.app after the load at the start, while the screen is open.
+    func testCreateProfileEndsTheSetupOnceItFindsAProfileOnPubkyApp() async throws {
+        snapshotAppDefaultsDomain()
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer { PubkyProfileManager.publishPublicEndpoints = publish }
+        var endpointsPublished = 0
+        PubkyProfileManager.publishPublicEndpoints = { endpointsPublished += 1 }
+
+        for (revision, message) in [(nil, "Only Bitkit's own copy, which has no revision"), ("revision", "On pubky.app")] {
+            UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
+            var profile = PubkyProfile.forDisplay(publicKey: SignedInProfileManager.pubky, name: "Alice", imageUrl: nil)
+            profile.revision = revision
+            let response = ProfileResponse(profile: profile)
+            let manager = SignedInProfileManager(remoteProfileResolver: { _ in try await response.resolve() })
+            manager.publicKey = SignedInProfileManager.pubky
+            let window = hostCreateProfile(manager)
+            defer { close(window) }
+
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while manager.profile == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(manager.profile?.name, "Alice", message)
+            XCTAssertEqual(manager.isProfileSetupPending, revision == nil, message)
+            XCTAssertEqual(endpointsPublished, revision == nil ? 0 : 1, message)
+        }
+    }
+
+    private func hostCreateProfile(_ manager: PubkyProfileManager) -> UIWindow {
+        let view = CreateProfileView()
+            .environmentObject(manager)
+            .environmentObject(AppViewModel())
+            .environmentObject(NavigationViewModel())
+            .preferredColorScheme(.dark)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        window.rootViewController?.view.layoutIfNeeded()
+        return window
+    }
+
     private func hostProfile(_ manager: PubkyProfileManager) throws -> UIWindow {
         let view = ProfileDestinationView(hasSeenIntro: true)
             .environmentObject(manager)
@@ -572,6 +613,15 @@ private actor ProfileResponse {
         }
         guard let profile else { throw URLError(.notConnectedToInternet) }
         return profile
+    }
+}
+
+@MainActor
+private final class SignedInProfileManager: PubkyProfileManager {
+    static let pubky = "pubky" + String(repeating: "y", count: 52)
+
+    override func activePublicKey() async throws -> String {
+        Self.pubky
     }
 }
 

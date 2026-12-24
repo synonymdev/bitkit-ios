@@ -3269,6 +3269,39 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// Create Profile saved while the setup was still pending. Nothing is published for a pubky whose profile isn't stored.
+    @MainActor
+    func testCreatingTheProfileOfASignedInPubkyEndsItsSetup() async throws {
+        try await withRestoredProfileDefaults {
+            let publish = PubkyProfileManager.publishPublicEndpoints
+            defer { PubkyProfileManager.publishPublicEndpoints = publish }
+            UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
+            let publications = ProfilePublications()
+            let manager = PubkyProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+            manager.publicKey = ringKeyA
+            var endpointsPublished = 0
+            PubkyProfileManager.publishPublicEndpoints = {
+                XCTAssertFalse(PubkyProfileManager.isStoredProfileSetupPending)
+                XCTAssertEqual(manager.profile?.name, "Alice", "Only once the profile is stored")
+                endpointsPublished += 1
+            }
+
+            await publications.hold()
+            let failing = Task { try await manager.createIdentity(name: "Alice", bio: "", links: []) }
+            await publications.waitUntilHeld(1)
+            await publications.release(failing: true)
+            let failed = await failing.result
+            XCTAssertThrowsError(try failed.get())
+            XCTAssertTrue(manager.isProfileSetupPending, "It wasn't stored")
+            XCTAssertEqual(endpointsPublished, 0)
+
+            try await manager.createIdentity(name: "Alice", bio: "", links: [])
+            XCTAssertFalse(manager.isProfileSetupPending)
+            XCTAssertFalse(PubkyProfileManager().isProfileSetupPending, "Nor is setup pending after a relaunch")
+            XCTAssertEqual(endpointsPublished, 1, "Anyone can pay from now on")
+        }
+    }
+
     /// The save was admitted, but before its publication returns the user signs out and adopts another identity, which has
     /// no profile and so starts profile setup.
     @MainActor
@@ -5438,7 +5471,9 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     private func withRestoredProfileDefaults(_ body: () async throws -> Void) async rethrows {
         let defaults = UserDefaults.standard
-        let keys = ["pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_owner", "pubky_profile_setup_pending"]
+        let keys = [
+            "pubky_profile_name", "pubky_profile_image_uri", "pubky_profile_identity", "pubky_profile_owner", "pubky_profile_setup_pending",
+        ]
         let previousValues = keys.map { defaults.object(forKey: $0) }
         defer {
             for (key, value) in zip(keys, previousValues) {

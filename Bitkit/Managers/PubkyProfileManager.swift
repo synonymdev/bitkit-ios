@@ -1018,7 +1018,7 @@ class PubkyProfileManager: ObservableObject {
         self.publicKey = publicKey
         authState = .authenticated
         commitProfile(createdProfile)
-        setProfileSetupPending(false)
+        endProfileSetup()
         Self.removeV01EndpointsOnce(publicKey)
     }
 
@@ -1503,15 +1503,7 @@ class PubkyProfileManager: ObservableObject {
             let loadedProfile = try await Task.detached {
                 try await resolve(pk)
             }.value
-            if publicKey == pk, profileWriteGeneration == read.generation {
-                profile = loadedProfile
-                readOnlyProfile = nil
-                cacheProfileMetadata(loadedProfile)
-                // Created on pubky.app meanwhile. Bitkit's own copy has no revision, and is still to be published there.
-                if loadedProfile.revision != nil {
-                    endProfileSetup()
-                }
-            }
+            showLoadedProfile(loadedProfile, of: pk, generation: read.generation)
         } catch PubkyServiceError.profileNotFound {
             // A profile deleted on pubky.app is set up again rather than left unreachable.
             guard publicKey == pk, profileWriteGeneration == read.generation else { return }
@@ -1523,6 +1515,26 @@ class PubkyProfileManager: ObservableObject {
             setProfileSetupPending(true)
         } catch {
             Logger.error("Failed to load profile: \(error)", context: "PubkyProfileManager")
+        }
+    }
+
+    /// The profile Create Profile starts from. The signed-in pubky's shows from then on, as after `loadProfile`.
+    func loadProfileToRestore(publicKey pk: String) async throws -> PubkyProfile {
+        let generation = profileWriteGeneration
+        let loadedProfile = try await remoteProfileResolver(pk)
+        showLoadedProfile(loadedProfile, of: pk, generation: generation)
+        return loadedProfile
+    }
+
+    /// Unless the session or the profile changed since the read began.
+    private func showLoadedProfile(_ loadedProfile: PubkyProfile, of pk: String, generation: Int) {
+        guard publicKey == pk, profileWriteGeneration == generation else { return }
+        profile = loadedProfile
+        readOnlyProfile = nil
+        cacheProfileMetadata(loadedProfile)
+        // Created on pubky.app meanwhile. Bitkit's own copy has no revision, and is still to be published there.
+        if loadedProfile.revision != nil {
+            endProfileSetup()
         }
     }
 
