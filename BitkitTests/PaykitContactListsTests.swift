@@ -150,6 +150,21 @@ final class PaykitContactListsTests: XCTestCase {
             guard withdrawalFailures.isEmpty else { throw withdrawalFailures.removeFirst() }
         }
 
+        private var flushError: Error?
+        /// How many lists were withdrawn before each flush.
+        private(set) var flushes: [Int] = []
+
+        func failFlushes(with error: Error) {
+            flushError = error
+        }
+
+        func flush() async throws {
+            flushes.append(withdrawn.count)
+            if let flushError {
+                throw flushError
+            }
+        }
+
         func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints] {
             waitingListReads += 1
             return waiting
@@ -214,6 +229,8 @@ final class PaykitContactListsTests: XCTestCase {
             var failsBackup = false
             var duringBackup: (@Sendable () async -> Void)?
             var taken: Set<String> = []
+            /// How often the feed was asked to send.
+            var sends = 0
         }
 
         private let lock = NSLock()
@@ -287,6 +304,7 @@ final class PaykitContactListsTests: XCTestCase {
                         return !state.failsBackup
                     }
                 },
+                sendQueued: { self.update { $0.sends += 1 } },
                 now: { self.update { $0.now } }
             )
         }
@@ -2255,6 +2273,48 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(republished.map(\.address), ["bcrt1qlist3"], "Signing in again never gives an earlier address")
     }
 
+    /// Paykit only queues a withdrawal, and the feed that has it sent ended.
+    func testLeavingSendsTheWithdrawalsOncePaykitHasThemAll() async throws {
+        for error in [nil, Offline()] {
+            try? FileManager.default.removeItem(at: file)
+            let wallet = try makeWallet([key(1), key(2)])
+            let lists = makeLists()
+            await receive(lists, wallet)
+            if let error {
+                await wallet.failFlushes(with: error)
+            }
+
+            await lists.withdrawAll(wallet)
+
+            var flushes = await wallet.flushes
+            XCTAssertEqual(flushes, [2])
+            let kept = try PaykitContactListFile(url: file).load()
+            XCTAssertFalse(try kept.hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])), "Paykit keeps them")
+
+            await lists.withdrawAll(wallet)
+            flushes = await wallet.flushes
+            XCTAssertEqual(flushes, [2], "Nothing to withdraw")
+        }
+    }
+
+    func testWhatAPassOrARemovalQueuedIsSentOnceEach() async throws {
+        let (alice, bob, carol) = try (key(1), key(2), key(3))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        func sends(_ count: Int, _ name: String, _ change: () async -> Void) async {
+            await change()
+            await lists.passEnded()
+            XCTAssertEqual(source.update { $0.sends }, count, name)
+        }
+
+        await sends(1, "Once for both lists") { await lists.afterReceive(wallet) }
+        await sends(1, "Nothing was queued") { await lists.afterReceive(wallet) }
+        await wallet.set(contacts: [alice.bytes, bob.bytes, carol.bytes])
+        await sends(2, "A new contact's list") { await lists.contactSaved(carol.publicKey, in: wallet) }
+        await sends(3, "A withdrawal") { await lists.contactRemoved(bob.publicKey, wallet: wallet) }
+        await sends(3, "The end of the removal") { await lists.removalEnded(bob.publicKey) }
+    }
+
     func testAWalletAnotherPhoneTookOverTakesNoListBack() async throws {
         defer { PaykitWalletPause.shared.set(false) }
         let wallet = try makeWallet([key(1), key(2)])
@@ -2263,8 +2323,9 @@ final class PaykitContactListsTests: XCTestCase {
         await wallet.standStill()
 
         await lists.withdrawAll(wallet)
-        let asked = await wallet.withdrawn
+        let (asked, flushes) = await (wallet.withdrawn, wallet.flushes)
         XCTAssertEqual(asked.count, 1, "The first refusal ends it")
+        XCTAssertEqual(flushes, [])
     }
 
     func testAWithdrawalThatOutlivesItsWalletPausesNothing() async throws {

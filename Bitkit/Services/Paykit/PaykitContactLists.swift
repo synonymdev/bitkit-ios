@@ -13,6 +13,8 @@ protocol PaykitListsWallet: PaykitContactsWallet {
     /// From the wallet's own copy, as Paykit knows it after a read of the feed. `used` is what the contact says and doesn't
     /// show that money arrived.
     func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints]
+    /// Sends what waits, as the calls above only queue it.
+    func flush() async throws
 }
 
 extension NativeWallet: PaykitListsWallet {}
@@ -229,6 +231,8 @@ actor PaykitContactLists {
         var startSending: @Sendable (_ address: String, _ contact: String, _ isBackedUp: Bool) async -> Bool
         /// True when a backup was completed, false while the server can't be reached.
         var backUp: @Sendable () async -> Bool
+        /// Has the lists and withdrawals that Paykit queued sent.
+        var sendQueued: @Sendable () -> Void
         var now: @Sendable () -> UInt64
     }
 
@@ -282,6 +286,8 @@ actor PaykitContactLists {
     /// Ends the running pass: checked after each of its waits, before it gives out or keeps anything.
     private var attempt = PaykitOpenAttempt()
     private var isPassOwed = false
+    /// Paykit queued a list or a withdrawal since the last time they were sent.
+    private var hasQueued = false
     /// Who can get a list, as last read; nil when a contact changed here since.
     private var contacts: (keys: [String], readAt: UInt64)?
     /// Moves on when a contact is saved or removed here, so a read that began before counts for nothing.
@@ -410,6 +416,7 @@ actor PaykitContactLists {
             $0.withdrawing.insert(contact)
         }
         await withdrawList(of: contact, wallet)
+        sendQueued()
     }
 
     /// From here on another app of the identity may have added them again, which only a new read of the contacts tells.
@@ -431,8 +438,9 @@ actor PaykitContactLists {
         contactsChanged()
     }
 
-    /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires.
-    func withdrawAll(_ wallet: PaykitContactsWallet) async {
+    /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires. The feed
+    /// that has them sent ended, so that is done here.
+    func withdrawAll(_ wallet: PaykitListsWallet) async {
         walletClosed()
         let enrollment = try? sources.enrollment()
         try? file.update {
@@ -450,6 +458,19 @@ actor PaykitContactLists {
         for contact in contacts where !Task.isCancelled && !PaykitWalletPause.shared.stands {
             await withdrawList(of: contact, wallet)
         }
+        guard hasQueued, !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
+        hasQueued = false
+        do {
+            try await wallet.flush()
+        } catch {
+            Logger.warn("Withdrawn payment lists not sent: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
+    private func sendQueued() {
+        guard hasQueued else { return }
+        hasQueued = false
+        sources.sendQueued()
     }
 
     /// Another phone took over, and the contacts get their lists from it. When this one carries on again, each of them gets a new
@@ -472,6 +493,7 @@ actor PaykitContactLists {
             // Kept before, and Paykit can't tell whether the contact got it.
             guard Self.refusalCode(error) == "list_delivery_unknown" else { return false }
         }
+        hasQueued = true
         try? file.update { $0.withdrawing.remove(contact) }
         return true
     }
@@ -523,6 +545,8 @@ actor PaykitContactLists {
                         Logger.warn("Private payment lists not updated: \(PaykitWalletService.describe(error))", context: Self.context)
                     }
                 }
+                // Also after one that failed part way.
+                sendQueued()
             } while isPassOwed && attempt.isCurrent
             pass = nil
         }
@@ -535,6 +559,7 @@ actor PaykitContactLists {
         try attempt.check()
         try file.update { $0.begin(for: identity, appId: appId) }
         try await sendFirstLists(wallet, attempt)
+        sendQueued()
         removed.subtract(endedRemovals)
         endedRemovals = []
         // The end of the save starts the pass that sends the list just made, so nothing else holds that one up.
@@ -779,6 +804,7 @@ actor PaykitContactLists {
             try attempt.check()
             switch result {
             case let .success(sent):
+                hasQueued = true
                 retries[contact] = nil
                 try file.update { records in
                     if records.lists[contact] == sent {
@@ -959,6 +985,7 @@ extension PaykitContactLists.Sources {
         isTheirsAlone: { await ReceiveAddressReservationStore.shared.isHeld($0, onlyBy: $1, isBackedUp: $2) },
         startSending: { await ReceiveAddressReservationStore.shared.startSending($0, to: $1, isBackedUp: $2) },
         backUp: { await BackupService.shared.backUpWalletBeforeSending() },
+        sendQueued: { PaykitWalletService.sendPasses.ask() },
         now: { UInt64(Date().timeIntervalSince1970) }
     )
 }
