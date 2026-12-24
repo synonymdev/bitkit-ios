@@ -119,7 +119,7 @@ final class UsdtSendFailureTests: XCTestCase {
             let end = try await payRequest(in: app, core: CountingUsdtWallet(noPointer: .init()), sendPayment: { quote in
                 let context = try XCTUnwrap(app.contactPaymentContext)
                 _ = try await PaykitSend(context: context, host: host, effects: effects)
-                    .pay(usdt: quote, isShown: { app.ownsContactPaymentContext(context) }, onOpen: { _ in })
+                    .pay(usdt: quote, for: UsdtSendSession(), isShown: { app.ownsContactPaymentContext(context) }, onOpen: { _ in })
             })
 
             XCTAssertEqual(host.paid.count, 1, "\(result)")
@@ -128,10 +128,104 @@ final class UsdtSendFailureTests: XCTestCase {
         }
     }
 
+    /// The app lock takes the sheet away and builds it anew. The swipe that subscribed approved the payment, so none is asked for again.
+    func testAFirstPaymentGoesOnAndShowsItsResultAfterTheAppLock() async throws {
+        for endsWhileLocked in [false, true] {
+            let (app, session, lock, core) = (AppViewModel(), UsdtSendSession(), AppLock(), CountingUsdtWallet(noPointer: .init()))
+            core.knowsTransfer = true
+            var (quotes, sends, submissions) = (0, 0, 0)
+            var submission: CheckedContinuation<Void, Never>?
+            let (window, payment, usdt) = try hostRequest(
+                in: app, core: core, session: session, lock: lock, whileQuoting: { quotes += 1 },
+                onSubmitted: { submissions += 1 }, sendPayment: { _ in
+                    sends += 1
+                    guard sends == 1 else { return }
+                    await withCheckedContinuation { submission = $0 }
+                    try app.followPayment(attemptId: "a1", context: XCTUnwrap(app.contactPaymentContext))
+                }
+            )
+            defer { close(window) }
+            await eventually("the payment is being sent") { submission != nil }
+
+            lock.isLocked = true
+            await eventually("the lock replaced the sheet") { !usdt.isSendPresented }
+            if endsWhileLocked {
+                submission?.resume()
+                await eventually("the payment was sent") { session.payment?.isSubmitted == true }
+                // As Paykit finds out how it ended.
+                await usdt.waitForTransfer("quote")
+            }
+            lock.isLocked = false
+            await eventually("the sheet shows again") { usdt.isSendPresented }
+            if !endsWhileLocked {
+                XCTAssertEqual(submissions, 0)
+                submission?.resume()
+            }
+
+            _ = await recognizedTexts(once: t("subscriptions__subscribed"), name: "first-usdt-payment-\(endsWhileLocked)") {
+                window.rootViewController?.view
+            }
+            XCTAssertEqual([quotes, sends, submissions], [1, 1, 1], "Ended while locked: \(endsWhileLocked)")
+            XCTAssertTrue(payment.isAutomatic, "Its review never waits for a swipe")
+            app.contactPaymentContext = nil
+            XCTAssertTrue(app.tellsEnd(ofAttempt: "a1", isPaid: true), "Send showed it, so nothing tells it again")
+        }
+    }
+
+    func testAFirstPaymentThatFailedBehindTheAppLockIsLeftToTheUser() async throws {
+        let (session, lock) = (UsdtSendSession(), AppLock())
+        var (quotes, sends, submissions) = (0, 0, 0)
+        var submission: CheckedContinuation<Void, Never>?
+        let (window, payment, usdt) = try hostRequest(
+            in: AppViewModel(), core: CountingUsdtWallet(noPointer: .init()), session: session, lock: lock, whileQuoting: { quotes += 1 },
+            onSubmitted: { submissions += 1 }, sendPayment: { _ in
+                sends += 1
+                guard sends == 1 else { return }
+                await withCheckedContinuation { submission = $0 }
+                throw UsdtError.InsufficientBalance
+            }
+        )
+        defer { close(window) }
+        await eventually("the payment is being sent") { submission != nil }
+
+        lock.isLocked = true
+        await eventually("the lock replaced the sheet") { !usdt.isSendPresented }
+        submission?.resume()
+        await eventually("the payment failed") { !payment.isAutomatic }
+        lock.isLocked = false
+        await eventually("the review is quoted again") { quotes == 2 }
+
+        let review = await recognizedTexts(once: t("wallet__send_swipe"), name: "first-usdt-payment-failed") { window.rootViewController?.view }
+        XCTAssertTrue(review.contains(t("usdt__error_balance")), "\(review)")
+        XCTAssertEqual([sends, submissions], [1, 0], "It waits for a swipe")
+        XCTAssertNil(session.payment)
+    }
+
     /// Has Send pay a request for 1 USDT by itself, as the first payment of a subscription, and waits for its end.
     private func payRequest(
         in app: AppViewModel, core: UsdtWallet, whileQuoting: @escaping () -> Void = {}, sendPayment: ((UsdtQuote) async throws -> Void)?
     ) async throws -> (firstPayment: SubscriptionFirstPayment, isSubmitted: Bool) {
+        var isSubmitted = false
+        let (window, payment, _) = try hostRequest(
+            in: app, core: core, whileQuoting: whileQuoting, onSubmitted: { isSubmitted = true }, sendPayment: sendPayment
+        )
+        defer { close(window) }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while payment.isAutomatic, !isSubmitted, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return (payment, isSubmitted)
+    }
+
+    private func close(_ window: UIWindow) {
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+
+    private func hostRequest(
+        in app: AppViewModel, core: UsdtWallet, session: UsdtSendSession = UsdtSendSession(), lock: AppLock = AppLock(),
+        whileQuoting: @escaping () -> Void, onSubmitted: @escaping () -> Void, sendPayment: ((UsdtQuote) async throws -> Void)?
+    ) throws -> (window: UIWindow, payment: SubscriptionFirstPayment, usdt: UsdtWalletManager) {
         try XCTSkipUnless(Env.isUsdtEnabled)
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -158,49 +252,54 @@ final class UsdtSendFailureTests: XCTestCase {
             amount: PaykitUsdt.amount(units: 1_000_000)
         )])
         app.contactPaymentContext = context
-        var isSubmitted = false
         let usdt = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: core, loadCredentials: {
             ("test test test test test test test test test test test junk", nil)
         })
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window.rootViewController = UIHostingController(
-            rootView: UsdtSendView(
-                onDetails: { _ in }, onSubmitted: { isSubmitted = true }, initialRecipient: "recipient", initialAmount: "1", embedded: true,
-                paymentContext: context,
-                quotePayment: { recipient, _, _ in
-                    whileQuoting()
-                    return UsdtQuote(
-                        bridgeProvider: nil, id: "quote", recipient: recipient, destination: .arbitrum, amount: 1_000_000,
-                        receivedAmount: 1_000_000, maximumFee: 20, expiresAt: UInt64.max
-                    )
-                },
-                sendPayment: sendPayment, firstPayment: payment
-            )
+            rootView: AppLockContent(lock: lock) {
+                UsdtSendView(
+                    session: session, onDetails: { _ in }, onSubmitted: onSubmitted, initialRecipient: "recipient", initialAmount: "1",
+                    embedded: true, paymentContext: context,
+                    quotePayment: { recipient, _, _ in
+                        whileQuoting()
+                        return UsdtQuote(
+                            bridgeProvider: nil, id: "quote", recipient: recipient, destination: .arbitrum, amount: 1_000_000,
+                            receivedAmount: 1_000_000, maximumFee: 20, expiresAt: UInt64.max
+                        )
+                    },
+                    sendPayment: sendPayment, firstPayment: payment
+                )
+            }
             .environment(usdt)
             .environmentObject(app)
             .environmentObject(ContactsManager())
             .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
             .environmentObject(settings)
             .environmentObject(NavigationViewModel())
+            .environment(\.scenePhase, .active)
         )
         window.makeKeyAndVisible()
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-        }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while payment.isAutomatic, !isSubmitted, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return (payment, isSubmitted)
+        return (window, payment, usdt)
     }
 }
 
 private final class CountingUsdtWallet: UsdtWallet, @unchecked Sendable {
     private(set) var sends = 0
+    /// Whether it knows the transfer of a quote, as confirmed.
+    var knowsTransfer = false
 
     override func history() throws -> [UsdtTransfer] {
         []
+    }
+
+    override func checkRecentExecution(id: String) async throws -> UsdtTransfer? {
+        guard knowsTransfer else { return nil }
+        return UsdtTransfer(
+            sender: nil, id: id, txHash: nil, userOperationHash: nil, bridgeGuid: nil, orchestra: nil, recipient: "recipient",
+            destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000, fee: nil, isIncoming: false, status: .confirmed, timestamp: 1
+        )
     }
 
     override func sendWithDeadline(quoteId _: String, mnemonic _: String, passphrase _: String?,

@@ -118,28 +118,54 @@ struct PaykitSend {
     /// Pays the reviewed USDT `quote`. Throws only when nothing was sent: why, or `CancellationError` once `isShown` says that
     /// Send doesn't have the payment any more. The review can still be there then, and shows any other payment as submitted.
     /// One refused as its request is over ends in `CancellationError` too, after `onOpen` got the screen that says why.
-    func pay(usdt quote: UsdtQuote, isShown: () -> Bool, onOpen: (SendRoute) -> Void) async throws -> PaykitPayment {
-        let payment = try await result(of: plan(usdt: quote), isShown: isShown)
+    ///
+    /// The sheet opening `session` pays once (see `UsdtSendAttempts`): another payment for it is refused as pending, unless the
+    /// first one surely sent nothing.
+    func pay(
+        usdt quote: UsdtQuote, for session: UsdtSendSession, isShown: () -> Bool, onOpen: (SendRoute) -> Void
+    ) async throws -> PaykitPayment {
+        guard UsdtSendAttempts.shared.start(session.id) else { throw UsdtError.PendingTransfer }
+        let payment: PaykitPayment
+        do {
+            payment = try await result(of: plan(usdt: quote), isShown: isShown)
+        } catch {
+            UsdtSendAttempts.shared.release(session.id)
+            if error is PaykitDestinationChanged {
+                // The review of the new details makes its own payment instead of going on with this one.
+                session.payment = nil
+            }
+            throw error
+        }
         if isRequestOver(payment) {
+            if !isPaidBefore(payment) {
+                UsdtSendAttempts.shared.release(session.id)
+            }
             if isShown() {
                 await onOpen(route(after: payment))
             }
             throw CancellationError()
         }
         if let error = failure(payment) {
+            UsdtSendAttempts.shared.release(session.id)
             throw isShown() ? error : CancellationError()
         }
         return payment
     }
 
-    /// Whether Paykit refused `payment` because the request expired, ended, or was paid before or may have been, as by another
-    /// wallet of this identity. Nothing was sent, and the review doesn't offer it for another try.
+    /// Whether Paykit refused `payment` because the request expired, ended, or was paid before or may have been. Nothing was
+    /// sent, and the review doesn't offer it for another try.
     func isRequestOver(_ payment: PaykitPayment) -> Bool {
+        guard !isPaidBefore(payment) else { return true }
+        guard context.incomingPaymentRequest != nil, case let .refused(code) = payment.result else { return false }
+        return PaymentRequestObstacle(refusal: code) == .expired || ["cancelled", "rejected", "not_found"].contains(code)
+    }
+
+    /// As by another wallet of this identity.
+    private func isPaidBefore(_ payment: PaykitPayment) -> Bool {
         switch payment.result {
         case .mayBePaid: true
         case let .refused(code):
-            context.incomingPaymentRequest != nil && ([.alreadyPaid, .mayBePaid, .expired].contains(PaymentRequestObstacle(refusal: code))
-                || ["cancelled", "rejected", "not_found"].contains(code))
+            context.incomingPaymentRequest != nil && [.alreadyPaid, .mayBePaid].contains(PaymentRequestObstacle(refusal: code))
         case .outcome, .unknown: false
         }
     }

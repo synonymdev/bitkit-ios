@@ -382,20 +382,32 @@ final class UsdtWalletManager {
         return address
     }
 
+    /// Pays `quote` once for the sheet opening `sendID` (see `UsdtSendAttempts`): another send for it is refused as
+    /// pending, unless the first one surely left no transfer.
+    ///
     /// `recheckBeforeSubmission` runs after the last await before the core queue, where the caller's task and its
     /// cancellation are still visible; `beforeSubmission` runs on the queue, right before the submission. Core never
     /// submits the transfer after `submissionDeadline`, also not when it tries a stored one again.
     func send(_ quote: UsdtQuote,
+              sendID: UUID? = nil,
               submissionDeadline: Date? = nil,
               recheckBeforeSubmission: @MainActor () async throws -> Void = {},
               beforeSubmission: @escaping @MainActor () async throws -> Void = {}) async throws
     {
         try beginOperation()
         defer { finishOperation() }
+        guard UsdtSendAttempts.shared.start(sendID) else { throw UsdtError.PendingTransfer }
+        var mayHaveSent = false
+        defer {
+            if !mayHaveSent {
+                UsdtSendAttempts.shared.release(sendID)
+            }
+        }
         return try await withRateLimit {
             let wallet = try await wallet()
             let credentials = try await loadCredentials()
             try await recheckBeforeSubmission()
+            mayHaveSent = true
             do {
                 let transfer = try await ServiceQueue.background(.core, wrapErrors: false) {
                     try await beforeSubmission()
@@ -409,6 +421,8 @@ final class UsdtWalletManager {
             } catch {
                 if let saved = try? await ServiceQueue.background(.core, wrapErrors: false, { try wallet.history() }) {
                     transfers = saved
+                    // Core stores a transfer before it submits it.
+                    mayHaveSent = saved.contains { $0.id == quote.id }
                 }
                 throw error
             }

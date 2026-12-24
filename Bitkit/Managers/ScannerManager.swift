@@ -277,12 +277,12 @@ class ScannerManager: ObservableObject {
         playScanSuccess()
 
         do {
-            if scope != .onchainPayments, case let .usdtPayment(recipient, amount)? = try resolveUsdtPaymentRoute(input: uri) {
+            if scope != .onchainPayments, let link = try resolveUsdtPaymentRoute(input: uri)?.usdtSend {
                 guard wallet?.usdtWallet.isSendPresented == false else {
                     completion(nil)
                     return
                 }
-                completion(.usdtAddress(recipient: recipient, amount: amount))
+                completion(.usdtAddress(recipient: link.recipient, amount: link.amount))
                 return
             }
             // A hardware wallet Send takes on-chain payments only, so a Pubky key is rejected below as other input is.
