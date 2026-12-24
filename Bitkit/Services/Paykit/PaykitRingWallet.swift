@@ -44,7 +44,7 @@ enum PaykitRingWallet {
         } else {
             guard let secretKeyHex = PaykitWalletService.heldSecretKeyHex() else { return nil }
             try await PaykitWalletService.askForSession(secretKeyHex: secretKeyHex)
-            homeserver = .app(isWalletOpen: { attempt.isCurrent })
+            homeserver = .app(of: attempt)
         }
         try attempt.check()
         let store = try PaykitWalletStore(directory: Env.paykitStorage)

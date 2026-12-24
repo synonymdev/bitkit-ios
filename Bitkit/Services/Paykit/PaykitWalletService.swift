@@ -40,13 +40,42 @@ final class PaykitWalletStarts {
     }
 }
 
+/// The app's own grant session, for the wallet of `attempt`, which may be open before it.
+actor PaykitWalletSession {
+    private let sessions: PubkySessionService
+    private let attempt: PaykitOpenAttempt
+    /// The stored session, opened once for all that a leaving identity still takes back.
+    private var opening: Task<PubkyGrantSession?, Never>?
+
+    init(_ sessions: PubkySessionService, of attempt: PaykitOpenAttempt) {
+        self.sessions = sessions
+        self.attempt = attempt
+    }
+
+    /// While the wallet is open it waits for the restore. An identity that leaves before that ended uses the stored session, for
+    /// no longer than a sign-out waits for the server.
+    func secret(for publicKey: String) async -> String? {
+        if let secret = await sessions.restoredSessionSecret(for: publicKey, while: { [attempt] in attempt.isCurrent }) {
+            return secret
+        }
+        guard attempt.identityLeft else { return nil }
+        let opening = opening ?? Task { [sessions] in
+            await withDeadline(PubkySessionService.signOutDeadline()) { try? await sessions.currentOrStoredSession() } ?? nil
+        }
+        self.opening = opening
+        guard let session = await opening.value, session.publicKey == publicKey else { return nil }
+        return session.sessionSecret
+    }
+}
+
 extension PaykitHomeserver {
-    /// The homeserver on the app's own grant session, for a wallet that may be open before it.
-    static func app(_ sessions: PubkySessionService = .shared, isWalletOpen: @escaping @Sendable () -> Bool) -> PaykitHomeserver {
-        PaykitHomeserver(
+    /// The homeserver on the app's own grant session.
+    static func app(_ sessions: PubkySessionService = .shared, of attempt: PaykitOpenAttempt) -> PaykitHomeserver {
+        let session = PaykitWalletSession(sessions, of: attempt)
+        return PaykitHomeserver(
             sessionSecret: { await sessions.sessionSecret(for: $0) },
             restoredSessionSecret: {
-                let secret = await sessions.restoredSessionSecret(for: $0, while: isWalletOpen)
+                let secret = await session.secret(for: $0)
                 if secret == nil {
                     PaykitWalletService.sessionMissing()
                 }
@@ -158,7 +187,7 @@ final class PaykitWalletService: Sendable {
                   AdoptedPubkyReference.current == nil, let secretKeyHex = Self.heldSecretKeyHex(),
                   let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
             else { return nil }
-            var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app(isWalletOpen: { attempt.isCurrent }) }, includesUsdt: Env.isUsdtEnabled)
+            var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app(of: attempt) }, includesUsdt: Env.isUsdtEnabled)
             wake.identity = { identity }
             wake.scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
             // No sign-in in the wake's short time when no wallet is installed for the identity.
@@ -939,9 +968,8 @@ final class PaykitWalletService: Sendable {
             signsItself: adopted == nil,
             flow: {
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
-                let isWalletOpen = { @Sendable in attempt.isCurrent }
-                let method = paymentMethod(isWalletOpen: isWalletOpen)
-                let host = try walletHost(store: store, homeserver: .app(isWalletOpen: isWalletOpen), method: method)
+                let method = paymentMethod(isWalletOpen: { attempt.isCurrent })
+                let host = try walletHost(store: store, homeserver: .app(of: attempt), method: method)
                 opensWith = (host, store, method)
                 return enrollmentFlow(host, store: store, attempt: attempt, identity: identity, peer: peer)
             },
