@@ -1061,6 +1061,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         wallet: PaykitRequestsWallet, isShown: Bool, hasBegun: () -> Bool, _ pay: () async throws -> PaymentResult
     ) async throws -> PaykitPayResult {
         let decision: PaymentDecision
+        let pauseVersion = PaykitWalletPause.shared.version
         do {
             decision = try await reads.changing(pay).decision
         } catch let error as WalletError where Self.isRecovery(error) || Self.leavesPaymentOpen(error) {
@@ -1085,6 +1086,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return .outcome(outcome)
         case let .error(error):
+            PaykitWalletPause.shared.isTold(by: error, at: pauseVersion)
             // Paykit hands a payment to the method last, so nothing went out before the method began, unless Paykit kept something
             // that it still sends.
             if !hasBegun() {

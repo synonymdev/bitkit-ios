@@ -2944,6 +2944,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testAPaymentRefusedAsAnotherPhoneGoesOnTellsOfThePauseAtOnce() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let request = try oneTime(payee: key(1).bytes)
+        await wallet.set(requests: [request])
+        let refusal = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+        await wallet.set(payResult: PaymentResult(decision: .error(error: refusal), publicFailures: []))
+        for throwsIt in [false, true] {
+            PaykitWalletPause.shared.set(false)
+            await wallet.set(payError: throwsIt ? refusal : nil)
+
+            let result = try await host().pay(request.id, plan: lightningPlan).result
+
+            XCTAssertEqual(result, .refused(code: "paused"), "thrown: \(throwsIt)")
+            XCTAssertTrue(PaykitWalletPause.shared.stands, "thrown: \(throwsIt)")
+        }
+
+        await wallet.set(beforePaying: { PaykitWalletPause.shared.set(false) })
+        _ = try await host().pay(request.id, plan: lightningPlan)
+        XCTAssertFalse(PaykitWalletPause.shared.stands, "A wallet opened since isn't the one that refused")
+    }
+
     func testAPaymentAnAppThatIsNotCurrentCannotMakePaidNothing() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
