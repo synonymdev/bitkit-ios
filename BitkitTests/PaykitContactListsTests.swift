@@ -158,10 +158,23 @@ final class PaykitContactListsTests: XCTestCase {
             flushError = error
         }
 
+        private var unreachable: Data?
+        /// Whom a flush sent their withdrawal.
+        private(set) var sent: Set<Data> = []
+
+        /// As Paykit does: the contact is looked up beside the messages to the others, and the flush waits for all.
+        func set(unreachable: Data) {
+            self.unreachable = unreachable
+        }
+
         func flush() async throws {
             flushes.append(withdrawn.count)
             if let flushError {
                 throw flushError
+            }
+            sent.formUnion(withdrawn.filter { $0 != unreachable })
+            if let unreachable, withdrawn.contains(unreachable) {
+                try await Task.sleep(for: .seconds(60))
             }
         }
 
@@ -2294,6 +2307,23 @@ final class PaykitContactListsTests: XCTestCase {
             await lists.withdrawAll(wallet)
             flushes = await wallet.flushes
             XCTAssertEqual(flushes, [2], "Nothing to withdraw")
+        }
+    }
+
+    func testAContactWhoCantBeReachedKeepsNoWithdrawalFromTheOthers() async throws {
+        let contacts = try [key(1), key(2), key(3)]
+        for unreachable in contacts {
+            try? FileManager.default.removeItem(at: file)
+            let wallet = try makeWallet(contacts)
+            let lists = makeLists()
+            await receive(lists, wallet)
+            await wallet.set(unreachable: unreachable.bytes)
+
+            let ended: Void? = await withDeadline(.milliseconds(300)) { await lists.withdrawAll(wallet) }
+
+            XCTAssertNil(ended, "The sign-out goes on without them")
+            let sent = await wallet.sent
+            XCTAssertEqual(sent, Set(contacts.map(\.bytes)).subtracting([unreachable.bytes]))
         }
     }
 
