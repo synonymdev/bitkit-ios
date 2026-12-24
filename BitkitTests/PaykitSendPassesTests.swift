@@ -121,6 +121,49 @@ final class PaykitSendPassesTests: XCTestCase {
         await running.value
     }
 
+    /// Paykit tries a few messages at a time. What they changed shows before the next ones hold the wallet.
+    func testAPassGoesOnUntilAllIsTriedAndLetsTheListsReadInBetween() async throws {
+        let screens = PaykitScreenReads()
+        screens.start()
+        var (events, left) = ([String](), [true, true, false])
+
+        try await PaykitSendPasses.sendAll(screenReads: screens) {
+            events.append("flush")
+            guard left.removeFirst() else { return false }
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            Task {
+                try? await Task.sleep(for: .milliseconds(20))
+                events.append("read")
+                screens.readEnded(screens.change)
+            }
+            return true
+        }
+
+        XCTAssertEqual(events, ["flush", "read", "flush", "read", "flush"])
+    }
+
+    func testAPassEndsWithAFailureOrOnceTheWalletCloses() async {
+        for closes in [false, true] {
+            flushes.withLock { $0 = 0 }
+            let pass = await Task { [flushes] in
+                try await PaykitSendPasses.sendAll(screenReads: PaykitScreenReads()) {
+                    let count = flushes.withLock { count in
+                        count += 1
+                        return count
+                    }
+                    if closes {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    } else if count == 2 {
+                        throw URLError(.notConnectedToInternet)
+                    }
+                    return true
+                }
+            }.result
+            XCTAssertThrowsError(try pass.get()) { XCTAssertEqual($0 is CancellationError, closes) }
+            XCTAssertEqual(flushCount, closes ? 1 : 2)
+        }
+    }
+
     /// A list on the screen reads first what changed, as a flush holds the wallet. One that never ends its read holds up nothing.
     func testAPassWaitsForAListThatReadsWhatChangedButNotForLong() async throws {
         let screens = PaykitScreenReads(limit: .milliseconds(500))

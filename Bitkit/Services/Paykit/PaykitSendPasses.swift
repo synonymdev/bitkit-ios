@@ -57,6 +57,14 @@ final class PaykitSendPasses: @unchecked Sendable {
         }
     }
 
+    /// One pass: Paykit tries a few messages at a time and says whether some are left that this pass hasn't tried.
+    static func sendAll(screenReads: PaykitScreenReads = .shared, _ flush: () async throws -> Bool) async throws {
+        while try await flush() {
+            await screenReads.areDone()
+            try Task.checkCancellation()
+        }
+    }
+
     /// Has all that waits go out once no other pass runs. Nothing happens while no wallet follows its feed.
     func ask() {
         start(.asked)

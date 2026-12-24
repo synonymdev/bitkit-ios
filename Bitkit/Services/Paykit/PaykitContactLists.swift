@@ -13,8 +13,8 @@ protocol PaykitListsWallet: PaykitContactsWallet {
     /// From the wallet's own copy, as Paykit knows it after a read of the feed. `used` is what the contact says and doesn't
     /// show that money arrived.
     func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints]
-    /// Sends what waits, as the calls above only queue it.
-    func flush() async throws
+    /// Sends a part of what waits, as the calls above only queue it. True while more is left.
+    func flush() async throws -> Bool
 }
 
 extension NativeWallet: PaykitListsWallet {}
@@ -461,7 +461,7 @@ actor PaykitContactLists {
         guard hasQueued, !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         hasQueued = false
         do {
-            try await wallet.flush()
+            try await PaykitSendPasses.sendAll { try await wallet.flush() }
         } catch {
             Logger.warn("Withdrawn payment lists not sent: \(PaykitWalletService.describe(error))", context: Self.context)
         }

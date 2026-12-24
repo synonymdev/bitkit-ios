@@ -1268,7 +1268,7 @@ final class PaykitWalletService: Sendable {
         let version = PaykitWalletPause.shared.version
         _ = await withDeadline(flushLimit) {
             do {
-                try await PaykitWalletReads.shared.changing { try await wallet.flush() }
+                try await PaykitSendPasses.sendAll { try await PaykitWalletReads.shared.changing { try await wallet.flush() } }
             } catch WalletError.Closed {
                 // Closing the wallet ends it, and the next start sends what is left.
             } catch {

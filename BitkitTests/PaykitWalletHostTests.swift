@@ -3475,6 +3475,16 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAPassSendsAllThatWaits() async throws {
+        let wallet = FeedWallet()
+        wallet.leftToSend.withLock { $0 = 2 }
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.flushCount == 3 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.flushCount, 3)
+        }
+    }
+
     func testWhatWaitsGoesOutOnTheReturnToAWalletThatStayedOpen() async throws {
         let wallet = FeedWallet()
         try await whileTheFeedRuns(wallet, passes: PaykitWalletService.sendPasses) {
@@ -4333,6 +4343,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     private let readEnds = AsyncStream<Void>.makeStream()
     private let released = AsyncStream<Void>.makeStream()
     private let flushes = OSAllocatedUnfairLock(initialState: 0)
+    /// After how many more flushes nothing is left to send.
+    let leftToSend = OSAllocatedUnfairLock(initialState: 0)
     private let listings = OSAllocatedUnfairLock(initialState: 0)
     private let isStopped: Bool
     private let hasMore: Bool
@@ -4494,7 +4506,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         nil
     }
 
-    override func flush() async throws {
+    override func flush() async throws -> Bool {
         flushes.withLock { $0 += 1 }
         calls.withLock { $0.append("flush") }
         if holdsFlushes {
@@ -4502,6 +4514,11 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         }
         if let flushError {
             throw flushError
+        }
+        return leftToSend.withLock { left in
+            guard left > 0 else { return false }
+            left -= 1
+            return true
         }
     }
 
