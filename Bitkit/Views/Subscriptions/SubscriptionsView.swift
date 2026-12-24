@@ -764,7 +764,7 @@ struct SubscriptionSheet: View {
                     onSaved: { close(reason: "Allowance proposed") }
                 )
             case let .allowanceReview(entry):
-                AllowanceReviewView(model: allowances, entry: entry) { close(reason: "Allowance answered") }
+                AllowanceReviewView(model: allowances, entry: entry) { close(reason: "Allowance review closed") }
             case let .allowanceDetail(entry):
                 AllowanceDetailView(model: allowances, entry: entry) { close(reason: "Allowance ended") }
             }
