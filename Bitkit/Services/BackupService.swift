@@ -154,6 +154,7 @@ class BackupService {
         case walletTemporarilyUnavailable
         case activityBackupFailed
         case activityTemporarilyUnavailable
+        case sessionChanged
     }
 
     enum BackupOutcome {
@@ -728,6 +729,9 @@ class BackupService {
                                 }
                             }
                         }
+                        // Read before the snapshot, so a sign-out or profile deletion during the activity upload below stops
+                        // the write instead of uploading the profile it removed.
+                        let sessionRevision = await PubkyProfileManager.sessionRevision
                         let data = try await build()
                         if category == .metadata {
                             try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince, wipeGeneration: wipeGeneration)
@@ -736,6 +740,7 @@ class BackupService {
                             if isScheduled, shouldSkipBackup(category: category) {
                                 throw CancellationError()
                             }
+                            guard await PubkyProfileManager.sessionRevision == sessionRevision else { throw MetadataBackupError.sessionChanged }
                             try requireMetadataBackupReady()
                             return try BackupMerge.keepingOwnMetadataState(merged: merged.applied(to: data, category: category), local: data)
                         }
@@ -942,7 +947,7 @@ class BackupService {
         case is VssMergeConflict, is VssSetupSupersededError,
              VssMergeError.OutcomeUnknown, VssMergeError.Unavailable, VssMergeError.ClientNotInitialized:
             return true
-        case MetadataBackupError.walletTemporarilyUnavailable,
+        case MetadataBackupError.walletTemporarilyUnavailable, MetadataBackupError.sessionChanged,
              PubkyError.ConcurrentUpdate, PubkyError.Transport,
              VssError.ConnectionError, VssError.NetworkError, VssError.StoreError, VssError.PutError:
             return true

@@ -134,7 +134,8 @@ class PubkyProfileManager: ObservableObject {
     private var readOnlySignOutRevision: UUID?
     private var savedIdentityLookup: (revision: UUID, exists: Bool)?
     private static var isRingAdoptionInFlight = false
-    private static var sessionRevision = UUID()
+    /// Changes with every sign-in, sign-out, restore and profile deletion.
+    private(set) static var sessionRevision = UUID()
     private static var sessionMutationCount = 0
     /// Read by the Paykit wallet's open, which opens nothing for the identity being deleted.
     private(set) static var isProfileDeletionInFlight = false
