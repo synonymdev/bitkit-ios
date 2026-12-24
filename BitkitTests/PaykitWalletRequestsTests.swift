@@ -2213,10 +2213,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         private(set) var previews: [PaykitPreview?] = []
         private(set) var hadPlan = false
         private var destinations: [PaykitDestination]
+        /// What anyone finds of the payee. As in Paykit, shown only where the call takes public endpoints, and then alone.
+        private let publicDestinations: [PaykitDestination]
         private let plans: PaykitPaymentPlans
 
-        init(_ destinations: [PaykitDestination], plans: PaykitPaymentPlans) {
+        init(_ destinations: [PaykitDestination], publicDestinations: [PaykitDestination] = [], plans: PaykitPaymentPlans) {
             self.destinations = destinations
+            self.publicDestinations = publicDestinations
             self.plans = plans
         }
 
@@ -2279,8 +2282,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             asked.append(options)
             previews.append(plans.preview)
             hadPlan = hadPlan || plans.current != nil
-            guard !destinations.isEmpty else { throw WalletError.NotSent(failure: PaykitFakeFailure(code: "no_destination")) }
-            return destinations.map {
+            let shown = options.publicEndpointsConfirmed && !publicDestinations.isEmpty ? publicDestinations : destinations
+            guard !shown.isEmpty else {
+                throw publicDestinations.isEmpty ? WalletError.NotSent(failure: PaykitFakeFailure(code: "no_destination"))
+                    : .RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list"))
+            }
+            return shown.map {
                 ShownDestination(
                     appId: $0.appId, identifier: $0.endpoint, payload: $0.payload, payloadHash: $0.payloadHash, amount: $0.amount,
                     confirmations: $0.confirmations
@@ -2911,6 +2918,103 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let options = await wallet.payCalls.map(\.options)
         XCTAssertEqual(options.count, 3)
         XCTAssertTrue(options.allSatisfy { !$0.publicEndpointsConfirmed })
+    }
+
+    /// Anyone may pay a public address, so its owner can't tell that a payment there was for the request.
+    func testARequestABillingPeriodAndAnAllowancePaymentNeverGoToAPublicAddress() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(3).bytes
+        let request = oneTime(payee: payee)
+        await wallet.set(requests: [request])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: Date().paykitMs - dayMs / 2)])
+        // One that fails leaves the request to a second try.
+        await wallet.set(payResult: PaymentResult(
+            decision: .outcome(outcome: .failed(attemptId: "a1", reason: "no route")), publicFailures: []
+        ))
+        let listed = destination(PaykitBitcoin.lightningBolt11, payload: "listed")
+        let own = PaykitDestination(
+            appId: Data([4]), endpoint: PaykitBitcoin.lightningBolt11, payload: "own", payloadHash: Data([8]), amount: listed.amount
+        )
+        let open = destination("btc-regtest-p2wpkh", payload: "public")
+
+        for ways in [[listed], [own], [listed, own]] {
+            let destinations = FakeDestinations(ways, publicDestinations: [open], plans: plans)
+            let host = host(destinations: destinations)
+            let due = try await host.incomingRequests()
+            XCTAssertEqual(due.count, 2)
+            let before = await (wallet.payCalls.count, wallet.periodCalls.count, wallet.allowancePayCalls.count)
+
+            for _ in ["the first try", "Try Again"] {
+                for request in due {
+                    let offered = try await host.destinations(of: request)
+                    XCTAssertEqual(offered, ways)
+                    let plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, destination: offered[0])
+                    if request.period == nil {
+                        _ = try await host.pay(request.requestId, plan: plan)
+                    } else {
+                        _ = try await host.pay(request, plan: plan)
+                    }
+                }
+                _ = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
+            }
+
+            let asked = await destinations.asked
+            XCTAssertEqual(asked.count, 6)
+            XCTAssertTrue(asked.allSatisfy { !$0.publicEndpointsConfirmed })
+            let paid = await wallet.payCalls.map(\.options).dropFirst(before.0) + wallet.periodCalls.map(\.call.options).dropFirst(before.1)
+            XCTAssertEqual(paid.map(\.expectedPayloadHash), Array(repeating: ways[0].payloadHash, count: 4))
+            XCTAssertTrue(paid.allSatisfy { !$0.publicEndpointsConfirmed })
+            let automatic = await wallet.allowancePayCalls.dropFirst(before.2).map(\.endpoint)
+            XCTAssertEqual(automatic, [PaykitBitcoin.lightningBolt11, PaykitBitcoin.lightningBolt11])
+        }
+    }
+
+    func testARequestWhosePayeeHasOnlyAPublicAddressIsNotPaidAndSaysToTryAgain() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(3).bytes
+        let request = oneTime(payee: payee)
+        await wallet.set(requests: [request])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: Date().paykitMs - dayMs / 2)])
+        let open = destination("btc-regtest-p2wpkh", payload: "public")
+        let destinations = FakeDestinations([], publicDestinations: [open], plans: plans)
+        let host = host(destinations: destinations)
+
+        for request in try await host.incomingRequests() {
+            for _ in ["the first try", "Try Again"] {
+                do {
+                    let offered = try await host.destinations(of: request)
+                    XCTFail("Offered \(offered)")
+                } catch {
+                    XCTAssertEqual(PaymentRequestObstacle(opening: error), .waitingForDetails)
+                }
+            }
+        }
+        let automatic = try await host.payAutomatically(request, allowance: Data([1]), sats: 1500, isDue: { true })
+        XCTAssertEqual(automatic, .refused(code: "waiting_for_list"))
+
+        let asked = await destinations.asked
+        XCTAssertEqual(asked.count, 5)
+        XCTAssertTrue(asked.allSatisfy { !$0.publicEndpointsConfirmed })
+        let calls = await wallet.payCalls.count + wallet.periodCalls.count + wallet.allowancePayCalls.count
+        XCTAssertEqual(calls, 0)
+        let after = try await host.incomingRequests()
+        XCTAssertEqual(after.map(\.status), [.payable, .payable], "They stay the user's to pay")
+    }
+
+    func testAContactPaidWithoutARequestIsPaidAtAPublicAddressOnlyWhereThatIsAskedFor() async throws {
+        let contact = try key(1)
+        let listed = destination(PaykitBitcoin.lightningBolt11, payload: "listed")
+        let open = destination("btc-regtest-p2wpkh", payload: "public")
+        for (ways, isPublic, expected) in [([listed], false, "listed"), ([listed], true, "public"), ([], true, "public")] {
+            let destinations = FakeDestinations(ways, publicDestinations: [open], plans: plans)
+
+            let offered = try await host(destinations: destinations, canPayWithoutRequest: true).destinations(
+                ofContact: contact.publicKey, amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: isPublic
+            )
+
+            XCTAssertEqual(offered.map(\.payload), [expected])
+            XCTAssertEqual(offered.map(\.isPublic), [isPublic])
+        }
     }
 
     func testARequestThatMayBePaidIsNeverPaidAgain() async throws {
