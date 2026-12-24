@@ -32,7 +32,10 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         subscriptionEnds: @escaping @Sendable (_ publicKey: String) async throws -> [Date?] = {
             try await PaykitWalletRequests.shared.activeSubscriptionEnds(with: $0)
         },
-        denyListChanged: @escaping @Sendable () -> Void = { PaykitWalletRequests.shared.notifyChanged() },
+        denyListChanged: @escaping @Sendable () -> Void = {
+            PaykitWalletReads.shared.expire()
+            PaykitWalletRequests.shared.notifyChanged()
+        },
         lists: PaykitContactLists = .shared
     ) {
         self.wallet = wallet
@@ -65,8 +68,9 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             // The block goes last, so a save cut short leaves it as it was.
             try await wallet.keepPeer(peer: peer)
             if isBlocked {
+                // Also after an answer that doesn't say whether it was changed.
+                defer { denyListChanged() }
                 try await wallet.unblock(peer: peer)
-                denyListChanged()
             }
             await lists.contactSaved(publicKey)
         }
@@ -102,11 +106,11 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             if isSaved {
                 await lists.contactRemoved(publicKey, wallet: wallet)
             }
+            defer { denyListChanged() }
             try await wallet.block(peer: peer)
             if isSaved {
                 await lists.removalEnded(publicKey)
             }
-            denyListChanged()
         }
     }
 

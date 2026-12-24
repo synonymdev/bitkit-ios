@@ -75,6 +75,8 @@ final class PaykitWalletService: Sendable {
     /// The last one, which the next goes on with after a close for the background.
     private static let closedSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)
     private static let openStore = OSAllocatedUnfairLock<PaykitWalletStore?>(initialState: nil)
+    /// What the open wallet pays with. It alone knows which payments still run, so nothing else looks its attempts up.
+    private static let openMethod = OSAllocatedUnfairLock<PaykitWalletPaymentMethod?>(initialState: nil)
 
     /// The open wallet for the calls signed with the identity's key; nil while no wallet is open.
     var signingWallet: PaykitSigningWallet? {
@@ -205,6 +207,8 @@ final class PaykitWalletService: Sendable {
     }
 
     func openAfterBackground() async {
+        // Also for a wallet that stayed open.
+        PaykitPaymentResumes.shared.returned()
         await lifecycle.resume()
     }
 
@@ -220,11 +224,13 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// Opens the wallet if the sign-in didn't, and has the feed read at once: each read resumes the payments still open, which
-    /// the payment method can look up only while the node runs.
+    /// Opens the wallet if the sign-in didn't, and has the feed read at once. The payment method can look up the payments still open
+    /// only while the node runs.
     func nodeStarted() async {
         await start()
         Self.feedWaker.wake()
+        PaykitPaymentResumes.shared.nodeStarted()
+        PaykitAttemptLookups.shared.attemptMayHaveChanged()
     }
 
     /// Whether `failure` kept the wallet closed only because a server couldn't be reached or has to be waited for.
@@ -485,6 +491,7 @@ final class PaykitWalletService: Sendable {
             closedSigningWallet.withLock { $0 = nil }
             unfinishedRestore.withLock { $0 = nil }
             feedReads.closed()
+            PaykitPaymentResumes.shared.forget()
             PaykitStoreBackups.shared.closed()
             // The screens empty, also when the wallet opens again: it can be another one, or this one restored.
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
@@ -522,6 +529,7 @@ final class PaykitWalletService: Sendable {
         await signingWallet?.callsEnded()
         closedSigningWallet.withLock { $0 = signingWallet }
         openStore.withLock { $0 = nil }
+        openMethod.withLock { $0 = nil }
     }
 
     /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.
@@ -552,7 +560,7 @@ final class PaykitWalletService: Sendable {
         try await PubkySessionService.shared.configureClient()
         return try walletHost(
             store: store, homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, identity) ? session : nil }),
-            isWalletOpen: { false }, method: PaykitWakePaymentMethod()
+            method: PaykitWakePaymentMethod()
         )
     }
 
@@ -734,34 +742,35 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// The host of the app's wallet: it pays with the app's own payment method, while the wallet is open, unless `method`
-    /// gives another.
-    static func walletHost(
-        store: PaykitWalletStore, homeserver: PaykitHomeserver, isWalletOpen: @escaping @Sendable () -> Bool,
-        method: PaymentMethod? = nil
-    ) throws -> WalletHost {
+    /// The host of the app's wallet, which pays with `method`.
+    static func walletHost(store: PaykitWalletStore, homeserver: PaykitHomeserver, method: PaymentMethod) throws -> WalletHost {
         try WalletHost(
             store: store,
             homeserver: homeserver,
-            method: method ?? PaykitWalletPaymentMethod(
-                rails: PaykitLivePaymentRails.shared,
-                onUsdtReceived: { attemptId, payer, payment in
-                    if let attemptId {
-                        PaykitWalletRequests.shared.usdtReceived(attemptId: attemptId, payment)
-                    }
-                    do {
-                        try PaykitUsdtContacts.live.set(PaykitWalletContacts.publicKey(payer), forTransfer: payment.transfer)
-                    } catch {
-                        Logger.warn("The contact of a received USDT payment not saved: \(describe(error))", context: context)
-                    }
-                },
-                onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) },
-                isWalletOpen: isWalletOpen
-            ),
+            method: method,
             declaration: PaykitWalletPaymentMethod.declaration,
             endpoints: PaykitWalletPaymentMethod.endpoints,
             // Public endpoints are signed into the app record, which only a publishing app keeps on the Homeserver.
             config: WalletConfig(publishesRecord: true)
+        )
+    }
+
+    /// The app's own payment method, which pays while the wallet is open.
+    static func paymentMethod(isWalletOpen: @escaping @Sendable () -> Bool) -> PaykitWalletPaymentMethod {
+        PaykitWalletPaymentMethod(
+            rails: PaykitLivePaymentRails.shared,
+            onUsdtReceived: { attemptId, payer, payment in
+                if let attemptId {
+                    PaykitWalletRequests.shared.usdtReceived(attemptId: attemptId, payment)
+                }
+                do {
+                    try PaykitUsdtContacts.live.set(PaykitWalletContacts.publicKey(payer), forTransfer: payment.transfer)
+                } catch {
+                    Logger.warn("The contact of a received USDT payment not saved: \(describe(error))", context: context)
+                }
+            },
+            onVerified: { PaykitWalletRequests.shared.paymentVerified(attemptId: $0, payments: $1) },
+            isWalletOpen: isWalletOpen
         )
     }
 
@@ -777,7 +786,10 @@ final class PaykitWalletService: Sendable {
         if let identity = adopted.flatMap({ PubkyPublicKeyFormat.normalized($0.pubky) }),
            let opened = try await PaykitRingWallet.open(pubky: identity, attempt: attempt)
         {
-            opens(signingWallet(opened.wallet, host: opened.host, publicKey: identity, store: opened.store), store: opened.store)
+            opens(
+                signingWallet(opened.wallet, host: opened.host, publicKey: identity, store: opened.store), store: opened.store,
+                method: opened.method
+            )
             await noteOpened(opened.wallet, identity: identity)
             return opened.wallet
         }
@@ -812,13 +824,14 @@ final class PaykitWalletService: Sendable {
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         let peer = try PaykitWalletContacts.peer(identity)
         let signerIds = PaykitSignerIdStore.backedUp(attempt, identity: peer)
-        var opensWith: (host: WalletHost, store: PaykitWalletStore)?
+        var opensWith: (host: WalletHost, store: PaykitWalletStore, method: PaykitWalletPaymentMethod)?
         let opening = PaykitWalletOpening(
             signsItself: AdoptedPubkyReference.current == nil,
             flow: {
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
-                let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), isWalletOpen: { attempt.isCurrent })
-                opensWith = (host, store)
+                let method = paymentMethod { attempt.isCurrent }
+                let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), method: method)
+                opensWith = (host, store, method)
                 return enrollmentFlow(host, store: store, attempt: attempt, identity: identity, peer: peer)
             },
             backup: {
@@ -850,7 +863,7 @@ final class PaykitWalletService: Sendable {
             let signingWallet = signingWallet(
                 opened.wallet, host: opensWith.host, publicKey: identity, signerCare: signerCare, store: opensWith.store
             )
-            opens(signingWallet, store: opensWith.store)
+            opens(signingWallet, store: opensWith.store, method: opensWith.method)
             if let unfinished = opened.unfinished {
                 unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
             }
@@ -913,11 +926,12 @@ final class PaykitWalletService: Sendable {
         )
     }
 
-    private static func opens(_ signingWallet: PaykitSigningWallet, store: PaykitWalletStore) {
+    private static func opens(_ signingWallet: PaykitSigningWallet, store: PaykitWalletStore, method: PaykitWalletPaymentMethod) {
         openSigningWallet.withLock { $0 = signingWallet }
         // `signingWallet` took over what it goes on with.
         closedSigningWallet.withLock { $0 = nil }
         openStore.withLock { $0 = store }
+        openMethod.withLock { $0 = method }
     }
 
     // MARK: - Feed
@@ -932,20 +946,28 @@ final class PaykitWalletService: Sendable {
     }
 
     static func runFeed(
-        _ wallet: NativeWallet, attempt: PaykitOpenAttempt, passes: PaykitSendPasses = sendPasses,
+        _ wallet: NativeWallet, attempt: PaykitOpenAttempt, passes: PaykitSendPasses = sendPasses, resumes: PaykitPaymentResumes = .shared,
         isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning }
     ) async {
         await withTaskGroup(of: Void.self) { beside in
             if !PaykitWalletPause.shared.stands {
                 let reads = AsyncStream<FeedRead>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let publications = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let firstRead = AsyncStream<Void>.makeStream()
                 let asks = passes.start()
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
-                beside.addTask { await followReads(reads.stream, of: wallet, isNodeRunning: isNodeRunning) }
+                beside.addTask { await followReads(reads.stream, of: wallet) }
+                beside.addTask { await openMethod.withLock { $0 }?.followOpenAttempts() }
+                beside.addTask {
+                    for await _ in firstRead.stream {}
+                    guard !Task.isCancelled else { return }
+                    await followPayments(of: wallet, resumes, isNodeRunning: isNodeRunning)
+                }
                 beside.addTask { await publish(after: publications.stream, wallet, attempt: attempt) }
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
                     if let read {
                         reads.continuation.yield(read)
+                        firstRead.continuation.finish()
                     }
                     publications.continuation.yield(read != nil)
                 }
@@ -970,13 +992,9 @@ final class PaykitWalletService: Sendable {
 
     /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought
     /// nor the next read waits for it, and goes by the last read when several came meanwhile.
-    private static func followReads(_ reads: AsyncStream<FeedRead>, of wallet: NativeWallet, isNodeRunning: @Sendable () -> Bool) async {
-        // Once while the node runs, as a payment can't be looked up without it. Its start has the feed read again.
-        var isResumeOwed = true
+    private static func followReads(_ reads: AsyncStream<FeedRead>, of wallet: NativeWallet) async {
         for await read in reads {
-            let hasNode = isNodeRunning()
-            let hasResumed = await PaykitWalletRequests.shared.afterReceive(wallet, isResumeOwed: isResumeOwed && hasNode)
-            isResumeOwed = isResumeOwed && !(hasResumed && hasNode)
+            await PaykitWalletRequests.shared.afterReceive(wallet)
             guard !Task.isCancelled else { return }
             await PaykitWalletAllowances.shared.afterReceive(wallet)
             guard !Task.isCancelled else { return }
@@ -986,6 +1004,17 @@ final class PaykitWalletService: Sendable {
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
             guard !Task.isCancelled else { return }
         }
+    }
+
+    /// Has Paykit learn how the payments ended. That holds the wallet, so the lists show first.
+    private static func followPayments(
+        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, isNodeRunning: @Sendable () -> Bool
+    ) async {
+        let requests = PaykitWalletRequests.shared
+        await resumes.run(isNodeRunning: isNodeRunning, payments: { try await requests.payments(of: wallet) }, resume: {
+            await PaykitScreenReads.shared.areDone()
+            return try await requests.resumePayments(wallet)
+        })
     }
 
     /// `reads` says of each read whether no more is left to read at once. Only then are the public endpoints brought up to date.
@@ -1011,7 +1040,7 @@ final class PaykitWalletService: Sendable {
         guard !PaykitWalletPause.shared.stands else { return }
         _ = await withDeadline(flushLimit) {
             do {
-                try await wallet.flush()
+                try await PaykitWalletReads.shared.changing { try await wallet.flush() }
             } catch WalletError.Closed {
                 // Closing the wallet ends it, and the next start sends what is left.
             } catch {
@@ -1038,6 +1067,7 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("Paykit events of a paused wallet not acknowledged: \(describe(error))", context: context)
         }
+        PaykitWalletReads.shared.expire()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
     }
@@ -1139,7 +1169,7 @@ final class PaykitWalletService: Sendable {
     /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise.
     private static func finishReconciliation(_ wallet: NativeWallet) async -> Bool {
         do {
-            switch try await wallet.finishReconciliation() {
+            switch try await PaykitWalletReads.shared.changing({ try await wallet.finishReconciliation() }) {
             case let .done(report):
                 if let report {
                     // `paymentOutcomes` has the same ones, which are handled after this read.

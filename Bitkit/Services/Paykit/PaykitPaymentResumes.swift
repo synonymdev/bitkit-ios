@@ -1,0 +1,211 @@
+import Foundation
+import Paykit
+
+/// Decides when Paykit asks the payment method how the payments ended. Paykit asks only when told to, and for that it goes through
+/// every payment it keeps while the wallet does nothing else, which takes seconds. So that happens once the wallet opened, when the
+/// app comes back to the front or online, when a payment may have ended without Paykit, and else only while one is open, after pauses
+/// that grow.
+final class PaykitPaymentResumes: @unchecked Sendable {
+    static let shared = PaykitPaymentResumes()
+
+    static let firstPause: Duration = .seconds(60)
+    static let longestPause: Duration = .seconds(5 * 60)
+
+    /// Why Paykit asks.
+    enum Reason: String {
+        /// The wallet opened for the first time since the app started, or since it was another one.
+        case opened
+        /// The app came back to the front or online.
+        case returned
+        /// The payment method learned how a payment ended that Paykit doesn't know the end of.
+        case ended
+        /// Paykit was told to pay and can't tell how the payment did.
+        case undecided
+        /// A payment was open when Paykit asked last.
+        case stillOpen
+    }
+
+    enum CallEnd {
+        /// Paykit was never told to pay.
+        case notMade
+        /// Paykit knows how the payment did, or that it made none.
+        case decided
+        case undecided
+    }
+
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let lock = NSLock()
+    private var waking: AsyncStream<Void>.Continuation?
+    private var reason: Reason?
+    private var wasOpened = false
+    /// Whether nothing was open when Paykit asked last, and it wasn't told to pay since. Kept only in memory, so an app that was
+    /// closed asks again.
+    private var isSettled = false
+    private var callsRunning = 0
+    private var callsMade = 0
+    /// Whether a call that made a payment ended since the payments were last looked at.
+    private var isPaymentNew = false
+    /// How attempts ended by the payment method, since the payments were last looked at.
+    private var reports: [String: PaykitMethodAttempt.State] = [:]
+
+    init(sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.sleep = sleep
+    }
+
+    /// The app came back to the front or online. Nothing is asked again when nothing can have changed since.
+    func returned() {
+        news { $0.reason = $0.reason ?? .returned }
+    }
+
+    /// The payment method can tell how a payment ended only while the node runs.
+    func nodeStarted() {
+        news { _ in }
+    }
+
+    func callBegan() {
+        lock.withLock { callsRunning += 1 }
+    }
+
+    func callEnded(_ end: CallEnd) {
+        news {
+            $0.callsRunning -= 1
+            guard end != .notMade else { return }
+            $0.callsMade += 1
+            $0.isSettled = false
+            $0.isPaymentNew = true
+            if end == .undecided {
+                $0.reason = .undecided
+            }
+        }
+    }
+
+    /// The payment method learned how `attempt` ended.
+    func ended(_ attempt: PaykitMethodAttempt) {
+        news { $0.reports[attempt.attemptId] = attempt.state }
+    }
+
+    /// The next wallet can be another one, or have paid on another phone.
+    func forget() {
+        lock.withLock {
+            reason = nil
+            wasOpened = false
+            isSettled = false
+            isPaymentNew = false
+            reports = [:]
+        }
+    }
+
+    private func news(_ change: (PaykitPaymentResumes) -> Void) {
+        lock.withLock {
+            change(self)
+            return waking
+        }?.yield()
+    }
+
+    /// Has Paykit ask by `resume`, one call at a time, until the task is cancelled. Begins once the wallet read its feed. Both
+    /// answer with the wallet's payments, `resume` with those after it.
+    func run(
+        isNodeRunning: () -> Bool, payments: () async throws -> [PaymentEntry], resume: () async throws -> [PaymentEntry]
+    ) async {
+        // What comes during a call needs only one more.
+        let (wakes, waking) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        lock.withLock {
+            self.waking = waking
+            reason = wasOpened ? reason ?? .returned : .opened
+            wasOpened = true
+        }
+        waking.yield()
+        var timer: Task<Void, Never>?
+        defer {
+            timer?.cancel()
+            lock.withLock { self.waking = nil }
+        }
+        var pause = Self.firstPause
+        // The attempts still open when Paykit asked last, nil while that isn't known.
+        var open: Set<String>? = []
+        // Without the node nothing is learned, but until it asked Paykit refuses to pay an open payment's request again.
+        if !isNodeRunning(), let entries = try? await payments(), entries.contains(where: \.isOpen) {
+            _ = try? await resume()
+        }
+        for await _ in wakes {
+            while isNodeRunning(), let reason = await due(open: open, payments) {
+                // Until it is known, so that a wallet that closes meanwhile asks when it opens again.
+                lock.withLock { isSettled = false }
+                guard !Task.isCancelled else { return }
+                timer?.cancel()
+                open = await ask(reason, isNodeRunning, resume)
+                pause = reason == .stillOpen ? min(pause * 2, Self.longestPause) : Self.firstPause
+                timer = open?.isEmpty == true ? nil : wake(after: pause)
+            }
+        }
+    }
+
+    private func wake(after pause: Duration) -> Task<Void, Never> {
+        Task { [sleep] in
+            guard await (try? sleep(pause)) != nil, !Task.isCancelled else { return }
+            news { $0.reason = $0.reason ?? .stillOpen }
+        }
+    }
+
+    private func ask(_ reason: Reason, _ isNodeRunning: () -> Bool, _ resume: () async throws -> [PaymentEntry]) async -> Set<String>? {
+        let callsBefore = lock.withLock { callsMade }
+        Logger.info("Paykit asks how the payments ended: \(reason.rawValue)", context: "PaykitPaymentResumes")
+        do {
+            let open = try await Set(resume().filter(\.isOpen).map(\.attemptId))
+            let hadNode = isNodeRunning()
+            lock.withLock {
+                if hadNode {
+                    isSettled = open.isEmpty && callsRunning == 0 && callsMade == callsBefore
+                } else {
+                    // It stopped meanwhile, so this may have learned nothing.
+                    self.reason = self.reason ?? reason
+                }
+            }
+            return open
+        } catch {
+            Logger.warn("Paykit couldn't ask how the payments ended: \(PaykitWalletService.describe(error))", context: "PaykitPaymentResumes")
+            return nil
+        }
+    }
+
+    /// Why Paykit has to ask now, nil when nothing can have ended without it. While it is being told to pay that waits, as it then
+    /// takes no other call.
+    private func due(open: Set<String>?, _ payments: () async throws -> [PaymentEntry]) async -> Reason? {
+        let news: (reason: Reason?, isPaymentNew: Bool, reports: [String: PaykitMethodAttempt.State]) = lock.withLock {
+            guard callsRunning == 0 else { return (nil, false, [:]) }
+            defer { (reason, isPaymentNew, reports) = (nil, false, [:]) }
+            return (reason, isPaymentNew, reports)
+        }
+        switch news.reason {
+        case .opened, .undecided, .ended:
+            return news.reason
+        case .returned:
+            if !lock.withLock({ isSettled }) {
+                return .returned
+            }
+            Logger.info("No payment can have ended since Paykit asked last", context: "PaykitPaymentResumes")
+        case .stillOpen where open == nil:
+            return .stillOpen
+        case .stillOpen, nil:
+            break
+        }
+        guard news.reason == .stillOpen || news.isPaymentNew || !news.reports.isEmpty else { return nil }
+        guard let entries = try? await payments() else { return news.reason ?? .ended }
+        // Paykit can also have begun a payment without asking the payment method about it.
+        let hasEnded = entries.contains {
+            $0.isOpen ? news.reports[$0.attemptId] != nil || open?.contains($0.attemptId) != true
+                : news.reports[$0.attemptId] == .paid && !$0.paidByMethod
+        }
+        if hasEnded {
+            return .ended
+        }
+        return news.reason == .stillOpen && entries.contains(where: \.isOpen) ? .stillOpen : nil
+    }
+}
+
+extension PaymentEntry {
+    /// Whether Paykit still has to learn how the payment ended, or to finish what follows from it.
+    var isOpen: Bool {
+        stage != .finished && stage != .abandoned
+    }
+}

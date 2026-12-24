@@ -253,6 +253,8 @@ class WalletViewModel: ObservableObject {
             coreService: coreService
         )
         let onchainObservation: @Sendable (String, Bool) async -> Void = { txid, isConfirmed in
+            // Also a transaction that no send waits for can spend the coins of a released one.
+            defer { PaykitAttemptLookups.shared.attemptMayHaveChanged() }
             let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
             do {
                 guard try await onchainAttemptService.observeTransaction(txid: txid, walletId: walletId, isConfirmed: isConfirmed) else { return }
@@ -519,10 +521,18 @@ class WalletViewModel: ObservableObject {
                         await self.refreshAfterChannelClosed(channelId: channelId, reason: reason)
                     }
 
+                case .paymentSuccessful, .paymentFailed:
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
+
                 // MARK: Onchain Transaction Events
 
-                case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
-                     .onchainTransactionReorged, .onchainTransactionEvicted:
+                case .onchainTransactionReceived, .onchainTransactionConfirmed:
+                    Task {
+                        await self.refreshAndSyncState()
+                    }
+
+                case .onchainTransactionReplaced, .onchainTransactionReorged, .onchainTransactionEvicted:
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
                     Task {
                         await self.refreshAndSyncState()
                     }

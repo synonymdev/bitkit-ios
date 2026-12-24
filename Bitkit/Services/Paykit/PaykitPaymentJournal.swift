@@ -126,13 +126,22 @@ struct PaykitMethodJournalFile: PaykitMethodJournalStoring {
 /// The method's attempts by Paykit attempt ID. Every write reaches the file before it returns.
 final class PaykitMethodJournal: @unchecked Sendable {
     /// The only one over the wallet's file: a second would have its own lock, and could write over an attempt just saved.
-    static let live = PaykitMethodJournal(store: PaykitMethodJournalFile.live)
+    static let live = PaykitMethodJournal(store: PaykitMethodJournalFile.live) { attempt in
+        if attempt.state == .submitting {
+            PaykitAttemptLookups.shared.attemptMayHaveChanged()
+        } else {
+            PaykitPaymentResumes.shared.ended(attempt)
+        }
+    }
 
     private let store: PaykitMethodJournalStoring
     private let lock = NSLock()
+    /// Told of each attempt that began or ended.
+    private let changed: @Sendable (PaykitMethodAttempt) -> Void
 
-    init(store: PaykitMethodJournalStoring) {
+    init(store: PaykitMethodJournalStoring, changed: @escaping @Sendable (PaykitMethodAttempt) -> Void = { _ in }) {
         self.store = store
+        self.changed = changed
     }
 
     func attempt(_ attemptId: String) throws -> PaykitMethodAttempt? {
@@ -259,25 +268,34 @@ final class PaykitMethodJournal: @unchecked Sendable {
 
     /// Saves `attempt` unless one with its ID is saved already; returns the saved one.
     func begin(_ attempt: PaykitMethodAttempt) throws -> (attempt: PaykitMethodAttempt, isNew: Bool) {
-        try lock.withLock {
+        let begun = try lock.withLock {
             var attempts = try store.load()
             if let saved = attempts.first(where: { $0.attemptId == attempt.attemptId }) {
-                return (saved, false)
+                return (attempt: saved, isNew: false)
             }
             attempts.append(attempt)
             try store.save(attempts)
-            return (attempt, true)
+            return (attempt: attempt, isNew: true)
         }
+        if begun.isNew {
+            changed(begun.attempt)
+        }
+        return begun
     }
 
     @discardableResult
     func update(_ attemptId: String, _ change: (inout PaykitMethodAttempt) -> Void) throws -> PaykitMethodAttempt? {
-        try lock.withLock {
+        let (updated, hasEnded): (PaykitMethodAttempt?, Bool) = try lock.withLock {
             var attempts = try store.load()
-            guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return nil }
+            guard let index = attempts.firstIndex(where: { $0.attemptId == attemptId }) else { return (nil, false) }
+            let state = attempts[index].state
             change(&attempts[index])
             try store.save(attempts)
-            return attempts[index]
+            return (attempts[index], attempts[index].state != state)
         }
+        if let updated, hasEnded {
+            changed(updated)
+        }
+        return updated
     }
 }

@@ -3,6 +3,7 @@ import BitkitCore
 import Foundation
 import os
 import Paykit
+import XCTest
 
 /// In-memory stores and pointer-free FFI fakes shared by the Paykit request and payment tests.
 final class PaykitMemoryJournalStore: PaykitMethodJournalStoring, @unchecked Sendable {
@@ -446,5 +447,39 @@ enum PaykitPaymentEnd: CaseIterable {
         case .walletCloses:
             return try await PaykitRailCancellation.$isWalletOpen.withValue(isFirst, operation: pay)
         }
+    }
+}
+
+extension XCTestCase {
+    /// Checks that `change` has the payment method look up its attempts still open.
+    func assertLooksUpOpenAttempts(
+        _ message: String = "", line: UInt = #line, isolation _: isolated (any Actor)? = #isolation, _ change: () async throws -> Void
+    ) async throws {
+        let looks = OSAllocatedUnfairLock(initialState: 0)
+        let lookups = Task.detached {
+            await PaykitAttemptLookups.shared.run(open: {
+                looks.withLock { $0 += 1 }
+                return []
+            }, lookUp: { _ in })
+        }
+        func reaches(_ count: Int) async throws -> Bool {
+            for _ in 0 ..< 500 where looks.withLock({ $0 }) < count {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return looks.withLock { $0 } >= count
+        }
+        let result: Result<Bool, Error>
+        do {
+            let isStarted = try await reaches(1)
+            XCTAssertTrue(isStarted, "They are looked up at the start", line: line)
+            try await change()
+            result = try await .success(reaches(2))
+        } catch {
+            result = .failure(error)
+        }
+        // The next one can run only after it.
+        lookups.cancel()
+        await lookups.value
+        XCTAssertTrue(try result.get(), message, line: line)
     }
 }

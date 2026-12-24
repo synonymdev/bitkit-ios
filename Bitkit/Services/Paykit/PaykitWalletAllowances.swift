@@ -236,6 +236,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
     private let storeChanged: @Sendable () -> Void
     private let isAway: @Sendable () -> Bool
+    private let reads = PaykitWalletReads.shared
     private let lock = NSLock()
     private var alarm: DispatchAlarm?
     /// Offers the user was told about, so one whose mark couldn't be cleared isn't told again after every read.
@@ -251,7 +252,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         automaticPayments: PaykitAutomaticPayments = .shared,
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
-        storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
+        storeChanged: @escaping @Sendable () -> Void = {
+            PaykitWalletReads.shared.expire()
+            PaykitStoreBackups.shared.changed()
+        },
         isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
         self.isAway = isAway
@@ -304,7 +308,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let identity = identity()
         let sent: SentAllowance
         do {
-            sent = try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true)
+            sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
         } catch let error as WalletError {
             guard case .OutcomeUnknown = error else { throw error }
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -357,9 +361,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let wallet = try await openWallet()
         if allowance.isAllower {
             try await automaticPayments.leaveOpenRequests()
-            _ = try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true)
+            _ = try await reads.changing { try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true) }
         } else {
-            _ = try await wallet.acceptAllowance(record: allowance.record)
+            _ = try await reads.changing { try await wallet.acceptAllowance(record: allowance.record) }
         }
         storeChanged()
         if allowance.isAllower {
@@ -374,7 +378,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private func rejectNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
-        _ = try await wallet.rejectAllowance(record: allowance.record)
+        _ = try await reads.changing { try await wallet.rejectAllowance(record: allowance.record) }
         storeChanged()
         notifyChanged()
     }
@@ -385,7 +389,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private func endNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
-        _ = try await wallet.endAllowance(record: allowance.record)
+        _ = try await reads.changing { try await wallet.endAllowance(record: allowance.record) }
         storeChanged()
         await automaticPayments.payWaiting()
         notifyChanged()
@@ -531,7 +535,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             // A feed that teardown cancelled resumes nothing more on the closing wallet.
             guard !Task.isCancelled else { return }
             do {
-                try await wallet.resumeAllowanceExecutor(record: allowance.record)
+                try await reads.changing { try await wallet.resumeAllowanceExecutor(record: allowance.record) }
                 storeChanged()
             } catch {
                 if Self.isNotResumed(error) {
@@ -553,7 +557,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard !Task.isCancelled, isEnabled() else { return }
             do {
                 try mutateState { $0.unannouncedOffers.insert(offer.record.hex) }
-                _ = try await wallet.acceptAllowance(record: offer.record)
+                _ = try await reads.changing { try await wallet.acceptAllowance(record: offer.record) }
                 storeChanged()
             } catch {
                 Logger.warn("Offered Allowance not accepted: \(PaykitWalletService.describe(error))", context: Self.context)
