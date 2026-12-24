@@ -1,6 +1,7 @@
 @testable import Bitkit
 import enum BitkitCore.PubkyError
 import struct BitkitCore.PubkyGrantSession
+import struct BitkitCore.PubkyProfileSnapshot
 import Combine
 import os
 import enum Paykit.WalletError
@@ -2970,6 +2971,182 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// pubky.app takes a picture only for a profile that is there. One that fails leaves the new profile without a picture.
+    @MainActor
+    func testANewProfileIsStoredBeforeItsPicture() async throws {
+        enum Failure { case upload, save }
+        for failure in [nil, Failure.upload, .save] {
+            let name = failure.map { "\($0) fails" } ?? "nothing fails"
+            try await withPictureProfile { io, publish, makeManager in
+                let manager = makeManager { data, identity in
+                    if failure == .save, data.image != nil {
+                        throw ProfilePublicationError()
+                    }
+                    try await publish(data, identity)
+                } _: { _, identity in
+                    XCTAssertEqual(identity, ringKeyA, name)
+                    if failure == .upload {
+                        throw AvatarUploadError()
+                    }
+                }
+                var endpointsPublished = 0
+                PubkyProfileManager.publishPublicEndpoints = { endpointsPublished += 1 }
+
+                try await manager.createIdentity(
+                    name: "Alice", bio: "", links: [], tags: ["friend"], avatarImage: makeAvatarImage(),
+                    loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                )
+
+                let published = await io.published
+                XCTAssertEqual(published.map(\.revision), failure == nil ? [nil, "r1"] : [nil], name)
+                XCTAssertEqual(published.map(\.update.image), failure == nil ? [nil, uploadedAvatarUri] : [nil], name)
+                XCTAssertEqual(manager.profile?.name, "Alice", name)
+                XCTAssertEqual(manager.profile?.tags, ["friend"], name)
+                XCTAssertEqual(manager.profile?.imageUrl, failure == nil ? uploadedAvatarUri : nil, name)
+                XCTAssertEqual(manager.profile?.revision, failure == nil ? "r2" : "r1", name)
+                XCTAssertTrue(manager.isAuthenticated, name)
+                XCTAssertFalse(manager.isProfileSetupPending, name)
+                XCTAssertEqual(endpointsPublished, 1, name)
+            }
+        }
+    }
+
+    @MainActor
+    func testAProfileThatIsThereIsWrittenOnceWithItsNewPicture() async throws {
+        let stored = PubkyProfileSnapshot(
+            publicKey: ringKeyA, profile: .init(name: "Alice", bio: nil, image: nil, links: [], status: nil), revision: "r0", fetchedAt: ""
+        )
+        for uploadFails in [true, false] {
+            try await withPictureProfile(stored: stored) { io, publish, makeManager in
+                let manager = makeManager(publish) { _, _ in
+                    if uploadFails {
+                        throw AvatarUploadError()
+                    }
+                }
+                func create() async throws {
+                    try await manager.createIdentity(
+                        name: "Alice", bio: "", links: [], baseRevision: "r0", avatarImage: makeAvatarImage(),
+                        loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                    )
+                }
+
+                if uploadFails {
+                    await XCTAssertThrowsErrorAsync { try await create() }
+                } else {
+                    try await create()
+                }
+
+                let published = await io.published
+                XCTAssertEqual(published.map(\.revision), uploadFails ? [] : ["r0"])
+                XCTAssertEqual(published.map(\.update.image), uploadFails ? [] : [uploadedAvatarUri])
+                XCTAssertEqual(manager.isProfileSetupPending, uploadFails)
+            }
+        }
+    }
+
+    @MainActor
+    func testALatePictureChangesNothingAfterASignOut() async throws {
+        try await withPictureProfile { _, publish, makeManager in
+            let uploads = AvatarUploads()
+            await uploads.hold()
+            let manager = makeManager(publish) { _ = try await uploads.upload($0, expectedIdentity: $1) }
+            let avatar = makeAvatarImage()
+            let creation = Task {
+                try await manager.createIdentity(
+                    name: "Alice", bio: "", links: [], avatarImage: avatar, loadStoredSecretKey: { "key" }, signIn: { _ in ringKeyA }
+                )
+            }
+            await uploads.waitUntilHeld(1)
+            XCTAssertEqual(manager.profile?.name, "Alice", "Stored already")
+
+            try await manager.signOut(performSessionCleanup: {})
+            await uploads.release()
+            try await creation.value
+
+            XCTAssertNil(manager.publicKey)
+            XCTAssertNil(manager.profile)
+            XCTAssertFalse(manager.isProfileSetupPending)
+        }
+    }
+
+    /// A profile that is still only in Bitkit's own copy has none on pubky.app yet. A failed picture is told there, as the user
+    /// is on the form, whose next save goes on from the profile now stored.
+    @MainActor
+    func testAnEditOfAProfileNotYetOnPubkyAppStoresItBeforeItsPicture() async throws {
+        for uploadFails in [true, false] {
+            try await withPictureProfile { io, publish, makeManager in
+                let manager = makeManager(publish) { _, _ in
+                    if uploadFails {
+                        throw AvatarUploadError()
+                    }
+                }
+                manager.publicKey = ringKeyA
+                func edit() async throws -> Bool {
+                    try await manager.saveProfile(name: "Alice", bio: "new bio", links: [], tags: ["friend"], avatarImage: makeAvatarImage())
+                }
+
+                if uploadFails {
+                    await XCTAssertThrowsErrorAsync { try await edit() }
+                } else {
+                    let isSaved = try await edit()
+                    XCTAssertTrue(isSaved)
+                }
+
+                let published = await io.published
+                XCTAssertEqual(published.map(\.revision), uploadFails ? [nil] : [nil, "r1"])
+                XCTAssertEqual(published.map(\.update.image), uploadFails ? [nil] : [nil, uploadedAvatarUri])
+                XCTAssertEqual(manager.profile?.revision, uploadFails ? "r1" : "r2")
+                XCTAssertEqual(manager.profile?.bio, "new bio")
+                XCTAssertEqual(manager.profile?.tags, ["friend"])
+                XCTAssertEqual(manager.profile?.imageUrl, uploadFails ? nil : uploadedAvatarUri)
+            }
+        }
+    }
+
+    /// Runs `body` with a homeserver that holds `stored` for `ringKeyA`, the store's save to it, and what makes a manager whose
+    /// uploads the homeserver refuses without a profile, as pubky.app's are.
+    @MainActor
+    private func withPictureProfile(
+        stored: PubkyProfileSnapshot? = nil,
+        _ body: (
+            _ io: ProfileIOStub,
+            _ publish: @escaping PubkyProfileManager.ProfilePublisher,
+            _ makeManager: (
+                _ publisher: @escaping PubkyProfileManager.ProfilePublisher,
+                _ upload: @escaping @Sendable (Data, String?) async throws -> Void
+            ) -> PubkyProfileManager
+        ) async throws -> Void
+    ) async throws {
+        snapshotAppDefaults(PubkyAppProfileStore.pubkyAppProfileOwnersKey, PubkyAppProfileStore.pubkyAppAvatarPendingKey)
+        try await withRestoredProfileDefaults {
+            let publishEndpoints = PubkyProfileManager.publishPublicEndpoints
+            defer { PubkyProfileManager.publishPublicEndpoints = publishEndpoints }
+            PubkyProfileManager.publishPublicEndpoints = {}
+            UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+            let io = ProfileIOStub(copy: .success(nil), pubkyProfile: stored)
+            let profileIO = io.profileIO(signedIn: ringKeyA)
+            let store = PubkyAppProfileStore(profileIO: profileIO)
+            if stored != nil {
+                _ = try await store.load(publicKey: ringKeyA)
+            }
+            try await withStoredSessionSecret {
+                try await body(io, { try await store.save($0, expectedIdentity: $1) }) { publisher, upload in
+                    PubkyProfileManager(
+                        profilePublisher: publisher,
+                        savedProfile: { await store.savedProfile(saveId: $0) },
+                        avatarUploader: { data, identity in
+                            guard try await profileIO.fetchPubkyProfile(ringKeyA) != nil else {
+                                throw PubkyError.InvalidInput(reason: "publish the Pubky app profile before its avatar")
+                            }
+                            try await upload(data, identity)
+                            return uploadedAvatarUri
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     @MainActor
     func testCreateIdentityPreservesUnreadTagsFromTheRestoreFormAfterRefresh() async throws {
         try await withRestoredProfileDefaults {
@@ -3790,7 +3967,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     await manager.loadProfile()
 
                     let save = Task {
-                        try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: avatar)
+                        try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: avatar, baseRevision: "r1")
                     }
                     await uploads.waitUntilHeld(1)
                     manager.clearAuthenticatedStateForTesting()
@@ -3839,7 +4016,14 @@ final class PubkyProfileManagerTests: XCTestCase {
                     await manager.loadProfile()
 
                     let save = Task {
-                        try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: withAvatar ? avatar : nil)
+                        try await manager.saveProfile(
+                            name: "Alice",
+                            bio: "bio",
+                            links: [],
+                            tags: ["friend"],
+                            avatarImage: withAvatar ? avatar : nil,
+                            baseRevision: "r1"
+                        )
                     }
                     await publications.waitUntilHeld(1)
                     manager.clearAuthenticatedStateForTesting()
@@ -3920,7 +4104,8 @@ final class PubkyProfileManagerTests: XCTestCase {
                     bio: "new bio",
                     links: [],
                     tags: ["friend"],
-                    avatarImage: makeAvatarImage()
+                    avatarImage: makeAvatarImage(),
+                    baseRevision: "r1"
                 )
 
                 XCTAssertFalse(isSaved, "Nothing is reported saved, so no toast shows and the screen does not navigate")
@@ -3948,7 +4133,14 @@ final class PubkyProfileManagerTests: XCTestCase {
                 await manager.loadProfile()
 
                 do {
-                    _ = try await manager.saveProfile(name: "Alice", bio: "new bio", links: [], tags: [], avatarImage: makeAvatarImage())
+                    _ = try await manager.saveProfile(
+                        name: "Alice",
+                        bio: "new bio",
+                        links: [],
+                        tags: [],
+                        avatarImage: makeAvatarImage(),
+                        baseRevision: "r1"
+                    )
                     XCTFail("Expected the upload's error")
                 } catch {
                     XCTAssertEqual(error.localizedDescription, NoLiveSessionUploadError().localizedDescription)
@@ -3980,7 +4172,8 @@ final class PubkyProfileManagerTests: XCTestCase {
                     bio: "new bio",
                     links: [],
                     tags: ["friend"],
-                    avatarImage: makeAvatarImage()
+                    avatarImage: makeAvatarImage(),
+                    baseRevision: "r1"
                 )
 
                 XCTAssertTrue(isSaved)
@@ -4034,7 +4227,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 let avatar = makeAvatarImage()
 
                 let save = Task {
-                    try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: avatar)
+                    try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: avatar, baseRevision: "r1")
                 }
                 await uploads.waitUntilHeld(1)
                 await stub.release(request: 1)
@@ -4079,7 +4272,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                     let manager = try await makeManagerAdoptingARemovedRingProfile(stub: stub, publications: publications, uploads: uploads)
 
                     let save = Task {
-                        try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: avatar)
+                        try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: avatar, baseRevision: "r1")
                     }
                     await uploads.waitUntilHeld(1)
                     if droppedRefreshLandsFirst {
@@ -4130,7 +4323,7 @@ final class PubkyProfileManagerTests: XCTestCase {
                 let avatar = makeAvatarImage()
 
                 let save = Task {
-                    try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: avatar)
+                    try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend"], avatarImage: avatar, baseRevision: "r1")
                 }
                 await uploads.waitUntilHeld(1)
                 manager.clearAuthenticatedStateForTesting()
@@ -4174,7 +4367,14 @@ final class PubkyProfileManagerTests: XCTestCase {
                     await publications.waitUntilHeld(1)
                     await uploads.hold()
                     let avatarEdit = Task {
-                        try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend", "work"], avatarImage: avatar)
+                        try await manager.saveProfile(
+                            name: "Alice",
+                            bio: "bio",
+                            links: [],
+                            tags: ["friend", "work"],
+                            avatarImage: avatar,
+                            baseRevision: "r1"
+                        )
                     }
                     await uploads.waitUntilHeld(1)
 
@@ -4241,7 +4441,14 @@ final class PubkyProfileManagerTests: XCTestCase {
                     await publications.waitUntilHeld(1)
                     await uploads.hold()
                     let avatarEdit = Task {
-                        try await manager.saveProfile(name: "Alice", bio: "bio", links: [], tags: ["friend", "work"], avatarImage: avatar)
+                        try await manager.saveProfile(
+                            name: "Alice",
+                            bio: "bio",
+                            links: [],
+                            tags: ["friend", "work"],
+                            avatarImage: avatar,
+                            baseRevision: "r1"
+                        )
                     }
                     await uploads.waitUntilHeld(1)
 

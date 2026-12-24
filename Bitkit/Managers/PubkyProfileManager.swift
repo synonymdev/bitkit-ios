@@ -63,6 +63,7 @@ class PubkyProfileManager: ObservableObject {
 
     typealias RemoteProfileResolver = @Sendable (String) async throws -> PubkyProfile
     typealias ProfilePublisher = @Sendable (_ profile: PubkyProfileData, _ expectedIdentity: String?) async throws -> Void
+    typealias SavedProfile = @Sendable (_ saveId: UUID) async -> PubkyProfile?
     typealias AvatarUploader = @Sendable (_ jpegData: Data, _ expectedIdentity: String?) async throws -> String
     typealias ProfileDeleter = @Sendable (_ expectedIdentity: String) async throws -> Void
     typealias ActiveSubscriptionEnds = @Sendable () async throws -> [Date?]
@@ -156,6 +157,8 @@ class PubkyProfileManager: ObservableObject {
     private static var identityClears = 0
     private let remoteProfileResolver: RemoteProfileResolver
     private let profilePublisher: ProfilePublisher
+    /// The profile a publication stored, by the id its data carried.
+    private let savedProfile: SavedProfile
     private let avatarUploader: AvatarUploader
     private let profileDeleter: ProfileDeleter
     /// When each subscription that still runs ends, nil for one without an end; none while no Paykit wallet is open, which
@@ -230,6 +233,7 @@ class PubkyProfileManager: ObservableObject {
         profilePublisher: @escaping ProfilePublisher = {
             try await PubkyAppProfileStore.shared.save($0, expectedIdentity: $1)
         },
+        savedProfile: @escaping SavedProfile = { await PubkyAppProfileStore.shared.savedProfile(saveId: $0) },
         avatarUploader: @escaping AvatarUploader = {
             try await PubkyAppProfileStore.shared.uploadAvatar($0, expectedIdentity: $1)
         },
@@ -247,6 +251,7 @@ class PubkyProfileManager: ObservableObject {
     ) {
         self.remoteProfileResolver = remoteProfileResolver
         self.profilePublisher = profilePublisher
+        self.savedProfile = savedProfile
         self.avatarUploader = avatarUploader
         self.profileDeleter = profileDeleter
         self.activeSubscriptionEnds = activeSubscriptionEnds
@@ -626,13 +631,6 @@ class PubkyProfileManager: ObservableObject {
 
         let decoder = JSONDecoder()
         return try decoder.decode(HomegateResponse.self, from: data)
-    }
-
-    /// Upload an avatar image to the user's homeserver blob storage. Returns the `pubky://` URI.
-    private func uploadAvatar(image: UIImage) async throws -> String {
-        _ = try activeSessionSecret()
-        let imageData = try compressAvatar(image)
-        return try await avatarUploader(imageData, nil)
     }
 
     private func compressAvatar(_ image: UIImage, maxSize: CGFloat = 400) throws -> Data {
@@ -1080,9 +1078,11 @@ class PubkyProfileManager: ObservableObject {
         baseTagsUnread: Bool,
         avatarImage: UIImage?
     ) async throws {
+        // pubky.app takes a picture only for a profile that is there, so one it doesn't have yet gets its picture afterwards.
+        let isOnPubkyApp = baseRevision != nil
         var avatarUri: String?
-        if let avatarImage {
-            avatarUri = try await uploadAvatar(image: avatarImage)
+        if let avatarImage, isOnPubkyApp {
+            avatarUri = try await avatarUploader(compressAvatar(avatarImage), publicKey)
         }
         let imageUrl = Self.resolvedImageUrl(newImageUrl: avatarUri, existingImageUrl: existingImageUrl)
 
@@ -1116,6 +1116,34 @@ class PubkyProfileManager: ObservableObject {
         commitProfile(createdProfile)
         endProfileSetup()
         Self.removeV01EndpointsOnce(publicKey)
+        if let avatarImage, !isOnPubkyApp {
+            await addAvatar(avatarImage, to: createdProfile, tags: tags)
+        }
+    }
+
+    /// Gives a profile just created its picture. One whose only miss is the picture is created all the same, as with its tags;
+    /// the picture can be set again from Edit Profile.
+    private func addAvatar(_ avatarImage: UIImage, to createdProfile: PubkyProfile, tags: [String]) async {
+        let revision = Self.sessionRevision
+        do {
+            let imageUrl = try await avatarUploader(compressAvatar(avatarImage), createdProfile.publicKey)
+            let (savedProfile, _) = try await writeProfile(
+                name: createdProfile.name,
+                bio: createdProfile.bio,
+                imageUrl: imageUrl,
+                links: createdProfile.links,
+                tags: tags,
+                baseRevision: createdProfile.revision,
+                baseTagsUnread: createdProfile.tagsUnread,
+                expectedIdentity: createdProfile.publicKey
+            )
+            // A sign-out or another sign-in meanwhile owns the state now.
+            guard revision == Self.sessionRevision else { return }
+            commitProfile(savedProfile ?? createdProfile.withImageUrl(imageUrl))
+            Self.notifyAppStateBackupChanged()
+        } catch {
+            Logger.warn("Created the profile without its picture: \(error)", context: "PubkyProfileManager")
+        }
     }
 
     func approveSignupAuth(request: PubkyAuthRequest) async throws {
@@ -1222,10 +1250,11 @@ class PubkyProfileManager: ObservableObject {
         }
     }
 
-    /// Saves an edit to the signed-in profile, uploading `avatarImage` first when there is one, and returns whether it was
-    /// saved. The edit belongs to the session it was started in, bound before it uploads anything. Once that session ends
-    /// or changes, or nothing is signed in, it stops quietly and returns false: it reports no error, the upload and the
-    /// publication each write nothing once another identity is signed in, and the profile and setup state stay as they are.
+    /// Saves an edit to the signed-in profile, uploading `avatarImage` first when there is one, unless pubky.app has no
+    /// profile to take it yet, and returns whether it was saved. The edit belongs to the session it was started in, bound
+    /// before it uploads anything. Once that session ends or changes, or nothing is signed in, it stops quietly and returns
+    /// false: it reports no error, the upload and the publication each write nothing once another identity is signed in, and
+    /// the profile and setup state stay as they are.
     @discardableResult
     func saveProfile(
         name: String,
@@ -1302,6 +1331,29 @@ class PubkyProfileManager: ObservableObject {
         baseTagsUnread: Bool,
         session: SignedInSession
     ) async throws -> Bool {
+        var (name, bio, links) = (name, bio, links)
+        var (baseRevision, baseTagsUnread) = (baseRevision, baseTagsUnread)
+        // pubky.app takes a picture only for a profile that is there, so one that is only in Bitkit's own copy is stored first.
+        if avatarImage != nil, baseRevision == nil {
+            do {
+                guard try await publishProfileEdit(
+                    name: name,
+                    bio: bio,
+                    links: links,
+                    tags: tags,
+                    newImageUrl: nil,
+                    baseRevision: nil,
+                    baseTagsUnread: baseTagsUnread,
+                    session: session
+                ) else { return false }
+            } catch PubkyAppProfileError.tagsNotSaved {
+                // They go out again with the picture.
+            }
+            if let stored = profile {
+                (name, bio, links) = (stored.name, stored.bio, stored.links)
+                (baseRevision, baseTagsUnread) = (stored.revision, stored.tagsUnread)
+            }
+        }
         var newImageUrl: String?
         if let avatarImage {
             do {
@@ -1473,9 +1525,9 @@ class PubkyProfileManager: ObservableObject {
             }.value
         } catch let PubkyAppProfileError.tagsNotSaved(revision) {
             // The other fields are on pubky.app; the caller decides what that means for its flow.
-            return await (PubkyAppProfileStore.shared.savedProfile(saveId: saveId), revision)
+            return await (savedProfile(saveId), revision)
         }
-        return await (PubkyAppProfileStore.shared.savedProfile(saveId: saveId), nil)
+        return await (savedProfile(saveId), nil)
     }
 
     private func discardAbandonedSession() async {

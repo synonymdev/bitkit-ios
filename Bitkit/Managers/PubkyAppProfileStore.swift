@@ -347,7 +347,7 @@ actor PubkyAppProfileStore {
     }
 
     /// The profile a save stored, by the id its data carried; read once.
-    func savedProfile(saveId: UUID) -> PubkyProfile? {
+    func savedProfile(saveId: UUID) async -> PubkyProfile? {
         savedProfiles.removeValue(forKey: saveId)
     }
 

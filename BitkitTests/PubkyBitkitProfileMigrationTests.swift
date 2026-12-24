@@ -435,7 +435,7 @@ final class PubkyBitkitProfileMigrationTests: XCTestCase {
     }
 }
 
-private actor ProfileIOStub {
+actor ProfileIOStub {
     private var copy: Result<PubkyProfileData?, Error>
     private var pubkyProfile: PubkyProfileSnapshot?
     private let copyWriteError: Error?
