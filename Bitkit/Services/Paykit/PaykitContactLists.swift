@@ -66,14 +66,25 @@ struct PaykitContactListRecords: Codable, Equatable {
     /// Whose lists these are: another app of the identity gave its contacts none.
     var appId: Data?
     var lists: [String: List] = [:]
-    /// Removed contacts whose list Paykit still has to take back.
+    /// Removed contacts whose list Paykit still has to take back, until one saved again got the next.
     var withdrawing: Set<String> = []
     /// By contact, the newest last. A list that was replaced or withdrawn can still be paid until its invoice expires.
     var paymentHashes: [String: [String]] = [:]
+    /// Contacts who ever sent this app a list, also after they were removed.
+    var senders: Set<String>?
+
+    /// Starts anew for another identity, and without the lists of an app of it that was removed since.
+    mutating func begin(for identity: String, appId: Data) {
+        if self.identity != identity {
+            self = PaykitContactListRecords(identity: identity)
+        }
+        if self.appId != appId {
+            (self.appId, lists, withdrawing, senders) = (appId, [:], [], nil)
+        }
+    }
 
     mutating func give(_ list: List, to contact: String) {
         lists[contact] = list
-        withdrawing.remove(contact)
         if let hash = list.invoice?.paymentHash {
             paymentHashes[contact] = (paymentHashes[contact, default: []] + [hash]).suffix(Self.keptPaymentHashes)
         }
@@ -193,6 +204,8 @@ actor PaykitContactLists {
     }
 
     struct Sources: Sendable {
+        /// Names the open wallet's identity and app from before its first read of the feed.
+        var enrollment: @Sendable () throws -> PaykitEnrollmentState?
         /// Whether the wallet can give out addresses now: its node runs and synced since it started, with the app open.
         var isReady: @Sendable () async -> Bool
         var rails: @Sendable () async -> Rails
@@ -459,8 +472,9 @@ actor PaykitContactLists {
     /// Tries again to take back the lists of removed contacts, who could pay them until they expire.
     private func repeatWithdrawals(except contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         for contact in try file.load().withdrawing.subtracting(contacts).sorted() {
-            // Saved or removed meanwhile, or tried a moment ago.
-            guard try file.load().withdrawing.contains(contact), !removed.contains(contact), canTry(contact) else { continue }
+            // Removed or being saved meanwhile, or tried a moment ago.
+            guard try file.load().withdrawing.contains(contact), added[contact] == nil, !removed.contains(contact), canTry(contact)
+            else { continue }
             let isKept = await withdrawList(of: contact, wallet)
             try attempt.check()
             retries[contact] = isKept ? nil : Retry(after: retries[contact], now: sources.now())
@@ -512,17 +526,12 @@ actor PaykitContactLists {
         let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
         let appId = try await wallet.appId()
         try attempt.check()
-        try file.update {
-            if $0.identity != identity {
-                $0 = PaykitContactListRecords(identity: identity)
-            }
-            if $0.appId != appId {
-                ($0.appId, $0.lists, $0.withdrawing) = (appId, [:], [])
-            }
-        }
+        try file.update { $0.begin(for: identity, appId: appId) }
         try await sendFirstLists(wallet, attempt)
         removed.subtract(endedRemovals)
         endedRemovals = []
+        // The end of the save starts the pass that sends the list just made, so nothing else holds that one up.
+        guard added.isEmpty else { return }
         let contacts = try await readContacts(wallet)
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
@@ -758,6 +767,8 @@ actor PaykitContactLists {
                 try file.update { records in
                     if records.lists[contact] == sent {
                         records.lists[contact]?.isSent = true
+                        // Paykit replaced the one still to be taken back.
+                        records.withdrawing.remove(contact)
                     }
                     // Paykit took the address, so it never held the list with the invoice before, which nobody can pay.
                     if sent.invoice != kept.invoice, let replaced = kept.invoice?.paymentHash {
@@ -776,6 +787,29 @@ actor PaykitContactLists {
     }
 
     // MARK: - Reads
+
+    /// Remembers who sent this app a list: Paykit answers the same for a used-up list as for none at all. Whose it is comes from
+    /// the enrollment, since the wallet would answer only after the call that holds it.
+    nonisolated func listsReceived(from senders: [Data]) {
+        guard !senders.isEmpty else { return }
+        do {
+            guard let enrollment = try sources.enrollment(), let owner = enrollment.identity, let appId = enrollment.appId else { return }
+            // Written as in a pass, which starts anew for another identity.
+            let identity = try PaykitWalletContacts.publicKey(PaykitWalletContacts.peer(owner))
+            let keys = try senders.map { try Self.key(PaykitWalletContacts.publicKey($0)) }
+            try file.update {
+                $0.begin(for: identity, appId: appId)
+                $0.senders = ($0.senders ?? []).union(keys)
+            }
+        } catch {
+            Logger.warn("Who sent a private payment list not kept: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
+    /// Whether the contact ever sent a list to this app of the identity.
+    nonisolated func hasSentList(_ publicKey: String) -> Bool {
+        (try? file.load())?.senders?.contains(Self.key(publicKey)) ?? false
+    }
 
     /// Whether `wallet` has the contact, by what the lists last read of its contacts.
     func isContact(_ publicKey: String, in wallet: PaykitListsWallet) async throws -> Bool {
@@ -890,6 +924,7 @@ actor PaykitContactLists {
 
 extension PaykitContactLists.Sources {
     static let live = PaykitContactLists.Sources(
+        enrollment: { try KeychainPaykitEnrollmentStateStore().load() },
         isReady: { await PaykitContactLists.isWalletReady() },
         rails: { await PaykitContactLists.Rails.live() },
         newInvoice: { try await PaykitContactLists.newInvoice() },

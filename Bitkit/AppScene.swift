@@ -1732,14 +1732,8 @@ struct AppScene: View {
             markPaymentRequestShown(request)
             app.toast(error)
             return nil
-        } catch where PaykitWalletPause.isRefusal(error) {
-            return .walletPaused
-        } catch let error as WalletError {
-            return PaymentRequestObstacle(refusal: PaykitWalletRequests.failure(of: error)?.code())
-        } catch is CancellationError {
-            return nil
         } catch {
-            return .unavailable
+            return PaymentRequestObstacle(opening: error)
         }
     }
 

@@ -387,6 +387,8 @@ protocol PaykitRequestsHost: Sendable {
     func destinations(ofContact publicKey: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination]
     /// Whether the wallet has the contact, so its public endpoints are no substitute for its private list.
     func isContact(_ publicKey: String) async throws -> Bool
+    /// Whether the contact ever sent this wallet a private list, which may be used up or expired by now.
+    func hasSentList(_ publicKey: String) -> Bool
     /// Yields each time a private list of the contact arrives, from this call until `wait` is over.
     func listArrivals(from publicKey: String, within wait: Duration) -> AsyncStream<Void>
     /// Pays a contact without a request exactly as the user approved it.
@@ -485,6 +487,10 @@ extension PaykitRequestsHost {
 
     func isContact(_: String) async throws -> Bool {
         throw PaykitRequestsError.walletUnavailable
+    }
+
+    func hasSentList(_: String) -> Bool {
+        false
     }
 
     func listArrivals(from _: String, within _: Duration) -> AsyncStream<Void> {

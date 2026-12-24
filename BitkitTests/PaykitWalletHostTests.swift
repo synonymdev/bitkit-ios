@@ -3282,16 +3282,20 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertFalse(PaykitWalletPause.shared.stands, "It is the other identity's wallet that stood still")
     }
 
-    func testANewAppsFirstReadOfTheFeedIsKept() async throws {
-        let store = KeychainPaykitEnrollmentStateStore()
+    private func restoreEnrollmentAfterTest() throws {
         let saved = try Keychain.load(key: .paykitEnrollment)
-        defer {
+        addTeardownBlock {
             if let saved {
-                try? Keychain.upsert(key: .paykitEnrollment, data: saved)
+                try Keychain.upsert(key: .paykitEnrollment, data: saved)
             } else {
-                try? Keychain.delete(key: .paykitEnrollment)
+                try Keychain.delete(key: .paykitEnrollment)
             }
         }
+    }
+
+    func testANewAppsFirstReadOfTheFeedIsKept() async throws {
+        let store = KeychainPaykitEnrollmentStateStore()
+        try restoreEnrollmentAfterTest()
         var marker = PaykitEnrollmentState(reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]))
         marker.awaitsFirstRead = true
         try store.save(marker)
@@ -3307,6 +3311,34 @@ final class PaykitWalletServiceTests: XCTestCase {
         feed.cancel()
         wallet.release()
         await feed.value
+    }
+
+    func testAContactsListIsKeptAndToldWhileAnotherCallHoldsTheWallet() async throws {
+        try restoreEnrollmentAfterTest()
+        let records = try PaykitContactListFile.live.load()
+        addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
+        let contact = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "02", count: 32))
+        var marker = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        marker.appId = Data([4])
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        let wallet = FeedWallet()
+        wallet.isHeld = true
+        wallet.feed = try [WalletEvent(id: Data([1]), owners: [], data: .inbox(event: .messageReceived(
+            receipt: EntryReceipt(entryId: Data([1]), inviteCodeHash: nil, serviceKey: Data([2]), readAtMs: 1), seq: 1,
+            kind: "paykit.private_payment_list", msgId: "m1", sender: PaykitWalletContacts.peer(contact)
+        )))]
+        let arrivals = PaykitWalletRequests.shared.listArrivals(from: contact, within: .seconds(3))
+
+        let read = Task { try await wallet.readFeed(waitsForPause: false) }
+        var isKept: [Bool] = []
+        for await _ in arrivals {
+            isKept.append(PaykitContactLists.shared.hasSentList(contact))
+        }
+
+        XCTAssertEqual(isKept, [true])
+        wallet.release()
+        _ = try await read.value
     }
 
     /// Looking up contacts who can't be reached takes seconds, and longer without a network.
@@ -4121,6 +4153,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     /// Whether a read of the feed ends only once released.
     var holdsReceives = false
     var receiveError: Error?
+    /// What each read of the feed brings.
+    var feed: [WalletEvent] = []
+    /// Whether another call holds the wallet until released.
+    var isHeld = false
     var events: [WalletEvent] = []
     private(set) var acknowledged: [Data] = []
     private(set) var receives = 0
@@ -4195,7 +4231,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             throw receiveError
         }
         return WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: isStopped, more: hasMore, heldCursor: nil, events: [], applied: [],
+            generation: 1, sequence: 1, stopped: isStopped, more: hasMore, heldCursor: nil, events: feed, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
             accountGone: false, divergent: [], appRecordOwed: nil
@@ -4272,7 +4308,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func appId() async throws -> Data {
-        Data(repeating: 1, count: 16)
+        if isHeld {
+            await waitForRelease()
+        }
+        return Data(repeating: 1, count: 16)
     }
 
     override func allowances() async throws -> AllowanceList {
@@ -4306,7 +4345,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func identity() async throws -> Data {
-        Data(repeating: 1, count: 32)
+        if isHeld {
+            await waitForRelease()
+        }
+        return Data(repeating: 1, count: 32)
     }
 
     override func ownPublicEndpoints() async throws -> [PublicEndpoint] {
