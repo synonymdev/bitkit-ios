@@ -3008,9 +3008,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let before = try await host.incomingRequests()
             XCTAssertEqual(before.map(\.status), [.payable], code)
             request.status = status
-            await wallet.set(requests: [request])
+            await wallet.changesUntold(requests: [request])
 
-            let result = try await host.pay(requestId, plan: lightningPlan).result
+            let result = try await host.pay(request.id, plan: lightningPlan).result
 
             XCTAssertEqual(result, .refused(code: code))
             let after = try await host.incomingRequests()
@@ -3041,9 +3041,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let before = try await host.incomingRequests()
             XCTAssertEqual(before.map(\.isPayable), [true], "\(error)")
             request.status = status
-            await wallet.set(requests: [request])
+            await wallet.changesUntold(requests: [request])
 
-            let payment = try await host.pay(requestId, plan: lightningPlan)
+            let payment = try await host.pay(request.id, plan: lightningPlan)
 
             XCTAssertEqual(payment, PaykitPayment(result: result, attempt: nil), "Nothing began: \(error)")
             let after = try await host.incomingRequests()
