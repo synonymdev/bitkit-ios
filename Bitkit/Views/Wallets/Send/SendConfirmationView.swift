@@ -1229,11 +1229,8 @@ struct SendConfirmationView: View {
             let plan = try await paykitPlan(send, reviewedFeeSats: reviewedFeeSats)
             Self.showSentAmount(plan.amountSats, of: generation, app: app, wallet: wallet)
             guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else {
-                // No other screen follows, so a first payment's review has to be uncovered.
-                if firstPayment != nil {
-                    throw CancellationError()
-                }
-                return
+                // No other screen follows. Resets the swipe, and uncovers a first payment's review.
+                throw CancellationError()
             }
             if let feeSats = send.feeAboveReviewed(payment), let address = plan.destination?.value, let feeRate = plan.satsPerVbyte {
                 var sats = plan.amountSats
