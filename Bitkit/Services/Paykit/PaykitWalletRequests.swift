@@ -941,6 +941,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             for _ in 0 ..< Self.maxFeedReads {
                 let end = try await wallet.catchUp()
                 noteRead(wallet, end: end)
+                await stopEndedPayments(wallet)
                 guard end == .more else { break }
             }
             return true
@@ -1544,12 +1545,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Runs after each `receive`: what it brought shows, without a wait for the network.
     func showRead(of wallet: PaykitRequestsWallet) async {
+        await stopEndedPayments(wallet)
+        notifyChanged()
+    }
+
+    /// Stops the payments being prepared whose request a read has just ended.
+    private func stopEndedPayments(_ wallet: PaykitRequestsWallet) async {
         do {
             try await closeEndedRequests(wallet)
         } catch {
             Logger.warn("Paykit requests being paid not checked: \(PaykitWalletService.describe(error))", context: Self.context)
         }
-        notifyChanged()
     }
 
     /// Runs beside the feed after its reads: acts on and acknowledges payment outcomes, follows the orders' records and credits each
