@@ -59,6 +59,23 @@ extension XCTestCase {
         }
     }
 
+    /// Runs the test without the keychain entries this app keeps under `keys`, and puts them back when the test ends.
+    func isolateKeychain(_ keys: KeychainEntryType...) throws {
+        let saved = try keys.map { try (key: $0, data: Keychain.load(key: $0)) }
+        addTeardownBlock {
+            for entry in saved {
+                if let data = entry.data {
+                    try Keychain.upsert(key: entry.key, data: data)
+                } else {
+                    try Keychain.delete(key: entry.key)
+                }
+            }
+        }
+        for key in keys {
+            try Keychain.delete(key: key)
+        }
+    }
+
     /// Restores `keys` in `UserDefaults.standard` when the test ends, removing any that are absent
     /// now. Use when the code under test has no seam for injected defaults.
     func snapshotAppDefaults(_ keys: String...) {

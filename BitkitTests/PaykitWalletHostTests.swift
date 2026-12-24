@@ -3173,6 +3173,12 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 }
 
 final class PaykitWalletServiceTests: XCTestCase {
+    /// The feed brings back what the wallet backup has for the identity enrolled here, and notes in its enrollment that it was read.
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try isolateKeychain(.paykitEnrollment, .paykitWalletBackup)
+    }
+
     /// A start is busy: the scene redraws many times between the wallet's news and the main thread's next turn.
     @MainActor
     func testAViewThatRedrawsMeanwhileStillLearnsWhatTheWalletTells() async {
@@ -3446,20 +3452,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertFalse(PaykitWalletPause.shared.stands, "It is the other identity's wallet that stood still")
     }
 
-    private func restoreEnrollmentAfterTest() throws {
-        let saved = try Keychain.load(key: .paykitEnrollment)
-        addTeardownBlock {
-            if let saved {
-                try Keychain.upsert(key: .paykitEnrollment, data: saved)
-            } else {
-                try Keychain.delete(key: .paykitEnrollment)
-            }
-        }
-    }
-
     func testANewAppsFirstReadOfTheFeedIsKept() async throws {
         let store = KeychainPaykitEnrollmentStateStore()
-        try restoreEnrollmentAfterTest()
         var marker = PaykitEnrollmentState(reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]))
         marker.awaitsFirstRead = true
         try store.save(marker)
@@ -3478,7 +3472,6 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAContactsListIsKeptAndToldWhileAnotherCallHoldsTheWallet() async throws {
-        try restoreEnrollmentAfterTest()
         let records = try PaykitContactListFile.live.load()
         addTeardownBlock { try PaykitContactListFile.live.update { $0 = records } }
         let contact = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "01", count: 32))
@@ -3656,10 +3649,9 @@ final class PaykitWalletServiceTests: XCTestCase {
 
             wallet.delivery.withLock { $0 = .accepted(acceptedAtMs: 1) }
             passes.ask()
-            try await waitUntil { wallet.flushCount == 5 }
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitUntil { told.withLock { $0 } == 1 }
             XCTAssertEqual(try orders.load().map(\.status), [.requested])
-            XCTAssertEqual(told.withLock { $0 }, 1)
+            XCTAssertEqual(wallet.flushCount, 5)
             XCTAssertEqual(wallet.receives, 1)
         }
     }
@@ -3739,10 +3731,9 @@ final class PaykitWalletServiceTests: XCTestCase {
 
             wallet.delivery.withLock { $0 = .accepted(acceptedAtMs: 1) }
             passes.ask()
-            try await waitUntil { wallet.flushCount == 3 }
-            try await Task.sleep(for: .milliseconds(100))
+            try await waitUntil { told.withLock { $0 } == 1 }
             XCTAssertEqual(try PaykitReceipts.states(of: orders.load()), ["once": .sent, "period": .sent])
-            XCTAssertEqual(told.withLock { $0 }, 1)
+            XCTAssertEqual(wallet.flushCount, 3)
             XCTAssertEqual(wallet.receives, 1)
         }
     }
