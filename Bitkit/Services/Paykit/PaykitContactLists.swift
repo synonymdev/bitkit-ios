@@ -79,9 +79,10 @@ struct PaykitContactListRecords: Codable, Equatable {
         }
     }
 
-    /// Whether a contact may still hold a list `identity` gave them, which it takes back when it leaves this device.
-    func hasListsToWithdraw(of identity: String) -> Bool {
-        PubkyPublicKeyFormat.matches(self.identity, identity) && !(lists.isEmpty && withdrawing.isEmpty)
+    /// Whether a contact may still hold a list that this app of `identity` gave them, which it takes back when it leaves this
+    /// device. Older records don't name their app.
+    func hasListsToWithdraw(of identity: String, appId: Data) -> Bool {
+        PubkyPublicKeyFormat.matches(self.identity, identity) && (self.appId ?? appId) == appId && !(lists.isEmpty && withdrawing.isEmpty)
     }
 }
 

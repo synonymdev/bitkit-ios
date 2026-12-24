@@ -710,7 +710,7 @@ final class PaykitWalletService: Sendable {
         of identity: String, appId: Data, endpoints: PaykitPublicEndpoints = .shared, lists: PaykitContactListFile = .live
     ) async -> Bool {
         guard await endpoints.isTakenDown(identity: identity, appId: appId) else { return true }
-        return (try? lists.load())?.hasListsToWithdraw(of: identity) ?? false
+        return (try? lists.load())?.hasListsToWithdraw(of: identity, appId: appId) ?? false
     }
 
     /// The enrollment kept on this phone when it is `identity`'s. A sign-out leaves it here, so it can also be that of

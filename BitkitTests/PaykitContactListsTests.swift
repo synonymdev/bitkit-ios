@@ -1839,7 +1839,7 @@ final class PaykitContactListsTests: XCTestCase {
 
         // Also after a relaunch.
         let identity = try key(99).publicKey
-        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity))
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity, appId: Data([1])))
         let relaunched = makeLists()
         for expected in [3, 3] {
             await receive(relaunched, wallet)
@@ -1852,7 +1852,7 @@ final class PaykitContactListsTests: XCTestCase {
             withdrawals = await wallet.withdrawn.count
             XCTAssertEqual(withdrawals, expected, "Nothing more once Paykit kept it")
         }
-        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity))
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity, appId: Data([1])))
         let published = await wallet.published
         XCTAssertEqual(published.count, 1)
     }
@@ -2055,11 +2055,11 @@ final class PaykitContactListsTests: XCTestCase {
         let lists = makeLists()
         await receive(lists, wallet)
         let given = try PaykitContactListFile(url: file).load()
-        XCTAssertTrue(try given.hasListsToWithdraw(of: key(99).publicKey))
-        XCTAssertFalse(try given.hasListsToWithdraw(of: key(98).publicKey), "Another identity's lists")
+        XCTAssertTrue(try given.hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])))
+        XCTAssertFalse(try given.hasListsToWithdraw(of: key(98).publicKey, appId: Data([1])), "Another identity's lists")
 
         await lists.withdrawAll(wallet)
-        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey))
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])))
         await lists.contactSaved(alice.publicKey, in: wallet)
         await lists.railsChanged()
         lists.nodeSynced(true)
@@ -2155,7 +2155,7 @@ final class PaykitContactListsTests: XCTestCase {
         await receive(lists, wallet)
         await wallet.failNextWithdrawals([Offline(), Offline()])
         await lists.withdrawAll(wallet)
-        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey))
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])))
 
         // Bob was removed elsewhere meanwhile. Alice's new list takes the place of hers.
         let reopened = try makeWallet([alice])

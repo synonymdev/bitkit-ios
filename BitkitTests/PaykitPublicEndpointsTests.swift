@@ -978,8 +978,12 @@ final class PaykitPublicEndpointsTests: XCTestCase {
             $0.identity = identity
             $0.withdrawing = ["pubky\(String(repeating: "c", count: 52))"]
         }
-        left = await isLeft()
-        XCTAssertTrue(left, "A removed contact may still hold a list")
+        for (appId, isTheirs) in [(nil, true), (FakePublicWallet.appId, true), (Data([9]), false)] as [(Data?, Bool)] {
+            try lists.update { $0.appId = appId }
+            left = await isLeft()
+            XCTAssertEqual(left, isTheirs, "A removed contact may still hold a list, but one of a replaced app went with it")
+        }
+        try lists.update { $0.appId = FakePublicWallet.appId }
         try lists.update { $0.identity = "pubky\(String(repeating: "b", count: 52))" }
         left = await isLeft()
         XCTAssertFalse(left, "It's another identity's")
