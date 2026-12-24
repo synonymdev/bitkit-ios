@@ -1811,6 +1811,121 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertNil(wallet)
     }
 
+    /// The wallet that opened without its session stays open only while nothing tells that there is none.
+    func testAnOpenWalletClosesOnceTheSessionAnswersThatItHasNone() async {
+        let answers: [(error: Error?, closes: Bool)] = [
+            (nil, false),
+            (PubkyError.Transport(reason: "offline"), false),
+            // How a 500 or 429 comes.
+            (PubkyError.Transport(reason: "sign in (HTTP 500)"), false),
+            (PubkyError.ConcurrentUpdate(reason: ""), false),
+            (PubkyError.FetchFailed(reason: ""), false),
+            (PubkyError.WriteFailed(reason: ""), false),
+            (PubkyError.ResolutionFailed(reason: ""), false),
+            (KeychainError.failedToLoad, false),
+            (URLError(.timedOut), false),
+            (CancellationError(), false),
+            (PubkyServiceError.identityChanged, true),
+            (PubkyError.Identity(reason: "signed out"), true),
+            (PubkyError.AuthFailed(reason: "signed out"), true),
+            (PubkyError.Refused(reason: "another app's session"), true),
+            (PubkyError.InvalidCapabilities(reason: "no Dispatch"), true),
+        ]
+        for (error, closes) in answers {
+            let recorder = Recorder()
+            let lifecycle = makeLifecycle(recorder)
+            await lifecycle.start()
+
+            let failure = await lifecycle.check {
+                let hasSession = try await PaykitWalletService.hasSession {
+                    if let error {
+                        throw error
+                    }
+                }
+                XCTAssertEqual(hasSession, error == nil)
+            }
+
+            let wallet = await lifecycle.wallet
+            XCTAssertEqual(wallet == nil, closes, "\(String(describing: error))")
+            XCTAssertEqual(failure != nil, closes, "\(String(describing: error))")
+            await lifecycle.shutdown()
+            XCTAssertEqual(recorder.events.filter { $0 == "close wallet1" }.count, 1)
+            XCTAssertFalse(recorder.events.contains("identity leaves wallet1"), "The user may only have to sign in again")
+        }
+    }
+
+    func testASignOutOrWipeDuringTheSessionCheckWinsAndTheNextWalletStaysOpen() async {
+        for wipes in [false, true] {
+            let recorder = Recorder()
+            let lifecycle = makeLifecycle(recorder)
+            await lifecycle.start()
+
+            let failure = await lifecycle.check {
+                if wipes {
+                    try await lifecycle.wipe()
+                } else {
+                    await lifecycle.shutdown(identityLeaves: true)
+                }
+                // Another identity signs in.
+                await lifecycle.start()
+                throw PubkyServiceError.identityChanged
+            }
+
+            XCTAssertNil(failure)
+            let wallet = await lifecycle.wallet
+            XCTAssertEqual(wallet, "wallet2")
+            XCTAssertEqual(recorder.events.filter { $0.hasPrefix("close") }, ["close wallet1"])
+            await lifecycle.shutdown()
+        }
+    }
+
+    func testTheOpenWalletOfAnotherIdentityClosesBeforeTheNextOneOpens() async {
+        let cases: [(open: String?, held: String?, closes: Bool)] = [
+            ("pubkya", "pubkya", false), ("pubkya", nil, false), (nil, "pubkyb", false), ("pubkya", "pubkyb", true),
+        ]
+        for (open, held, closes) in cases {
+            let recorder = Recorder()
+            let lifecycle = makeLifecycle(recorder)
+            await lifecycle.start()
+
+            await PaykitWalletService.closeOther(in: lifecycle, open: open, held: held)
+            await lifecycle.start()
+
+            let wallet = await lifecycle.wallet
+            XCTAssertEqual(wallet, closes ? "wallet2" : "wallet1")
+            XCTAssertEqual(recorder.events.contains("identity leaves wallet1"), closes)
+            await lifecycle.shutdown()
+        }
+    }
+
+    func testOnlyAWalletThisPhoneEnrolledForTheIdentityOpensBeforeItsSession() {
+        let scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
+        var enrolled = PaykitEnrollmentState(reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]))
+        enrolled.identity = "pubkya"
+        enrolled.scopes = scopes
+        var unfinished = enrolled
+        unfinished.appId = nil
+        var restoring = enrolled
+        restoring.isRestoring = true
+        var olderScopes = enrolled
+        olderScopes.scopes = "older"
+        let states: [(PaykitEnrollmentState?, identity: String, databaseExists: Bool, isEnrolled: Bool)] = [
+            (enrolled, "pubkya", true, true),
+            (enrolled, "pubkyb", true, false),
+            (enrolled, "pubkya", false, false),
+            (unfinished, "pubkya", true, false),
+            (restoring, "pubkya", true, false),
+            (olderScopes, "pubkya", true, false),
+            (nil, "pubkya", true, false),
+        ]
+        for (index, state) in states.enumerated() {
+            XCTAssertEqual(
+                PaykitWalletService.isEnrolled(state.0, identity: state.identity, databaseExists: state.databaseExists), state.isEnrolled,
+                "\(index)"
+            )
+        }
+    }
+
     func testAStartAndAWipeWaitForAWakeAndTheWipeEndsIt() async throws {
         let recorder = Recorder()
         let lifecycle = makeLifecycle(recorder)
@@ -3419,6 +3534,46 @@ final class PaykitWalletServiceTests: XCTestCase {
         return OwnFileRead(
             publicKey: (try? pubkyPublicKeyFromBytes(bytes: identity)) ?? "", result: result, publicReads: publicReads.withLock { $0 }
         )
+    }
+
+    /// A session still being restored holds up what only it can do, never what anyone can read.
+    func testOnlyWhatNeedsTheSessionWaitsForARestoredOne() async throws {
+        let identity = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let deleted = OSAllocatedUnfairLock(initialState: [String]())
+        func homeserver(restored secret: String?) -> PaykitHomeserver {
+            PaykitHomeserver(
+                sessionSecret: { _ in nil },
+                restoredSessionSecret: { _ in
+                    asked.withLock { $0 += 1 }
+                    return secret
+                },
+                deleteOwnFile: { secret, path in deleted.withLock { $0.append("\(secret) \(path)") } },
+                getOwnFile: { secret, _ in Data(secret.utf8) },
+                getPublicFile: { _ in Data("public".utf8) }
+            )
+        }
+
+        let open = try await homeserver(restored: "secret").get(identity: identity, path: "/pub/file")
+        XCTAssertEqual(open, Data("public".utf8))
+        XCTAssertEqual(asked.withLock { $0 }, 0)
+        let own = try await homeserver(restored: "secret").get(identity: identity, path: "/priv/file")
+        XCTAssertEqual(own, Data("secret".utf8))
+        try await homeserver(restored: "secret").delete(identity: identity, path: "/pub/file")
+        XCTAssertEqual(deleted.withLock { $0 }, ["secret /pub/file"])
+
+        for call in [
+            { _ = try await homeserver(restored: nil).get(identity: identity, path: "/priv/file") },
+            { try await homeserver(restored: nil).put(identity: identity, path: "/pub/file", bytes: Data()) },
+            { try await homeserver(restored: nil).delete(identity: identity, path: "/pub/file") },
+        ] {
+            do {
+                try await call()
+                XCTFail("It has no session")
+            } catch let error as HomeserverError {
+                XCTAssertEqual(error, .Refused)
+            }
+        }
     }
 
     func testHomeserverWritesThatMayHaveAppliedAreTimeouts() {

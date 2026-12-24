@@ -131,6 +131,20 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         try await run(.close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, installed, then: body))
     }
 
+    /// Runs `check` beside the open wallet, and shuts it down with what that throws, unless it was closed meanwhile.
+    func check(_ check: @Sendable () async throws -> Void) async -> Error? {
+        guard wallet != nil, let opened = walletAttempt else { return nil }
+        do {
+            try await check()
+            return nil
+        } catch {
+            guard opened.isCurrent else { return nil }
+            Logger.warn("Paykit wallet closes: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
+            await shutdown()
+            return error
+        }
+    }
+
     /// Shuts down, then deletes the store; throws when it could not be deleted.
     func wipe() async throws {
         try await shutdown(identityLeaves: true, then: operations.removeStore)

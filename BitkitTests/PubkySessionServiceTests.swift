@@ -1,5 +1,7 @@
 @testable import Bitkit
+import enum BitkitCore.PubkyError
 import struct BitkitCore.PubkyGrantSession
+import os
 import XCTest
 
 final class PubkySessionServiceTests: XCTestCase {
@@ -45,6 +47,56 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(result, .restored(publicKey: "pubky\(Self.rawPublicKey)"))
         let publicKey = await service.publicKey
         XCTAssertEqual(publicKey, "pubky\(Self.rawPublicKey)")
+    }
+
+    /// What needs the session waits for it, and all else goes without it.
+    func testTheWalletOpensWhileTheSessionIsRestoredAtLaunch() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let gate = Gate()
+        let starts = Count()
+        let service = PubkySessionService(backend: .stub(
+            importSession: { secret, _ in
+                await gate.pass()
+                return Self.grantSession(secret: secret)
+            },
+            startEnrolledPaykitWallet: { starts.add() }
+        ))
+
+        let restore = Task { try await service.restorePersistedSession() }
+        await gate.waitUntilEntered()
+        XCTAssertEqual(starts.value, 1)
+        let isRunning = await service.isFirstRestoreRunning
+        XCTAssertTrue(isRunning)
+        let write = Task { await service.restoredSessionSecret(for: Self.rawPublicKey, while: { true }) }
+        let now = await service.sessionSecret(for: Self.rawPublicKey)
+        XCTAssertNil(now)
+        gate.open()
+
+        let secret = await write.value
+        XCTAssertEqual(secret, "saved-secret")
+        _ = try await restore.value
+        let isStillRunning = await service.isFirstRestoreRunning
+        XCTAssertFalse(isStillRunning)
+    }
+
+    func testTheWalletWaitsForTheAnswerToALaterRestoreOrToOneWithoutASession() async throws {
+        let starts = Count()
+        let backend = PubkySessionService.Backend.stub(
+            importSession: { _, _ in throw PubkyError.Transport(reason: "offline") }, startEnrolledPaykitWallet: { starts.add() }
+        )
+        try Keychain.delete(key: .paykitSession)
+        _ = try await PubkySessionService(backend: backend).restorePersistedSession()
+        XCTAssertEqual(starts.value, 0, "Nobody was signed in")
+
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let service = PubkySessionService(backend: backend)
+        for _ in 0 ..< 2 {
+            let result = try await service.restorePersistedSession()
+            XCTAssertEqual(result, .restorationDeferred)
+            let secret = await service.restoredSessionSecret(for: Self.rawPublicKey, while: { true })
+            XCTAssertNil(secret)
+        }
+        XCTAssertEqual(starts.value, 1)
     }
 
     func testARestoreNeitherUsesTheSessionNorSignsInWhileARemovalByRingStands() async throws {
@@ -513,6 +565,136 @@ final class PubkySessionServiceTests: XCTestCase {
         AdoptedPubkyReference.current = nil
         let recorded = await calls.entries
         XCTAssertEqual(recorded, [])
+    }
+
+    /// A close waits for the wallet's calls, and one that needs the session may wait for the restore at that moment.
+    func testASignOutAWipeAndTheBackgroundCloseTheWalletWhileTheRestoreNeverAnswers() async throws {
+        let identity = try PaykitWalletContacts.peer("pubky\(Self.rawPublicKey)")
+        for close in ["sign-out", "wipe", "background"] {
+            try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+            let gate = Gate()
+            let service = PubkySessionService(backend: .stub(importSession: { secret, _ in
+                await gate.pass()
+                return Self.grantSession(secret: secret)
+            }))
+            let restore = Task { try? await service.restorePersistedSession() }
+            await gate.waitUntilEntered()
+            let refused = CallLog()
+            let write: @Sendable (PaykitHomeserver) async -> Void = {
+                do {
+                    try await $0.put(identity: identity, path: "/pub/file", bytes: Data())
+                } catch {
+                    await refused.record("\(error)")
+                }
+            }
+            let lifecycle = PaykitWalletLifecycle<PaykitHomeserver>(operations: .init(
+                open: { attempt in .app(service, isWalletOpen: { attempt.isCurrent }) },
+                close: { _ in },
+                identityLeaves: { await write($0) },
+                feed: { homeserver, _ in await write(homeserver) },
+                removeStore: {}
+            ))
+            await lifecycle.start()
+            try await Task.sleep(for: .milliseconds(200))
+            let early = await refused.entries
+            XCTAssertEqual(early, [], "The write waits for the session")
+
+            let closed: Void? = await withDeadline(.seconds(3)) {
+                switch close {
+                case "sign-out":
+                    await service.beginProfileTeardown()
+                    await service.invalidatePendingWork()
+                    await lifecycle.shutdown(identityLeaves: true)
+                    try? await service.signOut(by: .now.advanced(by: .milliseconds(200)))
+                    await service.endProfileTeardown()
+                case "wipe": try? await lifecycle.wipe()
+                default: await lifecycle.pause()
+                }
+            }
+
+            XCTAssertNotNil(closed, close)
+            let writes = await refused.entries
+            XCTAssertEqual(writes.count, close == "background" ? 1 : 2, close)
+            gate.open()
+            _ = await restore.value
+        }
+    }
+
+    /// A sign-out first voids the sign-in changes, and can be one itself, before the wallet closes.
+    func testNothingWaitsForTheSessionDuringATeardown() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let gate = Gate()
+        let service = PubkySessionService(backend: .stub(importSession: { secret, _ in
+            await gate.pass()
+            return Self.grantSession(secret: secret)
+        }))
+        let restore = Task { try? await service.restorePersistedSession() }
+        await gate.waitUntilEntered()
+
+        let before = Task { await service.restoredSessionSecret(for: Self.rawPublicKey, while: { true }) }
+        try await Task.sleep(for: .milliseconds(100))
+        await service.beginProfileTeardown()
+        for wait in [before, Task { await service.restoredSessionSecret(for: Self.rawPublicKey, while: { true }) }] {
+            let ended: Void? = await withDeadline(.seconds(3)) {
+                let secret = await wait.value
+                XCTAssertNil(secret)
+            }
+            XCTAssertNotNil(ended)
+        }
+        gate.open()
+        _ = await restore.value
+    }
+
+    /// Without an answer, or while a sign-out runs, which closes the wallet itself, an open wallet learns nothing about its session.
+    func testTheSessionOfAnOpenWalletIsAskedForOnlyOnceTheRestoreHadAnAnswer() async throws {
+        try Keychain.upsert(key: .pubkySecretKey, data: Data("secret-key".utf8))
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let calls = CallLog()
+        let isOnline = OSAllocatedUnfairLock(initialState: false)
+        let service = PubkySessionService(backend: .stub(
+            importSession: { _, _ in
+                guard isOnline.withLock({ $0 }) else { throw PubkyError.Transport(reason: "offline") }
+                throw PubkyError.AuthFailed(reason: "signed out")
+            },
+            signIn: { _ in
+                await calls.record("signIn")
+                throw PubkyError.AuthFailed(reason: "refused")
+            }
+        ))
+
+        let deferred = try await service.restorePersistedSession()
+        XCTAssertEqual(deferred, .restorationDeferred)
+        do {
+            try await service.ensureSessionOfOpenWallet(secretKeyHex: "secret-key")
+            XCTFail("The stored session wasn't asked for yet")
+        } catch is CancellationError {}
+        var recorded = await calls.entries
+        XCTAssertEqual(recorded, [])
+
+        isOnline.withLock { $0 = true }
+        let failed = try await service.restorePersistedSession()
+        XCTAssertEqual(failed, .restorationFailed)
+        do {
+            try await service.ensureSessionOfOpenWallet(secretKeyHex: "secret-key")
+            XCTFail("There is no session")
+        } catch PubkyError.AuthFailed {}
+        recorded = await calls.entries
+        XCTAssertEqual(recorded, ["signIn", "signIn"])
+
+        await service.beginProfileTeardown()
+        do {
+            try await service.ensureSessionOfOpenWallet(secretKeyHex: "secret-key")
+            XCTFail("The sign-out runs")
+        } catch is CancellationError {}
+    }
+
+    func testTheSessionOfAnOpenWalletNeedsTheDispatchPathsAfterTheSignInToo() async throws {
+        try Keychain.upsert(key: .pubkySecretKey, data: Data("secret-key".utf8))
+        let service = PubkySessionService(backend: .stub(signIn: { _ in Self.grantSession(secret: "new-secret") }))
+        do {
+            try await service.ensureSessionOfOpenWallet(secretKeyHex: "secret-key")
+            XCTFail("The new session lacks them")
+        } catch PubkyError.InvalidCapabilities {}
     }
 
     func testADispatchSignInForALinkedPubkyUsesTheSharedKeyAndKeepsNoCopy() async throws {
@@ -1306,6 +1488,7 @@ private extension PubkySessionService.Backend {
         revoke: @escaping @Sendable (String) async throws -> Void = { _ in },
         activateCachedIdentity: @escaping @Sendable (String, String?) async -> Void = { _, _ in },
         startPaykitWallet: @escaping @Sendable () async -> Void = {},
+        startEnrolledPaykitWallet: @escaping @Sendable () async -> Void = {},
         joinedClientSetup: @escaping @Sendable () -> Void = {},
         queuedSignInChange: @escaping @Sendable () -> Void = {}
     ) -> Self {
@@ -1319,6 +1502,7 @@ private extension PubkySessionService.Backend {
             startRepublish: { _ in },
             activateCachedIdentity: activateCachedIdentity,
             startPaykitWallet: startPaykitWallet,
+            startEnrolledPaykitWallet: startEnrolledPaykitWallet,
             joinedClientSetup: joinedClientSetup,
             queuedSignInChange: queuedSignInChange
         )

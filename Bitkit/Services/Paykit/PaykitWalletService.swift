@@ -41,9 +41,18 @@ final class PaykitWalletStarts {
 }
 
 extension PaykitHomeserver {
-    /// The homeserver on the app's own grant session.
-    static func app() -> PaykitHomeserver {
-        PaykitHomeserver(sessionSecret: { await PubkySessionService.shared.sessionSecret(for: $0) })
+    /// The homeserver on the app's own grant session, for a wallet that may be open before it.
+    static func app(_ sessions: PubkySessionService = .shared, isWalletOpen: @escaping @Sendable () -> Bool) -> PaykitHomeserver {
+        PaykitHomeserver(
+            sessionSecret: { await sessions.sessionSecret(for: $0) },
+            restoredSessionSecret: {
+                let secret = await sessions.restoredSessionSecret(for: $0, while: isWalletOpen)
+                if secret == nil {
+                    PaykitWalletService.sessionMissing()
+                }
+                return secret
+            }
+        )
     }
 }
 
@@ -138,7 +147,7 @@ final class PaykitWalletService: Sendable {
                   AdoptedPubkyReference.current == nil, let secretKeyHex = Self.heldSecretKeyHex(),
                   let identity = try? PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
             else { return nil }
-            var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app() }, includesUsdt: Env.isUsdtEnabled)
+            var wake = PaykitWalletWake(homeserver: { PaykitHomeserver.app(isWalletOpen: { attempt.isCurrent }) }, includesUsdt: Env.isUsdtEnabled)
             wake.identity = { identity }
             wake.scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
             // No sign-in in the wake's short time when no wallet is installed for the identity.
@@ -159,9 +168,81 @@ final class PaykitWalletService: Sendable {
     @discardableResult
     func start() async -> Error? {
         await PaykitWalletStarts.shared.begin()
+        await Self.closeOther(in: lifecycle)
         let failure = await lifecycle.start()
         PaykitWalletStarts.end()
-        return failure
+        if let failure {
+            return failure
+        }
+        return await checkSession()
+    }
+
+    /// Closes the open wallet of another identity than `held`: one that opened before its session, which was never restored, while
+    /// the user signed in with another pubky.
+    static func closeOther(
+        in lifecycle: PaykitWalletLifecycle<some Sendable>, open: String? = openWalletIdentity, held: String? = heldIdentity()
+    ) async {
+        guard let open, let held, open != held else { return }
+        await lifecycle.shutdown(identityLeaves: true)
+    }
+
+    /// Closes the open wallet once its session answers that there is none for it, and answers with that.
+    @discardableResult
+    private func checkSession() async -> Error? {
+        await lifecycle.check {
+            // Pubky Ring granted the session of the others, which open with that one.
+            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), state.ringSession == nil,
+                  let secretKeyHex = Self.heldSecretKeyHex(),
+                  try await Self.hasSession({ try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }),
+                  Self.feedReads.takeMissingSession()
+            else { return }
+            // Whatever failed without the session is tried again, as when the wallet opens.
+            Self.feedWaker.wake()
+            NotificationCenter.default.post(name: Self.walletOpenedNotification, object: nil)
+        }
+    }
+
+    /// Opens the wallet at launch if this phone enrolled it for the identity it holds, without waiting for the session.
+    func startEnrolled() async {
+        guard let identity = Self.heldIdentity(), let state = try? KeychainPaykitEnrollmentStateStore().load(),
+              Self.isEnrolled(state, identity: identity)
+        else { return }
+        await start()
+    }
+
+    /// Something of the open wallet needed the session while there was none.
+    static func sessionMissing() {
+        feedReads.sessionMissing()
+    }
+
+    /// Whether `ensure` found the session. Throws only an answer that there is none: it is another identity's, was refused or signed
+    /// out, or can't do what the Dispatch needs. Anything else, such as no connection, a homeserver in trouble or a locked keychain,
+    /// says nothing about it, so the wallet stays open and the next start asks again.
+    static func hasSession(_ ensure: () async throws -> Void) async throws -> Bool {
+        do {
+            try await ensure()
+            return true
+        } catch PubkyServiceError.identityChanged {
+            throw PubkyServiceError.identityChanged
+        } catch let error as PubkyError {
+            switch error {
+            case .Identity, .AuthFailed, .Refused, .InvalidCapabilities: throw error
+            default: Logger.warn("The Paykit wallet is open without a Pubky session: \(error)", context: context)
+            }
+        } catch {
+            Logger.warn("The Paykit wallet is open without a Pubky session: \(error)", context: context)
+        }
+        return false
+    }
+
+    /// Whether `state` is of a wallet this phone enrolled for `identity`. That one needs the session for nothing it opens with, only
+    /// to write to the homeserver later.
+    static func isEnrolled(
+        _ state: PaykitEnrollmentState?, identity: String, scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey,
+        databaseExists: Bool = FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
+    ) -> Bool {
+        guard let state, databaseExists, state.matches(identity: identity, scopes: scopes) else { return false }
+        return state.appId != nil && state.isRestoring != true
     }
 
     // MARK: In the background
@@ -430,6 +511,8 @@ final class PaykitWalletService: Sendable {
             NotificationCenter.default.post(name: PaykitWalletService.walletOpenedNotification, object: nil)
             // The stored requests are readable now, even before a receive brings anything new.
             NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            // Also of one that opens again on the app's return, for which nothing calls `start`.
+            Task { await shared.checkSession() }
         },
         nothingToOpen: { await forgetReminders() },
         endFeedWait: { feedWaker.reset() },
@@ -751,7 +834,15 @@ final class PaykitWalletService: Sendable {
             state: state, identity: identity, storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path), databaseExists: databaseExists
         ))
         try attempt.check()
-        try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
+        if Self.isEnrolled(state, identity: identity, databaseExists: databaseExists) {
+            // At launch `checkSession` asks once the session is restored.
+            try await PubkySessionService.shared.configureClient()
+            if await !PubkySessionService.shared.isFirstRestoreRunning {
+                _ = try await hasSession { try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }
+            }
+        } else {
+            try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
+        }
         try attempt.check()
 
         var identitySecret = secretKeyHex.hexaData
@@ -763,8 +854,9 @@ final class PaykitWalletService: Sendable {
             signsItself: AdoptedPubkyReference.current == nil,
             flow: {
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
-                let method = paymentMethod { attempt.isCurrent }
-                let host = try walletHost(store: store, homeserver: PaykitHomeserver.app(), method: method)
+                let isWalletOpen = { @Sendable in attempt.isCurrent }
+                let method = paymentMethod(isWalletOpen: isWalletOpen)
+                let host = try walletHost(store: store, homeserver: .app(isWalletOpen: isWalletOpen), method: method)
                 opensWith = (host, store, method)
                 return enrollmentFlow(host, store: store, attempt: attempt, identity: identity, peer: peer)
             },
@@ -1381,6 +1473,7 @@ final class PaykitFeedReads: @unchecked Sendable {
     private let lock = NSLock()
     private var walletIdentity: String?
     private var lastRead: String?
+    private var missesSession = false
 
     var lastReadIdentity: String? {
         lock.withLock { lastRead }
@@ -1395,6 +1488,7 @@ final class PaykitFeedReads: @unchecked Sendable {
         lock.withLock {
             walletIdentity = identity
             lastRead = nil
+            missesSession = false
         }
     }
 
@@ -1415,6 +1509,17 @@ final class PaykitFeedReads: @unchecked Sendable {
     /// The open wallet's feed made a complete read.
     func read() {
         lock.withLock { lastRead = walletIdentity }
+    }
+
+    func sessionMissing() {
+        lock.withLock { missesSession = true }
+    }
+
+    func takeMissingSession() -> Bool {
+        lock.withLock {
+            defer { missesSession = false }
+            return missesSession
+        }
     }
 }
 
