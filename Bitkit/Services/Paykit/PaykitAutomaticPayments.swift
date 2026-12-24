@@ -57,6 +57,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     static let shared = PaykitAutomaticPayments()
 
+    /// Whose sign-in the app shows.
+    @MainActor weak static var profile: PubkyProfileManager?
+
+    @MainActor static var isSignedIn: Bool {
+        profile?.automaticPaykitSession != nil
+    }
+
     static let handBacks = PassthroughSubject<Void, Never>()
 
     /// A request became the user's to pay, so it may open now. One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
@@ -107,6 +114,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let journal: PaykitMethodJournal
     private let isEnabled: @Sendable () -> Bool
     private let isAppActive: @Sendable () async -> Bool
+    private let isSignedIn: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
     private let isStoreLost: @Sendable () -> Bool
     private let pay: Pay
@@ -145,6 +153,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         journal: PaykitMethodJournal = .live,
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
         isAppActive: @escaping @Sendable () async -> Bool = { @MainActor in UIApplication.shared.applicationState == .active },
+        isSignedIn: @escaping @Sendable () async -> Bool = { @MainActor in PaykitAutomaticPayments.isSignedIn },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         isStoreLost: @escaping @Sendable () -> Bool = { PaykitWalletService.isStoreLost },
         pay: @escaping Pay = {
@@ -160,6 +169,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.journal = journal
         self.isEnabled = isEnabled
         self.isAppActive = isAppActive
+        self.isSignedIn = isSignedIn
         self.canPay = canPay
         self.isStoreLost = isStoreLost
         self.pay = pay
@@ -197,8 +207,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return next
     }
 
-    /// The app is in front again, the node can pay again or an Allowance changed: what waited for that is paid without
-    /// waiting for the feed's next read. A wallet whose first read isn't done yet pays after it.
+    /// The app is in front again, the user is signed in, the node can pay again or an Allowance changed: what waited for that is
+    /// paid without waiting for the feed's next read. A wallet whose first read isn't done yet pays after it.
     @discardableResult
     func payWaiting() async -> Task<Void, Never>? {
         guard let wallet = await wallet() else { return nil }
@@ -291,15 +301,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         if !lock.withLock({ isAnswerDeferred }) {
             try noteStarts(paying, requests: requests)
         }
-        // Without the user in front of it, iOS could stop the app in the middle of a payment.
-        let isAppActive = await isAppActive()
+        let isUserHere = await isUserHere()
         let openRequest = await openRequest()
         var payable: [Candidate] = []
         for candidate in try candidates(requests.entries, allowances: paying.allowances) where candidate.request.id != openRequest {
             if candidate.allowances.isEmpty {
                 // Above what one payment may ever be, the user is asked at once rather than when the node is ready.
                 reachLimit(candidate)
-            } else if isAppActive, isReconciled, !candidate.usable.isEmpty, await canPay(candidate.sats) {
+            } else if isUserHere, isReconciled, !candidate.usable.isEmpty, await canPay(candidate.sats) {
                 payable.append(candidate)
             } else {
                 Logger.info("A covered request waits until this wallet can pay it", context: Self.context)
@@ -310,6 +319,13 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         sendQueued()
     }
 
+    /// Without the user in front of the app, iOS could stop it in the middle of a payment. And the wallet opens and reads before
+    /// the user is signed in again, while the app doesn't show them as such yet.
+    private func isUserHere() async -> Bool {
+        guard await isAppActive() else { return false }
+        return await isSignedIn()
+    }
+
     /// Whether Paykit took on any of the payments, whatever came of it.
     private func payInTurn(_ payable: [Candidate]) async -> Bool {
         var hasBegun = false
@@ -317,7 +333,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         defer { stopPaying() }
         for candidate in payable {
             // A payment can take a while, and Allowances can be turned off or the app left meanwhile.
-            guard !Task.isCancelled, isEnabled(), await isAppActive() else { break }
+            guard !Task.isCancelled, isEnabled(), await isUserHere() else { break }
             let key = candidate.request.id.key
             let end = await payCandidate(candidate)
             hasBegun = hasBegun || end == .begun
@@ -439,7 +455,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// needs: whether the Allowance `record` may still pay the request, as both are now, the wallet can, and the user doesn't
     /// have its payment sheet open.
     private func isDue(_ id: RequestId, sats: UInt64, under record: Data) async -> Bool {
-        guard isEnabled(), await isAppActive(), await canPay(sats), let wallet = await wallet() else { return false }
+        guard isEnabled(), await isUserHere(), await canPay(sats), let wallet = await wallet() else { return false }
         do {
             let paying = try await payingAllowances(wallet).allowances
             guard let request = try await wallet.requestNow(id),

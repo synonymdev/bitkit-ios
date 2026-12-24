@@ -6082,7 +6082,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (wallet, host) = (wallet, payingHost ?? host())
         return PaykitAutomaticPayments(
             wallet: { wallet }, file: PaykitStateFile(url: url), journal: PaykitMethodJournal(store: journalStore),
-            isAppActive: { true }, canPay: { _ in canPay },
+            isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay },
             pay: { try await host.payAutomatically($0, allowance: $1, sats: $2, isDue: $3) }, tell: { _ in },
             now: now, sleep: { _ in }
         )
@@ -6093,13 +6093,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private func app(
         isEnabled: @escaping @Sendable () -> Bool = { true },
         isAppActive: @escaping @Sendable () -> Bool = { true },
+        isSignedIn: @escaping @Sendable () -> Bool = { true },
         canPay: @escaping @Sendable () -> Bool = { true },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { _ in }
     ) -> (host: PaykitWalletRequests, automatic: PaykitAutomaticPayments) {
         let (wallet, paying) = (wallet, OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil))
         let automatic = PaykitAutomaticPayments(
             wallet: { wallet }, file: automaticFile, journal: PaykitMethodJournal(store: journalStore),
-            isEnabled: isEnabled, isAppActive: { isAppActive() }, canPay: { _ in canPay() },
+            isEnabled: isEnabled, isAppActive: { isAppActive() }, isSignedIn: { isSignedIn() }, canPay: { _ in canPay() },
             pay: { try await paying.withLock { $0 }?.payAutomatically($0, allowance: $1, sats: $2, isDue: $3) },
             tell: tell, sleep: { _ in }
         )
@@ -6178,7 +6179,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     /// What can change while an automatic payment waits for another payment to end.
     private enum Change: CaseIterable {
-        case none, allowancesOff, appLeft, cancelled, paused, ended, opened, paidByHand
+        case none, allowancesOff, appLeft, signedOut, cancelled, paused, ended, opened, paidByHand
     }
 
     func testAnAutomaticPaymentIsCheckedAgainWhenItsTurnComes() async throws {
@@ -6191,9 +6192,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
             request.manualOnly = false
             let isEnabled = OSAllocatedUnfairLock(initialState: true)
             let isAppActive = OSAllocatedUnfairLock(initialState: true)
+            let isSignedIn = OSAllocatedUnfairLock(initialState: true)
             let told = OSAllocatedUnfairLock(initialState: [PaykitAllowanceEvent]())
             let (host, automatic) = app(
                 isEnabled: { isEnabled.withLock { $0 } }, isAppActive: { isAppActive.withLock { $0 } },
+                isSignedIn: { isSignedIn.withLock { $0 } },
                 tell: { event in told.withLock { $0.append(event) } }
             )
             await wallet.set(requests: [])
@@ -6224,6 +6227,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             case .none: break
             case .allowancesOff: isEnabled.withLock { $0 = false }
             case .appLeft: isAppActive.withLock { $0 = false }
+            case .signedOut: isSignedIn.withLock { $0 = false }
             case .cancelled:
                 request.status = .cancelled
                 await wallet.set(requests: [request])

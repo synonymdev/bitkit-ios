@@ -171,6 +171,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private let canPay = OSAllocatedUnfairLock(initialState: true)
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
     private let isAppActive = OSAllocatedUnfairLock(initialState: true)
+    private let isSignedIn = OSAllocatedUnfairLock(initialState: true)
     private let isStoreLost = OSAllocatedUnfairLock(initialState: false)
     /// How often what waits to be sent was asked to go out.
     private let asks = OSAllocatedUnfairLock(initialState: 0)
@@ -190,6 +191,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         canPay.withLock { $0 = true }
         isEnabled.withLock { $0 = true }
         isAppActive.withLock { $0 = true }
+        isSignedIn.withLock { $0 = true }
         isStoreLost.withLock { $0 = false }
     }
 
@@ -211,13 +213,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in }
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
-        let isStoreLost = isStoreLost
+        let (isSignedIn, isStoreLost) = (isSignedIn, isStoreLost)
         return PaykitAutomaticPayments(
             wallet: { wallet },
             file: file,
             journal: PaykitMethodJournal(store: store),
             isEnabled: { isEnabled.withLock { $0 } },
             isAppActive: { isAppActive.withLock { $0 } },
+            isSignedIn: { isSignedIn.withLock { $0 } },
             canPay: ready ?? { _ in canPay.withLock { $0 } },
             isStoreLost: { isStoreLost.withLock { $0 } },
             pay: { request, record, sats, isDue in
@@ -846,6 +849,38 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await service.payWaiting()?.value
 
         XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    /// The wallet opens and reads its feed before the app has signed the user in again.
+    func testAPaymentWaitsUntilTheUserIsSignedIn() async throws {
+        let service = try await service(paying: [allowance()])
+        isSignedIn.withLock { $0 = false }
+        try await read([request()], by: service)
+        let covered = try await service.covered(among: [request()])
+        XCTAssertEqual(payer.payments, [])
+        XCTAssertEqual(covered, try .init(waiting: [request().id]))
+
+        isSignedIn.withLock { $0 = true }
+        await service.payWaiting()?.value
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    @MainActor
+    func testTheUserIsSignedInWhileTheProfileOnScreenHasASession() {
+        let shown = PaykitAutomaticPayments.profile
+        defer { PaykitAutomaticPayments.profile = shown }
+        PaykitAutomaticPayments.profile = nil
+        XCTAssertFalse(PaykitAutomaticPayments.isSignedIn)
+
+        let profile = PubkyProfileManager()
+        PaykitAutomaticPayments.profile = profile
+        XCTAssertFalse(PaykitAutomaticPayments.isSignedIn)
+        profile.publicKey = "pubkyme"
+        XCTAssertFalse(PaykitAutomaticPayments.isSignedIn, "Its session isn't restored yet")
+        profile.authState = .authenticated
+        XCTAssertTrue(PaykitAutomaticPayments.isSignedIn)
     }
 
     func testAnAppThatLeavesDuringAPaymentStartsNoFurtherOneUntilItIsBack() async throws {
