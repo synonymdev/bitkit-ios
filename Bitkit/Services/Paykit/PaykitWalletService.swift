@@ -668,6 +668,10 @@ final class PaykitWalletService: Sendable {
                 }
                 let outcome = try await wallet.leaveDispatch(limitMs: UInt64(leaveLimit.components.seconds) * 1000)
                 leaveAnswer.withLock { $0 = outcome }
+                if outcome == .takenOver {
+                    // Nothing told this phone before.
+                    PaykitWalletPause.shared.set(true)
+                }
                 Logger.info("Asked to leave the identity of a deleted profile: \(outcome)", context: PaykitWalletService.context)
             }
         },
