@@ -1256,6 +1256,25 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(reads, 3)
     }
 
+    func testWhetherAContactIsSavedTakesAReadOnlyAfterAChangeHere() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        var isContact = try await lists.isContact(bob.publicKey, in: wallet)
+        XCTAssertFalse(isContact)
+        var reads = await wallet.allowListReads
+        XCTAssertEqual(reads, 1, "The pass read them")
+
+        await wallet.set(contacts: [alice.bytes, bob.bytes])
+        await lists.contactSaved(bob.publicKey)
+        isContact = try await lists.isContact(bob.publicKey, in: wallet)
+        XCTAssertTrue(isContact)
+        reads = await wallet.allowListReads
+        XCTAssertEqual(reads, 2)
+    }
+
     func testAReadFromBeforeAContactWasSavedDoesNotHideThem() async throws {
         let (alice, bob) = try (key(1), key(2))
         let wallet = try makeWallet([alice])

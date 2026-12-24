@@ -110,10 +110,12 @@ protocol PaykitBackupWallet: AnyObject, Sendable {
 }
 
 extension NativeWallet: PaykitBackupWallet {
-    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs.
+    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs or a contact's
+    /// list that is waited for.
     func readFeed() async throws -> WalletReceiveReport {
         let report = try await receive()
         PaykitStoreBackups.shared.read(report)
+        PaykitWalletRequests.noteLists(in: report.events)
         return report
     }
 }

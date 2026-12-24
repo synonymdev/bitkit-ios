@@ -318,17 +318,80 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Paying a contact without a request
 
-    func testOnlyAContactThatSharedNoDetailsIsAskedForItsPublicOnes() async throws {
-        for code in ["waiting_for_list", "no_destination"] {
+    /// Paykit answers the same for a contact that never shared a list and for one whose list is used up or expired.
+    func testASavedContactWithoutAUsableListIsNeverAskedForItsPublicDetails() async throws {
+        host.contacts = ["contact"]
+        for (code, messageKey) in [
+            ("waiting_for_list", "contacts__pay_private_link_pending"), ("no_destination", "slashtags__error_pay_empty_msg"),
+        ] {
             host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: code)) }
             host.contactAsks = []
 
             let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
 
-            XCTAssertEqual(payment, .failure(messageKey: "slashtags__error_pay_empty_msg"), code)
-            XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, true], code)
+            XCTAssertEqual(payment, .failure(messageKey: messageKey), code)
+            XCTAssertEqual(host.contactAsks.map(\.isPublic), [false], code)
+        }
+        XCTAssertEqual(host.waits, [PaykitContactPayment.listWait, PaykitContactPayment.listWait])
+    }
+
+    func testASavedContactOpensOnceItsListArrives() async throws {
+        let shown = destinations[0]
+        let hasArrived = OSAllocatedUnfairLock(initialState: false)
+        let (arrivals, continuation) = AsyncStream<Void>.makeStream()
+        host.contacts = ["contact"]
+        host.arrivals = arrivals
+        host.contactAnswer = { _, _ in
+            guard hasArrived.withLock({ $0 }) else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+            return [shown]
+        }
+        let host = host
+        let opening = Task { try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host) }
+        try await waitUntil { host.contactAsks.count == 1 }
+
+        // One that this wallet can't use yet either, then one it can.
+        continuation.yield()
+        try await waitUntil { host.contactAsks.count == 2 }
+        hasArrived.withLock { $0 = true }
+        continuation.yield()
+
+        let payment = try await opening.value
+        XCTAssertEqual(payment, .open([shown]))
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false, false])
+    }
+
+    func testLeavingEndsTheWaitForASavedContactsList() async throws {
+        let (arrivals, continuation) = AsyncStream<Void>.makeStream()
+        host.contacts = ["contact"]
+        host.arrivals = arrivals
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+        let host = host
+        let opening = Task { try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host) }
+        try await waitUntil { host.contactAsks.count == 1 }
+
+        opening.cancel()
+
+        let end = await opening.result
+        XCTAssertThrowsError(try end.get()) { XCTAssertTrue($0 is CancellationError, "Nothing is said, as the user left") }
+        continuation.yield()
+        XCTAssertEqual(host.contactAsks.count, 1)
+    }
+
+    func testASavedContactWhoseAppsSendNoListsIsPaidAtItsPublicDetails() async throws {
+        let shown = destinations[0]
+        host.contacts = ["contact"]
+        host.contactAnswer = { _, isPublic in
+            guard isPublic else { throw WalletError.Permanent(failure: PaykitFakeFailure(code: "no_private_lists")) }
+            return [shown]
         }
 
+        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+
+        XCTAssertEqual(payment, .open([shown]))
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, true])
+    }
+
+    func testAReadThatFailedSaysWhyAndNeverLeadsToPublicDetails() async throws {
         let failure = { (code: String) in PaykitFakeFailure(code: code) }
         let others: [(error: WalletError, messageKey: String)] = [
             (.RetryLater(failure: failure("waiting_for_list_clock_behind")), "wallet__contact_pay_clock_behind"),
@@ -349,7 +412,7 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
-    func testAContactIsNotAskedForItsPublicDetailsWhenOneReadFailed() async throws {
+    func testAPubkyIsNotAskedForItsPublicDetailsWhenOneReadFailed() async throws {
         host.contactAnswer = { amount, _ in
             throw WalletError.RetryLater(failure: PaykitFakeFailure(code: amount.asset == PaykitBitcoin.asset ? "transport" : "no_destination"))
         }
@@ -360,18 +423,28 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false])
     }
 
-    func testAContactWithOnlyPublicDetailsCanBePaidAtThem() async throws {
+    func testAPubkyThatIsNotSavedIsPaidAtItsPublicDetails() async throws {
         let shown = destinations[0]
-        host.contactAnswer = { _, isPublic in
-            guard isPublic else { throw WalletError.NotSent(failure: PaykitFakeFailure(code: "no_destination")) }
-            return [shown]
-        }
+        for code in ["waiting_for_list", "no_destination"] {
+            host.contactAnswer = { _, isPublic in
+                guard isPublic else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: code)) }
+                return [shown]
+            }
+            host.contactAsks = []
 
-        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
-        XCTAssertEqual(payment, .open([shown]))
-        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, true])
-        let isListed = try await PaykitContactPayment.hasPublicDestinations("contact", includesUsdt: false, host: host)
+            let payment = try await PaykitContactPayment.resolve("pubky", includesUsdt: false, host: host)
+
+            XCTAssertEqual(payment, .open([shown]), code)
+            XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, true], code)
+        }
+        let isListed = try await PaykitContactPayment.hasPublicDestinations("pubky", includesUsdt: false, host: host)
         XCTAssertTrue(isListed)
+
+        host.contactAnswer = { _, isPublic in
+            throw WalletError.RetryLater(failure: PaykitFakeFailure(code: isPublic ? "no_destination" : "waiting_for_list"))
+        }
+        let payment = try await PaykitContactPayment.resolve("pubky", includesUsdt: false, host: host)
+        XCTAssertEqual(payment, .failure(messageKey: "slashtags__error_pay_empty_msg"))
     }
 
     func testAContactThatSharedDetailsIsNeverAskedForItsPublicOnes() async throws {
@@ -385,6 +458,13 @@ final class PaykitSendTests: XCTestCase {
 
         XCTAssertEqual(payment, .open([shown, shown]))
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false, false])
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0 ..< 400 where !condition() {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(condition())
     }
 
     // MARK: Retry
@@ -620,6 +700,9 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
+    var contacts: Set<String> = []
+    var arrivals = AsyncStream<Void> { $0.finish() }
+    private(set) var waits: [Duration] = []
 
     struct ContactAsk: Equatable {
         let amount: Amount
@@ -630,6 +713,15 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     func destinations(ofContact _: String, amount: Amount, isEntered: Bool, isPublic: Bool) async throws -> [PaykitDestination] {
         contactAsks.append(ContactAsk(amount: amount, isEntered: isEntered, isPublic: isPublic))
         return try contactAnswer(amount, isPublic)
+    }
+
+    func isContact(_ publicKey: String) async throws -> Bool {
+        contacts.contains(publicKey)
+    }
+
+    func listArrivals(from _: String, within wait: Duration) -> AsyncStream<Void> {
+        waits.append(wait)
+        return arrivals
     }
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {

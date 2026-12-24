@@ -532,6 +532,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         namePayers: @escaping @Sendable () async -> Bool = { true },
         destinations: PaykitDestinationWallet? = nil,
         canPayWithoutRequest: Bool = false,
+        contacts: Set<String> = [],
         lnurl: PaykitLnurlPay = .fake(limits: nil),
         effects appEffects: PaykitOutcomeEffects? = nil,
         openIdentity: String? = nil,
@@ -560,6 +561,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             },
             destinationWallet: { destinations },
             canPayWithoutRequest: { canPayWithoutRequest },
+            isSavedContact: { contacts.contains($0) },
             lnurl: lnurl,
             received: received,
             walletBackup: walletBackup,
@@ -1515,8 +1517,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return try preview(options)
         }
 
+        /// Why the payee's own details can't be used from now on.
+        private var privateRefusal: WalletError?
+
+        func refusePrivate(_ refusal: WalletError?) {
+            privateRefusal = refusal
+        }
+
         func contactDestinationPreview(payee _: Data, amount: Amount, options: PaymentOptions) async throws -> [ShownDestination] {
             amounts.append(amount)
+            if let privateRefusal, !options.publicEndpointsConfirmed {
+                throw privateRefusal
+            }
             return try preview(options)
         }
 
@@ -1748,6 +1760,57 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(paid.map(\.options.expectedAmount), [PaykitBitcoin.amount(sats: 1500)])
             XCTAssertEqual(paid.map(\.options.publicEndpointsConfirmed), [isPublic])
         }
+    }
+
+    func testAContactSavedSinceTheReviewIsNotPaidAtItsPublicDetails() async throws {
+        let contact = try key(1)
+        let cases: [(refusal: WalletError?, isPaid: Bool)] = [
+            (nil, false), (.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")), false),
+            (.NotSent(failure: PaykitFakeFailure(code: "no_destination")), false),
+            (.RetryLater(failure: PaykitFakeFailure(code: "transport")), false),
+            (.Permanent(failure: PaykitFakeFailure(code: "no_private_lists")), true),
+        ]
+        for (refusal, isPaid) in cases {
+            let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+            let host = host(destinations: destinations, canPayWithoutRequest: true, contacts: [contact.publicKey])
+            let reviewed = try await host.destinations(
+                ofContact: contact.publicKey, amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: true
+            )
+            await destinations.refusePrivate(refusal)
+
+            let payment = try await host.payContact(
+                contact.publicKey, plan: PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: reviewed[0])
+            )
+
+            let paid = await destinations.paid
+            XCTAssertEqual(paid.count, isPaid ? 1 : 0, "\(String(describing: refusal))")
+            guard !isPaid else { continue }
+            guard case .refused(code: "destination_changed") = payment.result else { return XCTFail("Not reviewed again: \(payment)") }
+        }
+    }
+
+    func testAContactsListIsToldToWhoeverWaitsForItUntilTheWaitIsOver() async throws {
+        let (contact, other) = try (key(1), key(2))
+        let host = host()
+        let arrivals = host.listArrivals(from: contact.publicKey, within: .milliseconds(200))
+        func note(_ kind: String, from sender: Data) {
+            let receipt = EntryReceipt(entryId: Data([1]), inviteCodeHash: nil, serviceKey: Data([2]), readAtMs: 1)
+            PaykitWalletRequests.noteLists(in: [
+                WalletEvent(id: Data([1]), owners: [], data: .inbox(event: .messageReceived(
+                    receipt: receipt, seq: 1, kind: kind, msgId: "m1", sender: sender
+                ))),
+            ])
+        }
+
+        note("paykit.private_payment_list", from: other.bytes)
+        note("paykit.payment_request", from: contact.bytes)
+        note("paykit.private_payment_list", from: contact.bytes)
+
+        var count = 0
+        for await _ in arrivals {
+            count += 1
+        }
+        XCTAssertEqual(count, 1)
     }
 
     func testAnLnurlIsAskedForItsInvoiceOnceBeforeTheRequestIsPaid() async throws {
