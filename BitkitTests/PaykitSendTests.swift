@@ -185,8 +185,13 @@ final class PaykitSendTests: XCTestCase {
             } catch is PaykitDestinationChanged {
                 XCTAssertTrue(asksForReview, code)
             }
-            let gone = try await send.pay(plan, isShown: { false })
-            XCTAssertNil(gone, "Without its screen there is no review to show again")
+            do {
+                let gone = try await send.pay(plan, isShown: { false })
+                XCTAssertNil(gone, code)
+                XCTAssertFalse(asksForReview, code)
+            } catch is CancellationError {
+                XCTAssertTrue(asksForReview, "Without its screen there is no review to show again: \(code)")
+            }
         }
         XCTAssertEqual(host.paid.count, cases.count * 2, "Nothing is paid again by itself")
         XCTAssertEqual(notices.withLock { $0 }, [])
@@ -368,24 +373,34 @@ final class PaykitSendTests: XCTestCase {
         _ = await pay(.outcome(.paid(attemptId: "a1", proofMessageId: nil)), wasHandedOver: true)
         XCTAssertEqual(host.paid.last?.plan.signedTransaction?.wasHandedOver, true, "A server refusing it proves nothing any more")
 
-        for (result, route) in [
-            (.outcome(.pending(attemptId: "a1")), .hardwarePending(attemptId: "a1", walletId: transaction.walletId, transactionId: transaction.txid)),
-            (.unknown, .unclearPending), (.mayBePaid, .unclearPending),
-        ] as [(PaykitPayResult, SendRoute)] {
-            let open = await pay(result)
-            XCTAssertEqual(open.open, route)
-            XCTAssertThrowsError(try open.result.get()) { XCTAssertEqual($0 as? HwTransferError, .broadcastUncertain, "\(result)") }
-        }
+        let hidden = await pay(.outcome(.paid(attemptId: "a1", proofMessageId: nil)), isShown: false)
+        XCTAssertEqual(try hidden.result.get().txId, transaction.txid, "A link took Send over meanwhile")
 
-        for result in [.refused(code: "blocked"), .outcome(.failed(attemptId: "a1", reason: "refused"))] as [PaykitPayResult] {
-            let refused = await pay(result)
-            XCTAssertNil(refused.open)
-            XCTAssertThrowsError(try refused.result.get()) { XCTAssertTrue($0 is PreparedOnchainSendNotSubmitted, "\(result)") }
-        }
+        let pending = SendRoute.hardwarePending(attemptId: "a1", walletId: transaction.walletId, transactionId: transaction.txid)
+        for isShown in [true, false] {
+            for (result, route) in [
+                (.outcome(.pending(attemptId: "a1")), pending), (.unknown, .unclearPending), (.mayBePaid, .unclearPending),
+            ] as [(PaykitPayResult, SendRoute)] {
+                let open = await pay(result, isShown: isShown)
+                XCTAssertEqual(open.open, route, "\(result) shown: \(isShown)")
+                XCTAssertThrowsError(try open.result.get()) {
+                    XCTAssertEqual($0 as? HwTransferError, .broadcastUncertain, "\(result) shown: \(isShown)")
+                }
+            }
 
-        let gone = await pay(.outcome(.pending(attemptId: "a1")), isShown: false)
-        XCTAssertNil(gone.open)
-        XCTAssertThrowsError(try gone.result.get()) { XCTAssertTrue($0 is CancellationError) }
+            for result in [
+                .refused(code: "blocked"), .refused(code: "destination_changed"), .outcome(.failed(attemptId: "a1", reason: "refused")),
+            ] as [PaykitPayResult] {
+                let refused = await pay(result, isShown: isShown)
+                XCTAssertNil(refused.open)
+                XCTAssertThrowsError(try refused.result.get()) {
+                    guard let notSubmitted = $0 as? PreparedOnchainSendNotSubmitted else {
+                        return XCTFail("\(result) shown: \(isShown): \($0)")
+                    }
+                    XCTAssertEqual(notSubmitted.underlying is CancellationError, !isShown, "Without its screen the app told it: \(result)")
+                }
+            }
+        }
     }
 
     func testAnEarlierSignedPaymentIsOnlyBroadcastAgainNeverPaidAsASecondOne() throws {

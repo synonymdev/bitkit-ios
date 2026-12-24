@@ -10,6 +10,8 @@ struct HwSendSignView: View {
     let hwSend: HwSendCoordinator
     /// What this screen shows and signs: the send approved on Confirm. A link opened since replaces the app's.
     let send: ReviewedSend
+    /// Whether this Send is still open. A link that opens another one closes it, but a link that can't be read doesn't.
+    let isShown: () -> Bool
     /// Shows the review of where the payment goes now, once the payee's details changed since the one approved.
     var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
     @State private var signingTask: Task<Void, Never>?
@@ -167,8 +169,7 @@ struct HwSendSignView: View {
                                 try await Self.pay(
                                     signed, wasHandedOver: wasHandedOver, with: PaykitSend(context: context), walletId: walletId, sats: send.sats,
                                     satsPerVbyte: feeRate,
-                                    destination: send.destination, tags: send.tags, isShown: { app.ownsContactPaymentContext(context) },
-                                    onOpen: { openRoute = $0 }
+                                    destination: send.destination, tags: send.tags, isShown: isShown, onOpen: { openRoute = $0 }
                                 )
                             }
                         }
@@ -181,9 +182,11 @@ struct HwSendSignView: View {
                     )
                 }
                 hwSend.completeBroadcast()
+                guard isShown() else { return }
                 navigationPath.append(.success(paymentId: result.txId, walletId: walletId))
             } catch _ where openRoute != nil {
                 hwSend.completeBroadcast()
+                guard isShown() else { return }
                 if case let .hardwarePending(attemptId, _, _) = openRoute, let contact {
                     app.followPayment(attemptId: attemptId, context: contact)
                 }
@@ -215,13 +218,14 @@ struct HwSendSignView: View {
     }
 
     /// Hands the signed transaction to Paykit, which broadcasts it as the payment's only one. Throws
-    /// `PreparedOnchainSendNotSubmitted` when nothing went out, and another error after `onOpen` when it may have.
+    /// `PreparedOnchainSendNotSubmitted` when nothing went out, and another error after `onOpen` when it may have, also once the
+    /// screen is gone: the hardware send has to end either way.
     static func pay(
         _ signed: HwFundingSignedTx, wasHandedOver: Bool, with send: PaykitSend, walletId: String, sats: UInt64, satsPerVbyte: UInt32,
         destination: PaykitDestination?, tags: [String], isShown: () -> Bool, onOpen: (SendRoute) -> Void
     ) async throws -> HwFundingBroadcastResult {
         let txid: String
-        let payment: PaykitPayment?
+        let payment: PaykitPayment
         do {
             txid = try SignedTransactionId.fromHex(signed.serializedTx)
             var plan = try send.plan(rail: .onchain, sats: sats, destination: destination)
@@ -231,13 +235,12 @@ struct HwSendSignView: View {
                 txid: txid, bytes: signed.serializedTx, feeSats: signed.miningFeeSats, walletId: walletId,
                 wasHandedOver: wasHandedOver ? true : nil
             )
-            payment = try await send.pay(plan, isShown: isShown)
+            payment = try await send.result(of: plan, isShown: isShown)
         } catch {
             throw PreparedOnchainSendNotSubmitted(underlying: error)
         }
-        guard let payment else { throw CancellationError() }
         if let error = send.failure(payment) {
-            throw PreparedOnchainSendNotSubmitted(underlying: error)
+            throw PreparedOnchainSendNotSubmitted(underlying: isShown() ? error : CancellationError())
         }
         if case let .outcome(outcome) = payment.result, case .paid = PaykitOutcomeRank(outcome) {
             return HwFundingBroadcastResult(

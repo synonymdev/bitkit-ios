@@ -2110,7 +2110,7 @@ struct SendSheet: View {
         case let .hardwareSign(send):
             HwSendSignView(
                 navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend, send: send,
-                onDestinationChanged: { await reviewChangedDestination($0) }
+                isShown: { isCurrentPresentation }, onDestinationChanged: { await reviewChangedDestination($0) }
             )
         case .feeRate:
             SendFeeRate(navigationPath: $flow.navigationPath, hwSend: hwSend)

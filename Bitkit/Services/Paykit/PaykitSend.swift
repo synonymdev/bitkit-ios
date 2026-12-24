@@ -77,10 +77,16 @@ struct PaykitSend {
         return destination
     }
 
-    /// `isShown` tells whether the screen that pays is still there to show the end; without it the app says it instead, and
-    /// the answer is nil. Throws only when nothing was sent, and `PaykitDestinationChanged` when that is because the payee's
-    /// details are others than those reviewed.
+    /// As `result(of:isShown:)`, but nil once the screen that pays is gone, as no other one follows it then.
     func pay(_ plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment? {
+        let payment = try await result(of: plan, isShown: isShown)
+        return isShown() ? payment : nil
+    }
+
+    /// Pays `plan`. `isShown` tells whether the screen that pays is still there to show the end; without it the app says it
+    /// instead. Throws only when nothing was sent, and `PaykitDestinationChanged` when that is because the payee's details are
+    /// others than those reviewed.
+    func result(of plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment {
         let payment: PaykitPayment
         do {
             payment = if let request = context.incomingPaymentRequest {
@@ -93,21 +99,20 @@ struct PaykitSend {
             throw error
         }
         if case let .refused(code) = payment.result, isDestinationChanged(code) {
-            guard isShown() else { return nil }
+            guard isShown() else { throw CancellationError() }
             throw PaykitDestinationChanged()
         }
         if case let .outcome(outcome) = payment.result, case .paid = PaykitOutcomeRank(outcome) {
             // Before Sent opens, whose details show it. The outcome's own handling, which does the same, can still be waiting.
             await effects.link(payment.attempt, to: context.publicKey)
         }
-        let isOpen = isShown()
         // Send shows how a payment ended, but not that it may have been paid already.
         if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt),
-           !isOpen || notice == .needsCheck
+           !isShown() || notice == .needsCheck
         {
             await effects.notify(notice)
         }
-        return isOpen ? payment : nil
+        return payment
     }
 
     /// Whether the user reviews the payment again, also after its record kept changing until Paykit gave up. A contact that lists
