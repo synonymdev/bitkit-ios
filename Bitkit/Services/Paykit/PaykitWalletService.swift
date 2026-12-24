@@ -384,6 +384,7 @@ final class PaykitWalletService: Sendable {
                 return backup
             },
             closeWallet: { [lifecycle] in try await lifecycle.shutdown(then: $0) },
+            forgetLists: { await PaykitContactLists.shared.takenOver() },
             restore: { backup in
                 guard let session = await Self.homeserverSession(of: enrollment, .shared) else { throw PaykitRequestsError.walletUnavailable }
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
