@@ -231,6 +231,8 @@ struct LnurlPayConfirm: View {
             }
             // User confirmed, continue with authentication if needed
         }
+        // A link opened meanwhile is authorized on its own review.
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
 
         // Check if authentication is required for payments
         if settings.requirePinForPayments && settings.pinEnabled {
@@ -322,8 +324,8 @@ struct LnurlPayConfirm: View {
         } catch is PaymentTimeoutError {
             // onTimeout callback already navigated to .pending; suppress throw
             return
-        } catch is CancellationError {
-            return
+        } catch let error as CancellationError {
+            throw error
         } catch {
             Logger.error("LNURL payment failed: \(error)")
 

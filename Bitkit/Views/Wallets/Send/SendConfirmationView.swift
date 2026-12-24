@@ -1151,6 +1151,9 @@ struct SendConfirmationView: View {
             }
         }
 
+        // A link opened meanwhile is authorized on its own review.
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
+
         // Check if authentication is required for payments
         if settings.requirePinForPayments && settings.pinEnabled {
             if settings.useBiometrics && BiometricAuth.isAvailable {
@@ -1942,8 +1945,8 @@ struct SendConfirmationView: View {
                     domain: "Payment", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid payment method or missing invoice data"]
                 )
             }
-        } catch is CancellationError {
-            return
+        } catch let error as CancellationError {
+            throw error
         } catch {
             if let attemptError = error as? OnchainSendAttemptError {
                 switch attemptError {
