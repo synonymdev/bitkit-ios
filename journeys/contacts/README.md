@@ -14,10 +14,11 @@ true); with it off, Contacts and its screens show Coming Soon (`ComingSoon`).
 finding the contact once, without adding it again, and reaching Request. It requires two disposable
 identities.
 
-`contact-pay-private-link-pending.xml` checks that a saved contact is paid through its private list
-first: while the contact has not saved this wallet back, Send opens on the contact's public
-endpoints without asking, and the private list is paid once both sides have saved each other. A
-device clock that is behind shows an error and never pays a public endpoint. It requires two disposable identities.
+`contact-pay-private-link-pending.xml` checks that a saved contact is paid only through its private
+list: while the contact has not saved this wallet back, Bitkit waits up to 12 seconds and then says
+that it is still setting up a private connection, and the list is paid once both sides have saved
+each other. A device clock that is behind shows an error. The contact's public endpoints are paid in
+none of these. It requires two disposable identities.
 
 Paying a contact without a request needs a build with `PaykitFeatureFlags.canPayWithoutRequest` set to
 true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956). With the flag off, as
