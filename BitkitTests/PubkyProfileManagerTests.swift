@@ -5506,6 +5506,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         let cases: [(backup: PubkySessionBackupV1?, failure: String)] = [
             (nil, "session"), (nil, "secret"), (nil, "shared"),
             (PubkySessionBackupV1(kind: .localSeed), "secret"), (PubkySessionBackupV1(kind: .localSeed), "session"),
+            (PubkySessionBackupV1(kind: .localSeed), "shared"),
         ]
         for (backup, failure) in cases {
             let store = makeKeychainStore(

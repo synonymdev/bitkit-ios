@@ -2406,12 +2406,12 @@ class PubkyProfileManager: ObservableObject {
                 Logger.warn("Failed to forget existing Pubky session before restore: \(error)", context: "PubkyProfileManager")
             }
 
+            try removeOwnSharedRecords()
             switch backup?.kind {
             case .none:
                 // No kind, or one this version no longer restores: the backup carries no usable pubky credentials.
                 try deleteKeychainValue(.paykitSession)
                 try deleteKeychainValue(.pubkySecretKey)
-                try removeOwnSharedRecords()
             case .localSeed:
                 let secretKeyHex = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
                 try persistKeychainString(.pubkySecretKey, secretKeyHex)
