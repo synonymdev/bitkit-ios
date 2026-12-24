@@ -5,6 +5,7 @@ import SwiftUI
 
 struct UsdtSendView: View {
     var onDetails: (String) -> Void
+    var onSubmitted: (() -> Void)?
     var initialRecipient = ""
     var initialAmount = ""
     var embedded = false
@@ -71,6 +72,7 @@ struct UsdtSendView: View {
 
     init(
         onDetails: @escaping (String) -> Void,
+        onSubmitted: (() -> Void)? = nil,
         initialRecipient: String = "",
         initialAmount: String = "",
         embedded: Bool = false,
@@ -84,6 +86,7 @@ struct UsdtSendView: View {
         onClose: (() -> Void)? = nil
     ) {
         self.onDetails = onDetails
+        self.onSubmitted = onSubmitted
         self.initialRecipient = initialRecipient
         self.initialAmount = initialAmount
         self.embedded = embedded
@@ -303,6 +306,7 @@ struct UsdtSendView: View {
                 submissionError = nil
             }
         }
+        .onChange(of: submitted) { onSubmitted?() }
         .onChange(of: busy) { _, isBusy in
             guard !isBusy, fallsBackToUsdt else { return }
             fallsBackToUsdt = false

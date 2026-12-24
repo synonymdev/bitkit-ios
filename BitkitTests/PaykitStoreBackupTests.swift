@@ -277,6 +277,39 @@ final class PaykitStoreBackupsTests: XCTestCase {
         XCTAssertFalse(backups.isPayScreenOpen)
     }
 
+    @MainActor
+    func testThePayScreenEndsWhenItShowsHowThePaymentEnded() throws {
+        let backups = launch()
+        let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: backups)
+        let sent = SendRoute.success(paymentId: "id")
+        let pending = SendRoute.pending(paymentHash: nil, retryRoute: .confirm, paymentRequest: nil)
+        let failed = SendRoute.failure(SendFailureContext(error: CancellationError(), retryRoute: .confirm))
+        for result in [sent, pending, .unclearPending, failed] {
+            sheets.showSheet(.send, data: SendConfig(view: .confirm))
+            let send = try XCTUnwrap(sheets.activeSheetConfiguration?.sendState)
+            send.navigationPath = [.hardwareSign]
+            XCTAssertTrue(backups.isPayScreenOpen)
+            send.navigationPath.append(result)
+            XCTAssertFalse(backups.isPayScreenOpen, "\(result)")
+            send.navigationPath = []
+            XCTAssertTrue(backups.isPayScreenOpen, "The user tries again")
+            sheets.hideSheet()
+        }
+
+        sheets.showSheet(.send, data: SendConfig(view: .quickpay))
+        let quickPay = try XCTUnwrap(sheets.activeSheetConfiguration?.sendState)
+        XCTAssertTrue(backups.isPayScreenOpen)
+        quickPay.rootOverride = sent
+        XCTAssertFalse(backups.isPayScreenOpen)
+        sheets.hideSheet()
+
+        sheets.showSheet(.send, data: SendConfig(view: .usdt(recipient: "0x", amount: "1")))
+        quickPay.navigationPath = [failed]
+        XCTAssertTrue(backups.isPayScreenOpen, "An earlier send says nothing about this one")
+        sheets.activeSheetConfiguration?.sendState?.isUsdtSubmitted = true
+        XCTAssertFalse(backups.isPayScreenOpen)
+    }
+
     func testAChangeDuringTheUploadStillNeedsABackup() async throws {
         let backups = launch()
         try await backups.received(FakeBackupWallet(), cursor: cursor(1))
@@ -702,6 +735,22 @@ final class PaykitStoreUploadTests: XCTestCase {
         stores.closed()
         await service.backUpChangedPaykitStore()
         XCTAssertEqual(server.writes, 1)
+    }
+
+    /// As the app does on its way to the background, before it closes the wallet.
+    func testAPaymentIsBackedUpWhenTheUserLeavesTheAppOnItsResult() async throws {
+        let stores = try await open()
+        let service = service(stores)
+        let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: stores)
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        await service.backUpChangedPaykitStore()
+        XCTAssertEqual(server.writes, 0)
+
+        sheets.activeSheetConfiguration?.sendState?.navigationPath = [.success(paymentId: "id")]
+        await service.backUpChangedPaykitStore()
+
+        XCTAssertEqual(server.writes, 1)
+        XCTAssertFalse(stores.needsBackup)
     }
 
     func testBeforeAResetARunningUploadEndsAndTheLastChangeFollows() async throws {

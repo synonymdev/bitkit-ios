@@ -58,7 +58,8 @@ class SheetViewModel: ObservableObject {
 
     @Published var activeSheetConfiguration: SheetConfiguration? = nil {
         didSet {
-            paykitStores.isPayScreenOpen = [.send, .quickpay].contains(activeSheetConfiguration?.id)
+            activeSheetConfiguration?.sendState?.onStepChange = { [weak self] in self?.tellPayScreen() }
+            tellPayScreen()
             if oldValue?.presentationID != activeSheetConfiguration?.presentationID {
                 presentationVersion &+= 1
                 let cleanup = oldValue?.sendState?.onDismiss
@@ -89,6 +90,12 @@ class SheetViewModel: ObservableObject {
     ) {
         self.allowsWalletWork = allowsWalletWork
         self.paykitStores = paykitStores
+    }
+
+    /// The pay screen ends once it shows how the payment ended, so that payment is backed up while the user is still on it.
+    private func tellPayScreen() {
+        let sheet = activeSheetConfiguration
+        paykitStores.isPayScreenOpen = [.send, .quickpay].contains(sheet?.id) && sheet?.sendState?.showsResult != true
     }
 
     var isPubkyAuthApprovalShownOrPending: Bool {
