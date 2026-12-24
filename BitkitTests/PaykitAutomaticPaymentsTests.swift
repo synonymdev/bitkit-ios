@@ -61,21 +61,6 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         func requests() async throws -> OneTimeRequestList {
             OneTimeRequestList(entries: listed, leftOut: leftOut.requests)
         }
-
-        private(set) var flushes = 0
-        private var failsNextFlush = false
-
-        func failNextFlush() {
-            failsNextFlush = true
-        }
-
-        func flush() async throws {
-            flushes += 1
-            if failsNextFlush {
-                failsNextFlush = false
-                throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
-            }
-        }
     }
 
     private struct Payment: Equatable {
@@ -182,6 +167,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
     private let isAppActive = OSAllocatedUnfairLock(initialState: true)
     private let isStoreLost = OSAllocatedUnfairLock(initialState: false)
+    /// How often what waits to be sent was asked to go out.
+    private let asks = OSAllocatedUnfairLock(initialState: 0)
     private let date = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
 
     override func setUp() {
@@ -233,6 +220,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 return try await payer.pay(request, record, sats)
             },
             tell: { event in told.withLock { $0.append(event) } },
+            sendQueued: { [asks] in asks.withLock { $0 += 1 } },
             now: { date.withLock { $0 } },
             sleep: sleep
         )
@@ -779,6 +767,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await pass.value
 
         XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    func testAWalletThatStandsStillLooksForNothingToPay() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let service = try await service(paying: [allowance()])
+
+        PaykitWalletPause.shared.set(true)
+        try await read([request()], by: service)
+        XCTAssertEqual(payer.payments, [])
+
+        PaykitWalletPause.shared.set(false)
+        try await read([request()], by: service)
+        XCTAssertEqual(payer.payments.count, 1, "The user took it back")
     }
 
     // MARK: App in the background
@@ -1498,25 +1499,21 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     func testAPassSendsItsProofsOnceAtItsEnd() async throws {
         let service = try await service(paying: [allowance()])
-        await wallet.failNextFlush()
 
         try await read([request(1), request(2)], by: service)
-        var flushes = await wallet.flushes
-        XCTAssertEqual(flushes, 1, "Once for both payments")
+        XCTAssertEqual(asks.withLock { $0 }, 1, "Once for both payments")
 
         try await read([request(1), request(2), request(3)], by: service)
-        flushes = await wallet.flushes
-        XCTAssertEqual(payer.payments.count, 3, "One that couldn't be sent stops no later pass")
-        XCTAssertEqual(flushes, 2)
+        XCTAssertEqual(payer.payments.count, 3)
+        XCTAssertEqual(asks.withLock { $0 }, 2)
     }
 
     func testAPassThatStartsNoPaymentOrIsEndedByTheCloseSendsNothing() async throws {
         let service = try await service(paying: [allowance()])
         payer.answer(.success(.refused(code: "waiting_for_list")), .success(.refused(code: "destination")))
         try await read([request(1), request(2)], by: service)
-        var flushes = await wallet.flushes
         XCTAssertEqual(payer.payments.count, 2)
-        XCTAssertEqual(flushes, 0, "Paykit refused both")
+        XCTAssertEqual(asks.withLock { $0 }, 0, "Paykit refused both")
 
         try await wallet.set(requests: [request(3)])
         payer.holdNext()
@@ -1527,8 +1524,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         service.stop()
         await payer.release()
         await pass.value
-        flushes = await wallet.flushes
-        XCTAssertEqual(flushes, 0, "The wallet closes")
+        XCTAssertEqual(asks.withLock { $0 }, 0, "The wallet closes")
     }
 
     // MARK: What was paid before

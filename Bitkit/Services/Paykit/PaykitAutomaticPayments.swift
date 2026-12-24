@@ -9,7 +9,6 @@ protocol PaykitAutomaticPaymentsWallet: Sendable {
     func requests() async throws -> OneTimeRequestList
     func admits(peer: Data) async throws -> Bool
     func appId() async throws -> Data
-    func flush() async throws
 }
 
 extension NativeWallet: PaykitAutomaticPaymentsWallet {}
@@ -104,6 +103,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isStoreLost: @Sendable () -> Bool
     private let pay: Pay
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
+    /// Has what waits to be sent to contacts go out, without a wait for it.
+    private let sendQueued: @Sendable () -> Void
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async -> Void
     private let lock = NSLock()
@@ -140,6 +141,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             try await PaykitWalletRequests.shared.payAutomatically($0, allowance: $1, sats: $2, isDue: $3)
         },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
+        sendQueued: @escaping @Sendable () -> Void = { PaykitWalletService.sendPasses.ask() },
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
@@ -152,6 +154,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isStoreLost = isStoreLost
         self.pay = pay
         self.tell = tell
+        self.sendQueued = sendQueued
         self.now = now
         self.sleep = sleep
     }
@@ -159,10 +162,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     // MARK: Feed
 
     /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
-    /// would hold up. One pass at a time.
+    /// would hold up. One pass at a time, and none once another phone took over.
     @discardableResult
     func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, isDeferred: Bool = false) -> Task<Void, Never> {
-        lock.withLock {
+        guard !PaykitWalletPause.shared.stands else { return Task {} }
+        return lock.withLock {
             reconciled = isReconciled ? wallet as AnyObject : nil
             isAnswerDeferred = isDeferred
             return startPass(wallet)
@@ -277,13 +281,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             }
         }
         guard await payInTurn(payable), !Task.isCancelled else { return }
-        do {
-            // So the proofs don't wait for the feed's next read, which tries again what this can't send.
-            try await wallet.flush()
-        } catch {
-            let reason = PaykitWalletService.describe(error)
-            Logger.warn("Automatic payment proofs not sent: \(reason)", context: Self.context)
-        }
+        // So the proofs don't wait for the feed's next read.
+        sendQueued()
     }
 
     /// Whether Paykit took on any of the payments, whatever came of it.
