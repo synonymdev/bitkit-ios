@@ -18,6 +18,8 @@ struct LnurlPayConfirm: View {
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
+    /// False once a link took Send over from this review.
+    var ownsSend: () -> Bool = { true }
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -218,6 +220,8 @@ struct LnurlPayConfirm: View {
             defer { swipeLock.end() }
             try await submitPayment()
         } catch is CancellationError {
+            // The review of the link that took Send over opens instead.
+            guard ownsSend() else { return }
             navigationPath.append(.failure(SendFailureContext(
                 error: CancellationError(),
                 retryRoute: .lnurlPayConfirm,
@@ -251,6 +255,7 @@ struct LnurlPayConfirm: View {
     }
 
     private func authorizeAndPerformPayment() async throws {
+        guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100 {
             let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
@@ -271,6 +276,8 @@ struct LnurlPayConfirm: View {
                 // User confirmed, continue with authentication if needed
             }
         }
+        // A link opened meanwhile is authorized on its own review.
+        try app.ensurePaysReviewed(of: reviewedGeneration)
 
         // Check if authentication is required for payments
         if settings.requirePinForPayments && settings.pinEnabled {
@@ -294,6 +301,7 @@ struct LnurlPayConfirm: View {
             }
         }
 
+        try app.ensurePaysReviewed(of: reviewedGeneration)
         try await performPayment()
     }
 
@@ -317,6 +325,8 @@ struct LnurlPayConfirm: View {
         let amountMsats = lnurlPayData.callbackAmountMsats(userSats: reviewedAmount)
         let contactPaymentContext = app.contactPaymentContext
         let incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest
+        let generation = app.sendStateGeneration
+        let paymentTerms = app.paykitPaymentTerms
         let paymentActivity = PaykitPaymentActivity.shared.begin()
         defer { PaykitPaymentActivity.shared.end(paymentActivity) }
         var bolt11Invoice: String?
@@ -337,11 +347,13 @@ struct LnurlPayConfirm: View {
                     paymentAppId: privateContext.paymentAppId(for: endpointIdentifier),
                     paymentEndpointIdentifier: endpointIdentifier,
                     kind: .lightning,
-                    paymentTerms: app.paykitPaymentTerms
+                    paymentTerms: paymentTerms
                 )
                 shouldCancelPaymentProof = true
             }
             try await prepareIncomingPaymentRequest()
+            // As on Confirm, a link opened meanwhile isn't a failure of this payment.
+            try app.ensurePaysReviewed(of: generation)
             try validateIncomingPaymentRequest(contactPaymentContext, amountMsats: amountMsats)
 
             // Fetch the Lightning invoice from LNURL
@@ -379,7 +391,7 @@ struct LnurlPayConfirm: View {
                 try await wallet.sendWithTimeout(
                     bolt11: bolt11,
                     sats: nil,
-                    paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: app.paykitPaymentTerms?.quoteId),
+                    paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: paymentTerms?.quoteId),
                     recheckBeforeSubmission: recheckBeforeSubmission,
                     afterListening: { _ in lightningPaymentSubmitted = true },
                     onTimeout: { timedOutHash in
@@ -404,7 +416,8 @@ struct LnurlPayConfirm: View {
                 await PaykitPaymentProofService.shared.cancelPreparation(incomingPaymentRequest)
             }
             await contactPaymentContext?.resolvePrivatePaymentListConsumption(privatePaymentListOutcome)
-            return
+            // Resets the swipe of a review that a link replaced.
+            guard app.sendStateGeneration == generation else { throw CancellationError() }
         } catch {
             if let lightningPaymentHash {
                 if incomingPaymentRequest != nil, !lightningPaymentSubmitted {
