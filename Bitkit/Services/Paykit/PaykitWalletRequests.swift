@@ -251,6 +251,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var lastRequests = PaykitLastListed<RequestId, OneTimeRequest>(id: \.id)
     private var lastSubscriptions = PaykitLastListed<RequestId, RecurringRequest>(id: \.id)
     private var lastPayments: [PaymentEntry] = []
+    private let requestReads = PaykitSharedRead<OneTimeRequestList>()
+    private let recurringReads = PaykitSharedRead<RecurringRequestList>()
+    /// Whether the sent requests changed since the screens were last told.
+    private var areOrdersUntold = false
 
     /// The check for payments without a proof: under way, asked for again meanwhile, and still owed an answer.
     private var isCheckingReceived = false
@@ -342,7 +346,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // Asked for together: the wallet takes one call after the other, and a read of the feed between two takes seconds.
         async let hiddenPeers = hiddenPeers(wallet)
         async let coverage = automaticPayments().coverage()
-        let list = try await wallet.requests()
+        async let recurring = recurringRequests(wallet)
+        let list = try await requestReads.value(of: wallet as AnyObject) { try await wallet.requests() }
         let requests = lock.withLock { lastRequests.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
         let isHidden = try await hiddenPeers
         let covered = await coverage(requests)
@@ -361,7 +366,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             !isHidden(request.requestId.payee) || !request.isOver && request.status != .held
         }
         await oneTimeRead(addingPaidEndpoints(oneTime.filter(isListed)))
-        let periods = try await periods(wallet).map { $0.shown(beingPaid: beingPaid) }
+        let periods = try await periods(of: recurring, wallet).map { $0.shown(beingPaid: beingPaid) }
         let listed = (periods + oneTime).filter(isListed)
         if listed.contains(where: { $0.status == .paid }) {
             await readPayments(wallet)
@@ -379,13 +384,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The subscriptions the user pays or is offered, as the screens show them.
     private func recurringRequests(_ wallet: PaykitRequestsWallet) async throws -> [RecurringRequest] {
-        let list = try await wallet.recurringRequests()
+        let list = try await recurringReads.value(of: wallet as AnyObject) { try await wallet.recurringRequests() }
         return lock.withLock { lastSubscriptions.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
     }
 
     /// The payments the user's subscriptions ask for, the one due longest first as in 3.2.
-    private func periods(_ wallet: PaykitRequestsWallet) async throws -> [PaykitIncomingRequest] {
-        let recurring = try await recurringRequests(wallet)
+    private func periods(of recurring: [RecurringRequest], _ wallet: PaykitRequestsWallet) async throws -> [PaykitIncomingRequest] {
         guard !recurring.isEmpty else { return [] }
         let payments = try await wallet.payments()
         let dismissed = dismissedPeriods()
@@ -410,8 +414,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     func subscriptions() async throws -> [PaykitSubscription] {
         let wallet = try await openWallet()
-        let blocked = try await wallet.blockedCounterparties()
-        let paid = try await recurringRequests(wallet).filter { !blocked.contains($0.id.payee) }.compactMap { request in
+        async let blockedPeers = wallet.blockedCounterparties()
+        let recurring = try await recurringRequests(wallet)
+        let blocked = try await blockedPeers
+        let paid = recurring.filter { !blocked.contains($0.id.payee) }.compactMap { request in
             (try? PaykitWalletContacts.publicKey(request.id.payee)).flatMap { PaykitSubscription(request, payee: $0) }
         }
         return try await paid + sentRequests().compactMap(PaykitSubscription.init)
@@ -1342,13 +1348,18 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     @discardableResult
     func afterReceive(_ wallet: PaykitRequestsWallet, isResumeOwed: Bool = false) async -> Bool {
         let isWhole = lock.withLock { isWholeRead(of: wallet) }
+        var isOpen = false
         // What changed shows even when a step below fails.
-        defer { notifyChanged() }
+        defer {
+            if isOpen || lock.withLock({ areOrdersUntold }) {
+                notifyChanged()
+            }
+        }
         var hasResumed = false
         do {
             // A payment still open (a Lightning payment that outlasted `pay`, an outcome not yet written) progresses
             // only through a resume.
-            let isOpen = try await wallet.payments().contains { ![.finished, .abandoned].contains($0.stage) }
+            isOpen = try await wallet.payments().contains { ![.finished, .abandoned].contains($0.stage) }
             let outcomes: [PaymentOutcome]
             if isOpen || isResumeOwed {
                 outcomes = try await wallet.resumePayments()
@@ -1962,6 +1973,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             var current = saved
             change(&current)
             try orders.save(current)
+            areOrdersUntold = areOrdersUntold || current != saved
             return PaykitBackedUpRecords.isChanged(from: saved, to: current)
         }
         if isBackupChanged {
@@ -1970,6 +1982,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func notifyChanged() {
+        lock.withLock { areOrdersUntold = false }
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
 }

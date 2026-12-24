@@ -2722,6 +2722,51 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// The lists, the bell and the request sheet all hear of news, and a flush holds the wallet until it has looked contacts up.
+    func testNewsIsReadOnceForAllScreensAndIsInTheListBeforeAFlushStarts() async throws {
+        let wallet = FeedWallet()
+        let requests = PaykitWalletRequests(
+            wallet: { wallet }, orders: PaykitMemorySentRequests(), journal: PaykitMethodJournal(store: PaykitMemoryJournalStore()),
+            ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(), effects: { nil }, awaitsFirstRead: { false }
+        )
+        let screenReads = PaykitScreenReads()
+        let model = await PaymentRequestsModel(host: requests, screenReads: screenReads)
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+
+        try await whileTheFeedRuns(wallet, passes: PaykitSendPasses(screenReads: screenReads)) {
+            try await waitUntil { wallet.flushCount == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            wallet.calls.withLock { $0 = [] }
+            wallet.holdsFlushes = true
+            wallet.holdsReads = true
+
+            let payee = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+            wallet.arrives(OneTimeRequest(
+                id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+                amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
+                held: nil, manualOnly: true, divergent: false, receipt: nil
+            ))
+            // Once for the screens, and once for the automatic payments, which never go by a read of theirs.
+            try await waitUntil { wallet.count(of: "requests") == 2 }
+            let bell = Task { try? await requests.incomingRequests() }
+            let subscriptions = Task { try? await requests.subscriptions() }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.count(of: "requests"), 2)
+            XCTAssertEqual(wallet.count(of: "recurring requests"), 1)
+            XCTAssertEqual(wallet.count(of: "flush"), 0, "It waits for the list")
+
+            wallet.releaseReads()
+            try await waitUntil { wallet.count(of: "flush") == 1 }
+            let listed = await model.incoming.map(\.status)
+            XCTAssertEqual(listed, [.payable])
+            _ = await (bell.value, subscriptions.value)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(wallet.count(of: "recurring requests"), 1, "Nothing else changed")
+            wallet.releaseFlushes()
+        }
+    }
+
     /// What Paykit queued in a read, or left over in the last pass, has no other way out.
     func testEachReadSendsWhatWaitsAlsoAfterAPassThatFailed() async throws {
         let wallet = FeedWallet(flushError: URLError(.notConnectedToInternet))
@@ -2781,10 +2826,12 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
-    private func whileTheFeedRuns(_ wallet: FeedWallet, _ check: () async throws -> Void) async throws {
+    private func whileTheFeedRuns(
+        _ wallet: FeedWallet, passes: PaykitSendPasses = PaykitWalletService.sendPasses, _ check: () async throws -> Void
+    ) async throws {
         wallet.release()
         let attempt = PaykitOpenAttempt()
-        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt, isNodeRunning: { false }) }
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt, passes: passes, isNodeRunning: { false }) }
         let result: Result<Void, Error>
         do { result = try await .success(check()) } catch { result = .failure(error) }
         attempt.end()
@@ -3319,9 +3366,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     /// Whether each flush lasts until `releaseFlushes`.
     var holdsFlushes = false
+    /// Whether what the screens read waits for `releaseReads`.
+    var holdsReads = false
+    let calls = OSAllocatedUnfairLock(initialState: [String]())
 
     private let listed = OSAllocatedUnfairLock(initialState: [OneTimeRequest]())
     private let flushEnds = AsyncStream<Void>.makeStream()
+    private let readEnds = AsyncStream<Void>.makeStream()
     private let released = AsyncStream<Void>.makeStream()
     private let flushes = OSAllocatedUnfairLock(initialState: 0)
     private let listings = OSAllocatedUnfairLock(initialState: 0)
@@ -3413,8 +3464,24 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         []
     }
 
+    func count(of call: String) -> Int {
+        calls.withLock { $0.filter { $0 == call }.count }
+    }
+
+    func releaseReads() {
+        readEnds.continuation.finish()
+    }
+
+    private func read(_ call: String) async {
+        calls.withLock { $0.append(call) }
+        if holdsReads {
+            await Task { [readEnds] in for await _ in readEnds.stream {} }.value
+        }
+    }
+
     override func requests() async throws -> OneTimeRequestList {
-        OneTimeRequestList(entries: listed.withLock { $0 }, leftOut: 0)
+        await read("requests")
+        return OneTimeRequestList(entries: listed.withLock { $0 }, leftOut: 0)
     }
 
     override func payeeActivity() async throws -> PayeeActivityList {
@@ -3426,7 +3493,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func recurringRequests() async throws -> RecurringRequestList {
-        RecurringRequestList(entries: [], leftOut: 0)
+        await read("recurring requests")
+        return RecurringRequestList(entries: [], leftOut: 0)
     }
 
     override func finishReconciliation() async throws -> ReconciliationFinish {
@@ -3453,6 +3521,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func flush() async throws {
         flushes.withLock { $0 += 1 }
+        calls.withLock { $0.append("flush") }
         if let flushError {
             throw flushError
         }

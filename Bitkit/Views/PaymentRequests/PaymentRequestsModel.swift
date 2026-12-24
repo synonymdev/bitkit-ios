@@ -282,12 +282,14 @@ final class PaymentRequestsModel {
         defer { screenReads.readEnded(change) }
         var isRead = false
         do {
+            // Asked for with the requests, so that one read of the wallet answers both.
+            async let subscriptions = try? host.subscriptions()
             let incoming = try await host.incomingRequests { await self.take($0, isWhole: false, of: load) }
             await take(incoming, isWhole: true, of: load)
             let sent = try await host.sentRequests()
             lists.sent.take(sent, of: load)
             await lists.legacy.take(host.legacyPayments(), of: load)
-            if let subscriptions = try? await host.subscriptions() {
+            if let subscriptions = await subscriptions {
                 lists.subscriptions.take(subscriptions, of: load)
             }
             update()
