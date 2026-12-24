@@ -453,6 +453,33 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(node.broadcasts, 1)
     }
 
+    /// The user may pay it on the phone that took over, and Paykit isn't asked when this one sends it again.
+    func testAPaymentIsNotSentAgainWhileAnotherPhoneHasTheWallet() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let payment = InterruptedPayment()
+        node.result = .rejected(txid: node.txid, reason: "refused")
+        await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+        let attempt = try XCTUnwrap(journal.snapshot().first)
+
+        for (name, paysFor) in [("a request", payment.request.id.journalKey), ("a contact", nil)] {
+            let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
+                attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
+                paysFor: paysFor
+            )]))
+            let retry = PaykitSavingsRetry(host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false })
+            let lastCheck = try await retry.submissionCheck(attempt)
+
+            for isPaused in [false, true, false] {
+                PaykitWalletPause.shared.set(isPaused)
+                let isOffered = await retry.isOffered(attempt)
+                XCTAssertEqual(isOffered, !isPaused, "\(name): offered")
+                let isAuthorized = await (try? retry.authorize(attempt)) != nil
+                XCTAssertEqual(isAuthorized, !isPaused, "\(name): authorized")
+                XCTAssertEqual((try? lastCheck()) != nil, !isPaused, "\(name): right before the broadcast")
+            }
+        }
+    }
+
     /// The transaction can wait for the node longer than its request stays payable.
     func testAPaymentSentAgainStaysHereOnceItsRequestEndsInTheNodesQueue() async throws {
         let (original, retried) = (node.txid, String(repeating: "cd", count: 32))
@@ -461,7 +488,9 @@ final class PaykitOnchainRailTests: XCTestCase {
         let cancelled = PaykitReviewedRequest(expiresAtMs: nil)
         let ends: [(PaykitReviewedRequest, () -> Void)] = [
             (expiring, { isExpired.withLock { $0 = true } }), (cancelled, { cancelled.close() }),
+            (PaykitReviewedRequest(expiresAtMs: nil), { PaykitWalletPause.shared.set(true) }),
         ]
+        defer { PaykitWalletPause.shared.set(false) }
 
         for (reviewed, end) in ends {
             try setUpWithError()

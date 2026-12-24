@@ -29,16 +29,18 @@ struct PaykitSavingsRetry {
         else { throw OnchainSendAttemptError.retryUnavailable }
     }
 
-    /// The last check of the retry, which runs right before the broadcast as the first send's does: the request can end
-    /// while the transaction waits for the node.
+    /// The last check of the retry, which runs right before the broadcast as the first send's does: the request can end, or
+    /// another phone take over, while the transaction waits for the node.
     func submissionCheck(_ attempt: OnchainSendAttempt) async throws -> () throws -> Void {
         guard attempt.paykitAttemptId != nil else { return {} }
         guard let payment = payment(attempt) else { throw OnchainSendAttemptError.retryUnavailable }
-        guard let paysFor = payment.paysFor else { return {} }
-        guard let request = await request(paysFor, among: host.incomingRequestsNow) else { throw OnchainSendAttemptError.retryUnavailable }
-        let reviewed = host.review(request)
-        return {
-            if reviewed.refusal != nil {
+        var reviewed: PaykitReviewedRequest?
+        if let paysFor = payment.paysFor {
+            guard let request = await request(paysFor, among: host.incomingRequestsNow) else { throw OnchainSendAttemptError.retryUnavailable }
+            reviewed = host.review(request)
+        }
+        return { [reviewed] in
+            if reviewed?.refusal != nil || PaykitWalletPause.shared.stands {
                 throw OnchainSendAttemptError.retryUnavailable
             }
         }
@@ -52,12 +54,16 @@ struct PaykitSavingsRetry {
         attempt.paykitAttemptId.flatMap { try? journal.attempt($0) }
     }
 
-    /// Whether the payment is undecided, not being released, and its request can still be paid.
+    /// Whether the payment is undecided, not being released, and its request can still be paid, on this phone: the node sends
+    /// it again without Paykit, which refuses every payment once another phone took over.
     private func isOpen(_ attempt: OnchainSendAttempt, among requests: () async throws -> [PaykitIncomingRequest]) async -> Bool {
         guard attempt.releaseApproved != true, let payment = payment(attempt), payment.state == .submitting else { return false }
-        guard let paysFor = payment.paysFor else { return true }
-        guard let request = await request(paysFor, among: requests) else { return false }
-        return [.payable, .held, .beingPaid, .mayBePaid].contains(request.status) && !request.isExpired(at: Date())
+        if let paysFor = payment.paysFor {
+            guard let request = await request(paysFor, among: requests),
+                  [.payable, .held, .beingPaid, .mayBePaid].contains(request.status), !request.isExpired(at: Date())
+            else { return false }
+        }
+        return !PaykitWalletPause.shared.stands
     }
 
     /// The request the payment is for, unless it is a period its subscription no longer asks for.
