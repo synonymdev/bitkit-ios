@@ -107,9 +107,10 @@ struct PaykitSend {
         return nil
     }
 
-    /// A contact that lists no destination any more is asked again too, which says why it can't be paid.
+    /// Whether the user reviews the payment again, also after its record kept changing until Paykit gave up. A contact that lists
+    /// no destination any more is asked again too, which says why it can't be paid.
     private func isDestinationChanged(_ code: String) -> Bool {
-        ["destination_changed", "public_endpoint_changed"].contains(code)
+        ["destination_changed", "public_endpoint_changed", "conflict"].contains(code)
             || code == "no_destination" && context.incomingPaymentRequest == nil
     }
 
