@@ -1290,6 +1290,46 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(path, [])
     }
 
+    /// A contact who gets the whole balance is asked for a new amount once the fee turned out higher.
+    func testAFeeAboveTheReviewedOneLeavesTheAmountOfALinkOpenedMeanwhile() async throws {
+        requirePinForPayments()
+        let wallet = savingsWallet()
+        let (app, setup, payment, paykit) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment(), AnsweringHost())
+        try PaykitRailOnchainSends.shared.save(
+            "a1", PaykitRailOnchainSend(route: .savings, address: realAddress, sats: 2500, startedAt: 1, refusedFeeSats: 900)
+        )
+        var attempt = PaykitMethodAttempt(
+            attemptId: "a1", endpoint: "btc-regtest-p2wpkh", payload: realAddress, amountValue: "0.000025", rail: .onchain, createdAtMs: 1
+        )
+        attempt.state = .failed
+        attempt.failureReason = PaykitLivePaymentRails.feeAboveReviewed
+        paykit.answer = .success(PaykitPayment(result: .outcome(.failed(attemptId: "a1", reason: "fee")), attempt: attempt))
+        setup.answerPin = { [self] in
+            // The first payment only stands in for the swipe, which a test can't make.
+            let destinations = onchainRequest(isQuoted: false, address: realAddress).destinations
+            app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkycontact", destinations: destinations)
+            wallet.isMaxAmountSend = true
+            wallet.spendableOnchainBalanceSats = 2510
+            return true
+        }
+        wallet.whileCalculatingMax = {
+            guard paykit.paid.count == 1, wallet.sendAmountSats != 7000 else { return }
+            app.resetSendState()
+            wallet.sendAmountSats = 7000
+        }
+        let window = hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: payment, paykit: paykit)
+        defer { close(window) }
+
+        setup.isPending = false
+        await fulfillment(of: [wallet.started], timeout: 3)
+        wallet.resume()
+        await waitUntil { !payment.isAutomatic }
+
+        XCTAssertEqual(paykit.paid.map(\.plan.sendMax), [true])
+        XCTAssertNil(app.contactPaymentContext, "The link took Send over")
+        XCTAssertEqual(wallet.sendAmountSats, 7000)
+    }
+
     private enum Link: String {
         case invoice = "lnbcrt-link", lnurl = "https://example.com/link"
     }
@@ -1701,6 +1741,7 @@ private final class ControlledSendWallet: WalletViewModel {
     var feeUtxos: [SpendableUtxo]?
     private(set) var routingAmounts: [UInt64?] = []
     private(set) var paidInvoices: [String] = []
+    var whileCalculatingMax: () -> Void = {}
 
     init(operation: Operation, fails: Bool = false, failsFeeCalculation: Bool = false, suspendsResumedPreparation: Bool = false) {
         self.operation = operation
@@ -1753,7 +1794,8 @@ private final class ControlledSendWallet: WalletViewModel {
     }
 
     override func calculateMaxSendableAmount(address: String, satsPerVByte: UInt32, isCurrentSend: () -> Bool = { true }) async throws -> UInt64 {
-        UInt64(max(0, spendableOnchainBalanceSats - 10))
+        whileCalculatingMax()
+        return UInt64(max(0, spendableOnchainBalanceSats - 10))
     }
 
     override func calculateTotalFee(address: String, amountSats: UInt64, satsPerVByte: UInt32,

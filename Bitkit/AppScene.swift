@@ -481,6 +481,7 @@ struct AppScene: View {
                 Task { await refreshForegroundContacts() }
                 // The session becomes active as its last change ends, which no published value may show.
                 presentIfReady()
+                Task { await PaykitAutomaticPayments.shared.payWaiting() }
             }
     }
 

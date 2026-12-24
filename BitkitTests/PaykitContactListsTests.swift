@@ -2531,6 +2531,7 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(senders(makeLists()), [true, true, false], "Also once the app starts again")
 
         try enroll(key(99), appId: 2)
+        XCTAssertEqual(senders(lists), [false, false, false], "This app got none yet")
         lists.listsReceived(from: [carol.bytes])
         XCTAssertEqual(senders(lists), [false, false, true])
 

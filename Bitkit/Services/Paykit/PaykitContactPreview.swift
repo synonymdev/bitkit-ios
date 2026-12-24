@@ -66,9 +66,9 @@ extension AppViewModel {
     }
 
     /// The send a swipe on the review now shown is for. A link takes Send over before its payment is decoded, and until then the
-    /// review has none.
+    /// review has none. Nor does one that slides out for the link's: Send holds the link's payment with the amount before it.
     var reviewedSendGeneration: UUID? {
-        hasSendPaymentTarget ? sendStateGeneration : nil
+        hasSendPaymentTarget && !sheetViewModel.isReplacingSheet ? sendStateGeneration : nil
     }
 
     /// For after a payment's warnings and authentication: a link opened meanwhile may have replaced the send of `generation`, or
