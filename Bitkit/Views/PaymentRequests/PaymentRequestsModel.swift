@@ -93,6 +93,7 @@ final class PaymentRequestsModel {
     private let checks: PaykitPaymentChecks
     private let isWalletPaused: () -> Bool
     private let walletStarts: PaykitWalletStarts
+    private let screenReads: PaykitScreenReads
     /// How long, in seconds, to wait before the list is read again for a payment that fell due while it couldn't be.
     private let retryDelay: TimeInterval
     private let now: () -> Date
@@ -107,6 +108,7 @@ final class PaymentRequestsModel {
         checks: PaykitPaymentChecks = .live,
         isWalletPaused: @escaping () -> Bool = { PaykitWalletPause.shared.stands },
         walletStarts: PaykitWalletStarts? = nil,
+        screenReads: PaykitScreenReads = .shared,
         retryDelay: TimeInterval = 30,
         now: @escaping () -> Date = { Date() }
     ) {
@@ -114,6 +116,7 @@ final class PaymentRequestsModel {
         self.checks = checks
         self.isWalletPaused = isWalletPaused
         self.walletStarts = walletStarts ?? .shared
+        self.screenReads = screenReads
         self.retryDelay = retryDelay
         self.now = now
     }
@@ -246,6 +249,8 @@ final class PaymentRequestsModel {
     /// itself waits for the payment to end.
     func follow() async {
         let changes = NotificationCenter.default.notifications(named: PaykitWalletRequests.changedNotification)
+        screenReads.start()
+        defer { screenReads.stop() }
         await load()
         for await _ in changes {
             update()
@@ -273,6 +278,8 @@ final class PaymentRequestsModel {
     private func read(_ load: Int) async -> Bool {
         // A payment that falls due during the load isn't in it yet, so the next one is counted from here.
         let started = now()
+        let change = screenReads.change
+        defer { screenReads.readEnded(change) }
         var isRead = false
         do {
             let incoming = try await host.incomingRequests { await self.take($0, isWhole: false, of: load) }

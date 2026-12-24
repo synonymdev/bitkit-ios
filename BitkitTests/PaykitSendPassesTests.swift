@@ -54,4 +54,48 @@ final class PaykitSendPassesTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(flushCount, 2, "The wallet closed")
     }
+
+    /// A list on the screen reads first what changed, as a flush holds the wallet. One that never ends its read holds up nothing.
+    func testAPassWaitsForAListThatReadsWhatChangedButNotForLong() async throws {
+        let screens = PaykitScreenReads(limit: .milliseconds(500))
+        let passes = PaykitSendPasses(screenReads: screens)
+        let asks = passes.start()
+        let running = Task { [flushes] in await passes.run(asks) { flushes.withLock { $0 += 1 } } }
+        func tell() {
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        }
+        func flushed(_ count: Int, line: UInt = #line) async throws {
+            for _ in 0 ..< 300 where flushCount < count {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertEqual(flushCount, count, line: line)
+        }
+
+        tell()
+        passes.ask()
+        try await flushed(1)
+
+        screens.start()
+        let earlier = screens.change
+        tell()
+        passes.ask()
+        screens.readEnded(earlier)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(flushCount, 1, "That read began before the change")
+        screens.readEnded(screens.change)
+        try await flushed(2)
+
+        tell()
+        let start = ContinuousClock.now
+        passes.ask()
+        try await flushed(3)
+        XCTAssertGreaterThan(ContinuousClock.now - start, .milliseconds(400))
+
+        tell()
+        passes.ask()
+        screens.stop()
+        try await flushed(4)
+        running.cancel()
+        await running.value
+    }
 }

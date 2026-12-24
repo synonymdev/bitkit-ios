@@ -1682,6 +1682,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         let records = try await ownActivity(wallet).records
         var changed = false
+        var isTold = false
+        // The screens hear of a credited payment also when a step below fails.
+        defer {
+            if changed, !isTold {
+                notifyChanged()
+            }
+        }
         for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil {
             do {
                 try await confirmPayment(of: record, wallet)
@@ -1727,6 +1734,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                     orders[index].status = deliveries[msgId].map(Self.status(sending:)) ?? .sending
                 }
             }
+        }
+        if changed {
+            notifyChanged()
+            isTold = true
         }
         lock.withLock {
             for receipt in current.flatMap(\.periods).compactMap(\.receipt) {

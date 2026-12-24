@@ -3584,6 +3584,43 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(PaykitReceipts.states(of: orders.saved), ["txid": .sent])
     }
 
+    func testTheScreensHearOnceOfACreditedPaymentAlsoWhenTheActivityCantBeReadAgain() async {
+        let hash = sentOrder().requestHash
+        var subscription = payee(1, hash: hash, status: .proofReceived, recurring: true)
+        subscription.periods = [PeriodView(
+            record: Data([2]), billingPeriod: BillingPeriod(startsAt: 1, endsAt: 2), details: [], paid: true, credited: false, receipt: nil
+        )]
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        let observer = NotificationCenter.default.addObserver(
+            forName: PaykitWalletRequests.changedNotification, object: nil, queue: nil
+        ) { _ in
+            told.withLock { $0 += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        for record in [payee(1, hash: hash, status: .proofReceived), subscription] {
+            for failingRead in [2, nil] {
+                let name = "\(record.recurring ? "subscription" : "request"), \(failingRead == nil ? "read again" : "not read again")"
+                await start(sentOrder(), .proofReceived)
+                await wallet.set(activity: [[record]])
+                await wallet.set(receiptMsgId: "receipt")
+                let reads = Counter()
+                await wallet.set(beforeActivity: {
+                    if reads.next() == failingRead {
+                        throw WalletError.Closed
+                    }
+                })
+                told.withLock { $0 = 0 }
+
+                try? await host().followOrders(wallet)
+
+                let confirmed = await wallet.confirmedRecords
+                XCTAssertEqual(confirmed.count, 1, name)
+                XCTAssertEqual(told.withLock { $0 }, 1, name)
+            }
+        }
+    }
+
     func testAReceiptTheOrdersCouldNotBeWrittenWithIsKeptOnALaterPass() async {
         let hash = sentOrder().requestHash
         await start(sentOrder(), .proofReceived)
