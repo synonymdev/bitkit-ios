@@ -1,3 +1,4 @@
+import Paykit
 import SwiftUI
 
 enum SheetID: String, CaseIterable {
@@ -50,6 +51,10 @@ struct SheetConfiguration {
             sendState = nil
         }
     }
+
+    var paymentRequest: PaymentRequestPreparation? {
+        (data as? SendConfig)?.preparation
+    }
 }
 
 class SheetViewModel: ObservableObject {
@@ -62,6 +67,9 @@ class SheetViewModel: ObservableObject {
             tellPayScreen()
             if oldValue?.presentationID != activeSheetConfiguration?.presentationID {
                 presentationVersion &+= 1
+                if oldValue?.paymentRequest != nil || activeSheetConfiguration?.paymentRequest != nil {
+                    MainActor.assumeIsolated { automaticPayments.requestSheetChanged(in: self) }
+                }
                 let cleanup = oldValue?.sendState?.onDismiss
                 oldValue?.sendState?.onDismiss = nil
                 cleanup?()
@@ -89,13 +97,16 @@ class SheetViewModel: ObservableObject {
 
     /// Told from here, as no view sees a sheet close while the lock screen is in the place of the main view.
     private let paykitStores: PaykitStoreBackups
+    private let automaticPayments: PaykitAutomaticPayments
 
     init(
         allowsWalletWork: @escaping () -> Bool = { MainActor.assumeIsolated { WipeCoordinator.shared.allowsWalletWork } },
-        paykitStores: PaykitStoreBackups = .shared
+        paykitStores: PaykitStoreBackups = .shared,
+        automaticPayments: PaykitAutomaticPayments = .shared
     ) {
         self.allowsWalletWork = allowsWalletWork
         self.paykitStores = paykitStores
+        self.automaticPayments = automaticPayments
     }
 
     /// The pay screen ends once it shows how the payment ended, so that payment is backed up while the user is still on it.
@@ -655,5 +666,11 @@ class SheetViewModel: ObservableObject {
                 activeSheetConfiguration = nil
             }
         }
+    }
+}
+
+extension SheetViewModel: PaykitRequestSheets {
+    @MainActor var openRequest: RequestId? {
+        activeSheetConfiguration?.paymentRequest?.request?.requestId
     }
 }

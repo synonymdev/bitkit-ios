@@ -1051,7 +1051,7 @@ struct SendSheet: View {
         .task(id: config.preparation?.resolvedRoute) {
             if let preparation = config.preparation {
                 guard let route = preparation.resolvedRoute,
-                      preparation.ownsResolvedContext(session: pubkyProfile.currentSession, app: app, sheets: sheets)
+                      preparation.ownsResolvedContext(identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
                 else { return }
                 preparation.isSuspendedForAppLock = false
                 flow.rootRoute = route
@@ -1239,7 +1239,7 @@ struct SendSheet: View {
             path: flow.navigationPath,
             isSubmittingPayment: flow.isSubmittingPayment || flow.isReadingHeldPayment,
             isHardwarePayment: hwSend.isActive,
-            session: pubkyProfile.currentSession,
+            identity: PaykitWalletService.openWalletIdentity,
             app: app,
             sheets: sheets
         ) == true
@@ -1298,7 +1298,7 @@ struct SendSheet: View {
                 sheets.hideSheetIfActive(.send, reason: "Incoming payment request is no longer available")
                 return
             }
-            if let identity = pubkyProfile.publicKey {
+            if let identity = PaykitWalletService.openWalletIdentity {
                 PaykitShownRequests.keychain.markShown(request.id, identity: identity)
             }
             wallet.sendAmountSats = requestedSats
@@ -1461,7 +1461,7 @@ struct SendSheet: View {
 
     private func showHeldPayment(at route: SendRoute) {
         if config.preparation?.resolvedRoute != nil {
-            _ = config.preparation?.complete(route: route, session: pubkyProfile.currentSession, app: app, sheets: sheets)
+            _ = config.preparation?.complete(route: route, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
         }
         guard route != flow.navigationPath.last ?? currentRoot else { return }
         if flow.navigationPath.isEmpty {

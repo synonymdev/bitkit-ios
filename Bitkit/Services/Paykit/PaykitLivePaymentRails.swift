@@ -498,7 +498,12 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
             if PaykitRailCancellation.stoppedBeforeDispatch(error) {
                 throw notSent(attemptId, "cancelled")
             }
-            guard Self.neverBroadcast(error) else { throw PaykitRailInDoubt() }
+            // Counts only once it is kept, without the transaction: that one may still pay a later payment, and settles it alone.
+            let isRefused = transaction.wasHandedOver != true && error.isRefusalOfTheOnlyBroadcast() && sends.update(attemptId) {
+                $0.notSent = true
+                $0.candidateTxid = nil
+            }
+            guard isRefused || Self.neverBroadcast(error) else { throw PaykitRailInDoubt() }
             Logger.warn("A signed Paykit payment was not broadcast: \(error)", context: "PaykitRails")
             throw notSent(attemptId, "signed transaction not broadcast")
         }
@@ -506,8 +511,8 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         return transaction.txid
     }
 
-    /// Whether a broadcast's error proves the transaction isn't out: stopped before it, not a transaction, or no server
-    /// reached. A server's refusal proves nothing, as the transaction may be sent more than once and an earlier copy taken.
+    /// Whether a broadcast's error proves that no server got the transaction: stopped before it, not a transaction, or no
+    /// server reached.
     static func neverBroadcast(_ error: Error) -> Bool {
         let underlying = (error as? AppError)?.underlyingError ?? error
         return underlying is PreparedOnchainSendNotSubmitted || error.isDefiniteHardwarePreBroadcastFailure()

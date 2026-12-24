@@ -5,7 +5,8 @@ import SwiftUI
 final class PaymentRequestPreparation {
     private(set) var request: PaykitIncomingRequest?
     private(set) var resolvedRoute: SendRoute?
-    private let session: PubkyProfileManager.SignedInSession?
+    /// Whose wallet lists it. That one can be open before the identity is signed in.
+    private let identity: String?
     /// The user's opening of the request, nil when it opened by itself.
     let openingId: PaymentRequestsModel.Opening.ID?
     /// Set for the first payment of a subscription, approved by the swipe that subscribed.
@@ -15,27 +16,27 @@ final class PaymentRequestPreparation {
 
     init(
         request: PaykitIncomingRequest,
-        session: PubkyProfileManager.SignedInSession?,
+        identity: String?,
         openingId: PaymentRequestsModel.Opening.ID? = nil,
         firstPayment: SubscriptionFirstPayment? = nil
     ) {
         self.request = request
-        self.session = session
+        self.identity = identity
         self.openingId = openingId
         self.firstPayment = firstPayment
     }
 
     func visibleRequest(
-        session: PubkyProfileManager.SignedInSession?,
+        identity: String?,
         paymentContext: ContactPaymentContext?,
         now: Date = Date()
     ) -> PaykitIncomingRequest? {
-        guard let request, matchesSession(session), paymentContext == self.paymentContext, !request.isExpired(at: now) else { return nil }
+        guard let request, matchesIdentity(identity), paymentContext == self.paymentContext, !request.isExpired(at: now) else { return nil }
         return request
     }
 
-    func matchesSession(_ session: PubkyProfileManager.SignedInSession?) -> Bool {
-        session != nil && session == self.session
+    func matchesIdentity(_ identity: String?) -> Bool {
+        identity != nil && identity == self.identity
     }
 
     func clear() {
@@ -57,9 +58,9 @@ final class PaymentRequestPreparation {
             (sheets.activeSheetConfiguration?.data as? SendConfig)?.preparation === self && !sheets.isReplacingSheet
     }
 
-    func ownsResolvedContext(session: PubkyProfileManager.SignedInSession?, app: AppViewModel, sheets: SheetViewModel) -> Bool {
+    func ownsResolvedContext(identity: String?, app: AppViewModel, sheets: SheetViewModel) -> Bool {
         guard resolvedRoute != nil, let request, let paymentContext else { return false }
-        return matchesSession(session) && ownsSheet(sheets) &&
+        return matchesIdentity(identity) && ownsSheet(sheets) &&
             app.contactPaymentContext == paymentContext &&
             paymentContext.incomingPaymentRequest?.id == request.id
     }
@@ -74,7 +75,7 @@ final class PaymentRequestPreparation {
         path: [SendRoute],
         isSubmittingPayment: Bool,
         isHardwarePayment: Bool,
-        session: PubkyProfileManager.SignedInSession?,
+        identity: String?,
         app: AppViewModel,
         sheets: SheetViewModel
     ) -> Bool {
@@ -82,7 +83,7 @@ final class PaymentRequestPreparation {
         let reviewRoute = route == .pin ? path.dropLast().last ?? root : route
         guard isSuspendedForAppLock, reviewRoute == .confirm,
               !isSubmittingPayment, !isHardwarePayment, !app.paykitUsesUsdt,
-              ownsResolvedContext(session: session, app: app, sheets: sheets)
+              ownsResolvedContext(identity: identity, app: app, sheets: sheets)
         else { return false }
         // The lock can have closed a warning or the PIN of this payment.
         firstPayment?.leaveToUser()
@@ -92,12 +93,12 @@ final class PaymentRequestPreparation {
 
     func complete(
         route: SendRoute,
-        session: PubkyProfileManager.SignedInSession?,
+        identity: String?,
         app: AppViewModel,
         sheets: SheetViewModel
     ) -> Bool {
         guard !Task.isCancelled, ownsSheet(sheets), paymentContext != nil,
-              visibleRequest(session: session, paymentContext: app.contactPaymentContext) != nil
+              visibleRequest(identity: identity, paymentContext: app.contactPaymentContext) != nil
         else { return false }
         firstPayment?.opened(route)
         resolvedRoute = route

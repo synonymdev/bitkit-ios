@@ -117,8 +117,18 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             return SentAllowance(record: Data([1]), allowanceId: "a", msgId: "m", delivery: .kept(batchId: Data([1])))
         }
 
+        private var changeError: Error?
+
+        /// Accepting to pay, declining and ending fail.
+        func failChanges(with error: Error) {
+            changeError = error
+        }
+
         func acceptExecutableAllowance(record: Data, userConfirmed: Bool) async throws -> String {
             calls.append("acceptExecutable \(record.hex) \(userConfirmed)")
+            if let changeError {
+                throw changeError
+            }
             return "m"
         }
 
@@ -157,11 +167,17 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         func rejectAllowance(record: Data) async throws -> String {
             calls.append("reject \(record.hex)")
+            if let changeError {
+                throw changeError
+            }
             return "m"
         }
 
         func endAllowance(record: Data) async throws -> String {
             calls.append("end \(record.hex)")
+            if let changeError {
+                throw changeError
+            }
             return "m"
         }
 
@@ -859,6 +875,45 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(proposal?.record, Data([4]))
     }
 
+    private actor Requests: PaykitRequestReading {
+        private(set) var reads = 0
+
+        func requests() async throws -> OneTimeRequestList {
+            reads += 1
+            return OneTimeRequestList(entries: [], leftOut: 0)
+        }
+    }
+
+    /// Paykit can have made part of the change before it failed.
+    func testAChangeThatFailsHasTheListsReadAnew() async throws {
+        let failure = WalletError.NotSent(failure: PaykitFakeFailure(code: "not_now"))
+        await wallet.failProposals(with: failure)
+        await wallet.failChanges(with: failure)
+        await wallet.failAccepts(with: failure)
+        try await wallet.set(views: [view(1), offer(2)], resumeErrors: [Data([1]): failure])
+        let paying = try XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false)))
+        let offered = try XCTUnwrap(PaykitAllowance(offer(2)))
+        let (host, payer) = try (host(), counterparty().publicKey)
+        let changes: [(name: String, make: () async throws -> Void)] = [
+            ("propose", { try await host.propose(to: payer, terms: Self.terms, limits: Self.limits) }),
+            ("accept to pay", { try await host.accept(paying) }),
+            ("accept an offer", { try await host.accept(offered) }),
+            ("decline", { try await host.reject(paying) }),
+            ("end", { try await host.end(paying) }),
+            ("resume and accept after a read", { await host.afterReceive(self.wallet) }),
+        ]
+        for change in changes {
+            let requests = Requests()
+            _ = try await PaykitWalletReads.shared.requests(of: requests)
+            try? await change.make()
+            _ = try await PaykitWalletReads.shared.requests(of: requests)
+            let reads = await requests.reads
+            XCTAssertEqual(reads, 2, change.name)
+        }
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["acceptExecutable 01 true", "accept 02", "reject 01", "end 01", "accept 02"])
+    }
+
     func testAFailedOfferAcceptanceGoesAgainAfterTheNextReceiveAndIsAnnouncedOnce() async throws {
         try await wallet.set(views: [offer()])
         await wallet.failAccepts(with: WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now")))
@@ -1085,7 +1140,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let paid = expectation(description: name)
             let automaticPayments = PaykitAutomaticPayments(
                 wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isEnabled: { true },
-                isAppActive: { true }, canPay: { _ in canPay.withLock { $0 } },
+                isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay.withLock { $0 } },
                 pay: { _, _, _, _ in
                     paid.fulfill()
                     return .refused(code: "payment_refused")

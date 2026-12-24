@@ -1748,6 +1748,27 @@ class ActivityService {
         }
     }
 
+    /// Gives an activity the contact another device backed up for it, unless it has one or the user removed it here.
+    func setStoredContactIfMissing(_ contact: String, id: String, walletId: String) async throws -> Bool {
+        try await ServiceQueue.background(.core) {
+            guard let current = try getActivityById(walletId: walletId, activityId: id),
+                  !self.isContactDetached(activityId: id, walletId: walletId)
+            else { return false }
+            switch current {
+            case var .lightning(lightning) where lightning.contact == nil:
+                lightning.contact = contact
+                try updateActivity(activityId: id, activity: .lightning(lightning))
+            case var .onchain(onchain) where onchain.contact == nil:
+                onchain.contact = contact
+                try updateActivity(activityId: id, activity: .onchain(onchain))
+            default:
+                return false
+            }
+            self.activitiesChangedSubject.send()
+            return true
+        }
+    }
+
     /// The Lightning activity `local` with the settled USDT delivery another device backed up in `stored`, or nil when
     /// `stored` settles nothing `local` still holds open: a USDT send from Spending whose delivery here is pending, or
     /// missing, takes the stored settled delivery, its status, delivered amount and transaction, and never the reverse;

@@ -28,6 +28,7 @@ struct SendConfirmationView: View {
     /// True while the send sheet is still loading the fee rate and choosing the funding source.
     var isSetupPending = false
     var firstPayment: SubscriptionFirstPayment?
+    var paykit: PaykitRequestsHost = PaykitWalletRequests.shared
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
@@ -360,7 +361,7 @@ struct SendConfirmationView: View {
             return nil
         }
 
-        return contactsManager.contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) })
+        return contactsManager.shownContact(publicKey)
     }
 
     static func acceptedOnchainRoute(
@@ -531,12 +532,13 @@ struct SendConfirmationView: View {
                 }
                 guard preparingRequest == nil, !isRequestSetupPending, !returnToAmountReviewIfNeeded() else { return }
                 await prepareReview()
-                isReviewPrepared = !Task.isCancelled && !isAwaitingRoute
+                // A payment to an LNURL continues on that one's own screen.
+                isReviewPrepared = !Task.isCancelled && !isAwaitingRoute && isTopScreen
             }
             .onChange(of: isReviewSettled, initial: true) { _, isSettled in
                 guard isSettled, let firstPayment else { return }
                 // The PIN screen cancels this view's own tasks.
-                Task { await firstPayment.pay(if: paysWithoutReview, paySwiped) }
+                Task { await firstPayment.pay(if: firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped) }
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -1116,6 +1118,7 @@ struct SendConfirmationView: View {
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
         let reviewedDestination = app.paykitDestination
+        let reviewedGeneration = app.sendStateGeneration
         guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,
               !isRouteRefused, !isAwaitingRoute,
               !prepareRequestCoinsIfNeeded(), !isPreparingOnchainSend else { throw CancellationError() }
@@ -1168,7 +1171,7 @@ struct SendConfirmationView: View {
                 }
             }
         }
-        try app.ensurePaysReviewed(reviewedDestination)
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
 
         if hwSend.isActive {
             let consentedToNewSignature = warnings.contains(.retainedHardwarePayment)
@@ -1211,12 +1214,18 @@ struct SendConfirmationView: View {
     private func payContact(_ context: ContactPaymentContext, reviewedFeeSats: UInt64) async throws {
         isSubmittingPayment = true
         defer { isSubmittingPayment = false }
-        let send = PaykitSend(context: context)
+        let send = PaykitSend(context: context, host: paykit)
         do {
             let plan = try await paykitPlan(send, reviewedFeeSats: reviewedFeeSats)
             // Pending and Sent read the amount from here.
             wallet.sendAmountSats = plan.amountSats
-            guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else { return }
+            guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else {
+                // No other screen follows, so a first payment's review has to be uncovered.
+                if firstPayment != nil {
+                    throw CancellationError()
+                }
+                return
+            }
             if let feeSats = send.feeAboveReviewed(payment), let address = plan.destination?.value, let feeRate = plan.satsPerVbyte {
                 var sats = plan.amountSats
                 if plan.sendMax {

@@ -271,6 +271,8 @@ struct PaykitSignedTransaction: Codable, Equatable {
     let feeSats: UInt64
     /// The hardware wallet that signed it, whose activity shows the payment.
     var walletId: String
+    /// Set when a server may have had it before this payment, so one that refuses it now doesn't prove that it isn't out.
+    var wasHandedOver: Bool?
 
     /// Whether `bytes` are the transaction of `txid` and pay `address` exactly `sats`.
     func pays(_ address: String, sats: UInt64) -> Bool {

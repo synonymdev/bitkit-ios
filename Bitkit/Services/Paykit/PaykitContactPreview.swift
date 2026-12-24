@@ -65,10 +65,11 @@ extension AppViewModel {
         paykitDestination?.endpoint == destination?.endpoint && paykitDestination?.payload == destination?.payload
     }
 
-    /// For after a payment's warnings and authentication: an answer that came meanwhile may have moved it elsewhere than to
-    /// `reviewed`, the destination shown at the swipe. The one now shown gets its own swipe, so this one is reset.
-    func ensurePaysReviewed(_ reviewed: PaykitDestination?) throws {
-        guard isPaid(at: reviewed) else { throw CancellationError() }
+    /// For after a payment's warnings and authentication: a link opened meanwhile may have replaced the send of `generation`, or
+    /// an answer moved the payment elsewhere than to `reviewed`, the destination shown at the swipe. What is shown now gets its
+    /// own swipe, so this one is reset.
+    func ensurePaysReviewed(_ reviewed: PaykitDestination?, of generation: UUID) throws {
+        guard sendStateGeneration == generation, isPaid(at: reviewed) else { throw CancellationError() }
     }
 
     /// What the send holds of the ways to pay in bitcoin, decoded.

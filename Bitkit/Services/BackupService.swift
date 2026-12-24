@@ -733,9 +733,12 @@ class BackupService {
                                 }
                             }
                         }
-                        // Read before the snapshot, so a sign-out or profile deletion during the activity upload below stops
-                        // the write instead of uploading the profile it removed.
-                        let sessionRevision = await PubkyProfileManager.sessionRevision
+                        // Read before the snapshot, so a sign-out or profile deletion under way, or one during the activity upload
+                        // below, stops the write instead of uploading the profile it removed.
+                        let sessionRevision = await PubkyProfileManager.settledSessionRevision
+                        if category == .metadata, sessionRevision == nil {
+                            throw MetadataBackupError.sessionChanged
+                        }
                         let data = try await build()
                         if category == .metadata {
                             try await keepDroppedTagRowsBackedUp(snapshot: data, mergedSince: mergedSince, wipeGeneration: wipeGeneration)
@@ -744,7 +747,9 @@ class BackupService {
                             if isScheduled, shouldSkipBackup(category: category) {
                                 throw CancellationError()
                             }
-                            guard await PubkyProfileManager.sessionRevision == sessionRevision else { throw MetadataBackupError.sessionChanged }
+                            guard await PubkyProfileManager.settledSessionRevision == sessionRevision else {
+                                throw MetadataBackupError.sessionChanged
+                            }
                             try requireMetadataBackupReady()
                             return try BackupMerge.keepingOwnMetadataState(merged: merged.applied(to: data, category: category), local: data)
                         }
@@ -840,11 +845,13 @@ class BackupService {
     }
 
     /// Adds what another phone keeps for Paykit in the wallet backup, such as the signer ID it carries on with.
-    func addStoredPaykitRecords() async throws {
+    func addStoredPaykitRecords(to records: PaykitWalletBackupStore = .keychain) async throws {
+        let wipeGeneration = try captureWipeGeneration()
         guard let stored = try await fetchBackup(BackupCategory.wallet.rawValue),
               let paykitWallet = try? JSONDecoder().decode(WalletBackupV1.self, from: stored).paykitWallet
         else { return }
-        try PaykitWalletBackupStore.keychain.update { $0.add(paykitWallet) }
+        try requireWipeGeneration(wipeGeneration)
+        try records.update { $0.add(paykitWallet) }
     }
 
     /// Puts the open wallet's store in the stored copy, which keeps those of other identities. One that must not go there
@@ -1992,6 +1999,7 @@ class BackupService {
             return try await changes.capture {
                 try walletRestoreGate.requireReplacementBackupAllowed()
                 let transfers = try TransferStorage.shared.getAll()
+                try await ReceiveAddressReservationStore.shared.requireReadableForBackup()
                 let reservedReceiveIndexes = await ReceiveAddressReservationStore.shared.backupSnapshot()
                 let givenAddresses = await ReceiveAddressReservationStore.shared.givenAddressesSnapshot()
                 let legacyPublicAddresses = await ReceiveAddressReservationStore.shared.legacyPublicAddressesSnapshot()

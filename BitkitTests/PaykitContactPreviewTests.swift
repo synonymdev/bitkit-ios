@@ -316,10 +316,10 @@ final class PaykitContactPreviewTests: XCTestCase {
             host.contactAnswer = { _, _ in [now] }
             _ = try await preview(1500)
 
-            XCTAssertThrowsError(try app.ensurePaysReviewed(reviewed), "\(shown.payload) \(now.payload)") {
+            XCTAssertThrowsError(try app.ensurePaysReviewed(reviewed, of: app.sendStateGeneration), "\(shown.payload) \(now.payload)") {
                 XCTAssertTrue($0 is CancellationError, "It resets the swipe, and the one now shown gets its own")
             }
-            XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination))
+            XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination, of: app.sendStateGeneration))
         }
     }
 
@@ -330,9 +330,30 @@ final class PaykitContactPreviewTests: XCTestCase {
 
         _ = try await preview(1500)
 
-        XCTAssertNoThrow(try app.ensurePaysReviewed(reviewed))
+        XCTAssertNoThrow(try app.ensurePaysReviewed(reviewed, of: app.sendStateGeneration))
         app.resetSendState()
-        XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination), "A payment to no contact")
+        XCTAssertNoThrow(try app.ensurePaysReviewed(app.paykitDestination, of: app.sendStateGeneration), "A payment to no contact")
+    }
+
+    func testAPaymentThatReplacedTheReviewedOneIsNotPaid() {
+        for hasContact in [true, false] {
+            open([way(.onchain, address, sats: 1)])
+            if !hasContact {
+                app.contactPaymentContext = nil
+            }
+            let (reviewed, generation) = (app.paykitDestination, app.sendStateGeneration)
+            XCTAssertNoThrow(try app.ensurePaysReviewed(reviewed, of: generation))
+
+            app.resetSendState()
+            open([way(.onchain, address, sats: 1)])
+            if !hasContact {
+                app.contactPaymentContext = nil
+            }
+
+            XCTAssertThrowsError(try app.ensurePaysReviewed(reviewed, of: generation), "Contact: \(hasContact)") {
+                XCTAssertTrue($0 is CancellationError)
+            }
+        }
     }
 
     func testAHardwareWalletIsNoLongerTheSourceOnceTheContactTakesOnlyLightning() async throws {
