@@ -552,7 +552,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The reminders follow a subscription accepted, paid or cancelled here at once, not at the next `receive`, which may
     /// never come before the app is closed.
     private func refreshReminders() async {
-        await reminders { try? await self.subscriptions() }
+        await reminders {
+            // The phone that took over reminds of them.
+            guard !PaykitWalletPause.shared.stands else { return nil }
+            return try? await self.subscriptions()
+        }
     }
 
     /// Only the icons of the paid requests need them, so they stay as last read when they can't be read.
@@ -1503,6 +1507,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Has Paykit ask the payment method how its payments ended, and acts on what it learned. Answers with the payments after that.
     /// Throws when Paykit couldn't ask.
     func resumePayments(_ wallet: PaykitRequestsWallet) async throws -> [PaymentEntry] {
+        let changes = reads.changes
         let before = try await reads.payments(of: wallet)
         let outcomes: [PaymentOutcome]
         do {
@@ -1514,8 +1519,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             throw error
         }
         Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: Self.context)
-        // With none open and nothing to tell nothing changed, so the screens needn't read it all again.
-        guard !outcomes.isEmpty || before.contains(where: \.isOpen) else { return before }
+        // With none open, nothing to tell and no other change meanwhile the payments are still as they were read.
+        guard !outcomes.isEmpty || before.contains(where: \.isOpen) || reads.changes != changes else {
+            reads.expireAllButPayments()
+            return before
+        }
         reads.expire()
         defer { notifyChanged() }
         do {
@@ -1735,9 +1743,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             },
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }
         )
+        // Also for those handled before one fails.
+        defer {
+            storeChanged()
+            notifyChanged()
+        }
         try await handler.handle(outcomes)
-        storeChanged()
-        notifyChanged()
     }
 
     /// What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit their own payments;

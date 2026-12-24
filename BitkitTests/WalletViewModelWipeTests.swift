@@ -150,6 +150,20 @@ final class WalletViewModelWipeTests: XCTestCase {
         try await assertLooksUpOpenAttempts("failed") { onEvent(.paymentFailed(paymentId: "aa", paymentHash: "aa", reason: nil)) }
     }
 
+    /// Its coins can be spent again, or its payment never arrive.
+    func testATransactionThatWasReplacedOrIsGoneHasTheOpenPaykitPaymentsLookedUp() async throws {
+        // A started wallet goes on to refresh its cached state in the host app's preferences.
+        snapshotAppDefaultsDomain()
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        let onEvent = try XCTUnwrap(node.onEvent)
+
+        try await assertLooksUpOpenAttempts("replaced") { onEvent(.onchainTransactionReplaced(txid: "aa", conflicts: ["bb"])) }
+        try await assertLooksUpOpenAttempts("reorged") { onEvent(.onchainTransactionReorged(txid: "aa")) }
+        try await assertLooksUpOpenAttempts("evicted") { onEvent(.onchainTransactionEvicted(txid: "aa")) }
+    }
+
     func testWipeStopsANodeLeftBuiltByAFailedStartThenWipesItsStorage() async throws {
         // `wipe()` resets the cached balances and invoices, which live in the host app's preferences.
         snapshotAppDefaultsDomain()
