@@ -67,7 +67,7 @@ struct PaykitSend {
         let isRequest = context.incomingPaymentRequest != nil
         guard let destination else {
             throw PaykitSendRefused(
-                reason: "no destination", message: t(isRequest ? "wallet__payment_request_unavailable" : "wallet__contact_pay_refused")
+                reason: "no destination", message: t(isRequest ? "wallet__payment_request_refused" : "wallet__contact_pay_refused")
             )
         }
         guard destination.units == units else {

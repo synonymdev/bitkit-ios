@@ -305,8 +305,7 @@ enum PaymentRequestObstacle {
         case "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet": self = .mayBePaid
         case "already_paid": self = .alreadyPaid
         case "deadline_passed", "payment_time_outside": self = .expired
-        case "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found", "blocked",
-             "counterparty_blocked":
+        case "transfer", "destination", "cancelled", "rejected", "not_found", "blocked", "counterparty_blocked":
             self = .unavailable
         case "paused": self = .walletPaused
         default: self = .refused
