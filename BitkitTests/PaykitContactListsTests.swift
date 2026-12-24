@@ -761,12 +761,12 @@ final class PaykitContactListsTests: XCTestCase {
     }
 
     /// Paykit counts the 30 days of a list from when it takes it.
-    func testAListThatWaitedMoreThanAnHourGoesOutWithAFreshInvoice() async throws {
+    func testAListThatWaitedMoreThanADayGoesOutWithAFreshInvoice() async throws {
         let alice = try key(1)
         let wallet = try makeWallet([alice])
         await wallet.failNextPublishes([Offline(), Offline()])
         await receive(makeLists(), wallet)
-        source.update { $0.now += 60 * 60 }
+        source.update { $0.now += 24 * 60 * 60 }
         await receive(makeLists(), wallet)
         source.update { $0.now += 1 }
 
@@ -777,13 +777,31 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(tries.map(\.address), Array(repeating: "bcrt1qlist1", count: 3))
         XCTAssertEqual(tries.map(\.invoice), ["lnbcrt1", "lnbcrt1", "lnbcrt2"])
         XCTAssertEqual(source.update { $0.backups }, 1, "A backup holds the address already")
-        for hash in ["hash1", "hash2"] {
-            XCTAssertEqual(lists.contact(forPaymentHash: hash), alice.publicKey)
-        }
+        XCTAssertNil(lists.contact(forPaymentHash: "hash1"), "Paykit never held it")
+        XCTAssertEqual(lists.contact(forPaymentHash: "hash2"), alice.publicKey)
         source.update { $0.paid = ["hash2"] }
         await receive(lists, wallet)
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"], "A payment to the fresh invoice counts")
+    }
+
+    func testAnInvoiceSentBeforeStillNamesTheContactHoweverLongTheNextListCantBeSent() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.paid = ["bcrt1qlist1"] }
+
+        for _ in 0 ..< 29 * 24 {
+            await wallet.failNextPublishes([Offline()])
+            source.update { $0.now += 60 * 60 + 1 }
+            await receive(lists, wallet)
+        }
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt1"])
+        XCTAssertEqual(lists.contact(forPaymentHash: "hash1"), alice.publicKey)
+        XCTAssertEqual(lists.contact(forPaymentHash: "hash2"), alice.publicKey, "Paykit may hold it although the call failed")
     }
 
     /// It kept the list although the call failed. It takes a changed one only with another address, and this one unchanged.
@@ -792,7 +810,7 @@ final class PaykitContactListsTests: XCTestCase {
         await wallet.failNextPublishes([Offline(), WalletError.NotSent(failure: PaykitFakeFailure(code: "endpoint_reused"))])
         let lists = makeLists()
         await receive(lists, wallet)
-        source.update { $0.now += 60 * 60 + 1 }
+        source.update { $0.now += 24 * 60 * 60 + 1 }
 
         await receive(lists, wallet)
         await receive(lists, wallet)
@@ -833,7 +851,7 @@ final class PaykitContactListsTests: XCTestCase {
         let wallet = try makeWallet([alice])
         await wallet.failNextPublishes([Offline(), Offline()])
         await receive(makeLists(), wallet)
-        source.update { $0.now += 60 * 60 + 1 }
+        source.update { $0.now += 24 * 60 * 60 + 1 }
         // The app ends before Paykit answers.
         await receive(makeLists(), wallet)
         let first = await wallet.tries.first
@@ -863,7 +881,7 @@ final class PaykitContactListsTests: XCTestCase {
             await wallet.failNextPublishes([Offline()])
             await receive(makeLists(), wallet)
             source.update {
-                $0.now += 60 * 60 + 1
+                $0.now += 24 * 60 * 60 + 1
                 change(&$0)
             }
 
