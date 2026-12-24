@@ -1,7 +1,6 @@
 @testable import Bitkit
 import BitkitCore
 import SwiftUI
-import Vision
 import XCTest
 
 @MainActor
@@ -110,9 +109,7 @@ final class UsdtSendSessionTests: XCTestCase {
             }
             defer { window.isHidden = true; window.rootViewController = nil }
 
-            try await Task.sleep(for: .milliseconds(500))
-            let sending = try labels(window.rootViewController, name: "sending-\(paysFromSpending)")
-            XCTAssertTrue(sending.contains(t("wallet__send_review")), "\(sending)")
+            _ = await recognizedTexts(once: t("wallet__send_review"), name: "sending-\(paysFromSpending)") { window.rootViewController?.view }
             XCTAssertEqual(SwipeBackState.confirmSwipeHolds, holds + 1, "Swiping back would open a new review")
 
             lock.isLocked = true
@@ -122,9 +119,7 @@ final class UsdtSendSessionTests: XCTestCase {
             }
             payment.isSubmitted = true
             lock.isLocked = false
-            try await Task.sleep(for: .milliseconds(500))
-            let result = try labels(window.rootViewController, name: "result-\(paysFromSpending)")
-            XCTAssertTrue(result.contains(t("usdt__submitted")), "\(result)")
+            _ = await recognizedTexts(once: t("usdt__submitted"), name: "result-\(paysFromSpending)") { window.rootViewController?.view }
             XCTAssertTrue(session.payment === payment)
         }
     }
@@ -139,10 +134,8 @@ final class UsdtSendSessionTests: XCTestCase {
         let window = try host { UsdtSendView(session: session, onDetails: { _ in }, initialRecipient: Self.recipient, hosted: true) }
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        try await Task.sleep(for: .milliseconds(500))
-        let amount = try labels(window.rootViewController, name: "failed").joined(separator: " ")
-        XCTAssertTrue(amount.contains("12.5"), amount)
-        XCTAssertTrue(amount.contains(t("usdt__error_balance")), amount)
+        let amount = await recognizedTexts(once: t("usdt__error_balance"), name: "failed") { window.rootViewController?.view }
+        XCTAssertTrue(amount.joined().contains("12.5"), "\(amount)")
         XCTAssertNil(session.payment, "Only a payment that runs or went out is kept")
     }
 
@@ -157,10 +150,8 @@ final class UsdtSendSessionTests: XCTestCase {
             let window = try host { UsdtSendView(session: session, onDetails: { _ in }, initialRecipient: other, hosted: true) }
             defer { window.isHidden = true; window.rootViewController = nil }
 
-            try await Task.sleep(for: .milliseconds(500))
-            let shown = try labels(window.rootViewController, name: "another-address-\(wasSent)")
-            XCTAssertEqual(shown.contains(t("usdt__submitted")), wasSent, "\(shown)")
-            XCTAssertEqual(shown.contains(t("usdt__amount")), !wasSent, "\(shown)")
+            let title = t(wasSent ? "usdt__submitted" : "usdt__amount")
+            let shown = await recognizedTexts(once: title, name: "another-address-\(wasSent)") { window.rootViewController?.view }
             XCTAssertEqual(shown.joined().contains("12.5"), wasSent, "\(shown)")
         }
     }
@@ -177,18 +168,17 @@ final class UsdtSendSessionTests: XCTestCase {
         XCTAssertTrue(send.opensWithScreen)
 
         let paid = send.session.id
-        send.session.payment = try startedPayment(paysFromSpending: false)
+        let payment = try startedPayment(paysFromSpending: false)
+        send.session.payment = payment
         navigation.navigate(link)
         XCTAssertEqual(navigation.path, [link], "A link must not replace the sheet of a payment")
         XCTAssertTrue(navigation.usdtSend(for: link) === send)
 
+        payment.isSubmitted = true
+        payment.isBusy = false
         send.close()
         XCTAssertFalse(navigation.usdtSend(for: link).opensWithScreen, "A link that was paid must not offer its payment again")
         XCTAssertNotEqual(send.session.id, paid)
-
-        send.session.payment = try startedPayment(paysFromSpending: true)
-        XCTAssertTrue(navigation.usdtSend(for: link).opensWithScreen, "The lock must not close the sheet of a payment")
-        send.close()
 
         navigation.navigate(link)
         XCTAssertTrue(navigation.usdtSend(for: link).opensWithScreen, "A link opened again is a new payment")
@@ -202,28 +192,50 @@ final class UsdtSendSessionTests: XCTestCase {
         XCTAssertFalse(navigation.usdtSend(for: .usdtWallet) === left)
     }
 
+    func testAPaymentThatIsBeingSentStaysWhenItsSheetIsTakenAway() throws {
+        for paysFromSpending in [false, true] {
+            let send = UsdtWalletSend(recipient: Self.recipient, amount: "12.5")
+            let session = send.session
+            let payment = try startedPayment(paysFromSpending: paysFromSpending)
+            session.payment = payment
+
+            for isSubmitted in [false, true] {
+                payment.isSubmitted = isSubmitted
+                send.close()
+                XCTAssertTrue(send.session === session, "Another opening could pay again")
+                XCTAssertTrue(send.session.payment === payment)
+                XCTAssertEqual(send.recipient, Self.recipient, "A payment that fails is tried again from its link")
+                XCTAssertEqual(send.amount, "12.5")
+                XCTAssertTrue(send.opensWithScreen)
+            }
+
+            payment.isBusy = false
+            send.close()
+            XCTAssertNotEqual(send.session.id, session.id)
+            XCTAssertFalse(send.opensWithScreen)
+        }
+    }
+
     func testTheWalletScreenShowsAPaymentAgainAfterTheAppLock() async throws {
         let navigation = NavigationViewModel()
         navigation.path = [.usdtWallet]
         let send = navigation.usdtSend(for: .usdtWallet)
+        let session = send.session
+        let payment = try startedPayment(paysFromSpending: false, initialRecipient: "")
+        session.payment = payment
         let lock = AppLock()
         let window = try host(lock: lock, navigation: navigation) { UsdtWalletScreen(send: send) }
         defer { window.isHidden = true; window.rootViewController = nil }
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertNil(window.rootViewController?.presentedViewController)
+        let sheet = { window.rootViewController?.presentedViewController?.view }
+        _ = await recognizedTexts(once: t("wallet__send_review"), name: "wallet-screen-sending", in: sheet)
 
         lock.isLocked = true
-        try await Task.sleep(for: .milliseconds(300))
-        let payment = try startedPayment(paysFromSpending: false, initialRecipient: "")
-        payment.isBusy = false
+        await eventually("the lock took the sheet away") { sheet() == nil }
         payment.isSubmitted = true
-        send.session.payment = payment
         lock.isLocked = false
-        await eventually("the send sheet shows again") { window.rootViewController?.presentedViewController != nil }
-        try await Task.sleep(for: .milliseconds(800))
-        let result = try labels(window.rootViewController?.presentedViewController, name: "wallet-screen")
-        XCTAssertTrue(result.contains(t("usdt__submitted")), "\(result)")
-        XCTAssertTrue(send.session.payment === payment)
+        _ = await recognizedTexts(once: t("usdt__submitted"), name: "wallet-screen-result", in: sheet)
+        XCTAssertTrue(send.session === session)
+        XCTAssertTrue(session.payment === payment)
     }
 
     // MARK: - Helpers
@@ -304,21 +316,6 @@ final class UsdtSendSessionTests: XCTestCase {
         window.makeKeyAndVisible()
         window.rootViewController?.view.layoutIfNeeded()
         return window
-    }
-
-    private func labels(_ controller: UIViewController?, name: String) throws -> [String] {
-        let view = try XCTUnwrap(controller?.view)
-        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
-            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
-        }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
-        return request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
     }
 }
 

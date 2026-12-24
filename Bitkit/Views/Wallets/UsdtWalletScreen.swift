@@ -18,7 +18,10 @@ final class UsdtWalletSend {
         !recipient.isEmpty || session.payment != nil
     }
 
+    /// Ends this opening once its sheet closed. The user can't close the sheet of a payment that is still being sent, but the
+    /// app lock may take it away, so such a payment stays.
     func close() {
+        guard session.payment?.isBusy != true else { return }
         recipient = ""
         amount = ""
         session = UsdtSendSession()

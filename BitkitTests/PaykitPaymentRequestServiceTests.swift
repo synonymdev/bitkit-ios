@@ -360,9 +360,10 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             var quotes = 0
             var sends = 0
             var submission: CheckedContinuation<Void, Never>?
+            let session = UsdtSendSession()
             let lock = AppLock()
             let manager = UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials })
-            let window = try hostInitialUsdtPayment(manager: manager, lock: lock, quotePayment: { _, _, _ in
+            let window = try hostInitialUsdtPayment(session: session, manager: manager, lock: lock, quotePayment: { _, _, _ in
                 quotes += 1
                 return self.initialUsdtQuote
             }, authenticatePayment: { true }, sendPayment: { _ in
@@ -377,19 +378,20 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             await eventually("the lock replaced the sheet") { !manager.isSendPresented }
             if sendEndsWhileLocked {
                 submission?.resume()
-                try await Task.sleep(for: .milliseconds(100))
+                await eventually("the payment was sent") { session.payment?.isSubmitted == true }
             }
             lock.isLocked = false
             await eventually("the sheet shows again") { manager.isSendPresented }
             if !sendEndsWhileLocked {
-                try await Task.sleep(for: .milliseconds(300))
-                let sending = try initialPaymentSnapshot(window, name: "usdt-unlocked-while-sending")
+                let sending = await recognizedTexts(once: t("wallet__payment_request"), name: "usdt-unlocked-while-sending") {
+                    window.rootViewController?.view
+                }
                 XCTAssertFalse(sending.contains(t("usdt__submitted")), "\(sending)")
                 submission?.resume()
             }
-            try await Task.sleep(for: .milliseconds(500))
-            let result = try initialPaymentSnapshot(window, name: "usdt-unlocked-\(sendEndsWhileLocked ? "after" : "before")-submission")
-            XCTAssertTrue(result.contains(t("usdt__submitted")), "\(result)")
+            _ = await recognizedTexts(once: t("usdt__submitted"), name: "usdt-unlocked-\(sendEndsWhileLocked ? "after" : "before")-submission") {
+                window.rootViewController?.view
+            }
             XCTAssertEqual(quotes, 1)
             XCTAssertEqual(sends, 1)
         }
@@ -417,13 +419,11 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         lock.isLocked = true
         await eventually("the lock replaced the sheet") { !manager.isSendPresented }
         submission?.resume()
-        try await Task.sleep(for: .milliseconds(100))
+        await eventually("the payment failed") { session.payment?.isRunning == false }
         lock.isLocked = false
         await eventually("the review is quoted again") { quotes == 2 }
-        try await Task.sleep(for: .milliseconds(500))
 
-        let review = try initialPaymentSnapshot(window, name: "usdt-unlocked-after-failure")
-        XCTAssertTrue(review.contains(t("wallet__send_swipe")), "\(review)")
+        let review = await recognizedTexts(once: t("wallet__send_swipe"), name: "usdt-unlocked-after-failure") { window.rootViewController?.view }
         XCTAssertTrue(review.contains(t("usdt__error_balance")), "\(review)")
         XCTAssertEqual(sends, 1, "A failed payment waits for another swipe")
         XCTAssertNil(session.payment)
