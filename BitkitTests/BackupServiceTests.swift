@@ -1302,6 +1302,8 @@ final class BackupServiceTests: XCTestCase {
                 BackupCategory.metadata.rawValue: pending,
             ]), forKey: "backupStatuses")
             let held = expectation(description: "Failed metadata job still occupies its slot")
+            // The wallet's own scheduled attempt ends before the server recovers, so it can't take the recovery's place.
+            let walletFailed = expectation(description: "Scheduled wallet attempt failed")
             let completed = expectation(description: "Pending metadata resumes only in its active generation")
             completed.isInverted = stopBeforeRetirement
             let (retirement, releaseRetirement) = AsyncStream<Void>.makeStream()
@@ -1312,6 +1314,9 @@ final class BackupServiceTests: XCTestCase {
                 uploadBackup: { try await remote.upload(key: $0, data: $1) },
                 waitForBackupDelay: { await Task.yield() },
                 waitForScheduledBackupCompletion: { category, outcome in
+                    if category == .wallet, outcome == .failed {
+                        walletFailed.fulfill()
+                    }
                     if category == .metadata, outcome == .walletDependencyFailed {
                         held.fulfill()
                         for await _ in retirement {}
@@ -1324,7 +1329,7 @@ final class BackupServiceTests: XCTestCase {
             defer { subscription.cancel() }
 
             await service.startObservingBackups()?.value
-            await fulfillment(of: [held], timeout: 2)
+            await fulfillment(of: [held, walletFailed], timeout: 2)
             XCTAssertEqual(service.getBackupStatus(category: .metadata).required, pending.required)
             let retainedMetadata = await remote.metadata
             XCTAssertEqual(retainedMetadata, LegacyMetadataBackupServer.legacyMetadata)
