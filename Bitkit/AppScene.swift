@@ -1712,8 +1712,9 @@ struct AppScene: View {
             }
             guard isCurrent(preparation) else { return nil }
             let context = ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: destinations)
-            guard !destinations.isEmpty, app.claimContactPaymentContext(context) else { return .unavailable }
-            preparation.paymentContext = context
+            if let obstacle = preparation.claimSend(for: context, app: app) {
+                return obstacle
+            }
             try await app.handleScannedData(
                 PaykitDestination.paymentRequest(from: destinations),
                 claimedContactPaymentContext: context,

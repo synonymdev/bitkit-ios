@@ -289,6 +289,30 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertTrue(app.hasSendPaymentTarget)
     }
 
+    func testARequestOpenedWhileSendStillReadsAClosedOneIsNotCalledGone() async throws {
+        let decode = ContactPaymentGate()
+        let app = contactPayApp(sheets: SheetViewModel()) { _ in
+            await decode.suspend()
+            return self.contactPayInvoice
+        }
+        func open() throws -> (context: ContactPaymentContext, obstacle: PaymentRequestObstacle?) {
+            let context = requestContext([destination(onchainEndpoint, contactPayAddress, sats: 2500)], amount: PaykitBitcoin.amount(sats: 2500))
+            let preparation = try PaymentRequestPreparation(request: XCTUnwrap(context.incomingPaymentRequest), identity: nil)
+            return (context, preparation.claimSend(for: context, app: app))
+        }
+        let closed = try open()
+        XCTAssertNil(closed.obstacle)
+        let read = Task { try await app.handleScannedData(contactPayAddress, claimedContactPaymentContext: closed.context) }
+        await decode.waitUntilSuspended()
+        app.resetSendState()
+
+        XCTAssertEqual(try open().obstacle, .refused)
+
+        decode.resume()
+        _ = await read.result
+        XCTAssertNil(try open().obstacle, "It opens once Send is free")
+    }
+
     func testAnAbandonedManualContinueLeavesTheReplacementRecipient() async throws {
         let abandoned = "bcrt1qabandonedmanualrecipient"
         let replacement = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"

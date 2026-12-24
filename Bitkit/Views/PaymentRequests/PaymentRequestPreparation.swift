@@ -35,6 +35,14 @@ final class PaymentRequestPreparation {
         return request
     }
 
+    /// Takes Send to pay the request, or returns why it can't. Send may still read another payment, and one from an LNURL
+    /// whose server doesn't answer is read on after its sheet closed, which says nothing about this request.
+    func claimSend(for context: ContactPaymentContext, app: AppViewModel) -> PaymentRequestObstacle? {
+        guard !context.destinations.isEmpty, app.claimContactPaymentContext(context) else { return .refused }
+        paymentContext = context
+        return nil
+    }
+
     func matchesIdentity(_ identity: String?) -> Bool {
         identity != nil && identity == self.identity
     }
