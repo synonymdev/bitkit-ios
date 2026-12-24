@@ -23,7 +23,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     private let subscriptionEnds: @Sendable (_ publicKey: String) async throws -> [Date?]
     /// Runs after each block and unblock, so the request lists follow it at once.
     private let denyListChanged: @Sendable () -> Void
-    /// Told who was saved and who is being removed, so the first gets a payment list and the second's is taken back.
+    /// Told who is being saved and who is being removed, so the first gets a payment list and the second's is taken back.
     private let lists: PaykitContactLists
     private let turns = Turns()
 
@@ -66,15 +66,21 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
         try await turns.run {
-            let isBlocked = try await wallet.allowList().deny.contains(peer)
-            // The block goes last, so a save cut short leaves it as it was.
-            try await wallet.keepPeer(peer: peer)
-            if isBlocked {
-                // Also after an answer that doesn't say whether it was changed.
-                defer { denyListChanged() }
-                try await wallet.unblock(peer: peer)
+            await lists.contactSaving(publicKey, in: wallet)
+            do {
+                let isBlocked = try await wallet.allowList().deny.contains(peer)
+                // The block goes last, so a save cut short leaves it as it was.
+                try await wallet.keepPeer(peer: peer)
+                if isBlocked {
+                    // Also after an answer that doesn't say whether it was changed.
+                    defer { denyListChanged() }
+                    try await wallet.unblock(peer: peer)
+                }
+            } catch {
+                await lists.contactNotSaved(publicKey)
+                throw error
             }
-            await lists.contactSaved(publicKey)
+            await lists.contactSaved(publicKey, in: wallet)
         }
     }
 
@@ -86,7 +92,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         return try await turns.run {
             guard !isDeleted(), try await !wallet.allowList().deny.contains(peer) else { return false }
             try await wallet.keepPeer(peer: peer)
-            await lists.contactSaved(publicKey)
+            await lists.contactSaved(publicKey, in: wallet)
             return true
         }
     }
@@ -137,8 +143,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 }
                 await lists.removalEnded(publicKey)
             } catch {
-                // Still a contact, so they get a new list.
-                await lists.contactSaved(publicKey)
+                await lists.removalFailed(publicKey)
                 throw error
             }
         }
