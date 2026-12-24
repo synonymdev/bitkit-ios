@@ -1046,6 +1046,43 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
+    func testAWalletIsRestoredOnlyWhileItIsStillTheOneTheBackupWasReadFor() async throws {
+        let (keyA, keyB) = (String(repeating: "0a", count: 32), String(repeating: "0b", count: 32))
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(keyA)
+        let scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
+        let enrollment = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
+        let marker = KeychainPaykitEnrollmentStateStore()
+        func mayRestore() async -> Bool {
+            await PaykitWalletService.mayRestore(identity, enrollment)
+        }
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(keyA.utf8))
+        try marker.save(enrollment)
+        var isAllowed = await mayRestore()
+        XCTAssertTrue(isAllowed)
+
+        await PubkySessionService.shared.beginProfileTeardown()
+        isAllowed = await mayRestore()
+        await PubkySessionService.shared.endProfileTeardown()
+        XCTAssertFalse(isAllowed, "The profile is being torn down")
+
+        try marker.save(PaykitEnrollmentState.fresh(identity: identity, scopes: scopes))
+        isAllowed = await mayRestore()
+        XCTAssertFalse(isAllowed, "The identity enrolled anew")
+
+        try Keychain.delete(key: .paykitEnrollment)
+        isAllowed = await mayRestore()
+        XCTAssertFalse(isAllowed, "A wipe took the enrollment")
+
+        // A sign-out leaves the enrollment here.
+        try marker.save(enrollment)
+        try signOutLocally()
+        isAllowed = await mayRestore()
+        XCTAssertFalse(isAllowed, "Nobody is signed in")
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(keyB.utf8))
+        isAllowed = await mayRestore()
+        XCTAssertFalse(isAllowed, "Another identity is signed in")
+    }
+
     /// The deleted profile's wallet may never have opened, and what is here is then another identity's.
     func testADeletedProfileTakesOnlyItsOwnPaykitStoreWithIt() async throws {
         let (keyA, keyB) = (String(repeating: "0a", count: 32), String(repeating: "0b", count: 32))

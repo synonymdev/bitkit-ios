@@ -56,6 +56,8 @@ struct PaykitTakeBack: Sendable {
     var newestBackup: @Sendable () async throws -> PaykitStoreBackup.Store
     /// Closes the wallet, and runs the rest before anything opens it again.
     var closeWallet: @Sendable (_ then: @escaping @Sendable () async throws -> Void) async throws -> Void
+    /// Whether the wallet is still the one the backup was read for. Asked once it is closed.
+    var mayRestore: @Sendable () async -> Bool
     /// Restores the backup over the closed wallet's store, which keeps what only this phone holds.
     var restore: @Sendable (PaykitStoreBackup.Store) async throws -> Void
     /// Answers with what kept the wallet closed.
@@ -66,7 +68,10 @@ struct PaykitTakeBack: Sendable {
         let backup = try await newestBackup()
         let restored: Result<Void, Error>
         do {
-            try await closeWallet { try await restore(backup) }
+            try await closeWallet {
+                guard await mayRestore() else { throw PaykitRequestsError.walletUnavailable }
+                try await restore(backup)
+            }
             restored = .success(())
         } catch {
             restored = .failure(error)

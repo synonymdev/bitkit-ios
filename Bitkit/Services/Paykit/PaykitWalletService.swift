@@ -387,6 +387,7 @@ final class PaykitWalletService: Sendable {
                 return backup
             },
             closeWallet: { [lifecycle] in try await lifecycle.shutdown(then: $0) },
+            mayRestore: { await Self.mayRestore(identity, enrollment) },
             restore: { backup in
                 guard let session = await Self.homeserverSession(of: enrollment, .shared) else { throw PaykitRequestsError.walletUnavailable }
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
@@ -397,6 +398,13 @@ final class PaykitWalletService: Sendable {
             },
             openWallet: { [self] in await start() }
         ).run()
+    }
+
+    /// Whether the wallet may still be restored as `enrollment` of `identity`: while the backup was read, the user may have
+    /// signed out, or a wipe may have begun or ended.
+    static func mayRestore(_ identity: String, _ enrollment: PaykitEnrollmentState) async -> Bool {
+        guard await allowsOpen(), PubkyPublicKeyFormat.matches(heldIdentity(), identity) else { return false }
+        return Self.enrollment(of: identity) == enrollment
     }
 
     static let operations = PaykitWalletLifecycle<NativeWallet>.Operations(

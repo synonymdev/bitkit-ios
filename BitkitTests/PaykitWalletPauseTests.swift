@@ -10,7 +10,7 @@ final class PaykitWalletPauseTests: XCTestCase {
     }
 
     /// Runs a take-back whose `failing` steps fail, and answers with the steps it took.
-    private func takeBack(failing: Set<String> = []) async -> (steps: [String], error: Error?) {
+    private func takeBack(failing: Set<String> = [], mayRestore: Bool = true) async -> (steps: [String], error: Error?) {
         let steps = OSAllocatedUnfairLock(initialState: [String]())
         let step: @Sendable (String) throws -> Void = { name in
             steps.withLock { $0.append(name) }
@@ -28,6 +28,7 @@ final class PaykitWalletPauseTests: XCTestCase {
                 try step("close")
                 try await restore()
             },
+            mayRestore: { mayRestore },
             restore: { backup in
                 XCTAssertEqual(backup, store)
                 try step("restore")
@@ -70,6 +71,13 @@ final class PaykitWalletPauseTests: XCTestCase {
         }
         let both = await takeBack(failing: ["restore", "open"])
         XCTAssertEqual(both.error as? Failure, Failure(step: "restore"), "The first failure is the cause")
+    }
+
+    /// As after a wipe or a sign-out while the backup was read.
+    func testNothingIsRestoredOnceTheWalletIsNoLongerTheOneTheBackupWasReadFor() async {
+        let result = await takeBack(mayRestore: false)
+        XCTAssertEqual(result.steps, ["fetch", "close", "open"])
+        guard case .walletUnavailable = result.error as? PaykitRequestsError else { return XCTFail("\(String(describing: result.error))") }
     }
 
     /// The leave ends the same for it, and what is backed up is the other phone's then.
