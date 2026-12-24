@@ -833,6 +833,12 @@ final class PaykitWalletService: Sendable {
         return state
     }
 
+    /// Whether a wallet that is closed now still opens for the identity signed in, so nobody knows yet what it holds.
+    static func isWalletExpected() -> Bool {
+        guard let enrollment = heldIdentity().flatMap({ enrollment(of: $0) }) else { return false }
+        return enrollment.appId != nil && !enrollment.isRemoved
+    }
+
     /// The session an installed wallet writes with: the one Ring granted it, else the identity's own. A wipe before
     /// this launch restored the session, as from the PIN screen, uses the stored one.
     static func homeserverSession(of state: PaykitEnrollmentState, _ sessions: PubkySessionService) async -> String? {
