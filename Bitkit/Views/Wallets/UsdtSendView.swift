@@ -1384,15 +1384,15 @@ struct UsdtSendView: View {
         paysFromSpending ? SparkCrossChain.message(for: error) : UsdtWalletManager.message(for: error)
     }
 
-    /// Finds the route Spending pays the recipient over on the selected network; without one, the sheet pays from USDT.
-    /// A lookup that fails, as while offline, pays from USDT meanwhile and is tried again until it answers, so Spending
-    /// is offered once it can pay.
     /// A task can begin while SwiftUI still updates the view, which can miss what changes in the payment until it is done: a
     /// payment that went out would show as being sent for good.
     private func viewUpdated() async {
         await Task.yield()
     }
 
+    /// Finds the route Spending pays the recipient over on the selected network; without one, the sheet pays from USDT.
+    /// A lookup that fails, as while offline, pays from USDT meanwhile and is tried again until it answers, so Spending
+    /// is offered once it can pay.
     private func loadSpendingRoute() async {
         guard !submitted else { return }
         guard canPayFromSpending, editingAmount, !recipient.isEmpty, SparkManager.shared.canSendCrossChain else {
