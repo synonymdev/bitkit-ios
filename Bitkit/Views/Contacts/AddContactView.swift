@@ -243,7 +243,7 @@ struct AddContactView: View {
     // MARK: - Save Contact
 
     private func saveContact() async {
-        guard !isSaving else { return }
+        guard !isSaving, app.sessionForContactChange(pubkyProfile) != nil else { return }
         isSaving = true
         defer { isSaving = false }
         let visit = navigation.pathGeneration
