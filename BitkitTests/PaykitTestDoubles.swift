@@ -351,11 +351,14 @@ extension RecurringRequest {
 }
 
 extension PeriodView {
-    /// A Billing Period without a payment that may be under way.
-    init(record: Data, billingPeriod: BillingPeriod, details: [PeriodDetailsView], paid: Bool, credited: Bool, receipt: Receipt?) {
+    /// A Billing Period this wallet isn't paying now.
+    init(
+        record: Data, billingPeriod: BillingPeriod, details: [PeriodDetailsView], paid: Bool, mayBePaid: Bool = false, credited: Bool,
+        receipt: Receipt?, allowance: Data? = nil
+    ) {
         self.init(
-            record: record, billingPeriod: billingPeriod, details: details, paid: paid, mayBePaid: false, credited: credited,
-            receipt: receipt, allowance: nil
+            record: record, billingPeriod: billingPeriod, details: details, paid: paid, mayBePaid: mayBePaid, beingPaidHere: false,
+            credited: credited, receipt: receipt, allowance: allowance
         )
     }
 }
