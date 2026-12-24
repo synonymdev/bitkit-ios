@@ -45,14 +45,23 @@ final class PaykitScreenReads: @unchecked Sendable {
     private var told = 0
     /// Nil while no list follows the changes, so nobody waits for one.
     private var read: Int?
-    private var waits: [(change: Int, end: AsyncStream<Void>.Continuation)] = []
+    private var waits: [UUID: (change: Int, end: AsyncStream<Void>.Continuation)] = [:]
+    private var observer: NSObjectProtocol?
 
     /// `limit` is how long a list that doesn't end its read can hold up the sending.
     init(limit: Duration = .seconds(2)) {
         self.limit = limit
-        NotificationCenter.default.addObserver(forName: PaykitWalletRequests.changedNotification, object: nil, queue: nil) { [weak self] _ in
+        observer = NotificationCenter.default.addObserver(
+            forName: PaykitWalletRequests.changedNotification, object: nil, queue: nil
+        ) { [weak self] _ in
             guard let self else { return }
             lock.withLock { self.told += 1 }
+        }
+    }
+
+    deinit {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -66,34 +75,35 @@ final class PaykitScreenReads: @unchecked Sendable {
     }
 
     func stop() {
-        ended(nil)
+        update { _ in nil }
     }
 
     /// A read that began at `change` is on the screen, or failed.
     func readEnded(_ change: Int) {
-        guard let read = lock.withLock({ read }) else { return }
-        ended(max(read, change))
+        update { $0.map { max($0, change) } }
     }
 
-    private func ended(_ change: Int?) {
+    /// Ends the waits for what is read by then, or all once no list follows the changes.
+    private func update(_ next: (Int?) -> Int?) {
         let over = lock.withLock {
-            read = change
-            defer { waits.removeAll { $0.change <= change ?? .max } }
-            return waits.filter { $0.change <= change ?? .max }
+            read = next(read)
+            return waits.values.filter { $0.change <= read ?? .max }
         }
         over.forEach { $0.end.finish() }
     }
 
     /// Returns once the lists show all that they were told of so far, or after `limit`.
     func areDone() async {
+        let id = UUID()
         let wait: AsyncStream<Void>? = lock.withLock {
             guard let read, read < told else { return nil }
             let (stream, end) = AsyncStream<Void>.makeStream()
-            waits.append((told, end))
+            waits[id] = (told, end)
             return stream
         }
         guard let wait else { return }
         _ = await withDeadline(limit) { for await _ in wait {} }
+        lock.withLock { waits[id] = nil }
     }
 }
 
