@@ -964,7 +964,10 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         steps.feed = [.stopped, .ended]
 
         // The signer's records go with the store.
-        let opened = try await open(opening(steps, stateStore, backup, storeRemoved: { _ in steps.account.signer = UUID() }) { self.stored })
+        let opened = try await open(opening(steps, stateStore, backup, storeRemoved: { endedApp in
+            XCTAssertEqual(endedApp, Data([0xC1]))
+            steps.account.signer = UUID()
+        }) { self.stored })
 
         XCTAssertEqual(opened.wallet, "wallet")
         XCTAssertNil(opened.unfinished)

@@ -83,6 +83,18 @@ final class PaykitRingRemovalTests: XCTestCase {
         XCTAssertFalse(try PaykitRingRemoval.stands(for: Self.pubky, store: next), "Ring approved Bitkit again, under a new App ID")
     }
 
+    /// Bitkit enrolled it itself, with the pubky's own key that Ring shares.
+    func testARemovedAppRingDidNotApproveStaysUnapproved() throws {
+        var enrolled = marker()
+        enrolled.ringSession = nil
+        let store = MemoryStateStore(enrolled)
+
+        XCTAssertTrue(try PaykitRingRemoval.keep(appId: Data([4]), adopted: Self.ring, store: store))
+
+        XCTAssertEqual(store.state?.isRemoved, true)
+        XCTAssertEqual(store.state?.isRingApproved, false)
+    }
+
     func testOnlyTheApprovalThatEndedIsKeptAsRemoved() throws {
         let store = MemoryStateStore(marker())
 

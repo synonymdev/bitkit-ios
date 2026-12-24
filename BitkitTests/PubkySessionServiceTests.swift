@@ -1458,13 +1458,17 @@ final class PubkySessionServiceTests: XCTestCase {
 
     func testAnAppPubkyRingRemovedLeavesNoSessionBehind() async throws {
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
-        let (marker, _) = try ringMarker(of: identity)
+        let (marker, kept) = try ringMarker(of: identity)
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, identity)
         let isServerTold = expectation(description: "The server ends the session")
         PaykitWalletService.revokeRingSession = { session in
             XCTAssertEqual(session, "ring")
             isServerTold.fulfill()
         }
+
+        let isEarlierKept = try await PaykitWalletService.keepRemoval(of: Data([3]))
+        XCTAssertFalse(isEarlierKept, "Ring approved another one since")
+        XCTAssertEqual(try marker.load(), kept)
 
         let isKept = try await PaykitWalletService.keepRemoval(of: Data([4]))
 
