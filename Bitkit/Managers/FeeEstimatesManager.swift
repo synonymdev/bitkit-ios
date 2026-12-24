@@ -11,10 +11,25 @@ final class FeeEstimatesManager: ObservableObject {
     /// Dev setting: use hardcoded fee rates for UI development. Toggle is in Dev settings (regtest).
     @AppStorage("devOverrideFeeEstimates") var devOverrideFeeEstimates = false
 
-    private let coreService: CoreService
+    /// The rates asked for ahead, and when.
+    private var prepared: (at: Date, rates: Task<FeeRates?, Never>)?
+    /// How long, in seconds, rates asked for ahead count as fresh.
+    private static let preparedLifetime: TimeInterval = 10
 
-    init(coreService: CoreService = .shared) {
-        self.coreService = coreService
+    private let fetch: (_ refresh: Bool) async throws -> FeeRates?
+    private let now: () -> Date
+
+    init(
+        fetch: @escaping (_ refresh: Bool) async throws -> FeeRates? = { try await CoreService.shared.blocktank.fees(refresh: $0) },
+        now: @escaping () -> Date = { Date() }
+    ) {
+        self.fetch = fetch
+        self.now = now
+    }
+
+    /// Asks for fresh rates ahead, for a payment that is about to open: the next refresh takes the answer.
+    func prepareRefresh() {
+        prepared = (now(), Task { await load(refresh: true) })
     }
 
     /// Fetches fee rates and updates the cache.
@@ -22,6 +37,16 @@ final class FeeEstimatesManager: ObservableObject {
     /// - Returns: Current fee rates, or nil if unavailable.
     @discardableResult
     func getEstimates(refresh: Bool = false) async -> FeeRates? {
+        if refresh, let prepared {
+            self.prepared = nil
+            if now().timeIntervalSince(prepared.at) < Self.preparedLifetime {
+                return await prepared.rates.value
+            }
+        }
+        return await load(refresh: refresh)
+    }
+
+    private func load(refresh: Bool) async -> FeeRates? {
         if devOverrideFeeEstimates {
             let rates = FeeRates(fast: 10, mid: 7, slow: 3)
             estimates = rates
@@ -29,7 +54,7 @@ final class FeeEstimatesManager: ObservableObject {
         }
 
         do {
-            let rates = try await coreService.blocktank.fees(refresh: refresh)
+            let rates = try await fetch(refresh)
             estimates = rates
             return rates
         } catch {

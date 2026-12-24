@@ -114,9 +114,11 @@ final class PaymentRequestsModelTests: XCTestCase {
     private var isWalletPaused = false
     private let walletStarts = PaykitWalletStarts()
 
+    private var feeRatesPrepared = 0
+
     private lazy var model = PaymentRequestsModel(
         host: host, checks: checks, isWalletPaused: { [unowned self] in isWalletPaused }, walletStarts: walletStarts,
-        now: { [unowned self] in date }
+        prepareFeeRates: { [unowned self] in feeRatesPrepared += 1 }, now: { [unowned self] in date }
     )
 
     private func received(
@@ -955,7 +957,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertTrue(isMet())
     }
 
-    func testWhereARequestCanBePaidIsAskedAsTheUserPaysBesideTheSheetsChanging() async throws {
+    func testWhatTheReviewNeedsIsAskedForAsTheUserPaysBesideTheSheetsChanging() async throws {
         host.incoming = [received(1)]
         await model.load()
         let sheets = listSheet()
@@ -963,11 +965,12 @@ final class PaymentRequestsModelTests: XCTestCase {
         model.pay(received(1), app: AppViewModel(), sheets: sheets)
 
         XCTAssertNil(sheets.activeSheetConfiguration)
-        try await waits { !host.previewed.isEmpty }
+        try await waits { !host.previewed.isEmpty && feeRatesPrepared > 0 }
         XCTAssertNil(model.opening, "Send opens once the list is away")
         try await waits { model.opening != nil }
         XCTAssertEqual(model.opening?.request.id, received(1).id)
         XCTAssertEqual(host.previewed, [received(1).requestId], "Asked once")
+        XCTAssertEqual(feeRatesPrepared, 1)
     }
 
     func testARequestWhoseSendNeverOpenedStopsAskingWhereItCanBePaid() async throws {

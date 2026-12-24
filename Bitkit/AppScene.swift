@@ -130,7 +130,7 @@ struct AppScene: View {
     @State private var contactImport: (id: UUID, task: Task<Void, Never>)?
     /// The Paykit wallet's shutdown the Dev Settings switch asked for last.
     @State private var paykitShutdown: Task<Void, Never>?
-    @State private var paymentRequests = PaymentRequestsModel()
+    @State private var paymentRequests: PaymentRequestsModel
     @State private var paymentRequestPresenter = PaymentRequestPresenter()
     @State private var paymentRequestPreparation: PaymentRequestPreparation?
     @State private var hasPendingExpiryToast = false
@@ -188,6 +188,7 @@ struct AppScene: View {
         _wallet = StateObject(wrappedValue: walletVm)
         _currency = StateObject(wrappedValue: CurrencyViewModel())
         _feeEstimatesManager = StateObject(wrappedValue: feeEstimatesManager)
+        _paymentRequests = State(initialValue: PaymentRequestsModel(prepareFeeRates: { feeEstimatesManager.prepareRefresh() }))
         _activity = StateObject(wrappedValue: ActivityListViewModel(transferService: transferService))
 
         // Created ahead of `transfer` so the hardware-wallet transfer flow can reach the funding

@@ -98,6 +98,8 @@ final class PaymentRequestsModel {
     private let screenReads: PaykitScreenReads
     /// How long, in seconds, to wait before the list is read again for a payment that fell due while it couldn't be.
     private let retryDelay: TimeInterval
+    /// Asks for the fee rates that Send reads as it opens.
+    private let prepareFeeRates: () -> Void
     private let now: () -> Date
     private var loads = 0
     @ObservationIgnored private var latestLoad: Task<Bool, Never>?
@@ -112,6 +114,7 @@ final class PaymentRequestsModel {
         walletStarts: PaykitWalletStarts? = nil,
         screenReads: PaykitScreenReads = .shared,
         retryDelay: TimeInterval = 30,
+        prepareFeeRates: @escaping () -> Void = {},
         now: @escaping () -> Date = { Date() }
     ) {
         self.host = host
@@ -120,6 +123,7 @@ final class PaymentRequestsModel {
         self.walletStarts = walletStarts ?? .shared
         self.screenReads = screenReads
         self.retryDelay = retryDelay
+        self.prepareFeeRates = prepareFeeRates
         self.now = now
     }
 
@@ -220,7 +224,8 @@ final class PaymentRequestsModel {
 
     /// Asks at once for what the review shows, so that it is there when Send is, or soon after.
     private func prepareOpening(of request: PaykitIncomingRequest, firstPayment: PaykitFirstPayment? = nil) -> Opening {
-        Opening(request: request, firstPayment: firstPayment, destinations: Task { [host] in
+        prepareFeeRates()
+        return Opening(request: request, firstPayment: firstPayment, destinations: Task { [host] in
             if let approved = firstPayment?.destinations {
                 return approved
             }
