@@ -172,7 +172,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    /// After a return it tries again unless another installation signs, after a start only while something can't be reached.
+    /// Tries again as long as `mayOpenLater` says that this can help.
     private func reopen(after failure: Error? = nil) async {
         defer {
             if !Task.isCancelled {
@@ -184,8 +184,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var failure = failure
         while !Task.isCancelled {
             if let failure {
-                let triesAgain = isAway ? !PaykitWalletService.isManagedElsewhere(failure) : PaykitWalletService.couldNotReach(failure)
-                guard triesAgain else {
+                guard mayOpenLater(after: failure) else {
                     staysClosed()
                     return
                 }
@@ -203,6 +202,16 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 failure = error
             }
         }
+    }
+
+    /// After a return unless another installation signs or only a newer Bitkit can open it, after a start only while something
+    /// can't be reached.
+    private func mayOpenLater(after failure: Error) -> Bool {
+        guard isAway else { return PaykitWalletService.couldNotReach(failure) }
+        if case WalletError.UpdateRequired = failure {
+            return false
+        }
+        return !PaykitWalletService.isManagedElsewhere(failure)
     }
 
     private func comesBack(_ isAway: Bool) {

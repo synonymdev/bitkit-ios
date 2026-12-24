@@ -2417,6 +2417,27 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertFalse(recorder.events.contains("forgotten"))
     }
 
+    func testAReturnIsNotTriedAgainWhereOnlyANewerBitkitOpensTheWallet() async throws {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            recorder.record(name)
+            if name == "wallet2" {
+                throw WalletError.UpdateRequired
+            }
+            return name
+        })
+        await lifecycle.start()
+        await lifecycle.pause()
+
+        await lifecycle.resume()
+        await waitUntil { recorder.events.contains("wallet2") }
+        try await Task.sleep(for: .milliseconds(1500))
+
+        XCTAssertFalse(recorder.events.contains("wallet3"))
+        XCTAssertFalse(lifecycle.isAway, "The wallet counts as any other closed one")
+    }
+
     func testASignOutAfterAReturnThatFailedToReopenTakesListsAndEndpointsBackThroughTheInstalledWallet() async {
         let recorder = Recorder()
         let lifecycle = makePausable(recorder, open: { attempt in
