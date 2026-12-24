@@ -8,21 +8,26 @@ struct HwSendSignView: View {
     @Binding var navigationPath: [SendRoute]
     @Binding var isSubmittingPayment: Bool
     let hwSend: HwSendCoordinator
-    /// What this screen shows and signs: the reviewed send it opened with. A link opened since replaces the app's.
-    @State var send: ReviewedSend?
+    /// What this screen shows and signs: the send approved on Confirm. A link opened since replaces the app's.
+    let send: ReviewedSend
     /// Shows the review of where the payment goes now, once the payee's details changed since the one approved.
     var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
     @State private var signingTask: Task<Void, Never>?
     @State private var passphraseTask: Task<Void, Never>?
     @State private var hasRetainedRetry = false
 
-    struct ReviewedSend {
+    struct ReviewedSend: Hashable {
         let address: String
         let sats: UInt64
         let satsPerVbyte: UInt32?
         let contact: ContactPaymentContext?
         let destination: PaykitDestination?
         let tags: [String]
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(address)
+            hasher.combine(sats)
+        }
     }
 
     var body: some View {
@@ -32,56 +37,54 @@ struct HwSendSignView: View {
                 showBackButton: hwSend.canLeave
             )
 
-            if let send {
-                MoneyStack(
-                    sats: Int(send.sats),
-                    showSymbol: true,
-                    testIdPrefix: "HardwareSendSignAmount"
-                )
+            MoneyStack(
+                sats: Int(send.sats),
+                showSymbol: true,
+                testIdPrefix: "HardwareSendSignAmount"
+            )
 
-                CaptionMText(t("hardware__send_confirm_address"))
-                    .padding(.top, 40)
+            CaptionMText(t("hardware__send_confirm_address"))
+                .padding(.top, 40)
 
-                // The user checks this against the device screen, so it is never truncated: one line when it fits,
-                // otherwise two even halves instead of a wrap that leaves a character or two alone on line 2. At text
-                // sizes where even a half does not fit, it wraps as plain text rather than rewrapping each half.
-                ViewThatFits(in: .horizontal) {
-                    BodySSBText(send.address, contextualAlternates: false)
-                        .lineLimit(1)
-                    BodySSBText(send.address.splitIntoTwoBalancedLines, contextualAlternates: false)
-                        .fixedSize(horizontal: false, vertical: true)
-                    BodySSBText(send.address, contextualAlternates: false)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                // VoiceOver and the journeys read the address, not the inserted line break.
-                .accessibilityLabel(send.address)
-                .padding(.top, 8)
-
-                Divider()
-                    .padding(.top, 16)
-
-                Spacer(minLength: 16)
-
-                Image(vendor.signImageName)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 256, height: 256)
-                    .rotationEffect(vendor.imageRotation)
-                    .frame(maxWidth: .infinity)
-                    .offset(y: 54)
-                    .accessibilityHidden(true)
-
-                Spacer(minLength: 0)
-
-                CustomButton(
-                    title: hwSend.hasPendingBroadcast || hasRetainedRetry ? t("common__retry") : vendor.sendSignButtonTitle,
-                    isDisabled: hwSend.isSigning,
-                    isLoading: hwSend.isSigning
-                ) {
-                    startSigning()
-                }
-                .accessibilityIdentifier("HardwareSendOpenTrezorConnect")
+            // The user checks this against the device screen, so it is never truncated: one line when it fits,
+            // otherwise two even halves instead of a wrap that leaves a character or two alone on line 2. At text
+            // sizes where even a half does not fit, it wraps as plain text rather than rewrapping each half.
+            ViewThatFits(in: .horizontal) {
+                BodySSBText(send.address, contextualAlternates: false)
+                    .lineLimit(1)
+                BodySSBText(send.address.splitIntoTwoBalancedLines, contextualAlternates: false)
+                    .fixedSize(horizontal: false, vertical: true)
+                BodySSBText(send.address, contextualAlternates: false)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            // VoiceOver and the journeys read the address, not the inserted line break.
+            .accessibilityLabel(send.address)
+            .padding(.top, 8)
+
+            Divider()
+                .padding(.top, 16)
+
+            Spacer(minLength: 16)
+
+            Image(vendor.signImageName)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 256, height: 256)
+                .rotationEffect(vendor.imageRotation)
+                .frame(maxWidth: .infinity)
+                .offset(y: 54)
+                .accessibilityHidden(true)
+
+            Spacer(minLength: 0)
+
+            CustomButton(
+                title: hwSend.hasPendingBroadcast || hasRetainedRetry ? t("common__retry") : vendor.sendSignButtonTitle,
+                isDisabled: hwSend.isSigning,
+                isLoading: hwSend.isSigning
+            ) {
+                startSigning()
+            }
+            .accessibilityIdentifier("HardwareSendOpenTrezorConnect")
         }
         .navigationBarHidden(true)
         .allowSwipeBack(false)
@@ -95,7 +98,7 @@ struct HwSendSignView: View {
             )
         }
         .task(id: hwSend.isSigning) {
-            guard !hwSend.isSigning, let send else { return }
+            guard !hwSend.isSigning else { return }
             let retained = await hwSend.retainedRebroadcastTx(address: send.address, sats: send.sats)
             guard !Task.isCancelled else { return }
             hasRetainedRetry = retained != nil
@@ -135,7 +138,7 @@ struct HwSendSignView: View {
                 isSubmittingPayment = false
                 signingTask = nil
             }
-            guard let send, let walletId = hwSend.walletId else {
+            guard let walletId = hwSend.walletId else {
                 app.toast(type: .error, title: t("common__error"), description: t("other__try_again"))
                 return
             }

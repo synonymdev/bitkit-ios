@@ -408,6 +408,45 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertNil(wallet.sendAmountSats)
     }
 
+    /// A link can replace the app's send before the screen is there, and while it is.
+    func testTheHardwareSignScreenKeepsTheSendApprovedOnConfirm() async throws {
+        let hardware = try fundedHardware(sats: 50000)
+        let (app, sheets, _, window, wallet) = makeHost(hardware: hardware)
+        defer { close(sheets, window) }
+        // Navigation transitions need a scene-backed window.
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        func open(_ address: String, sats: UInt64) {
+            app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: sats, label: nil, message: nil, params: nil)
+            wallet.sendAmountSats = sats
+        }
+        func shownText() -> String {
+            ((try? renderedText(window)) ?? "").replacingOccurrences(of: " ", with: "")
+        }
+        sheets.showSheet(.send, data: SendConfig(view: .confirm, hardwareWalletId: hardware.wallets.first?.id))
+        try await Task.sleep(for: .seconds(1))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        open("bcrt1qreviewed", sats: 42000)
+
+        flow.navigationPath = try [.hardwareSign(XCTUnwrap(.init(app: app, wallet: wallet, tags: [])))]
+        open("bcrt1qlink", sats: 7)
+
+        var text = ""
+        let title = t("hardware__send_sign_title").lowercased().replacingOccurrences(of: " ", with: "")
+        await eventually("the sign screen opens", pollEvery: .milliseconds(200)) {
+            text = shownText()
+            return text.contains(title)
+        }
+        XCTAssertTrue(text.contains("reviewed"), text)
+        XCTAssertTrue(text.contains("42000"), text)
+
+        open("bcrt1qother", sats: 8)
+        try await Task.sleep(for: .milliseconds(200))
+
+        text = shownText()
+        XCTAssertTrue(text.contains("reviewed"), text)
+        XCTAssertTrue(text.contains("42000"), text)
+    }
+
     func testMissingLnurlDataClosesItsPresentation() async throws {
         let (app, sheets, _, window, _) = makeHost()
         defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }

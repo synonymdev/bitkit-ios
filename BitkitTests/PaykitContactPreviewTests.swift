@@ -516,9 +516,10 @@ final class PaykitContactPreviewTests: XCTestCase {
     func testTheNewReviewTakesThePlaceOfTheOneThatWasApproved() {
         let usdt = SendRoute.usdt(recipient: "old", amount: "2")
         let newUsdt = SendRoute.usdt(recipient: "new", amount: "2")
+        let sign = SendRoute.hardwareSign(.init(address: "bcrt1q", sats: 1, satsPerVbyte: nil, contact: nil, destination: nil, tags: []))
         let cases: [(root: SendRoute, path: [SendRoute], route: SendRoute, newRoot: SendRoute, newPath: [SendRoute])] = [
             (.amount, [.confirm], .confirm, .amount, [.confirm]),
-            (.options, [.contact, .amount, .confirm, .hardwareSign], .confirm, .options, [.contact, .amount, .confirm]),
+            (.options, [.contact, .amount, .confirm, sign], .confirm, .options, [.contact, .amount, .confirm]),
             (.options, [.contact, .amount, .confirm], .amount, .options, [.contact, .amount]),
             (.amount, [.lnurlPayConfirm], .amount, .amount, []),
             (.lnurlPayAmount, [.lnurlPayConfirm], .lnurlPayConfirm, .lnurlPayAmount, [.lnurlPayConfirm]),
@@ -526,7 +527,7 @@ final class PaykitContactPreviewTests: XCTestCase {
             (.lnurlPayAmount, [], .amount, .amount, []),
             (.options, [.contact, .lnurlPayAmount], .amount, .options, [.contact, .amount]),
             (.confirm, [], .confirm, .confirm, []),
-            (.confirm, [.hardwareSign], .confirm, .confirm, []),
+            (.confirm, [sign], .confirm, .confirm, []),
             (.lnurlPayConfirm, [], .confirm, .confirm, []),
             (.amount, [usdt], newUsdt, .amount, [newUsdt]),
         ]

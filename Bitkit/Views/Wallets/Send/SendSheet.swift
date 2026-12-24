@@ -57,7 +57,7 @@ enum SendRoute: Hashable {
     case usdtAddress(recipient: String, amount: String)
     case utxoSelection
     case confirm
-    case hardwareSign
+    case hardwareSign(HwSendSignView.ReviewedSend)
     case feeRate
     case feeCustom
     case tag
@@ -2107,10 +2107,9 @@ struct SendSheet: View {
                 onDestinationChanged: { await reviewChangedDestination($0) },
                 ownsSend: { ownsSendState }
             )
-        case .hardwareSign:
+        case let .hardwareSign(send):
             HwSendSignView(
-                navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend,
-                send: .init(app: app, wallet: wallet, tags: tagManager.selectedTagsArray),
+                navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend, send: send,
                 onDestinationChanged: { await reviewChangedDestination($0) }
             )
         case .feeRate:
