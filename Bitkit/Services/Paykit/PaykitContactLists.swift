@@ -363,18 +363,17 @@ actor PaykitContactLists {
         if isOpen(wallet) {
             added[Self.key(publicKey)] = true
         }
-        contactAppeared(publicKey)
-    }
-
-    /// They may still be a contact, which only a new read of the contacts tells, and get a new list then.
-    func removalFailed(_ publicKey: String) {
-        contactAppeared(publicKey)
-    }
-
-    private func contactAppeared(_ publicKey: String) {
         removed.remove(Self.key(publicKey))
         retries[Self.key(publicKey)] = nil
         contactsChanged()
+        startPass()
+    }
+
+    /// They may still be a contact, which only a new read of the contacts tells, and get a new list then. A pass under way goes
+    /// by an earlier one, so they stay removed until the next.
+    func removalFailed(_ publicKey: String) {
+        retries[Self.key(publicKey)] = nil
+        removalEnded(publicKey)
         startPass()
     }
 
@@ -589,10 +588,11 @@ actor PaykitContactLists {
         var outdated = Set(due.filter { !$0.1.isStillPayable }.map(\.0)).union(known.unread)
         // Spark is about to take invoices: a list made without one would need another address right after.
         guard !due.isEmpty, rails.lightning != .connecting else { return outdated }
-        for (contact, reason) in due where !removed.contains(contact) && (areAdded || added.isEmpty) {
+        for (contact, reason) in due where isStillDue(contact, areAdded: areAdded) {
             do {
                 // First, so one that fails uses up no address.
                 let invoice = try await newInvoice(rails, attempt)
+                guard isStillDue(contact, areAdded: areAdded) else { continue }
                 if invoice == nil, reason.isStillPayable {
                     continue
                 }
@@ -619,6 +619,12 @@ actor PaykitContactLists {
             }
         }
         return outdated
+    }
+
+    /// Whether the contact still gets a list in this pass: not once they are being removed or their save failed, nor while
+    /// another one is being added, whose list goes first.
+    private func isStillDue(_ contact: String, areAdded: Bool) -> Bool {
+        !removed.contains(contact) && (areAdded ? added[contact] != nil : added.isEmpty)
     }
 
     /// Nil while the wallet can't take Lightning, or payers would find no way to it.
