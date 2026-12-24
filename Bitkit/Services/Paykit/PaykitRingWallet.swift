@@ -14,17 +14,18 @@ enum PaykitRingWallet {
     /// The store a sign-in enrolled in is gone, so there is nothing to install.
     struct StoreMissing: Error {}
 
-    /// The enrollment to open for `pubky`, or nil when Ring didn't approve this installation for it.
+    /// The enrollment to open for `pubky`, or nil when Ring didn't approve this installation for it. It has no session of Ring's
+    /// once a sign-out ended that.
     static func enrollment(
         of pubky: String,
         marker: PaykitEnrollmentState?,
         databaseExists: Bool,
         scopes: String = PaykitSdkEnrollmentSteps.scopes.recordKey
-    ) -> (appId: Data, session: String)? {
+    ) -> (appId: Data, session: String?)? {
         guard let marker, databaseExists, PubkyPublicKeyFormat.matches(marker.identity, pubky), marker.scopes == scopes,
-              let appId = marker.appId, let session = marker.ringSession
+              let appId = marker.appId, marker.isRingApproved
         else { return nil }
-        return (appId, session)
+        return (appId, marker.ringSession)
     }
 
     static func open(
@@ -36,23 +37,31 @@ enum PaykitRingWallet {
             marker: KeychainPaykitEnrollmentStateStore().load(),
             databaseExists: FileManager.default.fileExists(atPath: database.path)
         ) else { return nil }
-        try await PubkySessionService.shared.configureClient()
+        let homeserver: PaykitHomeserver
+        if let session = enrollment.session {
+            try await PubkySessionService.shared.configureClient()
+            homeserver = Self.homeserver(pubky: pubky, session: session)
+        } else {
+            guard let secretKeyHex = PaykitWalletService.heldSecretKeyHex() else { return nil }
+            try await PaykitWalletService.askForSession(secretKeyHex: secretKeyHex)
+            homeserver = .app(isWalletOpen: { attempt.isCurrent })
+        }
         try attempt.check()
         let store = try PaykitWalletStore(directory: Env.paykitStorage)
         let method = PaykitWalletService.paymentMethod { attempt.isCurrent }
-        let host = try Self.host(pubky: pubky, session: enrollment.session, store: store, method: method)
+        let host = try PaykitWalletService.walletHost(store: store, homeserver: homeserver, method: method)
         return try await (store, method, host, host.load(appId: enrollment.appId))
     }
 
-    /// Its homeserver session is the one Ring granted, and only for its own pubky.
-    fileprivate static func host(
-        pubky: String, session: String, store: PaykitWalletStore, method: PaymentMethod
-    ) throws -> WalletHost {
-        try PaykitWalletService.walletHost(
-            store: store,
-            homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, pubky) ? session : nil }),
-            method: method
-        )
+    /// Writes with the session Ring granted, and only for its own pubky.
+    fileprivate static func homeserver(pubky: String, session: String) -> PaykitHomeserver {
+        PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, pubky) ? session : nil })
+    }
+
+    /// Ends a session Ring granted on the server.
+    static func revoke(_ session: String) async throws {
+        try await PubkySessionService.shared.configureClient()
+        try await pubkyRevokeGrantSession(sessionSecret: session, clientId: PubkySessionService.clientID)
     }
 
     /// Whether a sign-in with `pubky` may replace the wallet's store: only that of the same identity, or of none.
@@ -127,8 +136,9 @@ extension PaykitRingSignInCalls {
                 guard FileManager.default.fileExists(atPath: pending.path) else { throw PaykitRingWallet.StoreMissing() }
                 try await PubkySessionService.shared.configureClient()
                 // It only enrolls, so it pays nothing.
-                let wallet = try await PaykitRingWallet.host(
-                    pubky: state.pubky, session: session, store: PaykitWalletStore(directory: pending),
+                let wallet = try await PaykitWalletService.walletHost(
+                    store: PaykitWalletStore(directory: pending),
+                    homeserver: PaykitRingWallet.homeserver(pubky: state.pubky, session: session),
                     method: PaykitWalletService.paymentMethod { false }
                 ).completeEnrollment(reference: state.reference)
                 try await wallet.shutdown()
@@ -144,10 +154,7 @@ extension PaykitRingSignInCalls {
             },
             awaitGrant: { try await pubkyAwaitGrantAuth(requestId: $0, timeoutSecs: $1) },
             cancelGrant: { _ = await pubkyCancelGrantAuth(requestId: $0) },
-            revoke: { session in
-                try await PubkySessionService.shared.configureClient()
-                try await pubkyRevokeGrantSession(sessionSecret: session, clientId: PubkySessionService.clientID)
-            },
+            revoke: PaykitRingWallet.revoke,
             link: { try dispatchAuthUrl(grantUrl: $0, signedRequest: $1, dispatchOrigin: Env.paykitDispatchOrigin) },
             awaitApproval: { try await dispatchAwaitApproval(authUrl: $0, timeoutSecs: $1) },
             acknowledge: { try await dispatchAckApproval(authUrl: $0, receipt: $1) },

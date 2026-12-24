@@ -712,6 +712,45 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertNil(try Keychain.loadString(key: .pubkySecretKey))
     }
 
+    /// Once a sign-out ended the session Ring granted, the app opens as every other enrolled one: only an answer that there is no
+    /// session keeps it closed. The same answer closes the open wallet, see `PaykitWalletLifecycleTests`.
+    func testAnAppRingApprovedOpensWithoutItsSessionUntilTheAnswerIsThatThereIsNone() async throws {
+        let secretKeyHex = String(repeating: "01", count: 32)
+        let pubky = try SharedPubkyKeychain.derivedPubky(fromSecretKeyHex: secretKeyHex)
+        // Under Bitkit's own source, the only one a test can write.
+        SharedPubkyKeychain.publishOwn(pubky: pubky, secretKeyHex: secretKeyHex)
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ownSourceApp, pubky)
+        defer { SharedPubkyKeychain.removeOwn(pubky: pubky) }
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        let gate = Gate()
+        let isOnline = OSAllocatedUnfairLock(initialState: false)
+        let service = PubkySessionService(backend: .stub(
+            importSession: { _, _ in
+                await gate.pass()
+                guard isOnline.withLock({ $0 }) else { throw PubkyError.Transport(reason: "offline") }
+                throw PubkyError.AuthFailed(reason: "signed out")
+            },
+            signIn: { _ in throw PubkyError.AuthFailed(reason: "refused") }
+        ))
+
+        let launch = Task { try await service.restorePersistedSession() }
+        await gate.waitUntilEntered()
+        // Doesn't wait for the restore.
+        try await PaykitWalletService.askForSession(secretKeyHex: secretKeyHex, service)
+        gate.open()
+        let deferred = try await launch.value
+        XCTAssertEqual(deferred, .restorationDeferred)
+        try await PaykitWalletService.askForSession(secretKeyHex: secretKeyHex, service)
+
+        isOnline.withLock { $0 = true }
+        let failed = try await service.restorePersistedSession()
+        XCTAssertEqual(failed, .restorationFailed)
+        do {
+            try await PaykitWalletService.askForSession(secretKeyHex: secretKeyHex, service)
+            XCTFail("There is no session")
+        } catch PubkyError.AuthFailed {}
+    }
+
     /// As when the node comes up while the sign-in with a pubky picked from Ring is failing.
     @MainActor
     func testAWalletStartBehindAFailedRingSignInKeepsNoCopyOfRingsKey() async throws {
@@ -1320,6 +1359,27 @@ final class PubkySessionServiceTests: XCTestCase {
         }
         let saved = Saved(appId: appId, cursor: .init(generation: 1, sequence: sequence))
         try JSONEncoder().encode(saved).write(to: PaykitWalletStore.backedUpUrl(in: Env.paykitStorage))
+    }
+
+    /// The next sign-in opens the same app, with the identity's own session and without asking Ring.
+    func testOnlyASignOutEndsTheSessionPubkyRingGranted() async throws {
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
+        var kept = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        kept.appId = Data([4])
+        kept.ringSession = "ring"
+        let marker = KeychainPaykitEnrollmentStateStore()
+        try marker.save(kept)
+        try signOutLocally()
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, identity)
+
+        await PaykitWalletService.shared.shutdown(identityLeaves: false)
+        XCTAssertEqual(try marker.load(), kept)
+
+        await PaykitWalletService.shared.shutdown(identityLeaves: true)
+        let left = try marker.load()
+        XCTAssertNil(left?.ringSession)
+        let opens = try XCTUnwrap(PaykitRingWallet.enrollment(of: identity, marker: left, databaseExists: true))
+        XCTAssertEqual(opens.appId, Data([4]))
     }
 
     private func signOutLocally() throws {

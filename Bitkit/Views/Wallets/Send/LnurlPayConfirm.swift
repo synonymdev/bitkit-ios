@@ -43,7 +43,7 @@ struct LnurlPayConfirm: View {
         .onChange(of: isSetupPending, initial: true) { _, isPending in
             guard !isPending, let firstPayment else { return }
             // The PIN screen cancels this view's own tasks.
-            Task { await firstPayment.pay(if: app.lnurlPayData != nil, paySwiped) }
+            Task { await firstPayment.pay(if: firstPayment.pays(app.contactPaymentContext) && app.lnurlPayData != nil, paySwiped) }
         }
         .alert(t("common__are_you_sure"), isPresented: $showWarningAlert) {
             Button(t("common__dialog_cancel"), role: .cancel) {
@@ -217,6 +217,7 @@ struct LnurlPayConfirm: View {
 
     private func authorizeAndPerformPayment() async throws {
         let reviewedDestination = app.paykitDestination
+        let reviewedGeneration = app.sendStateGeneration
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100, Self.isOver100Usd(app: app, wallet: wallet, currency: currency) {
             showWarningAlert = true
@@ -251,7 +252,7 @@ struct LnurlPayConfirm: View {
             }
         }
 
-        try app.ensurePaysReviewed(reviewedDestination)
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         try await performPayment()
     }
 

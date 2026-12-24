@@ -2912,19 +2912,27 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
-    func testCreateIdentityRecoversStalePendingSetupWithoutPublicKey() async {
+    func testCreateIdentityHoldsTheSetupPendingUntilItsProfileIsStored() async {
         let defaults = UserDefaults.standard
         let previousPending = defaults.object(forKey: "pubky_profile_setup_pending")
         defer { defaults.set(previousPending, forKey: "pubky_profile_setup_pending") }
-        defaults.set(true, forKey: "pubky_profile_setup_pending")
-        let manager = KeyDerivationProbeProfileManager()
 
-        do {
-            try await manager.createIdentity(name: "Test", bio: "", links: [], loadStoredSecretKey: { nil })
-            XCTFail("Expected key derivation probe to stop creation")
-        } catch {
-            XCTAssertTrue(manager.didDeriveKeys)
-            XCTAssertFalse(manager.isProfileSetupPending)
+        // Also with one an earlier setup left.
+        for wasPending in [false, true] {
+            defaults.set(wasPending, forKey: "pubky_profile_setup_pending")
+            let manager = KeyDerivationProbeProfileManager()
+            var isHeld = false
+            do {
+                try await manager.createIdentity(name: "Test", bio: "", links: [], loadStoredSecretKey: {
+                    isHeld = PubkyProfileManager.isStoredProfileSetupPending
+                    return nil
+                })
+                XCTFail("Expected key derivation probe to stop creation")
+            } catch {
+                XCTAssertTrue(manager.didDeriveKeys)
+                XCTAssertTrue(isHeld, "A wallet that opens meanwhile shares no endpoints")
+                XCTAssertFalse(manager.isProfileSetupPending)
+            }
         }
     }
 

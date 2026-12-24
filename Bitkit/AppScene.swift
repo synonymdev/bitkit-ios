@@ -1670,7 +1670,7 @@ struct AppScene: View {
             request: request,
             identity: PaykitWalletService.openWalletIdentity,
             openingId: openingId,
-            firstPayment: firstPayment.map { SubscriptionFirstPayment($0.subscription) }
+            firstPayment: firstPayment.map { SubscriptionFirstPayment($0.subscription, request: request.id) }
         )
         paymentRequestPreparation = preparation
         sheets.showSheet(.send, data: SendConfig(

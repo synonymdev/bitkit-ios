@@ -275,8 +275,8 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     /// opening does what is left, as after any restore. On an error the wallet is as it was.
     func takeBack(_ backup: PaykitStoreBackup.Store) async throws {
         guard let saved = try savedState(), let appId = saved.appId, appId.hex == backup.appId else { throw PaykitTakeBack.NoBackup() }
-        // Pubky Ring, which granted the session, signs for its pubky.
-        if saved.ringSession == nil {
+        // Pubky Ring signs for the pubky it approved the app of.
+        if !saved.isRingApproved {
             var state = saved
             state.isRestoring = true
             state.restoredSignerId = try signerIds.load()
