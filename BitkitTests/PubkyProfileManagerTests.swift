@@ -3197,6 +3197,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             for (earlier, later, endsFirst, shown) in cases {
                 let name = "\(earlier ?? "none"), then \(later ?? "none"), \(endsFirst) first, restores later: \(restoresLater)"
                 await withRestoredProfileDefaults {
+                    UserDefaults.standard.removeObject(forKey: "pubky_profile_name")
+                    UserDefaults.standard.removeObject(forKey: "pubky_profile_owner")
                     UserDefaults.standard.set(true, forKey: "pubky_profile_setup_pending")
                     let stub = RemoteProfileStub(holdsRequests: true, caseName: name)
                     let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) })
@@ -3227,6 +3229,37 @@ final class PubkyProfileManagerTests: XCTestCase {
                     XCTAssertFalse(manager.isLoadingProfile, name)
                 }
             }
+        }
+    }
+
+    /// The load at the start can hang while Create Profile's own read already ended.
+    @MainActor
+    func testALoadOvertakenByALaterReadHoldsBackNoNewOne() async {
+        await withRestoredProfileDefaults {
+            var profile = makeProfile(publicKey: ringKeyA, name: "Later")
+            profile.revision = "revision"
+            let stub = RemoteProfileStub(profiles: [ringKeyA: profile], holdsRequests: true)
+            let manager = PubkyProfileManager(remoteProfileResolver: { try await stub.resolve($0) })
+            manager.publicKey = ringKeyA
+            let overtaken = Task { await manager.loadProfile() }
+            await stub.waitForRequests(1)
+            let later = Task { try? await manager.loadProfileToRestore(publicKey: ringKeyA) }
+            await stub.waitForRequests(2)
+            XCTAssertTrue(manager.isLoadingProfile)
+
+            await stub.release(request: 1)
+            _ = await later.value
+            XCTAssertFalse(manager.isLoadingProfile)
+
+            let next = Task { await manager.loadProfile() }
+            await stub.waitForRequests(3)
+            await stub.release(request: 0)
+            await overtaken.value
+            XCTAssertTrue(manager.isLoadingProfile, "The next load still runs")
+            await stub.release(request: 2)
+            await next.value
+            XCTAssertFalse(manager.isLoadingProfile)
+            XCTAssertEqual(manager.profile?.name, "Later")
         }
     }
 

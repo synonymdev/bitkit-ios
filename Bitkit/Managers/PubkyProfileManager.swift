@@ -1591,6 +1591,10 @@ class PubkyProfileManager: ObservableObject {
     private func takesResult(of read: ProfileRead) -> Bool {
         guard publicKey == read.publicKey, profileWriteGeneration == read.generation, read.number > lastProfileReadTaken else { return false }
         lastProfileReadTaken = read.number
+        // A load that began before it no longer applies, so it holds back no new one.
+        if let overtaken = profileReadInFlight, overtaken.number < read.number {
+            endProfileRead(overtaken)
+        }
         return true
     }
 
