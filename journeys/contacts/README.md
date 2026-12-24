@@ -35,6 +35,10 @@ contact again. Deleted contact screens must not remain in Back history.
 `delete-contact-from-edit.xml` checks deleting from Edit Contact: progress while the delete runs,
 the Contact deleted toast, then Contacts.
 
+`contact-photo-restore.xml` checks that a photo picked in Edit Contact comes back after the wallet is
+reset and restored. The photo is an encrypted entry of its own in the wallet backup, and nothing is
+uploaded to the homeserver.
+
 `contacts-entry-points.xml` checks onboarding without an identity and the authenticated
 Contacts list. It has not yet been ported to Android.
 

@@ -1394,7 +1394,6 @@
 "contacts__edit_title" = "Contact bewerken";
 "contacts__edit_notes_label" = "NOTITIES";
 "contacts__edit_bio_placeholder" = "Korte notitie over dit contact.";
-"contacts__edit_public_note" = "Let op: contactgegevens worden opgeslagen in openbare bestanden. Wijzigingen die u in Bitkit aan een contact maakt, werken hun profiel niet bij.";
 "contacts__edit_saved" = "Contact bijgewerkt";
 "contacts__edit_error" = "Contact opslaan mislukt";
 "contacts__error_saving" = "Wijzigingen opslaan mislukt";

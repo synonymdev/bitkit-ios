@@ -3782,24 +3782,6 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
-    // MARK: - Avatar uploads
-
-    /// Edit Contact uploads a new avatar for the identity Save was tapped in. The upload hands that identity to the SDK,
-    /// which writes nothing once another identity is signed in.
-    @MainActor
-    func testAvatarUploadIsForTheIdentityItWasStartedFor() async throws {
-        try await withStoredSessionSecret {
-            let uploads = AvatarUploads()
-            let manager = PubkyProfileManager(avatarUploader: { try await uploads.upload($0, expectedIdentity: $1) })
-
-            let uri = try await manager.uploadAvatar(image: makeAvatarImage(), expectedIdentity: ringKeyA)
-
-            XCTAssertEqual(uri, uploadedAvatarUri)
-            let identities = await uploads.expectedIdentities
-            XCTAssertEqual(identities, [ringKeyA])
-        }
-    }
-
     // MARK: - Cached profile preview
 
     @MainActor

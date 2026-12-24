@@ -548,12 +548,11 @@ class PubkyProfileManager: ObservableObject {
         return try decoder.decode(HomegateResponse.self, from: data)
     }
 
-    /// Upload an avatar image to the user's homeserver blob storage. Returns the `pubky://` URI. With `expectedIdentity`,
-    /// the upload writes nothing and throws `identityChanged` unless that identity is still signed in when it runs.
-    func uploadAvatar(image: UIImage, expectedIdentity: String? = nil) async throws -> String {
+    /// Upload an avatar image to the user's homeserver blob storage. Returns the `pubky://` URI.
+    private func uploadAvatar(image: UIImage) async throws -> String {
         _ = try activeSessionSecret()
         let imageData = try compressAvatar(image)
-        return try await avatarUploader(imageData, expectedIdentity)
+        return try await avatarUploader(imageData, nil)
     }
 
     private func compressAvatar(_ image: UIImage, maxSize: CGFloat = 400) throws -> Data {

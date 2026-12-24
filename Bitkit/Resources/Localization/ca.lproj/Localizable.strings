@@ -1292,7 +1292,6 @@
 "contacts__edit_title" = "Editar contacte";
 "contacts__edit_notes_label" = "NOTES";
 "contacts__edit_bio_placeholder" = "Nota breu sobre aquest contacte.";
-"contacts__edit_public_note" = "Tingues en compte que la informació dels contactes es desa en fitxers públics. Els canvis que facis a un contacte a Bitkit no actualitzaran el seu perfil.";
 "contacts__edit_saved" = "Contacte actualitzat";
 "contacts__edit_error" = "No s'ha pogut desar el contacte";
 "contacts__error_saving" = "No s'han pogut desar els canvis";

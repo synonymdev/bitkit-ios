@@ -1800,17 +1800,29 @@ final class ContactsManagerTests: XCTestCase {
         }
     }
 
-    func testAvatarUploadRefusedForAnotherIdentityDropsTheEditQuietly() async throws {
-        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), fetch: { _ in publishedContactProfile })
-        try await manager.loadContacts(for: "owner")
-        await manager.waitForProfileRefreshForTesting()
+    func testAPhotoPickedForAContactIsKeptHereAndAnEarlierPublicOneStaysUntilThen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let photos = PhotoServer().photos(directory: directory, defaults: .standard)
+        let uploaded = "pubky://owner/pub/pubky.app/files/1"
+        storeEdits([aliceKey: PubkyProfileData(name: "Alice", bio: "", image: uploaded, links: [], tags: [])])
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), lookups: HeldProfileLookups(profiles: [:]), contactPhotos: photos)
+        try await manager.loadContacts(for: ownerKey)
+        var form = ContactEditForm()
+        try form.fill(from: XCTUnwrap(manager.contacts.first?.profile))
+        form.name = "Al"
 
-        let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
-            throw PubkyServiceError.identityChanged
+        for (photo, image) in [(nil, uploaded), (Data("photo".utf8), ContactPhotos.reference(to: Data("photo".utf8)))] as [(Data?, String)] {
+            let saved = try await manager.saveContactEdit(publicKey: aliceKey, expectedIdentity: ownerKey, isSessionCurrent: { true }) {
+                form.edit(photo: photo)
+            }
+
+            XCTAssertEqual(saved?.imageUrl, image)
+            XCTAssertEqual(manager.contacts.first?.profile.imageUrl, image)
+            XCTAssertEqual(savedEdits?[aliceKey], PubkyProfileData(name: "Al", bio: "", image: image, links: [], tags: []))
         }
-
-        XCTAssertNil(saved)
-        XCTAssertNil(savedEdits)
+        let kept = try await photos.photo(ContactPhotos.reference(to: Data("photo".utf8)))
+        XCTAssertEqual(kept, Data("photo".utf8))
     }
 
     func testTagChangesQueuedDuringTheContactsLookupKeepTheProfileItFindsAndEachOther() async throws {
@@ -2097,9 +2109,10 @@ final class ContactsManagerTests: XCTestCase {
     private func makeManager(
         host: FakeContactsHost,
         lookups: HeldProfileLookups,
-        clock: TestClock = TestClock()
+        clock: TestClock = TestClock(),
+        contactPhotos: ContactPhotos = .shared
     ) -> ContactsManager {
-        makeManager(host: host, fetch: { try await lookups.fetch($0) }, clock: clock)
+        makeManager(host: host, fetch: { try await lookups.fetch($0) }, clock: clock, contactPhotos: contactPhotos)
     }
 
     private func makeManager(
@@ -2109,11 +2122,13 @@ final class ContactsManagerTests: XCTestCase {
         identity: String = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
         signIn: TestSignIn? = nil,
-        isPaykitUIEnabled: @escaping () -> Bool = { false }
+        isPaykitUIEnabled: @escaping () -> Bool = { false },
+        contactPhotos: ContactPhotos = .shared
     ) -> ContactsManager {
         let signIn = signIn ?? TestSignIn()
         return ContactsManager(
             contactsHost: host,
+            contactPhotos: contactPhotos,
             fetchFollows: { _ in [] },
             fetchRemoteProfile: fetch,
             hasDispatchApp: { _ in true },
