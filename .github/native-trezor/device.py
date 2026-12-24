@@ -1,10 +1,12 @@
 import json
+import os
 import signal
 import sys
 import time
 from urllib.parse import quote
 
 import requests
+from mnemonic import Mnemonic
 from trezorlib import btc, debuglink, messages
 from trezorlib.tools import parse_path
 from trezorlib.transport.bridge import BridgeTransport
@@ -46,8 +48,13 @@ def fixture(start):
         transport, debug_transport=UdpTransport("127.0.0.1:21325")
     ) as context:
         if start:
+            mnemonic = (
+                " ".join(["all"] * 12)
+                if os.environ.get("TREZOR_SIGNING_SMOKE_TEST") == "1"
+                else Mnemonic("english").generate(strength=128)
+            )
             debuglink.load_device(
-                context.get_session(passphrase=None), " ".join(["all"] * 12),
+                context.get_session(passphrase=None), mnemonic,
                 pin=None, passphrase_protection=False, label="Bitkit Test Trezor",
             )
         with context.get_session() as session:

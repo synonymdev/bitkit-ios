@@ -271,7 +271,7 @@ jobs:
           uv pip install --python "$native/venv/bin/python" "$native"/*.whl
           install -m 755 "$native/launcher" scripts/trezor-emulator
           trap './scripts/trezor-emulator stop' EXIT
-          ./scripts/trezor-emulator start --json
+          TREZOR_SIGNING_SMOKE_TEST=1 ./scripts/trezor-emulator start --json
           "$native/venv/bin/python" "$native/device.py" check-app-transport
           ./scripts/trezor-emulator status --json
           "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
