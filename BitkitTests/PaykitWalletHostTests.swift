@@ -3473,12 +3473,13 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
-    /// Paykit can keep the message of a call that failed. Its next read of the feed finishes that, and the pass after it sends it.
-    func testACallThatLeftItsMessageHasTheFeedReadAtOnce() async throws {
+    /// Paykit can keep the message of a call that failed. Its next read of the feed finishes that, and only then can it go out.
+    func testAfterACallThatLeftItsMessageTheFeedIsReadBeforeThePass() async throws {
         func failure(_ code: String, isKept: Bool = false) -> PaykitFakeFailure {
             PaykitFakeFailure(code: code, keptBatch: isKept ? Data([1]) : nil)
         }
-        let cases: [(name: String, error: Error, calls: [String])] = [
+        let cases: [(name: String, error: Error?, calls: [String])] = [
+            ("success", nil, ["flush"]),
             ("no answer", WalletError.OutcomeUnknown(failure: failure("transport_no_answer")), ["receive", "flush"]),
             ("kept", WalletError.OutcomeUnknown(failure: failure("outcome_unknown", isKept: true)), ["receive", "flush"]),
             ("warning", WalletError.NeedsUser(failure: failure("settlement_warning_unsaved", isKept: true)), ["receive", "flush"]),
@@ -3494,7 +3495,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             try await waitUntil { wallet.flushCount == 1 }
             for (name, error, calls) in cases {
                 wallet.calls.withLock { $0 = [] }
-                PaykitWalletService.callFailed(error)
+                PaykitWalletService.callEnded(error)
                 try await waitUntil { wallet.feedCalls.count >= calls.count }
                 try await Task.sleep(for: .milliseconds(100))
                 XCTAssertEqual(wallet.feedCalls, calls, name)
@@ -3507,7 +3508,7 @@ final class PaykitWalletServiceTests: XCTestCase {
         let wallet = FeedWallet()
         try await whileTheFeedRuns(wallet) {
             try await waitUntil { wallet.flushCount == 1 }
-            PaykitWalletService.callFailed(WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), isRepeated: true)
+            PaykitWalletService.callEnded(WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), isRepeated: true)
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(wallet.receives, 1)
         }

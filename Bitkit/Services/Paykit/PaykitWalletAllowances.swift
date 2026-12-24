@@ -233,9 +233,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let automaticPayments: PaykitAutomaticPayments
     private let isEnabled: @Sendable () -> Bool
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
-    /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
+    /// Asks for a backup of Paykit's store and for a pass over what waits to be sent, for what this wallet did itself: its feed
+    /// doesn't always tell.
     private let storeChanged: @Sendable () -> Void
-    /// Takes note of a call that failed, which can have left a message all the same. `isRepeated` when the feed makes it again.
+    /// As `storeChanged` when the call can have left a message all the same. `isRepeated` when the feed makes it again.
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     private let isAway: @Sendable () -> Bool
     private let reads = PaykitWalletReads.shared
@@ -256,9 +257,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
         storeChanged: @escaping @Sendable () -> Void = {
             PaykitWalletReads.shared.expire()
-            PaykitStoreBackups.shared.changed()
+            PaykitWalletService.callEnded()
         },
-        callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callFailed($0, isRepeated: $1) },
+        callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callEnded($0, isRepeated: $1) },
         isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
         self.isAway = isAway
@@ -361,7 +362,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         try await pendingChanges.run { try await acceptNow(allowance) }
     }
 
-    /// Makes a call that can leave a message for a contact, also when it fails.
+    /// Makes a call that can leave a message for a contact, and has that sent.
     private func sending<T>(isRepeated: Bool = false, _ call: () async throws -> T) async throws -> T {
         do {
             let answer = try await reads.changing(call)

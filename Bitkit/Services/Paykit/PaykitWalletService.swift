@@ -1268,15 +1268,20 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// After a call that failed: it can have left a message for a contact all the same. The next read of the feed finishes that,
-    /// and only then can it go out.
+    /// After each call that can leave a message for a contact, which Paykit only queues: backs up its store and has the message sent.
+    /// One that failed can have left one too. The next read of the feed finishes that before it can go out, and nothing makes the
+    /// call again before.
     ///
     /// `isRepeated` for a call the feed makes again after its next read. That one comes by itself, as a call that keeps failing
     /// would have the feed read without a pause.
-    static func callFailed(_ error: Error, isRepeated: Bool = false) {
-        guard leavesMessage(error) else { return }
-        if !isRepeated {
-            feedWaker.wake()
+    static func callEnded(_ error: Error? = nil, isRepeated: Bool = false) {
+        if let error {
+            guard leavesMessage(error) else { return }
+            if !isRepeated {
+                feedWaker.wake()
+            }
+        } else {
+            sendPasses.ask()
         }
         PaykitStoreBackups.shared.changed()
     }
