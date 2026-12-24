@@ -1237,10 +1237,9 @@ final class PaykitWalletService: Sendable {
         var listingPauses = ListingPauses()
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             do {
-                let report = try await wallet.readFeed()
+                let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
                 guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
                 let end = PaykitFeedReadEnd(report)
-                PaykitWalletRequests.shared.noteRead(wallet, end: end)
                 if report.recordsUnlisted == nil {
                     listingPauses.recordsListed()
                 }

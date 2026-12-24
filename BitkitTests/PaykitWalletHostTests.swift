@@ -3291,6 +3291,32 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// It can bring the cancellation of a request that is still open here.
+    func testAWalletIsBehindWhileItsFeedIsBeingRead() async throws {
+        for isFeed in [true, false] {
+            let wallet = FeedWallet()
+            wallet.holdsReceives = true
+            let read = Task {
+                if isFeed {
+                    await PaykitWalletService.runFeed(wallet, attempt: PaykitOpenAttempt())
+                } else {
+                    _ = try? await wallet.catchUp()
+                }
+            }
+            try await waitUntil { wallet.receives == 1 }
+            XCTAssertTrue(PaykitWalletRequests.shared.isBehind(wallet), "feed: \(isFeed)")
+
+            wallet.release()
+            try await waitUntil { !PaykitWalletRequests.shared.isBehind(wallet) }
+            read.cancel()
+            await read.value
+
+            wallet.receiveError = URLError(.timedOut)
+            _ = try? await wallet.catchUp()
+            XCTAssertFalse(PaykitWalletRequests.shared.isBehind(wallet), "A read that failed is over too: \(isFeed)")
+        }
+    }
+
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
         let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .renewalSeen))
         let alsoHandled = WalletEvent(id: Data([2]), owners: [], data: .other)
@@ -3780,6 +3806,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var pause: WalletPause?
     /// Whether that is told only once released.
     var holdsPause = false
+    /// Whether a read of the feed ends only once released.
+    var holdsReceives = false
     var receiveError: Error?
     var events: [WalletEvent] = []
     private(set) var acknowledged: [Data] = []
@@ -3848,6 +3876,9 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func receive() async throws -> WalletReceiveReport {
         receives += 1
+        if holdsReceives {
+            await waitForRelease()
+        }
         if let receiveError {
             throw receiveError
         }

@@ -69,9 +69,7 @@ enum PaykitFeedReadEnd {
 
 extension NativeWallet: PaykitRequestsWallet {
     func catchUp() async throws -> PaykitFeedReadEnd {
-        let end = try await PaykitFeedReadEnd(readFeed(waitsForPause: false))
-        PaykitWalletRequests.shared.noteRead(self, end: end)
-        return end
+        try await PaykitFeedReadEnd(PaykitWalletRequests.shared.reading(self) { try await readFeed(waitsForPause: false) })
     }
 }
 
@@ -268,6 +266,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var receiptsAskedAt: [Data: Date] = [:]
     /// The last read of the feed, by the feed itself or right before a payment.
     private var lastRead: FeedRead?
+    /// How many reads of a wallet's feed are under way.
+    private var readsUnderWay: [ObjectIdentifier: Int] = [:]
 
     private struct FeedRead {
         weak var wallet: AnyObject?
@@ -1445,9 +1445,25 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { lastRead = FeedRead(wallet: wallet as AnyObject, end: end, at: now()) }
     }
 
-    /// Whether the last read left more of the feed, which can cancel a request that is still open here.
+    /// Runs `read`, a `receive` of the wallet, and notes how far it read.
+    func reading(_ wallet: PaykitRequestsWallet, _ read: () async throws -> WalletReceiveReport) async rethrows -> WalletReceiveReport {
+        let id = ObjectIdentifier(wallet as AnyObject)
+        lock.withLock { readsUnderWay[id, default: 0] += 1 }
+        defer {
+            lock.withLock {
+                let others = (readsUnderWay[id] ?? 1) - 1
+                readsUnderWay[id] = others > 0 ? others : nil
+            }
+        }
+        let report = try await read()
+        noteRead(wallet, end: PaykitFeedReadEnd(report))
+        return report
+    }
+
+    /// Whether a read of the feed is under way or the last one left more of it, which can cancel a request that is still open here.
     func isBehind(_ wallet: Any) -> Bool {
         lock.withLock {
+            guard readsUnderWay[ObjectIdentifier(wallet as AnyObject)] == nil else { return true }
             guard let lastRead, lastRead.wallet === wallet as AnyObject else { return false }
             return lastRead.end == .more || lastRead.end == .stopped
         }
