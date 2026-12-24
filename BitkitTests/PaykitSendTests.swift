@@ -283,6 +283,25 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testAPaymentShownAsPaidIsNotToldAsFailedLater() async throws {
+        let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
+        for isOpen in [true, false] {
+            notices.withLock { $0 = [] }
+            let app = AppViewModel()
+            app.contactPaymentContext = request
+            let send = send(request)
+            await send.follow(PaykitPayment(result: .outcome(.pending(attemptId: "a1")), attempt: nil), to: onchain, in: app)
+            app.showedPaymentEnd(isPaid: true)
+            if !isOpen {
+                app.resetSendState()
+            }
+
+            try await send.effects.apply(.failed(attemptId: "a1", reason: "refused"), payment: nil, attempt: nil, isShown: false)
+
+            XCTAssertEqual(notices.withLock { $0 }, [], "open: \(isOpen)")
+        }
+    }
+
     /// Paykit can tell the end before the pending screen finds out, and the user close Send in between.
     func testAnEndItsPendingScreenDidNotShowIsToldOnceSendCloses() async throws {
         addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
