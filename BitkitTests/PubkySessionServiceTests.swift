@@ -4,7 +4,7 @@ import XCTest
 
 final class PubkySessionServiceTests: XCTestCase {
     private static let rawPublicKey = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey, .paykitEnrollment]
+    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey, .paykitEnrollment, .paykitWalletBackup]
 
     // The service writes the device's own keychain entries, so the ones there before a test come back after it.
     private var savedKeychain: [(KeychainEntryType, Data?)] = []
