@@ -526,8 +526,13 @@ class WalletViewModel: ObservableObject {
 
                 // MARK: Onchain Transaction Events
 
-                case .onchainTransactionReceived, .onchainTransactionConfirmed, .onchainTransactionReplaced,
-                     .onchainTransactionReorged, .onchainTransactionEvicted:
+                case .onchainTransactionReceived, .onchainTransactionConfirmed:
+                    Task {
+                        await self.refreshAndSyncState()
+                    }
+
+                case .onchainTransactionReplaced, .onchainTransactionReorged, .onchainTransactionEvicted:
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
                     Task {
                         await self.refreshAndSyncState()
                     }
