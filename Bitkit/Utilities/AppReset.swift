@@ -5,6 +5,8 @@ import SwiftUI
 /// retries.
 @MainActor
 final class AppReset: WipeStepExecutor {
+    private struct PreferencesNotSavedError: Error {}
+
     private weak static var liveApp: AppViewModel?
     private weak static var liveWallet: WalletViewModel?
     private weak static var liveSession: SessionManager?
@@ -57,6 +59,7 @@ final class AppReset: WipeStepExecutor {
         await remoteCleanup.run(leaving: .seconds(3)) { _ in await BackupService.shared.backUpChangedPaykitStore() }
         // Before waiting for Paykit work to drain, so nothing uploads or starts the node meanwhile.
         BackupService.shared.setWiping(true)
+        WalletOperationAdmission.shared.beginWipe()
         wallet.closeStartAdmissionForWipe()
         // A Trezor connect that reaches its PIN or pairing prompt during the attempt is answered at once instead of shown
         TrezorUiHandler.shared.refusePinRequests()
@@ -66,6 +69,8 @@ final class AppReset: WipeStepExecutor {
             TrezorTransport.shared.allowPairingCodeRequests()
         }
         try await Self.withConnectionRecoveryPaused(recovery: .shared) {
+            // Received payments and a restore still being written, which would otherwise land in the wiped databases.
+            try await Self.bounded("wallet operations") { await WalletOperationAdmission.shared.drain() }
             try await Self.withPubkySessionsHeld(
                 PubkySessionService.shared, contacts: Self.liveContacts,
                 removeV01Endpoints: { [remoteCleanup] in
@@ -159,6 +164,9 @@ final class AppReset: WipeStepExecutor {
             } catch {
                 usdtCleanupError = error
             }
+        case .wipeKeychain:
+            try await Self.wipeKeychainAndResetVssClient()
+            try SharedPubkyKeychain.removeAllOwnOrThrow()
         case .wipeLightningStorage:
             try await wallet.wipe()
         case .wipeDatabases:
@@ -172,8 +180,6 @@ final class AppReset: WipeStepExecutor {
             try await Self.bounded("Pubky teardown") { await PubkyProfileManager.clearLocalState() }
             await ReceiveAddressReservationStore.shared.clear()
             try await PaykitWalletService.shared.wipe()
-        case .wipeKeychain:
-            try await Self.wipeKeychainAndResetVssClient()
         case .resetSettings:
             if let bundleID = Bundle.main.bundleIdentifier {
                 UserDefaults.standard.removePersistentDomain(forName: bundleID)
@@ -189,12 +195,13 @@ final class AppReset: WipeStepExecutor {
             if Env.network == .regtest {
                 try Self.wipeLogs()
             }
+            try Self.requirePreferencesSaved()
         case .deletePin:
             try Keychain.delete(key: .securityPin)
             try Keychain.delete(key: .pinFailedAttempts)
         case .deleteInstallationMarker:
             // So the next install can detect an orphaned keychain
-            try? InstallationMarker.delete()
+            try InstallationMarker.delete()
         case .commit:
             try Keychain.delete(key: .wipePending)
         }
@@ -202,6 +209,7 @@ final class AppReset: WipeStepExecutor {
 
     func finish(reason: WipeReason?) {
         BackupService.shared.setWiping(false)
+        WalletOperationAdmission.shared.endWipe()
 
         // Recreate the entire app state tree to guarantee clean defaults for all @StateObject VMs.
         // Avoid showing splash during when app is reset
@@ -250,6 +258,16 @@ final class AppReset: WipeStepExecutor {
     static func wipeKeychainAndResetVssClient() async throws {
         try wipeKeychain()
         await VssBackupClient.shared.reset()
+    }
+
+    /// The reset preferences are on the disk, so the app can't be killed into those of the wiped wallet.
+    private static func requirePreferencesSaved() throws {
+        guard let domain = Bundle.main.bundleIdentifier,
+              let expected = UserDefaults.standard.persistentDomain(forName: domain),
+              UserDefaults.standard.synchronize(),
+              let saved = UserDefaults.standard.persistentDomain(forName: domain),
+              NSDictionary(dictionary: expected).isEqual(to: saved)
+        else { throw PreferencesNotSavedError() }
     }
 
     private static func wipeLogs() throws {

@@ -242,6 +242,104 @@ final class BackupServiceTests: XCTestCase {
         XCTAssertFalse(service.getBackupStatus(category: .settings).running)
     }
 
+    func testPendingRestoreRetriesRejectWipeBeforeReadingOrChangingBackupState() async throws {
+        for pendingReadFails in [false, true] {
+            let admission = WalletOperationAdmission()
+            admission.beginWipe()
+            let suite = "RestoreWipe.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var reads = 0
+            let gate = WalletBackupRestoreGate(load: {
+                reads += 1
+                if pendingReadFails {
+                    throw KeychainError.failedToLoad
+                }
+                return Data("retained-wallet".utf8)
+            }, store: { _ in XCTFail("Rejected restore changed its pending payload") },
+            clear: { XCTFail("Rejected restore cleared its pending gate") })
+            let service = BackupService(defaults: defaults, walletAdmission: admission, walletRestoreGate: gate)
+            XCTAssertTrue(service.hasPendingWalletRestore())
+            XCTAssertEqual(reads, 1, "The pending restore decision must exercise its keychain read")
+            let readsBeforeRetry = reads
+            for legacyRecovery in [false, true] {
+                do {
+                    if legacyRecovery {
+                        try await service.restoreUsdtRecoveryAfterLegacyMigration()
+                    } else {
+                        try await service.performFullRestoreFromLatestBackup()
+                    }
+                    XCTFail("Restore started while the wallet is being wiped")
+                } catch is WalletOperationAdmission.WalletWipingError {}
+            }
+            do {
+                try await Bitkit.MigrationsService.shared.restoreFromRNRemoteBackup(mnemonic: "unused", passphrase: nil) {
+                    try await admission.withWalletRestore($0)
+                }
+                XCTFail("Legacy restore started while the wallet is being wiped")
+            } catch is WalletOperationAdmission.WalletWipingError {}
+            XCTAssertEqual(reads, readsBeforeRetry, "Admission must precede restore payload access")
+            XCTAssertTrue(service.hasPendingWalletRestore())
+        }
+    }
+
+    func testWipeDrainsRestoreTailAndRejectsItsCompletionBeforeReplacement() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for cancelled in [false, true] {
+            let storage = directory.appendingPathComponent(UUID().uuidString)
+            let admission = WalletOperationAdmission()
+            let entered = expectation(description: "Restore reached its local write")
+            let gate = BackupDelayGate()
+            var pending: Data?
+            let restoreGate = WalletBackupRestoreGate(load: { pending }, store: { pending = $0 }, clear: { pending = nil })
+            var didStart = false
+            let restoring = Task {
+                try await admission.withWalletRestore {
+                    _ = try await restoreGate.performRestore { _ in
+                        try restoreGate.retain(Data("retained-wallet".utf8))
+                        await gate.wait(started: entered)
+                        try Data("original-wallet".utf8).write(to: storage)
+                        return true
+                    }
+                }
+                didStart = true
+            }
+            await fulfillment(of: [entered], timeout: 3)
+            admission.beginWipe()
+            if cancelled {
+                restoring.cancel()
+            }
+            let wiping = Task {
+                await admission.drain()
+                try FileManager.default.removeItem(at: storage)
+            }
+            await gate.release()
+            do {
+                try await restoring.value
+                XCTFail("Invalidated restore reported success")
+            } catch is CancellationError {
+                XCTAssertTrue(cancelled)
+            } catch is WalletOperationAdmission.WalletWipingError {
+                XCTAssertFalse(cancelled)
+            }
+            try await wiping.value
+            XCTAssertFalse(didStart)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: storage.path))
+            XCTAssertNil(pending)
+            admission.endWipe()
+            try await admission.withWalletRestore {
+                _ = try await restoreGate.performRestore { _ in
+                    try Data("replacement-wallet".utf8).write(to: storage)
+                    return true
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: storage), Data("replacement-wallet".utf8))
+            XCTAssertNoThrow(try restoreGate.requireReplacementBackupAllowed())
+        }
+    }
+
     func testReleasedVssConnectionErrorIsTemporaryWithoutBroadUnknownRetry() {
         XCTAssertTrue(BackupService.isTemporaryBackupFailure(
             VssError.UnknownError(errorDetails: "error sending request for url (http://127.0.0.1:1/putObjects)")

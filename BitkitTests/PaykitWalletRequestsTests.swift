@@ -5050,6 +5050,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             XCTAssertEqual(ends, expected, "\(request.status)")
             let others = try await host.activeSubscriptionEnds(with: key(4).publicKey)
             XCTAssertTrue(others.isEmpty, "Another contact's subscription")
+            let all = try await host.activeSubscriptionEnds()
+            XCTAssertEqual(all, expected, "With anyone: \(request.status)")
         }
 
         await wallet.set(recurring: [])

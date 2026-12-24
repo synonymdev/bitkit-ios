@@ -2210,6 +2210,41 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
+    func testAProfileIsDeletedWithoutItsWalletOnlyWhenThatCantBeOpenedHere() async {
+        let later: [Error] = [
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
+            PubkyError.Transport(reason: "offline"),
+        ]
+        let never: [Error?] = [
+            nil, WalletError.UpdateRequired, WalletError.NotSigner, WalletError.Storage(failure: .Corrupt),
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "certificate_refused")), PaykitRingRemoval.RemovedByRing(),
+        ]
+        func isRefused(isEnrolled: Bool = true, _ start: @escaping () async -> Error?) async -> Bool {
+            do {
+                try await PaykitWalletService.openBeforeProfileDeletion(isEnrolled: { isEnrolled }, within: .milliseconds(200), start: start)
+                return false
+            } catch {
+                return true
+            }
+        }
+
+        for failure in later {
+            let isRefused = await (isRefused { failure }, isRefused(isEnrolled: false) { failure })
+            XCTAssertTrue(isRefused.0, "Its subscriptions are told once a server can be reached: \(failure)")
+            XCTAssertFalse(isRefused.1, "A wallet never opened here has none")
+        }
+        for failure in never {
+            let isRefused = await isRefused { failure }
+            XCTAssertFalse(isRefused, "\(String(describing: failure))")
+        }
+        let isRefusedWithoutAnswer = await isRefused {
+            try? await Task.sleep(for: .seconds(5))
+            return nil
+        }
+        XCTAssertTrue(isRefusedWithoutAnswer)
+    }
+
     func testOnlyANewSignInAllowsAnotherSignerRestore() async {
         let restores = Recorder()
         let lifecycle = PaykitWalletLifecycle<String>(operations: .init(

@@ -18,6 +18,8 @@ struct ContactDetailView: View {
     @State private var showAddTagSheet = false
     @State private var hasResolvedContactFromContacts = false
     @State private var showDeleteConfirmation = false
+    /// Whether the session the delete confirmation opened in is still the signed-in one.
+    @State private var isDeleteSessionCurrent: (@MainActor () -> Bool)?
     @State private var isDeleting = false
     @State private var isPayLoading = false
     @State private var payTask: Task<Void, Never>?
@@ -151,7 +153,9 @@ struct ContactDetailView: View {
                 accessibilityLabel: t(showsDeleteAction ? "common__delete" : "common__edit"),
                 isLoading: isDeleting
             ) {
+                guard let check = app.sessionForContactChange(pubkyProfile) else { return }
                 if showsDeleteAction {
+                    isDeleteSessionCurrent = check.isCurrent
                     showDeleteConfirmation = true
                 } else {
                     navigation.navigate(.editContact(publicKey: publicKey))
@@ -231,7 +235,7 @@ struct ContactDetailView: View {
     /// Shows the change at once, then saves it, one tag change at a time, over the contact's latest profile, after the
     /// lookup of a profile the row is still waiting for. The save is dropped quietly once this Pubky session ends.
     private func updateTags(_ transform: @escaping ([String]) -> [String]) {
-        guard let current = profile, let check = pubkyProfile.sessionCheck() else { return }
+        guard let current = profile, let check = app.sessionForContactChange(pubkyProfile) else { return }
         profile = current.withTags(transform(current.tags))
         let change = contactsManager.updateContactTags(
             publicKey: publicKey,
@@ -251,7 +255,7 @@ struct ContactDetailView: View {
     }
 
     private func deleteContact() async {
-        guard !isDeleting else { return }
+        guard !isDeleting, isDeleteSessionCurrent?() == true else { return }
         payTask?.cancel()
         isDeleting = true
         defer { isDeleting = false }

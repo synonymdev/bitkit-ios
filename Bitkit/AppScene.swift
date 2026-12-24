@@ -67,6 +67,7 @@ enum ExistingWalletContent: Equatable {
 struct AppScene: View {
     @Environment(\.scenePhase) var scenePhase
     @EnvironmentObject private var session: SessionManager
+    @ObservedObject private var updates = AppUpdateService.shared
 
     @StateObject private var app: AppViewModel
     @StateObject private var navigation = NavigationViewModel()
@@ -148,7 +149,7 @@ struct AppScene: View {
 
     /// Check if there's a critical update available
     private var hasCriticalUpdate: Bool {
-        AppUpdateService.shared.availableUpdate?.critical == true && !Env.isDebug
+        updates.availableUpdate == .required && !Env.isDebug
     }
 
     init(sessionManager: SessionManager) {
@@ -544,9 +545,12 @@ struct AppScene: View {
             .onReceive(BackupService.shared.backupFailurePublisher) { intervalMinutes in
                 handleBackupFailure(intervalMinutes: intervalMinutes)
             }
-            .onReceive(AppUpdateService.shared.$availableUpdate) { update in
-                guard update != nil else { return }
-                TimedSheetManager.shared.reevaluate()
+            .onChange(of: updates.availableUpdate) { _, update in
+                if update == .optional {
+                    TimedSheetManager.shared.reevaluate()
+                } else if sheets.appUpdateSheetItem != nil {
+                    sheets.hideSheetIfActive(.appUpdate, reason: "Update no longer optional")
+                }
             }
     }
 
@@ -1083,34 +1087,51 @@ struct AppScene: View {
         restoreFailureMessage = nil
         defer { isWalletBackupRestoreRunning = false }
 
-        let didRestore: Bool = if BackupService.shared.hasPendingWalletRestore() {
-            await restoreVssBackup()
-        } else {
-            await restoreFromMostRecentBackup()
-        }
+        var operationError: Error?
         do {
-            try connectionRecovery.checkCurrentOperation()
+            let didRestore = try await WalletOperationAdmission.shared.withWalletRestore {
+                let restored: Bool = if BackupService.shared.hasPendingWalletRestore() {
+                    await restoreVssBackup()
+                } else {
+                    await restoreFromMostRecentBackup()
+                }
+                do {
+                    try connectionRecovery.checkCurrentOperation()
+                } catch {
+                    operationError = error
+                    return false
+                }
+                guard restored else { return false }
+                didCompleteWalletBackupRestore = true
+
+                widgets.loadSavedWidgets()
+                widgets.objectWillChange.send()
+                pubkyProfile.scheduleInitializationAfterRestore()
+                await startWallet(completingBackupRestore: true)
+                return true
+            }
+            if let operationError {
+                guard connectionRecovery.canReportOperationFailure() else { return }
+                didWalletBackupRestoreFail = true
+                restoreFailureMessage = AppViewModel.toastDescription(for: operationError)
+                app.toast(operationError)
+                return
+            }
+            // A successful import keeps a failure the wallet start that follows it reported.
+            if didRestore {
+                // Otherwise the node's next start recovers them.
+                if wallet.nodeLifecycleState == .running {
+                    restorePubkySwaps()
+                }
+            } else {
+                didWalletBackupRestoreFail = true
+                restoreFailureMessage = restoreFailureMessage ?? t("onboarding__restore_error_description")
+            }
         } catch {
+            Logger.warn("Wallet backup restore could not complete: \(error)", context: "AppScene")
             guard connectionRecovery.canReportOperationFailure() else { return }
             didWalletBackupRestoreFail = true
             restoreFailureMessage = AppViewModel.toastDescription(for: error)
-            app.toast(error)
-            return
-        }
-        guard didRestore else {
-            didWalletBackupRestoreFail = true
-            restoreFailureMessage = restoreFailureMessage ?? t("onboarding__restore_error_description")
-            return
-        }
-        didCompleteWalletBackupRestore = true
-
-        widgets.loadSavedWidgets()
-        widgets.objectWillChange.send()
-        pubkyProfile.scheduleInitializationAfterRestore()
-        await startWallet(completingBackupRestore: true)
-        // Otherwise the node's next start recovers them.
-        if wallet.nodeLifecycleState == .running {
-            restorePubkySwaps()
         }
     }
 
@@ -1217,6 +1238,9 @@ struct AppScene: View {
     }
 
     private func retryPendingWalletRestoreIfNeeded() -> Bool {
+        if WalletOperationAdmission.shared.isWalletWiping {
+            return true
+        }
         let retry = WalletLaunchPolicy.pendingRestoreRetry(
             isRestoreRunning: isWalletBackupRestoreRunning,
             hasPendingRestore: { BackupService.shared.hasPendingWalletRestore() },
@@ -1270,7 +1294,9 @@ struct AppScene: View {
 
         if shouldRestoreRN {
             do {
-                try await MigrationsService.shared.restoreFromRNRemoteBackup(mnemonic: mnemonic, passphrase: passphrase)
+                try await MigrationsService.shared.restoreFromRNRemoteBackup(mnemonic: mnemonic, passphrase: passphrase) {
+                    try await WalletOperationAdmission.shared.withWalletRestore($0)
+                }
             } catch {
                 Logger.error("RN remote backup restore failed: \(error)", context: "AppScene")
                 // Fall back to VSS

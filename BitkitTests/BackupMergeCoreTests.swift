@@ -481,6 +481,54 @@ final class BackupMergeCoreTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testAMetadataWriteStopsForASessionChangeDuringItsActivityUpload() async throws {
+        let writes = WriteLog()
+        let store = FakeStore(mergesCopy: false)
+        let service = try mergingService(stored: [], writes: writes, store: store)
+        store.afterActivityUpload = {
+            try? await PubkyProfileManager.restoreSessionBackupState(
+                nil, deleteKeychainValue: { _ in }, removeOwnSharedRecords: {}, forgetSessionAccess: {}
+            )
+        }
+
+        let outcome = await service.triggerBackup(category: .metadata)
+
+        XCTAssertEqual(outcome, .temporarilyUnavailable, "The write is tried again with the profile as it is then")
+        let written = await writes.keys
+        XCTAssertEqual(written, [BackupCategory.activity.rawValue], "The snapshot taken before the change must not be uploaded")
+        await service.stopObservingBackups()
+    }
+
+    func testAMetadataWriteDuringASessionChangeWaitsForItsEnd() async throws {
+        let writes = WriteLog()
+        let service = try mergingService(stored: [], writes: writes, store: FakeStore(mergesCopy: false))
+        let (changes, change) = AsyncStream<Void>.makeStream()
+        let (starts, start) = AsyncStream<Void>.makeStream()
+        let sessionChange = Task {
+            try await PubkyProfileManager.restoreSessionBackupState(
+                nil, deleteKeychainValue: { _ in }, removeOwnSharedRecords: {},
+                forgetSessionAccess: {
+                    start.finish()
+                    for await _ in changes {}
+                }
+            )
+        }
+        for await _ in starts {}
+
+        let during = await service.triggerBackup(category: .metadata)
+
+        XCTAssertEqual(during, .temporarilyUnavailable)
+        let written = await writes.keys
+        XCTAssertFalse(written.contains(BackupCategory.metadata.rawValue), "The profile the change removes may still be there")
+
+        change.finish()
+        try await sessionChange.value
+        let after = await service.triggerBackup(category: .metadata)
+        XCTAssertEqual(after, .completed)
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
     func testAMetadataWriteKeepsNoTagRowsForAWipeThatEndsDuringItsActivityUpload() async throws {
         let writes = WriteLog()
         let store = FakeStore(mergesCopy: false)

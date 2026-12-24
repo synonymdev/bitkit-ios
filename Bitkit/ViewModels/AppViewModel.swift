@@ -565,6 +565,14 @@ class AppViewModel: ObservableObject {
         self.scanPaymentOperations = scanPaymentOperations ?? .live(lightningService: lightningService)
         self.usdtBalance = usdtBalance
 
+        sheetViewModel.onSendRequested = { [weak self] state, presentationID in
+            guard let self else { return }
+            if state.rootRoute == .options {
+                resetSendState(ownerID: presentationID)
+            }
+            // A later external scan can start before SwiftUI mounts this presentation.
+            state.ownedSendStateGeneration = sendStateGeneration
+        }
         setupManualEntryValidationDebounce()
 
         Task {
@@ -789,6 +797,17 @@ extension AppViewModel {
         guard PaykitWalletPause.isRefusal((error as? AppError)?.underlyingError ?? error) else { return false }
         toastWalletPaused()
         return true
+    }
+
+    /// The session a contact change starts in. Without one it says why, so a tap on Save, Edit or Delete is never ignored
+    /// silently.
+    func sessionForContactChange(
+        _ profile: PubkyProfileManager
+    ) -> (session: PubkyProfileManager.SignedInSession, isCurrent: @MainActor () -> Bool)? {
+        if let refusal = profile.contactChangeRefusal {
+            toast(type: .warning, title: refusal)
+        }
+        return profile.sessionCheck()
     }
 
     func toastWalletPaused() {

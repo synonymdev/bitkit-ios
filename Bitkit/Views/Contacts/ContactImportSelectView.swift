@@ -6,6 +6,7 @@ struct ContactImportSelectView: View {
     @EnvironmentObject var app: AppViewModel
     @EnvironmentObject var navigation: NavigationViewModel
     @EnvironmentObject var contactsManager: ContactsManager
+    @EnvironmentObject var pubkyProfile: PubkyProfileManager
 
     @State private var selectedKeys: Set<String> = []
     @State private var isImporting = false
@@ -166,13 +167,15 @@ struct ContactImportSelectView: View {
             navigation.path = [.payContacts]
             return
         }
+        guard app.sessionForContactChange(pubkyProfile) != nil else { return }
 
         isImporting = true
         defer { isImporting = false }
+        let token = contactsManager.importGeneration
 
         do {
             try await contactsManager.importContacts(contacts: selected)
-            if contactsManager.completePendingImport() {
+            if contactsManager.completePendingImport(token: token) {
                 navigation.path = [.payContacts]
             }
         } catch is CancellationError {
@@ -210,6 +213,7 @@ struct ContactImportSelectView: View {
             .environmentObject(AppViewModel())
             .environmentObject(NavigationViewModel())
             .environmentObject(ContactsManager())
+            .environmentObject(PubkyProfileManager())
     }
     .preferredColorScheme(.dark)
 }

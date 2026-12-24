@@ -37,6 +37,12 @@ enum PaykitContactsError: LocalizedError, Equatable {
     /// A subscription still runs with this contact, paid by either side; `endsAt` is nil unless every one has an end.
     case activeSubscription(endsAt: Date?)
 
+    /// Refuses while a subscription still runs, given the end of each one.
+    static func requireNoActiveSubscription(_ ends: [Date?]) throws {
+        guard !ends.isEmpty else { return }
+        throw activeSubscription(endsAt: ends.contains(nil) ? nil : ends.compactMap(\.self).max())
+    }
+
     var errorDescription: String? {
         switch self {
         case .walletUnavailable:

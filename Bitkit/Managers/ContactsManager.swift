@@ -281,7 +281,7 @@ class ContactsManager: ObservableObject {
     /// Pending contacts discovered during import, such as pubky.app follows after Ring auth.
     @Published var pendingImportProfile: PubkyProfile?
     /// Moves on with each import prepared or cleared, so an earlier discovery, also of the same identity, writes nothing.
-    private var importGeneration = 0
+    private(set) var importGeneration = 0
     @Published var pendingImportContacts: [PubkyContact] = []
 
     var hasPendingImport: Bool {
@@ -384,10 +384,10 @@ class ContactsManager: ObservableObject {
     }
 
     /// Clears the pending import once an import of it finishes and returns whether it was still pending. An import
-    /// outlives its screens and leaving the import flow discards the pending import, so false means the user left and
-    /// must not be taken to Pay Contacts.
-    func completePendingImport() -> Bool {
-        guard hasPendingImport else { return false }
+    /// outlives its screens and leaving the import flow discards the pending import, so false means the user left, or
+    /// started another import, and must not be taken to Pay Contacts.
+    func completePendingImport(token: Int) -> Bool {
+        guard hasPendingImport, importGeneration == token else { return false }
         clearPendingImport()
         return true
     }
