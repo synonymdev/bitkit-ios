@@ -172,15 +172,21 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
         let saved = try savedState()
-        var state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
+        let state = try saved ?? PaykitEnrollmentState.fresh(identity: identity, scopes: scopes, random: random)
         try stateStore.save(state)
 
         let info = try await steps.begin(reference: state.reference)
         let capabilities = info.appRecordPath + ":rw"
         let (clientKey, authSecret) = (state.clientKey, state.authSecret)
-        let request = try await steps.prepare(
-            reference: state.reference, clientId: clientId, clientKey: clientKey, capabilities: capabilities, authSecret: authSecret
-        )
+        let request: EnrollmentRequest
+        do {
+            request = try await steps.prepare(
+                reference: state.reference, clientId: clientId, clientKey: clientKey, capabilities: capabilities, authSecret: authSecret
+            )
+        } catch WalletError.EnrollmentUnavailable {
+            // The app joined, but its opening ended before the marker said so. Completing it once more opens the same app.
+            return try await complete(state, appId: info.appId)
+        }
         let approve = {
             try await steps.approveOwn(
                 identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, signedRequest: request.signedRequest,
@@ -201,10 +207,23 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         }
         try signerIds.save(approval.signerId)
         try await steps.accept(reference: state.reference, identity: approval.identity, claim: approval.claim)
+        return try await complete(state, appId: info.appId)
+    }
+
+    private func complete(_ state: PaykitEnrollmentState, appId: Data) async throws -> Steps.Wallet {
         let wallet = try await steps.complete(reference: state.reference)
-        state.appId = info.appId
+        var state = state
+        state.appId = appId
         state.awaitsFirstRead = true
-        try await save(state, opened: wallet)
+        do {
+            try stateStore.save(state)
+        } catch is CancellationError {
+            // The opening ended meanwhile. The app is on the identity's list by now, so the caller gets its wallet, for the last
+            // calls and the close.
+        } catch {
+            await steps.close(wallet)
+            throw error
+        }
         return wallet
     }
 

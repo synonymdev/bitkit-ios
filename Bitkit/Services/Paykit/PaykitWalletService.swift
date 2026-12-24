@@ -547,6 +547,10 @@ final class PaykitWalletService: Sendable {
         guard let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
               PubkyPublicKeyFormat.matches(marker.identity, identity)
         else { return }
+        // Before the wallet backup keeps them, which doesn't say which app sent one. The phone that took over goes on with its own.
+        if let appId = marker.appId, !PaykitWalletPause.shared.stands {
+            PaykitWalletRequests.shared.appWasRemoved(appId)
+        }
         keepBackedUpRecords()
         try removeStore()
         try Keychain.delete(key: .paykitEnrollment)

@@ -1197,6 +1197,8 @@ struct SendConfirmationView: View {
                 // Resets the swipe, so the next one signs the fee now on screen. The consent is still held, so it does not warn again.
                 throw CancellationError()
             }
+            // The next screen signs what the app holds now.
+            try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
             navigationPath.append(.hardwareSign)
         } else if let context = app.contactPaymentContext {
             do {

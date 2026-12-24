@@ -1392,6 +1392,33 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(backupsRemoved.count, 1)
     }
 
+    /// The same pubky can make a profile again, whose wallet backup brings its requests back without the app that sent them.
+    func testTheOpenRequestsOfADeletedProfileEndUnlessAnotherPhoneTookOver() async throws {
+        try isolatePaykitStorage()
+        defer { PaykitWalletPause.shared.set(false) }
+        let key = String(repeating: "0a", count: 32)
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(key)
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(key.utf8))
+        for (isTakenOver, expected) in [(false, PaykitSentRequest.Status.cancelled), (true, .requested)] {
+            try Keychain.delete(key: .paykitWalletBackup)
+            var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+            state.appId = Data([4])
+            try KeychainPaykitEnrollmentStateStore().save(state)
+            let request = PaykitSentRequest(
+                id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+                status: .requested, appId: Data([4])
+            )
+            try PaykitSentRequestFile.live.save([request])
+            PaykitWalletPause.shared.set(isTakenOver)
+
+            await PaykitWalletService.shared.deleteApp { _, _, _ in }
+
+            let kept = try PaykitWalletBackupStore.keychain.current().sentRequests(of: PaykitWalletContacts.peer(identity))
+            XCTAssertEqual(kept[request.id.uuidString.lowercased()]?.object?["status"], .string(expected.rawValue), "taken over: \(isTakenOver)")
+            XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
+        }
+    }
+
     private struct RemovedBackup: Equatable {
         let appId: Data
         let readTo: PaykitStoreBackup.Cursor
@@ -1431,13 +1458,17 @@ final class PubkySessionServiceTests: XCTestCase {
 
     func testAnAppPubkyRingRemovedLeavesNoSessionBehind() async throws {
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
-        let (marker, _) = try ringMarker(of: identity)
+        let (marker, kept) = try ringMarker(of: identity)
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, identity)
         let isServerTold = expectation(description: "The server ends the session")
         PaykitWalletService.revokeRingSession = { session in
             XCTAssertEqual(session, "ring")
             isServerTold.fulfill()
         }
+
+        let isEarlierKept = try await PaykitWalletService.keepRemoval(of: Data([3]))
+        XCTAssertFalse(isEarlierKept, "Ring approved another one since")
+        XCTAssertEqual(try marker.load(), kept)
 
         let isKept = try await PaykitWalletService.keepRemoval(of: Data([4]))
 
