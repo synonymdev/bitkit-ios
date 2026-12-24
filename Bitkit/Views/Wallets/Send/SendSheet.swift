@@ -83,10 +83,19 @@ enum SendRoute: Hashable {
 
 @Observable
 final class SendPresentationState {
-    var rootRoute: SendRoute
+    var rootRoute: SendRoute {
+        didSet { onStepChange?() }
+    }
+
     var rootRouteGeneration = 0
-    var navigationPath: [SendRoute] = []
-    var rootOverride: SendRoute?
+    var navigationPath: [SendRoute] = [] {
+        didSet { onStepChange?() }
+    }
+
+    var rootOverride: SendRoute? {
+        didSet { onStepChange?() }
+    }
+
     var quickPaySession = 0
     let quickPayPresentationID = UUID()
     var hasValidatedAfterSync = false
@@ -131,6 +140,17 @@ final class SendPresentationState {
     var pinCheckContinuations: [CheckedContinuation<Bool, Never>] = []
     var setupTask: Task<Void, Never>?
     var usdtDetails: String?
+    /// The USDT payment ended. Its screen shows how, with no route of its own for that.
+    var isUsdtSubmitted = false {
+        didSet { onStepChange?() }
+    }
+
+    /// Whether the send shows how its payment ended: sent, pending or failed.
+    var showsResult: Bool {
+        let route = navigationPath.last ?? rootOverride ?? rootRoute
+        return isUsdtSubmitted || route != .quickpay && SendSheet.isPastReview(route)
+    }
+
     var isSetupPending = true
     /// A contact's payment that was read while the node was off is being read again, until what pays it is picked.
     var isReadingHeldPayment = false
@@ -144,6 +164,8 @@ final class SendPresentationState {
     var didStartSetup = false
     var didFinish = false
     var onDismiss: (() -> Void)?
+    /// Told of every step, also while the lock screen is in the place of the sheet.
+    @ObservationIgnored var onStepChange: (() -> Void)?
     @ObservationIgnored var hwSend: HwSendCoordinator?
     /// The keypad of this send's Amount step. The sheet keeps it, so the step showing again for the same recipient, such as
     /// after the sync overlay covered it, keeps the amount typed so far.
@@ -2021,6 +2043,8 @@ struct SendSheet: View {
         case let .usdt(recipient, amount):
             UsdtSendView(onDetails: { id in
                 flow.usdtDetails = id
+            }, onSubmitted: {
+                flow.isUsdtSubmitted = true
             }, initialRecipient: recipient, initialAmount: amount, embedded: true, paymentContext: app.contactPaymentContext,
             sendPayment: app.contactPaymentContext.map { context in { try await payUsdt($0, context: context) } }, onBack: {
                 if flow.navigationPath.isEmpty {
@@ -2033,6 +2057,8 @@ struct SendSheet: View {
         case let .usdtAddress(recipient, amount):
             UsdtSendView(onDetails: { id in
                 flow.usdtDetails = id
+            }, onSubmitted: {
+                flow.isUsdtSubmitted = true
             }, initialRecipient: recipient, initialAmount: amount, hosted: true,
             onBack: { flow.navigationPath.removeLast() }, onClose: { sheets.hideSheet() })
         case .utxoSelection:
