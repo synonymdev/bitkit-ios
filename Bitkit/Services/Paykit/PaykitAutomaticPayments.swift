@@ -226,8 +226,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func openRequest() async -> RequestId? {
-        let sheets = lock.withLock { sheets }
-        return await sheets?.openRequest
+        let shown = lock.withLock { sheets }
+        return await shown?.openRequest
     }
 
     /// The wallet closes: no further payment starts. One under way goes on, and the close waits for it with `ended`.
