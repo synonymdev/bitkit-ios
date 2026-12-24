@@ -56,16 +56,28 @@ enum PaymentRequestEndpoints {
         return priced.isEmpty ? rails : priced
     }
 
+    /// The rails a request for `amount` can offer at the `market` rate. `canReceiveLightning` gets the sats it comes to.
+    static func available(
+        for amount: PaykitAmount, market: PaykitExchangeRate?, at date: Date, isUsdtEnabled: Bool, canReceiveLightning: (UInt64?) -> Bool
+    ) -> [PaykitPaymentOption] {
+        let sats = try? PaykitRequestPricing.sats(for: amount, market: market, at: date)
+        let usdtRates = try? PaykitRequestPricing.rates(requested: amount.asset, endpoints: [PaykitUsdt.identifier], market: market, at: date)
+        return available(
+            sats: sats, canPriceUsdt: usdtRates != nil, canReceiveLightning: canReceiveLightning(sats), isUsdtEnabled: isUsdtEnabled
+        )
+    }
+
     /// Those of the `available` rails that a request offers: all, or the ones with an endpoint in `accepted`, which the user chose.
     static func offered(_ available: [PaykitPaymentOption], accepted: [String]?) -> [PaykitPaymentOption] {
         guard let accepted else { return available }
         return available.filter { !$0.endpoints(in: accepted).isEmpty }
     }
 
-    /// Whether a request that starts as `draft` offers on-chain, by its amount once it has one.
-    static func startsWithOnchain(_ draft: PaykitPaymentRequestDraft, market: PaykitExchangeRate?, at date: Date) -> Bool {
-        let sats = draft.amount.atomic == 0 ? nil : try? PaykitRequestPricing.sats(for: draft.amount, market: market, at: date)
-        let rails = available(sats: sats, canPriceUsdt: false, canReceiveLightning: false, isUsdtEnabled: false)
+    /// Whether a request that starts as `draft` offers on-chain, by its amount once it has one. Until then any may follow.
+    static func startsWithOnchain(_ draft: PaykitPaymentRequestDraft, market: PaykitExchangeRate?, at date: Date, isUsdtEnabled: Bool) -> Bool {
+        let rails: [PaykitPaymentOption] = draft.amount.atomic == 0 ? [.savings] : available(
+            for: draft.amount, market: market, at: date, isUsdtEnabled: isUsdtEnabled, canReceiveLightning: { _ in false }
+        )
         return offered(rails, accepted: draft.acceptedPaymentEndpointIdentifiers).contains(.savings)
     }
 
@@ -583,7 +595,9 @@ struct PaymentRequestAmountView: View {
         .sheetBackground()
         .navigationBarHidden(true)
         .onAppear {
-            guard let target, PaymentRequestEndpoints.startsWithOnchain(initialDraft, market: currency.paykitRate, at: Date()) else { return }
+            guard let target, PaymentRequestEndpoints.startsWithOnchain(
+                initialDraft, market: currency.paykitRate, at: Date(), isUsdtEnabled: Env.isUsdtEnabled && UsdtPreference.isEnabled()
+            ) else { return }
             ReceiveAddressReservationStore.prepareRequestAddressForWallet(for: target.publicKey)
         }
         .task {
@@ -754,20 +768,16 @@ struct PaymentRequestDetailsView: View {
     }
 
     private var enabledOptions: [PaykitPaymentOption] {
-        let price = initialDraft.amount
-        let market = currency.paykitRate
-        let sats = try? PaykitRequestPricing.sats(for: price, market: market, at: Date())
-        let usdtRates = try? PaykitRequestPricing.rates(requested: price.asset, endpoints: [PaykitUsdt.identifier], market: market, at: Date())
-        // As Receive decides: Spark makes the invoice when it can now, else the channels must take `sats` in.
-        let canReceiveLightning = wallet.canReceiveWithSpark || ReceiveLiquidityDecision.canCreateLightningInvoice(
-            hasReadyChannels: wallet.hasReadyChannels,
-            inboundCapacitySats: wallet.totalReadyInboundLightningSats,
-            invoiceAmountSats: sats.flatMap { $0 > 0 ? $0 : nil }
-        )
-        return PaymentRequestEndpoints.available(
-            sats: sats, canPriceUsdt: usdtRates != nil, canReceiveLightning: canReceiveLightning,
-            isUsdtEnabled: Env.isUsdtEnabled && UsdtPreference.isEnabled()
-        )
+        PaymentRequestEndpoints.available(
+            for: initialDraft.amount, market: currency.paykitRate, at: Date(), isUsdtEnabled: Env.isUsdtEnabled && UsdtPreference.isEnabled()
+        ) { sats in
+            // As Receive decides: Spark makes the invoice when it can now, else the channels must take `sats` in.
+            wallet.canReceiveWithSpark || ReceiveLiquidityDecision.canCreateLightningInvoice(
+                hasReadyChannels: wallet.hasReadyChannels,
+                inboundCapacitySats: wallet.totalReadyInboundLightningSats,
+                invoiceAmountSats: sats.flatMap { $0 > 0 ? $0 : nil }
+            )
+        }
     }
 
     private var enabledEndpoints: [String] {

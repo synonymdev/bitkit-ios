@@ -92,9 +92,9 @@ final class PaykitRequestPricingTests: XCTestCase {
     }
 
     func testOnlyARequestThatOffersOnChainHasAnAddressMadeAhead() {
-        func starts(_ amount: PaykitAmount, accepted: [String]? = nil, market: PaykitExchangeRate? = nil) -> Bool {
+        func starts(_ amount: PaykitAmount, accepted: [String]? = nil, market: PaykitExchangeRate? = nil, usdt: Bool = true) -> Bool {
             let draft = PaykitPaymentRequestDraft(amount: amount, acceptedPaymentEndpointIdentifiers: accepted, note: "", expiresAt: now)
-            return PaymentRequestEndpoints.startsWithOnchain(draft, market: market, at: now)
+            return PaymentRequestEndpoints.startsWithOnchain(draft, market: market, at: now, isUsdtEnabled: usdt)
         }
         let noAmount = PaykitAmount(asset: .btc, atomic: 0)
         let dust = UInt64(Env.dustLimit)
@@ -103,7 +103,11 @@ final class PaykitRequestPricingTests: XCTestCase {
         XCTAssertFalse(starts(noAmount, accepted: [spending, usdt]), "Savings is switched off")
         XCTAssertTrue(starts(PaykitAmount(asset: .btc, atomic: dust)))
         XCTAssertFalse(starts(PaykitAmount(asset: .btc, atomic: dust - 1)))
-        XCTAssertFalse(starts(PaykitAmount(asset: .usd, atomic: 1), market: PaykitExchangeRate(price: "100000", timestamp: now)))
+        let market = PaykitExchangeRate(price: "100000", timestamp: now)
+        XCTAssertFalse(starts(PaykitAmount(asset: .usd, atomic: 1), market: market))
+        XCTAssertTrue(starts(PaykitAmount(asset: .usd, atomic: 500), market: market))
+        XCTAssertFalse(starts(PaykitAmount(asset: .usd, atomic: 500)), "Without a rate it can be asked for in USDT only")
+        XCTAssertTrue(starts(PaykitAmount(asset: .usd, atomic: 500), usdt: false), "Every method stays, and sending says why it can't")
 
         // As the request is sent.
         XCTAssertEqual(PaymentRequestEndpoints.offered([.savings, .spending], accepted: nil), [.savings, .spending])
