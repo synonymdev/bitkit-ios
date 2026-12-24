@@ -43,6 +43,22 @@ extension XCTestCase {
         addTeardownBlock { defaults.setPersistentDomain(snapshot, forName: domain) }
     }
 
+    /// Runs the test without the Paykit store this app keeps, and puts that back when the test ends.
+    func isolatePaykitStorage() throws {
+        let (storage, aside) = (Env.paykitStorage, Env.paykitStorage.appendingPathExtension("aside"))
+        let fileManager = FileManager.default
+        let isKept = fileManager.fileExists(atPath: storage.path)
+        if isKept {
+            try fileManager.moveItem(at: storage, to: aside)
+        }
+        addTeardownBlock {
+            try? fileManager.removeItem(at: storage)
+            if isKept {
+                try fileManager.moveItem(at: aside, to: storage)
+            }
+        }
+    }
+
     /// Restores `keys` in `UserDefaults.standard` when the test ends, removing any that are absent
     /// now. Use when the code under test has no seam for injected defaults.
     func snapshotAppDefaults(_ keys: String...) {

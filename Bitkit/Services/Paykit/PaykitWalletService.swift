@@ -445,7 +445,7 @@ final class PaykitWalletService: Sendable {
             await Self.backUpLastChanges(in: cleanup)
         }, then: {
             if identityLeaves {
-                Self.endRingSession()
+                Self.endRingSession(of: identity)
             }
             if appLeaves {
                 try Self.removeLeftStore(of: identity)
@@ -465,14 +465,20 @@ final class PaykitWalletService: Sendable {
         await cleanup.run(leaving: .seconds(3)) { _ in await backUp() }
     }
 
+    /// Ends a session Pubky Ring granted on the server; a test seam.
+    nonisolated(unsafe) static var revokeRingSession: @Sendable (String) async throws -> Void = { try await PaykitRingWallet.revoke($0) }
+
     /// The session goes from this phone at once, so the wallet's next opening writes through the identity's own one, which needs
-    /// no approval in Ring. The server is told beside it, as nobody waits for that.
-    private static func endRingSession() {
+    /// no approval in Ring. The server is told beside it, as nobody waits for that. One of an identity signed in since stays.
+    private static func endRingSession(of identity: String?) {
         do {
-            guard let session = try KeychainPaykitEnrollmentStateStore().endRingSession() else { return }
+            let marker = KeychainPaykitEnrollmentStateStore()
+            guard try PubkyPublicKeyFormat.matches(marker.load()?.identity, identity), let session = try marker.endRingSession()
+            else { return }
+            let revoke = revokeRingSession
             Task.detached {
                 do {
-                    try await PaykitRingWallet.revoke(session)
+                    try await revoke(session)
                 } catch {
                     Logger.warn("The session Pubky Ring granted not ended: \(describe(error))", context: context)
                 }

@@ -1490,8 +1490,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         do {
             try mutateOrders { orders in
                 for index in orders.indices where orders[index].appId == appId && !orders[index].isSendUnclear {
-                    guard [.sending, .requested].contains(orders[index].shownStatus(at: date)) else { continue }
-                    orders[index].status = .cancelled
+                    orders[index].endWithItsApp(at: date)
                 }
             }
             notifyChanged()
@@ -1895,7 +1894,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Decides the requests whose send ended without an answer, also when the app was closed during it: one with a record
-    /// was sent, and one without never was. The feed is read after those sends ended, so none is judged by an older read.
+    /// was sent, and one without never was. The feed is read after those sends ended, so none is judged by an older read. One
+    /// sent by an app the identity had before this one ended with that app.
     /// Returns those left sending because the wallet holds records it can't open.
     @discardableResult
     private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws -> Set<UUID> {
@@ -1903,6 +1903,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try orders.load().filter { $0.isSendUnclear && !sendsInFlight.contains($0.id) }.map(\.id)
         }
         guard !unclear.isEmpty, let activity = try await activityOfWholeFeed(wallet) else { return [] }
+        let (appId, date) = try await (wallet.appId(), now())
         var undecided: Set<UUID> = []
         try mutateOrders { orders in
             for index in orders.indices where unclear.contains(orders[index].id) && orders[index].isSendUnclear {
@@ -1911,6 +1912,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 guard !isTwinInFlight else { continue }
                 if let record = Self.record(of: orders[index], in: activity.records, orders: orders) {
                     orders[index].link(record)
+                    if let sender = orders[index].appId, sender != appId {
+                        orders[index].endWithItsApp(at: date)
+                    }
                 } else if activity.isWhole {
                     orders[index].status = .failed
                 } else {

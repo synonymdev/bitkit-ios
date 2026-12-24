@@ -1712,8 +1712,9 @@ struct AppScene: View {
             }
             guard isCurrent(preparation) else { return nil }
             let context = ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: destinations)
-            guard !destinations.isEmpty, app.claimContactPaymentContext(context) else { return .unavailable }
-            preparation.paymentContext = context
+            if let obstacle = preparation.claimSend(for: context, app: app) {
+                return obstacle
+            }
             try await app.handleScannedData(
                 PaykitDestination.paymentRequest(from: destinations),
                 claimedContactPaymentContext: context,
@@ -1762,12 +1763,8 @@ struct AppScene: View {
     }
 
     private func endPaymentRequestPreparation(_ preparation: PaymentRequestPreparation) {
-        let context = preparation.paymentContext
         preparation.clear()
-        if let context, app.ownsContactPaymentContext(context) {
-            app.resetSendState()
-            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-        }
+        preparation.releaseSend(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed)
         if preparation.ownsSheet(sheets) {
             sheets.hideSheet(reason: "Incoming payment request preparation ended")
         }

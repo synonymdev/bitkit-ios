@@ -35,6 +35,14 @@ final class PaymentRequestPreparation {
         return request
     }
 
+    /// Takes Send to pay the request, or returns why it can't: Send may still read another payment, which says nothing
+    /// about this request.
+    func claimSend(for context: ContactPaymentContext, app: AppViewModel) -> PaymentRequestObstacle? {
+        guard !context.destinations.isEmpty, app.claimContactPaymentContext(context) else { return .refused }
+        paymentContext = context
+        return nil
+    }
+
     func matchesIdentity(_ identity: String?) -> Bool {
         identity != nil && identity == self.identity
     }
@@ -46,11 +54,17 @@ final class PaymentRequestPreparation {
     }
 
     func dismiss(app: AppViewModel, wallet: WalletViewModel, speed: TransactionSpeed) {
-        if isSuspendedForAppLock, let paymentContext, app.ownsContactPaymentContext(paymentContext) {
-            app.resetSendState()
-            wallet.resetSendState(speed: speed)
+        if isSuspendedForAppLock {
+            releaseSend(app: app, wallet: wallet, speed: speed)
         }
         clear()
+    }
+
+    /// Gives Send back once this left it, also while Send still reads the payment. The server of an LNURL may never answer.
+    func releaseSend(app: AppViewModel, wallet: WalletViewModel, speed: TransactionSpeed) {
+        guard let paymentContext, app.ownsContactPaymentContext(paymentContext) else { return }
+        app.discardContactPaymentPreparation(id: paymentContext.id)
+        wallet.resetSendState(speed: speed)
     }
 
     func ownsSheet(_ sheets: SheetViewModel) -> Bool {

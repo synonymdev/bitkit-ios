@@ -266,6 +266,10 @@ struct EditProfileView: View {
             } else if case let PubkyAppProfileError.tagsNotSaved(revision) = error {
                 avatarImage = nil
                 baseRevision = revision
+            } else if baseRevision == nil, let stored = pubkyProfile.profile {
+                // A profile that was only in Bitkit's own copy can be stored by now, all but its picture.
+                baseRevision = stored.revision
+                baseTagsUnread = stored.tagsUnread
             }
         }
     }

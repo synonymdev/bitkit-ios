@@ -67,9 +67,10 @@ actor PaykitPublicEndpoints {
         )
     }
 
-    /// A pubky without a profile publishes nothing: its owner hasn't saved one yet, or deleted it.
+    /// A pubky without a profile publishes nothing: its owner hasn't saved one yet, or deleted it. Nor does one that is still
+    /// signing in through Pubky Ring, until its profile is found.
     static func isPublishing(isEnabled: Bool = PaykitFeatureFlags.isUIEnabled) -> Bool {
-        isEnabled && !PubkyProfileManager.isStoredProfileSetupPending
+        isEnabled && !PubkyProfileManager.isAwaitingProfile
     }
 
     private static let context = "PaykitPublicEndpoints"

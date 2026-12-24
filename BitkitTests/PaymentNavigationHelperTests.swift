@@ -289,6 +289,52 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertTrue(app.hasSendPaymentTarget)
     }
 
+    func testARequestOpenedWhileSendReadsAnotherPaymentIsNotCalledGone() async throws {
+        let decode = ContactPaymentGate()
+        let app = contactPayApp(sheets: SheetViewModel()) { _ in
+            await decode.suspend()
+            return self.contactPayInvoice
+        }
+        let read = Task { try await app.handleScannedData(contactPayAddress) }
+        await decode.waitUntilSuspended()
+
+        XCTAssertEqual(try openRequest(in: app).obstacle, .refused)
+
+        decode.resume()
+        try await read.value
+        XCTAssertNil(try openRequest(in: app).obstacle, "It opens once Send is free")
+    }
+
+    /// The server of an LNURL may never answer, and nothing ends its read.
+    func testARequestClosedWhileItIsReadOpensAgain() async throws {
+        let decode = ContactPaymentGate()
+        let app = contactPayApp(sheets: SheetViewModel()) { _ in
+            await decode.suspend()
+            return self.contactPayInvoice
+        }
+        let closed = try openRequest(in: app)
+        let read = Task { try await app.handleScannedData(contactPayAddress, claimedContactPaymentContext: closed.context) }
+        await decode.waitUntilSuspended()
+        closed.preparation.clear()
+        closed.preparation.releaseSend(app: app, wallet: WalletViewModel(), speed: .normal)
+
+        let reopened = try openRequest(in: app)
+        XCTAssertNil(reopened.obstacle)
+
+        decode.resume()
+        _ = await read.result
+        XCTAssertTrue(app.ownsContactPaymentContext(reopened.context))
+        XCTAssertNil(app.scannedOnchainInvoice, "The closed one's answer is not for this one")
+    }
+
+    private func openRequest(
+        in app: AppViewModel
+    ) throws -> (context: ContactPaymentContext, preparation: PaymentRequestPreparation, obstacle: PaymentRequestObstacle?) {
+        let context = requestContext([destination(onchainEndpoint, contactPayAddress)])
+        let preparation = try PaymentRequestPreparation(request: XCTUnwrap(context.incomingPaymentRequest), identity: nil)
+        return (context, preparation, preparation.claimSend(for: context, app: app))
+    }
+
     func testAnAbandonedManualContinueLeavesTheReplacementRecipient() async throws {
         let abandoned = "bcrt1qabandonedmanualrecipient"
         let replacement = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
