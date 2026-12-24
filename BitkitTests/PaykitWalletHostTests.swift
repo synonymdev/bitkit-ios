@@ -2550,6 +2550,52 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// A payment can't be looked up without the node, and Paykit holds the wallet for seconds while it resumes.
+    func testPaymentsResumeOnceTheNodeRunsAndAnOpenOneAtEachRead() async throws {
+        let open = PaymentEntry(
+            attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: Data([2]), requestHash: nil, period: nil,
+            allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: .paying,
+            commitPending: false, restored: false, paidByMethod: false, recordHeld: false, paid: nil, rate: nil, receipt: nil
+        )
+        defer { PaykitStoreBackups.shared.closed() }
+        // The node starts late, stops and starts again, and the first resume with it fails.
+        let reads: [(hasNode: Bool, fails: Bool)] = [
+            (false, false), (false, false), (true, true), (true, false), (false, false), (true, false),
+        ]
+        for (entries, resumes) in [([], [0, 0, 1, 2, 2, 2]), ([open], [1, 2, 3, 4, 5, 6])] {
+            let wallet = FeedWallet()
+            wallet.release()
+            wallet.paymentEntries = entries
+            let hasNode = OSAllocatedUnfairLock(initialState: false)
+            let attempt = PaykitOpenAttempt()
+            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt, isNodeRunning: { hasNode.withLock { $0 } }) }
+
+            for (index, read) in reads.enumerated() {
+                if index > 0 {
+                    hasNode.withLock { $0 = read.hasNode }
+                    wallet.resumeError = read.fails ? WalletError.NotSent(failure: PaykitFakeFailure(code: "unreachable")) : nil
+                    wallet.endWait()
+                }
+                for _ in 0 ..< 300 where wallet.paymentReads <= index {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertEqual(wallet.paymentReads, index + 1)
+                XCTAssertEqual(wallet.paymentResumes, resumes[index], "read \(index + 1), \(entries.count) open")
+            }
+            // As in a closed wallet, the wait ends before its feed does. Otherwise the next wallet's feed joins it.
+            let receives = wallet.receives
+            wallet.receiveError = WalletError.Closed
+            wallet.endWait()
+            for _ in 0 ..< 300 where wallet.receives == receives {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            attempt.end()
+            feed.cancel()
+            await feed.value
+        }
+    }
+
     func testANewAppsFirstReadOfTheFeedIsKept() async throws {
         let store = KeychainPaykitEnrollmentStateStore()
         let saved = try Keychain.load(key: .paykitEnrollment)
@@ -3178,15 +3224,22 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         events
     }
 
+    var paymentEntries: [PaymentEntry] = []
+    var resumeError: Error?
+    private(set) var paymentReads = 0
     private(set) var paymentResumes = 0
 
     override func resumePayments() async throws -> [PaymentOutcome] {
         paymentResumes += 1
+        if let resumeError {
+            throw resumeError
+        }
         return []
     }
 
     override func payments() async throws -> [PaymentEntry] {
-        []
+        paymentReads += 1
+        return paymentEntries
     }
 
     override func paymentOutcomes() async throws -> [PaymentOutcome] {
@@ -3238,8 +3291,29 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         }
     }
 
+    override func identity() async throws -> Data {
+        Data(repeating: 1, count: 32)
+    }
+
+    override func ownPublicEndpoints() async throws -> [PublicEndpoint] {
+        []
+    }
+
+    override func setPublicEndpoints(endpoints _: [PublicEndpoint], expiresAtMs _: UInt64?) async throws -> PublicationState {
+        .published
+    }
+
+    private let waitEnds = AsyncStream<Void>.makeStream()
+
     override func feedWait(seconds _: UInt32) async throws -> FeedWake {
-        try await Task.sleep(for: .seconds(3600))
+        for await _ in waitEnds.stream {
+            break
+        }
         return .quiet
+    }
+
+    /// The wait for news under way, or the next one, ends.
+    func endWait() {
+        waitEnds.continuation.yield()
     }
 }

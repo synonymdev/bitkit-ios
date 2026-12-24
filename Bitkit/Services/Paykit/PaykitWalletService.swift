@@ -868,9 +868,11 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    static func runFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
+    static func runFeed(
+        _ wallet: NativeWallet, attempt: PaykitOpenAttempt, isNodeRunning: @Sendable () -> Bool = { LightningService.shared.isRunning }
+    ) async {
         if !PaykitWalletPause.shared.stands {
-            await followFeed(wallet, attempt: attempt)
+            await followFeed(wallet, attempt: attempt, isNodeRunning: isNodeRunning)
         }
         if PaykitWalletPause.shared.stands, !Task.isCancelled {
             await standStill(wallet)
@@ -895,7 +897,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Reads the feed until the wallet closes or stands still.
-    private static func followFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
+    private static func followFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt, isNodeRunning: @Sendable () -> Bool) async {
         do {
             try PaykitBackedUpRecords().restore()
         } catch {
@@ -905,7 +907,8 @@ final class PaykitWalletService: Sendable {
         guard !Task.isCancelled else { return }
         await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
         var hasReconciled = false
-        var hasResumedPayments = false
+        // Once while the node runs, as a payment can't be looked up without it. Its start has the feed read again.
+        var isResumeOwed = true
         var listingPauses = ListingPauses()
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             do {
@@ -930,12 +933,6 @@ final class PaykitWalletService: Sendable {
                         hasReconciled = await finishReconciliation(wallet)
                         guard !Task.isCancelled else { return }
                     }
-                    if !hasResumedPayments {
-                        // Without the node a payment can't be looked up, so the resume is owed again.
-                        let isNodeRunning = LightningService.shared.isRunning
-                        hasResumedPayments = await resumePayments(wallet) && isNodeRunning
-                        guard !Task.isCancelled else { return }
-                    }
                     if [.complete, .deferred].contains(end) {
                         do {
                             try PaykitAttemptStateStore(base: KeychainPaykitEnrollmentStateStore(), attempt: attempt).feedWasRead()
@@ -943,7 +940,9 @@ final class PaykitWalletService: Sendable {
                             Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
                         }
                     }
-                    await PaykitWalletRequests.shared.afterReceive(wallet)
+                    let hasNode = isNodeRunning()
+                    let hasResumed = await PaykitWalletRequests.shared.afterReceive(wallet, isResumeOwed: isResumeOwed && hasNode)
+                    isResumeOwed = isResumeOwed && !(hasResumed && hasNode)
                     guard !Task.isCancelled else { return }
                     // Before the steps that can wait for the network, so the requests this read brought show at once.
                     feedReads.read()
@@ -1070,20 +1069,6 @@ final class PaykitWalletService: Sendable {
             await forgetIdentityState()
         }
         return true
-    }
-
-    private static func resumePayments(_ wallet: NativeWallet) async -> Bool {
-        do {
-            let outcomes = try await wallet.resumePayments()
-            guard !Task.isCancelled else { return false }
-            Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: context)
-            try await PaykitWalletRequests.shared.handleOutcomes(fromFeed: outcomes, wallet: wallet)
-            return true
-        } catch {
-            guard !Task.isCancelled else { return false }
-            Logger.warn("Paykit payments did not resume: \(describe(error))", context: context)
-            return false
-        }
     }
 
     /// How long the feed waits before it reads again while the records stay unlisted: twice as long each time, up to

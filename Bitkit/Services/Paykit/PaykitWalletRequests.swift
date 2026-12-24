@@ -1323,9 +1323,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lastRead?.wallet === wallet as AnyObject && lastRead?.end == .complete
     }
 
-    /// Runs after each `receive` and after payments resume: acts on and acknowledges payment outcomes, follows the
-    /// orders' records and credits each proof that arrived.
-    func afterReceive(_ wallet: PaykitRequestsWallet) async {
+    /// Runs after each `receive`: resumes the payments while one is open or `isResumeOwed`, acts on and acknowledges payment
+    /// outcomes, follows the orders' records and credits each proof that arrived. Returns whether the payments resumed.
+    @discardableResult
+    func afterReceive(_ wallet: PaykitRequestsWallet, isResumeOwed: Bool = false) async -> Bool {
         let isWhole = lock.withLock { isWholeRead(of: wallet) }
         // What arrived shows even when a step below fails.
         defer { notifyChanged() }
@@ -1334,11 +1335,20 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch {
             Logger.warn("Paykit requests being paid not checked: \(PaykitWalletService.describe(error))", context: Self.context)
         }
+        var hasResumed = false
         do {
             // A payment still open (a Lightning payment that outlasted `pay`, an outcome not yet written) progresses
             // only through a resume.
             let isOpen = try await wallet.payments().contains { ![.finished, .abandoned].contains($0.stage) }
-            try await handleOutcomes(fromFeed: isOpen ? wallet.resumePayments() : wallet.paymentOutcomes(), wallet: wallet)
+            let outcomes: [PaymentOutcome]
+            if isOpen || isResumeOwed {
+                outcomes = try await wallet.resumePayments()
+                hasResumed = true
+                Logger.info("Resumed Paykit payments, outcomes=\(outcomes.count)", context: Self.context)
+            } else {
+                outcomes = try await wallet.paymentOutcomes()
+            }
+            try await handleOutcomes(fromFeed: outcomes, wallet: wallet)
         } catch {
             Logger.warn("Paykit payment outcomes not handled: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -1360,6 +1370,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if isWhole {
             locksReaders().check(lock.withLock { serviceRecords }, wallet: wallet)
         }
+        return hasResumed
     }
 
     /// Marks the sent requests whose money arrived, with or without a proof. Runs when this wallet's payments change, after
