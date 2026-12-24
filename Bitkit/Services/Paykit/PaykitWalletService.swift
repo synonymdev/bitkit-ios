@@ -534,6 +534,7 @@ final class PaykitWalletService: Sendable {
             _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
         },
         isOfAnother: { isOfAnother() },
+        otherClosed: { await forgetIdentityState() },
         feed: { wallet, attempt in
             let finishRestore = unfinishedRestore.withLock { finish in
                 defer { finish = nil }

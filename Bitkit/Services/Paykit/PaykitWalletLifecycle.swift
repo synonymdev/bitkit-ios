@@ -18,6 +18,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
         /// Whether the open wallet is another identity's than the one signed in now. The next start closes that one first.
         var isOfAnother: @Sendable () -> Bool = { false }
+        /// Awaited once that one closed, before the start opens the next.
+        var otherClosed: @Sendable () async -> Void = {}
         /// Runs while the wallet is open; the attempt it opened in ends once a shutdown or wipe begins.
         var feed: @Sendable (Wallet, PaykitOpenAttempt) async -> Void
         var removeStore: @Sendable () throws -> Void
@@ -295,6 +297,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 // The starts that wait in this attempt go on with the next one, a sign-in of its own.
                 self.attempt = attempt.replaced()
                 await close(identityLeaves: true, appLeaves: false, teardown: nil)
+                await operations.otherClosed()
             }
             return
         }

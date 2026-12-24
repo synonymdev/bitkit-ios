@@ -1824,6 +1824,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 }
             },
             isOfAnother: { recorder.openIdentity != recorder.identity },
+            otherClosed: { recorder.record("other closed") },
             feed: { wallet, _ in
                 recorder.record("feed \(wallet)")
                 while !Task.isCancelled {
@@ -1959,10 +1960,10 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             XCTAssertEqual(recorder.openIdentity, "b")
             XCTAssertEqual(
                 recorder.events.filter { !$0.contains("feed") },
-                ["marker wallet1", "opened", "identity leaves wallet1", "close wallet1", "marker wallet2", "opened"]
+                ["marker wallet1", "opened", "identity leaves wallet1", "close wallet1", "other closed", "marker wallet2", "opened"]
             )
             await lifecycle.start()
-            XCTAssertEqual(recorder.events.filter { $0 == "opened" }.count, 2)
+            XCTAssertEqual(recorder.events.filter { $0 == "other closed" }.count, 1)
             await lifecycle.shutdown()
         }
     }
@@ -2955,6 +2956,13 @@ final class PaykitWalletServiceTests: XCTestCase {
         let next = await nextFeed.next()
 
         XCTAssertEqual([first, again, next], [1, 1, 2])
+    }
+
+    func testNothingOfAnIdentityStaysForTheOneSignedInMeanwhile() async {
+        defer { PaykitWalletPause.shared.set(false) }
+        PaykitWalletPause.shared.set(true)
+        await PaykitWalletService.operations.otherClosed()
+        XCTAssertFalse(PaykitWalletPause.shared.stands, "It is the other identity's wallet that stood still")
     }
 
     func testANewAppsFirstReadOfTheFeedIsKept() async throws {
