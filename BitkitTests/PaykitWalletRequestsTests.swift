@@ -269,8 +269,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             true
         }
 
-        func flush() async throws {}
-
         private var cancelError: WalletError?
 
         func set(cancelError: WalletError?) {
@@ -1325,7 +1323,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(model.incoming.map(\.status), [.beingPaid])
 
         await wallet.set(requests: [oneTime(payee: request.id.payee, status: .paid)])
-        await host.afterReceive(wallet)
+        await host.showRead(of: wallet)
         try await waitUntil { model.incoming.first?.status == .paid }
     }
 
@@ -1446,24 +1444,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let endings: [(String, (PaykitWalletRequests) async throws -> Void)] = [
             ("cancelled", { [self] host in
                 await wallet.set(requests: [request(from: seller.bytes, status: .cancelled)])
-                await host.afterReceive(wallet)
+                await host.showRead(of: wallet)
             }),
             ("declined in another app", { [self] host in
                 await wallet.set(requests: [request(from: seller.bytes, status: .rejected)])
-                await host.afterReceive(wallet)
+                await host.showRead(of: wallet)
             }),
             ("paid with another wallet", { [self] host in
                 await wallet.set(requests: [request(from: seller.bytes, status: .paid)])
-                await host.afterReceive(wallet)
+                await host.showRead(of: wallet)
             }),
             ("receipted", { [self] host in
                 await wallet.set(requests: [request(from: seller.bytes, receipt: receipt)])
-                await host.afterReceive(wallet)
+                await host.showRead(of: wallet)
             }),
             ("declined here", { host in try await host.decline(open.id) }),
             ("blocked", { host in
                 await wallet.set(blocked: [seller.bytes])
-                await host.afterReceive(wallet)
+                await host.showRead(of: wallet)
             }),
         ]
 
@@ -1475,10 +1473,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let staged = await wallet.payCalls.last?.stagedPlan
             let reviewed = try XCTUnwrap(staged?.request, name)
 
-            await host.afterReceive(wallet)
+            await host.showRead(of: wallet)
             XCTAssertNil(reviewed.refusal, "\(name): still open")
             await wallet.set(requests: [request(from: seller.bytes, status: .beingPaidHere)])
-            await host.afterReceive(wallet)
+            await host.showRead(of: wallet)
             XCTAssertNil(reviewed.refusal, "\(name): its own payment never ends it")
             try await end(host)
             XCTAssertEqual(reviewed.refusal, .requestClosed, name)
@@ -1528,7 +1526,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertNil(reviewed.refusal)
 
         await wallet.set(requests: [request(from: seller.bytes, status: .cancelled)])
-        await host.afterReceive(wallet)
+        await host.showRead(of: wallet)
 
         XCTAssertEqual(reviewed.refusal, .requestClosed)
     }
@@ -1560,7 +1558,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         await wallet.set(requests: [request(from: seller.bytes), request(from: other.bytes, status: .cancelled)])
         await wallet.set(blocked: [other.bytes])
-        await host.afterReceive(wallet)
+        await host.showRead(of: wallet)
 
         XCTAssertNil(reviewed.refusal)
     }
@@ -4698,16 +4696,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let endings: [(String, (PaykitWalletRequests) async throws -> Void)] = [
             ("cancelled", { host in
                 await wallet.set(recurring: [cancelled])
-                await host.afterReceive(wallet)
+                await host.showRead(of: wallet)
             }),
             ("cancelled here", { host in try await host.endSubscription(request.requestId) }),
             ("blocked", { host in
                 await wallet.set(blocked: [payee])
-                await host.afterReceive(wallet)
+                await host.showRead(of: wallet)
             }),
             ("divergent", { host in
                 await wallet.set(recurring: [divergent])
-                await host.afterReceive(wallet)
+                await host.showRead(of: wallet)
             }),
         ]
 
@@ -4719,7 +4717,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let staged = await wallet.periodCalls.last?.call.stagedPlan
             let reviewed = try XCTUnwrap(staged?.request, name)
 
-            await host.afterReceive(wallet)
+            await host.showRead(of: wallet)
             XCTAssertNil(reviewed.refusal, "\(name): still subscribed")
             try await end(host)
             XCTAssertEqual(reviewed.refusal, .requestClosed, name)
@@ -4741,7 +4739,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let (accepted, periods, payments) = await (wallet.accepted, wallet.periodCalls.count, wallet.payCalls.count)
         XCTAssertEqual(accepted.map(\.id), [id, id])
         XCTAssertEqual(periods + payments, 0)
-        XCTAssertEqual(scheduled.withLock { $0.count }, 2, "The reminders follow the accepted subscription")
+        // The reminders follow the accepted subscription.
+        try await waitUntil { self.scheduled.withLock { $0.count } == 2 }
 
         await wallet.set(acceptError: WalletError.Permanent(failure: PaykitFakeFailure(code: "expired")))
         do {
@@ -4832,7 +4831,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let cancelled = await wallet.cancelledRequests
         XCTAssertEqual(cancelled, [RequestId(payee: payee, requestHash: requestId.requestHash)])
-        XCTAssertEqual(scheduled.withLock { $0.count }, 1, "The cancelled subscription's reminder goes at once")
+        // The cancelled subscription's reminder goes at once.
+        try await waitUntil { self.scheduled.withLock { $0.count } == 1 }
         await wallet.set(recurring: [recurring(status: .cancelled, payee: payee, startsAt: start)])
         let requests = try await host().incomingRequests()
         XCTAssertTrue(requests.isEmpty, "No period is offered once cancelled")

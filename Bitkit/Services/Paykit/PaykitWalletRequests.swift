@@ -468,7 +468,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         storeChanged()
         notifyChanged()
-        await refreshReminders()
+        // Not awaited: they ask the wallet, which can be sending.
+        Task { await refreshReminders() }
         return approved
     }
 
@@ -1021,7 +1022,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         storeChanged()
         notifyChanged()
-        await refreshReminders()
+        // As after an acceptance.
+        Task { await refreshReminders() }
     }
 
     /// Closes the requests that can't be paid any more, so a payment of one still being prepared stops before it goes out.
@@ -1323,18 +1325,23 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lastRead?.wallet === wallet as AnyObject && lastRead?.end == .complete
     }
 
-    /// Runs after each `receive`: resumes the payments while one is open or `isResumeOwed`, acts on and acknowledges payment
-    /// outcomes, follows the orders' records and credits each proof that arrived. Returns whether the payments resumed.
-    @discardableResult
-    func afterReceive(_ wallet: PaykitRequestsWallet, isResumeOwed: Bool = false) async -> Bool {
-        let isWhole = lock.withLock { isWholeRead(of: wallet) }
-        // What arrived shows even when a step below fails.
-        defer { notifyChanged() }
+    /// Runs after each `receive`: what it brought shows, without a wait for the network.
+    func showRead(of wallet: PaykitRequestsWallet) async {
         do {
             try await closeEndedRequests(wallet)
         } catch {
             Logger.warn("Paykit requests being paid not checked: \(PaykitWalletService.describe(error))", context: Self.context)
         }
+        notifyChanged()
+    }
+
+    /// Runs beside the feed after its reads: resumes the payments while one is open or `isResumeOwed`, acts on and acknowledges
+    /// payment outcomes, follows the orders' records and credits each proof that arrived. Returns whether the payments resumed.
+    @discardableResult
+    func afterReceive(_ wallet: PaykitRequestsWallet, isResumeOwed: Bool = false) async -> Bool {
+        let isWhole = lock.withLock { isWholeRead(of: wallet) }
+        // What changed shows even when a step below fails.
+        defer { notifyChanged() }
         var hasResumed = false
         do {
             // A payment still open (a Lightning payment that outlasted `pay`, an outcome not yet written) progresses

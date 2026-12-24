@@ -2653,13 +2653,6 @@ final class PaykitWalletServiceTests: XCTestCase {
                 XCTAssertEqual(wallet.paymentReads, index + 1)
                 XCTAssertEqual(wallet.paymentResumes, resumes[index], "read \(index + 1), \(entries.count) open")
             }
-            // As in a closed wallet, the wait ends before its feed does. Otherwise the next wallet's feed joins it.
-            let receives = wallet.receives
-            wallet.receiveError = WalletError.Closed
-            wallet.endWait()
-            for _ in 0 ..< 300 where wallet.receives == receives {
-                try await Task.sleep(for: .milliseconds(10))
-            }
             attempt.end()
             feed.cancel()
             await feed.value
@@ -2693,20 +2686,119 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
-    func testAFeedReadSendsItsMessagesBeforeItPublishesAndPublishesAlsoWhenThatFails() async {
-        for flushError in [nil, URLError(.notConnectedToInternet)] {
-            let wallet = FeedWallet(flushError: flushError)
-            let attempt = PaykitOpenAttempt()
-
-            let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
-            await fulfillment(of: [wallet.noticesRead], timeout: 5)
-
-            XCTAssertEqual(wallet.flushCount, 1, "failed: \(flushError != nil)")
-            attempt.end()
-            feed.cancel()
-            wallet.release()
-            await feed.value
+    /// Looking up contacts who can't be reached takes seconds, and longer without a network.
+    func testAFlushThatHangsHoldsUpNoReadAndNoPayment() async throws {
+        let wallet = FeedWallet()
+        wallet.holdsFlushes = true
+        let id = RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 2, count: 32))
+        let requests = PaykitWalletRequests(
+            wallet: { wallet }, orders: PaykitMemorySentRequests(), journal: PaykitMethodJournal(store: PaykitMemoryJournalStore()),
+            ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(), effects: { nil }, awaitsFirstRead: { false }, storeChanged: {}
+        )
+        let shown = OSAllocatedUnfairLock(initialState: 0)
+        let reads = NotificationCenter.default.addObserver(forName: PaykitWalletService.feedReadNotification, object: nil, queue: nil) { _ in
+            shown.withLock { $0 += 1 }
         }
+        defer { NotificationCenter.default.removeObserver(reads) }
+
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.flushCount == 1 && shown.withLock { $0 } == 1 }
+
+            wallet.arrives(OneTimeRequest(
+                id: id, record: Data([3]), amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil,
+                proposalExpiresAtMs: nil, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+            ))
+            try await waitUntil { shown.withLock { $0 } == 2 }
+            let plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500, destination: PaykitDestination(
+                appId: Data([4]), endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", payloadHash: Data([6]),
+                amount: PaykitBitcoin.amount(sats: 1500)
+            ))
+            let payment = await withDeadline(.seconds(2)) { try? await requests.pay(id, plan: plan) } ?? nil
+
+            XCTAssertEqual(try XCTUnwrap(payment).result, .outcome(.paid(attemptId: "a1", proofMessageId: nil)))
+            XCTAssertEqual(wallet.flushCount, 1, "One at a time")
+            wallet.releaseFlushes()
+            try await waitUntil { wallet.flushCount == 2 }
+        }
+    }
+
+    /// What Paykit queued in a read, or left over in the last pass, has no other way out.
+    func testEachReadSendsWhatWaitsAlsoAfterAPassThatFailed() async throws {
+        let wallet = FeedWallet(flushError: URLError(.notConnectedToInternet))
+        try await whileTheFeedRuns(wallet) {
+            for read in 1 ... 3 {
+                try await waitUntil { wallet.flushCount == read }
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(wallet.flushCount, read, "Once for each")
+                XCTAssertEqual(wallet.receives, read)
+                wallet.endWait()
+            }
+            await fulfillment(of: [wallet.noticesRead], timeout: 5)
+        }
+    }
+
+    /// A wallet call goes on when the task that waits for it is cancelled.
+    func testAWalletClosesAsFastWhileAFlushHangs() async throws {
+        for hangs in [false, true] {
+            let wallet = FeedWallet()
+            wallet.holdsFlushes = hangs
+            wallet.release()
+            let lifecycle = PaykitWalletLifecycle<NativeWallet>(operations: .init(
+                open: { _ in wallet },
+                close: { _ in },
+                feed: { await PaykitWalletService.runFeed($0, attempt: $1) },
+                removeStore: {}
+            ))
+            await lifecycle.start()
+            try await waitUntil { wallet.flushCount == 1 }
+
+            let start = ContinuousClock.now
+            await lifecycle.shutdown()
+
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(1), "hangs: \(hangs)")
+            wallet.releaseFlushes()
+            PaykitStoreBackups.shared.closed()
+        }
+    }
+
+    /// The Homeserver may not answer them, nor a contact.
+    func testNeitherAnAllowanceNorThePublicEndpointsHoldUpTheNextRead() async {
+        let wallet = FeedWallet(allowance: AllowanceView(
+            record: Data([1]), counterparty: Data(repeating: 1, count: 32), role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .accepted, consented: false
+        ))
+        let attempt = PaykitOpenAttempt()
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt) }
+        await fulfillment(of: [wallet.allowanceResumes, wallet.noticesRead], timeout: 5)
+        let read = expectation(forNotification: PaykitWalletService.feedReadNotification, object: nil)
+
+        wallet.endWait()
+
+        await fulfillment(of: [read], timeout: 5)
+        attempt.end()
+        feed.cancel()
+        wallet.release()
+        await feed.value
+    }
+
+    private func whileTheFeedRuns(_ wallet: FeedWallet, _ check: () async throws -> Void) async throws {
+        wallet.release()
+        let attempt = PaykitOpenAttempt()
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: attempt, isNodeRunning: { false }) }
+        let result: Result<Void, Error>
+        do { result = try await .success(check()) } catch { result = .failure(error) }
+        attempt.end()
+        feed.cancel()
+        await feed.value
+        PaykitStoreBackups.shared.closed()
+        try result.get()
+    }
+
+    private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
+        for _ in 0 ..< 300 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(condition(), line: line)
     }
 
     /// What waits behind the event could cancel a request.
@@ -3225,6 +3317,11 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     let allowanceResumes = XCTestExpectation(description: "The Allowance resumes, which ends only with the release")
 
+    /// Whether each flush lasts until `releaseFlushes`.
+    var holdsFlushes = false
+
+    private let listed = OSAllocatedUnfairLock(initialState: [OneTimeRequest]())
+    private let flushEnds = AsyncStream<Void>.makeStream()
     private let released = AsyncStream<Void>.makeStream()
     private let flushes = OSAllocatedUnfairLock(initialState: 0)
     private let listings = OSAllocatedUnfairLock(initialState: 0)
@@ -3317,7 +3414,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func requests() async throws -> OneTimeRequestList {
-        OneTimeRequestList(entries: [], leftOut: 0)
+        OneTimeRequestList(entries: listed.withLock { $0 }, leftOut: 0)
     }
 
     override func payeeActivity() async throws -> PayeeActivityList {
@@ -3359,6 +3456,14 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         if let flushError {
             throw flushError
         }
+        if holdsFlushes {
+            await Task { [flushEnds] in for await _ in flushEnds.stream {} }.value
+        }
+    }
+
+    /// The flushes held up end, and none is any more.
+    func releaseFlushes() {
+        flushEnds.continuation.finish()
     }
 
     override func identity() async throws -> Data {
@@ -3386,4 +3491,15 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     func endWait() {
         waitEnds.continuation.yield()
     }
+
+    func arrives(_ request: OneTimeRequest) {
+        listed.withLock { $0.append(request) }
+        endWait()
+    }
+
+    override func payRequest(id _: RequestId, options _: PaymentOptions) async throws -> PaymentResult {
+        PaymentResult(decision: .outcome(outcome: .paid(attemptId: "a1", proofMessageId: nil)), publicFailures: [])
+    }
+
+    override func acknowledgePaymentOutcome(outcome _: PaymentOutcome) async throws {}
 }
