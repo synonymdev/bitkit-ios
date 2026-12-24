@@ -159,10 +159,11 @@ final class PaykitMethodJournal: @unchecked Sendable {
         hash?.caseInsensitiveCompare(other) == .orderedSame
     }
 
-    /// The note of the latest attempt that sent the invoice of `paymentHash`; nil for none or an empty note.
+    /// The note of the attempt that paid or is paying the invoice of `paymentHash`, else of the latest that failed to; nil for
+    /// none or an empty note. A send that failed can have given up its `lightningSendOrder`, so that doesn't tell.
     func note(forPaymentHash paymentHash: String) -> String? {
         let senders = (try? attempts())?.filter { Self.isSameHash($0.paymentHash, paymentHash) } ?? []
-        let attempt = senders.max { ($0.lightningSendOrder ?? 0) < ($1.lightningSendOrder ?? 0) }
+        let attempt = senders.last { $0.state != .failed } ?? senders.last
         return attempt?.note.flatMap { $0.isEmpty ? nil : $0 }
     }
 
