@@ -208,7 +208,10 @@ class AppViewModel: ObservableObject {
     @Published var manualEntryInput: String = ""
     @Published var isManualEntryInputValid: Bool = false
     @Published var manualEntryValidationResult: ManualEntryValidationResult = .empty
-    @Published var contactPaymentContext: ContactPaymentContext?
+    @Published var contactPaymentContext: ContactPaymentContext? {
+        didSet { tellUnshownEnds() }
+    }
+
     private(set) var didRejectScannedPayment = false
     /// The contact's payment was read while the node was off, so what can pay it isn't known: Send waits for the node and
     /// reads it again.
@@ -927,8 +930,10 @@ extension AppViewModel {
         /// Nil when its screen finds out by itself how it ends.
         let paymentHash: String?
         let context: ContactPaymentContext
-        /// How it ended, nil while it is open.
+        /// How the user was told that it ended, nil until then.
         var isPaid: Bool?
+        /// How Paykit says that it ended, which its screen still has to show.
+        var unshownEnd: Bool?
     }
 
     /// Follows a Paykit attempt before its pending screen opens. `end` reads how it ended if that came in before.
@@ -964,12 +969,24 @@ extension AppViewModel {
         if followed.isPaid == nil {
             if let paymentHash = followed.paymentHash {
                 endPendingPayment(SendSheetPendingResolution(paymentHash: paymentHash, success: isPaid))
-            } else {
+            } else if ownsContactPaymentContext(followed.context) {
                 // Its screen shows the same while Send is still on it.
-                showedPaymentEnd(isPaid: isPaid)
+                followedPayments[attemptId]?.unshownEnd = isPaid
+                return true
             }
         }
         return followedPayments[attemptId]?.isPaid == isPaid
+    }
+
+    /// Tells the ends left to a screen of Send that is gone without having shown them.
+    private func tellUnshownEnds() {
+        for (attemptId, followed) in followedPayments where !ownsContactPaymentContext(followed.context) {
+            guard let isPaid = followed.unshownEnd else { continue }
+            followedPayments[attemptId]?.unshownEnd = nil
+            guard followed.isPaid != isPaid else { continue }
+            followedPayments[attemptId]?.isPaid = isPaid
+            PaykitAppOutcomeEffects.show(isPaid ? .paid : .failed)
+        }
     }
 
     /// Fails a pending send whose payment can no longer settle, as the payment's own failure event would.
