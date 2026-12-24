@@ -252,7 +252,12 @@ final class PaykitSendTests: XCTestCase {
             host.answer = .success(PaykitPayment(result: result, attempt: nil))
             for isShown in [true, false] {
                 do {
-                    _ = try await send.pay(usdt: usdtQuote, isShown: { isShown }, onOpen: { XCTFail("\(result) opened \($0)") })
+                    _ = try await send.pay(
+                        usdt: usdtQuote,
+                        for: UsdtSendSession(),
+                        isShown: { isShown },
+                        onOpen: { XCTFail("\(result) opened \($0)") }
+                    )
                     XCTFail("\(result) counts as sent, shown: \(isShown)")
                 } catch {
                     XCTAssertEqual(error is CancellationError, !isShown, "\(result) says why only where Send still has the payment")
@@ -266,7 +271,12 @@ final class PaykitSendTests: XCTestCase {
         for result in sent {
             host.answer = .success(PaykitPayment(result: result, attempt: nil))
             for isShown in [true, false] {
-                let payment = try await send.pay(usdt: usdtQuote, isShown: { isShown }, onOpen: { XCTFail("\(result) opened \($0)") })
+                let payment = try await send.pay(
+                    usdt: usdtQuote,
+                    for: UsdtSendSession(),
+                    isShown: { isShown },
+                    onOpen: { XCTFail("\(result) opened \($0)") }
+                )
                 XCTAssertEqual(payment.result, result, "It is never offered for another swipe, shown: \(isShown)")
             }
         }
@@ -283,7 +293,7 @@ final class PaykitSendTests: XCTestCase {
             for isShown in [true, false] {
                 var opened: [SendRoute] = []
                 do {
-                    _ = try await send.pay(usdt: usdtQuote, isShown: { isShown }, onOpen: { opened.append($0) })
+                    _ = try await send.pay(usdt: usdtQuote, for: UsdtSendSession(), isShown: { isShown }, onOpen: { opened.append($0) })
                     XCTFail("\(result) counts as sent, shown: \(isShown)")
                 } catch {
                     XCTAssertTrue(error is CancellationError, "\(result), shown: \(isShown): \(error)")

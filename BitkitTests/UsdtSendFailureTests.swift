@@ -119,7 +119,7 @@ final class UsdtSendFailureTests: XCTestCase {
             let end = try await payRequest(in: app, core: CountingUsdtWallet(noPointer: .init()), sendPayment: { quote in
                 let context = try XCTUnwrap(app.contactPaymentContext)
                 _ = try await PaykitSend(context: context, host: host, effects: effects)
-                    .pay(usdt: quote, isShown: { app.ownsContactPaymentContext(context) }, onOpen: { _ in })
+                    .pay(usdt: quote, for: UsdtSendSession(), isShown: { app.ownsContactPaymentContext(context) }, onOpen: { _ in })
             })
 
             XCTAssertEqual(host.paid.count, 1, "\(result)")
@@ -165,7 +165,9 @@ final class UsdtSendFailureTests: XCTestCase {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = UIHostingController(
             rootView: UsdtSendView(
-                onDetails: { _ in }, onSubmitted: { isSubmitted = true }, initialRecipient: "recipient", initialAmount: "1", embedded: true,
+                session: UsdtSendSession(), onDetails: { _ in }, onSubmitted: { isSubmitted = true }, initialRecipient: "recipient",
+                initialAmount: "1",
+                embedded: true,
                 paymentContext: context,
                 quotePayment: { recipient, _, _ in
                     whileQuoting()
