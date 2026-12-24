@@ -473,6 +473,45 @@ final class BackupServiceTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testAChangeWhileAnAddressIsBackedUpIsNotWaitedFor() async throws {
+        let uploads = Uploads()
+        let running = OSAllocatedUnfairLock<BackupService?>(initialState: nil)
+        let service = try BackupService(defaults: makeIsolatedDefaults(), backupData: { _ in Data("recorded".utf8) }, uploadBackup: { key, data in
+            await uploads.add(key, data)
+            running.withLock { $0 }?.markBackupRequired(category: .wallet)
+        })
+        running.withLock { $0 = service }
+
+        let isBackedUp = await service.backUpWalletBeforeSending(within: .seconds(60))
+
+        XCTAssertTrue(isBackedUp)
+        let keys = await uploads.keys
+        XCTAssertEqual(keys, [BackupCategory.wallet.rawValue])
+        XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired, "The change is backed up later")
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
+    func testAnEarlierBackupWithoutAnAnswerHoldsNoAddressBack() async throws {
+        let started = expectation(description: "An earlier backup is under way")
+        let (answer, release) = AsyncStream<Void>.makeStream()
+        let service = try BackupService(defaults: makeIsolatedDefaults(), backupData: { _ in Data("before".utf8) }, uploadBackup: { _, _ in
+            started.fulfill()
+            for await _ in answer {}
+        })
+        let earlier = Task { await service.triggerBackup(category: .wallet) }
+        await fulfillment(of: [started], timeout: 5)
+
+        let isBackedUp = await service.backUpWalletBeforeSending(within: .milliseconds(200))
+
+        XCTAssertFalse(isBackedUp)
+        XCTAssertTrue(service.getBackupStatus(category: .wallet).isRequired)
+        service.setWiping(true)
+        release.finish()
+        _ = await earlier.value
+        await service.stopObservingBackups()
+    }
+
     func testAnAddressGoesOutWithoutTheBackupServerAndItsBackupStaysDue() async throws {
         for isUnreachable in [true, false] {
             let (answer, release) = AsyncStream<Void>.makeStream()
