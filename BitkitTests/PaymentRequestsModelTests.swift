@@ -987,6 +987,22 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .receive)
     }
 
+    func testAnOpeningThatEndsStopsAskingWhereItsRequestCanBePaid() async throws {
+        host.previewDelay = .seconds(20)
+        model.open(received(1))
+        try await waits { host.previewed.count == 1 }
+        let first = model.opening?.id
+
+        model.open(received(2))
+        try await waits { host.previewed.count == 2 && host.cancelledPreviews == 1 }
+
+        model.endOpening(first)
+        XCTAssertEqual(model.opening?.request.id, received(2).id, "The end of an earlier opening leaves the new one")
+        XCTAssertEqual(model.opening?.destinations.isCancelled, false)
+        model.endOpening(model.opening?.id)
+        try await waits { host.cancelledPreviews == 2 }
+    }
+
     func testARequestThatCantBePaidLeavesTheListUp() async throws {
         host.incoming = [received(1, status: .paid)]
         await model.load()
