@@ -48,7 +48,7 @@ extension ContactsManager {
     /// The contact's name, or the shortened key; while the first contacts load runs, a saved contact's key doesn't stand
     /// in for its name. Offline no load runs, so the key shows.
     func shownName(_ counterparty: String) -> String {
-        if let contact = contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, counterparty) }) {
+        if let contact = shownContact(counterparty) {
             return contact.displayName
         }
         return isAwaitingFirstLoad && !hasLoaded ? "" : PubkyPublicKeyFormat.displayTruncated(counterparty)
@@ -79,7 +79,7 @@ struct PaymentRequestCard: View {
     @State private var isRejecting = false
 
     private var contact: PubkyContact? {
-        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, request.counterparty) }
+        contactsManager.shownContact(request.counterparty)
     }
 
     private var senderName: String {
@@ -582,7 +582,7 @@ struct PaymentRequestDetailView: View {
 
     private var contact: PubkyContact? {
         guard let request else { return nil }
-        return contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, request.counterparty) }
+        return contactsManager.shownContact(request.counterparty)
     }
 
     var body: some View {

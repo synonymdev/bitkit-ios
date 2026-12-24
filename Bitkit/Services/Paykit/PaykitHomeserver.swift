@@ -5,7 +5,8 @@ import Paykit
 /// Paykit v0.2's `WalletHomeserver` on the one Pubky grant session whose secret `sessionSecret` gives, read at each call
 /// and never restored here: the app passes `PubkySessionService`'s, the notification extension its own. The signed-in
 /// identity's files go through that session; other identities' `/pub/` files are read publicly by their `pubky://` address,
-/// and so are its own once the homeserver refuses the session: Paykit learns from them that this app was removed.
+/// and so are its own without a session or once the homeserver refuses it: Paykit learns from them that this app was removed.
+/// All else takes a session, and `restoredSessionSecret` may wait for one that is being restored.
 ///
 /// Paykit reads `Unavailable` and `Refused` as "nothing was sent", so a write that may have applied answers `Timeout`.
 /// It starts another write to a path once the call for the earlier one returned, so no call returns before its request is
@@ -14,12 +15,14 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     static let maxReadBytes: UInt64 = 5 * 1024 * 1024
 
     private let sessionSecret: (String) async -> String?
+    private let restoredSessionSecret: (String) async -> String?
     private let deleteOwnFile: (_ secret: String, _ path: String) async throws -> Void
     private let getOwnFile: (_ secret: String, _ path: String) async throws -> Data?
     private let getPublicFile: (_ uri: String) async throws -> Data?
 
     init(
         sessionSecret: @escaping (String) async -> String?,
+        restoredSessionSecret: ((String) async -> String?)? = nil,
         deleteOwnFile: @escaping (_ secret: String, _ path: String) async throws -> Void = {
             try await pubkySessionDelete(sessionSecret: $0, path: $1)
         },
@@ -31,6 +34,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         }
     ) {
         self.sessionSecret = sessionSecret
+        self.restoredSessionSecret = restoredSessionSecret ?? sessionSecret
         self.deleteOwnFile = deleteOwnFile
         self.getOwnFile = getOwnFile
         self.getPublicFile = getPublicFile
@@ -40,7 +44,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
         let publicKey = try Self.publicKey(identity)
         let isPublic = path.hasPrefix("/pub/")
         do {
-            if let secret = await sessionSecret(publicKey) {
+            if let secret = await isPublic ? sessionSecret(publicKey) : restoredSessionSecret(publicKey) {
                 do {
                     return try await getOwnFile(secret, path)
                 } catch let error as PubkyError where isPublic && Self.isSessionRefused(error) {
@@ -85,7 +89,7 @@ final class PaykitHomeserver: WalletHomeserver, @unchecked Sendable {
     }
 
     private func ownSessionSecret(_ identity: Data) async throws -> String {
-        guard let secret = try await sessionSecret(Self.publicKey(identity)) else { throw HomeserverError.Refused }
+        guard let secret = try await restoredSessionSecret(Self.publicKey(identity)) else { throw HomeserverError.Refused }
         return secret
     }
 

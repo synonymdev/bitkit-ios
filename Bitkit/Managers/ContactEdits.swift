@@ -105,26 +105,29 @@ struct ContactEdits {
     }
 }
 
-/// The signed-in identity's contacts as last listed, each with the last name seen, or none while its profile was never
-/// read. Signing out forgets them.
+/// The signed-in identity's contacts as last listed, each with the last name and picture seen, or none while its profile was
+/// never read. Signing out forgets them.
 struct RememberedContacts {
     static let key = "pubkyRememberedContacts"
 
     private struct Stored: Codable {
         let owner: String
         let names: [String: String?]
+        var images: [String: String]?
     }
 
-    func names(of owner: String) -> [String: String?] {
+    func contacts(of owner: String) -> [String: (name: String?, imageUrl: String?)] {
         guard let stored = UserDefaults.standard.data(forKey: Self.key).flatMap({ try? JSONDecoder().decode(Stored.self, from: $0) }),
               PubkyPublicKeyFormat.matches(stored.owner, owner)
         else { return [:] }
-        return stored.names
+        return stored.names.reduce(into: [:]) { $0[$1.key] = ($1.value, stored.images?[$1.key]) }
     }
 
     func save(_ contacts: [PubkyContact], of owner: String) {
         let names = contacts.map { ($0.publicKey, $0.displayName == $0.profile.truncatedPublicKey ? nil : $0.displayName) }
-        guard let data = try? JSONEncoder().encode(Stored(owner: owner, names: Dictionary(names) { first, _ in first })) else { return }
+        let images = contacts.compactMap { contact in contact.profile.imageUrl.map { (contact.publicKey, $0) } }
+        let stored = Stored(owner: owner, names: Dictionary(names) { first, _ in first }, images: Dictionary(images) { first, _ in first })
+        guard let data = try? JSONEncoder().encode(stored) else { return }
         UserDefaults.standard.set(data, forKey: Self.key)
     }
 }

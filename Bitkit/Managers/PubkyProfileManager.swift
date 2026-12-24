@@ -2102,6 +2102,12 @@ class PubkyProfileManager: ObservableObject {
         try await PaykitWalletService.openBeforeProfileDeletion()
     }
 
+    /// Opens the Paykit wallet at launch before the session is restored, if this phone enrolled it; a test seam.
+    static var startEnrolledPaykitWallet: @MainActor () -> Void = {
+        guard !Env.isUnitTest else { return }
+        Task.detached { await PaykitWalletService.shared.startEnrolled() }
+    }
+
     /// Publishes where anyone can pay, which waits for the profile of a new pubky; a test seam.
     static var publishPublicEndpoints: @MainActor () -> Void = {
         guard !Env.isUnitTest else { return }

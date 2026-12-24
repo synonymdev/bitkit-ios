@@ -328,6 +328,8 @@ actor PubkySessionService {
         var startRepublish: @Sendable (_ publicKey: String?) -> Void
         var activateCachedIdentity: @Sendable (_ publicKey: String, _ previousPublicKey: String?) async -> Void
         var startPaykitWallet: @Sendable () async -> Void
+        /// Opens the Paykit wallet this phone enrolled before, while the session is still being restored.
+        var startEnrolledPaykitWallet: @Sendable () async -> Void = {}
         /// Stores the identity's secret key; a test seam.
         var saveSecretKey: @Sendable (Data) throws -> Void = { try Keychain.upsert(key: .pubkySecretKey, data: $0) }
         /// Called when a caller joins a client setup already under way rather than starting one; a test seam.
@@ -368,7 +370,8 @@ actor PubkySessionService {
             revoke: { try await BitkitCore.pubkyRevokeGrantSession(sessionSecret: $0, clientId: PubkySessionService.clientID) },
             startRepublish: { PubkyIdentityRepublisher.shared.startRepublish(publicKey: $0) },
             activateCachedIdentity: { await PubkyProfileManager.activateCachedIdentity(publicKey: $0, previousPublicKey: $1) },
-            startPaykitWallet: { await PubkyProfileManager.startPaykitWallet() }
+            startPaykitWallet: { await PubkyProfileManager.startPaykitWallet() },
+            startEnrolledPaykitWallet: { await PubkyProfileManager.startEnrolledPaykitWallet() }
         )
     }
 
@@ -385,6 +388,11 @@ actor PubkySessionService {
     /// The last sign-in change. Restores, sign-ins, sign-ups, activations, sign-outs and forgets run one at a time in call
     /// order, each reading the session the one before left.
     private var signInChanges: Task<Void, Never>?
+    /// The restore at launch, which the Paykit wallet doesn't wait for. A later one follows a restore that failed, so the wallet
+    /// waits for its answer.
+    private var firstRestore: (hasBegun: Bool, isRunning: Bool) = (false, false)
+    /// The last restore got no answer, as without a connection, so the next one asks again.
+    private var isRestoreDeferred = false
     private var isWalletWipeRunning = false
     /// Sign-outs, discards and local resets in progress. While one runs nothing signs in, persists a session or opens the
     /// Paykit wallet, so a start that races the teardown cannot bring the identity back.
@@ -436,6 +444,24 @@ actor PubkySessionService {
         return session.sessionSecret
     }
 
+    /// As `sessionSecret(for:)`, for what only a session can do: without one it waits for the sign-in change under way, such as
+    /// the restore at launch, while the wallet that asks is open. A close waits for the wallet's calls, and a sign-out or wipe
+    /// closes it, so none of them may wait here for a restore without an answer or for themselves.
+    func restoredSessionSecret(for rawPublicKey: String, while isWalletOpen: @escaping @Sendable () -> Bool) async -> String? {
+        if session == nil, let change = signInChanges {
+            _ = await withDeadline(until: {
+                while isWalletOpen(), !self.isTeardownRunning {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }) { await change.value }
+        }
+        return sessionSecret(for: rawPublicKey)
+    }
+
+    var isFirstRestoreRunning: Bool {
+        firstRestore.isRunning
+    }
+
     /// Whether a session is stored that this launch hasn't opened.
     func isSessionUnopened() -> Bool {
         session == nil && (try? Keychain.loadString(key: .paykitSession))?.isEmpty == false
@@ -473,12 +499,19 @@ actor PubkySessionService {
             // Read inside the change: a session another change activated first is the one stored now, and restores as is.
             let savedSessionSecret = try Keychain.loadString(key: .paykitSession)
             let storedSecretKeyHex = PubkyProfileManager.activeSecretKeyHex()
-            return await PubkyProfileManager.resolveSessionInitialization(
+            self.firstRestore = (true, !self.firstRestore.hasBegun && savedSessionSecret?.isEmpty == false)
+            defer { self.firstRestore.isRunning = false }
+            if self.firstRestore.isRunning {
+                await self.backend.startEnrolledPaykitWallet()
+            }
+            let result = await PubkyProfileManager.resolveSessionInitialization(
                 savedSessionSecret: savedSessionSecret,
                 storedSecretKeyHex: storedSecretKeyHex,
                 importSession: { try await self.importSession(secret: $0, secretKeyHex: storedSecretKeyHex, epoch: epoch) },
                 signInWithSecretKey: { try await self.signInNow(secretKeyHex: $0, epoch: epoch).sessionSecret }
             )
+            self.isRestoreDeferred = result == .restorationDeferred
+            return result
         }
     }
 
@@ -576,6 +609,26 @@ actor PubkySessionService {
                 guard PaykitWalletService.heldSecretKeyHex() == secretKeyHex else { throw PubkyServiceError.identityChanged }
             }
             _ = try await self.signInNow(secretKeyHex: secretKeyHex, epoch: epoch, startsPaykitWallet: false)
+        }
+    }
+
+    /// `ensureDispatchSession` for a wallet that opened before its session: throws `CancellationError` while the stored session
+    /// couldn't be asked, and when a sign-out or wipe runs, which closes the wallet itself.
+    func ensureSessionOfOpenWallet(secretKeyHex: String) async throws {
+        let epoch = teardownEpoch
+        await signInChanges?.value
+        // Signing in now would leave the stored session behind on the homeserver.
+        if session == nil, isRestoreDeferred, try Keychain.loadString(key: .paykitSession)?.isEmpty == false {
+            throw CancellationError()
+        }
+        do {
+            try await ensureDispatchSession(secretKeyHex: secretKeyHex)
+            guard let session, Self.holdsEach(of: Self.dispatchCapabilities, in: session.capabilities) else {
+                throw PubkyError.InvalidCapabilities(reason: "The session lacks the Dispatch paths")
+            }
+        } catch {
+            guard epoch == teardownEpoch, !isTeardownRunning else { throw CancellationError() }
+            throw error
         }
     }
 

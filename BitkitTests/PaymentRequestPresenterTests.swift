@@ -171,6 +171,15 @@ final class PaymentRequestPresenterTests: XCTestCase {
         PaymentRequestPresenter(host: host, shown: store.requests)
     }
 
+    /// The wallet opens, and lists its requests, before its identity is signed in.
+    func testARequestOpenedBeforeTheSignInStaysInSend() {
+        let preparation = PaymentRequestPreparation(request: request, identity: identity)
+
+        XCTAssertEqual(preparation.visibleRequest(identity: identity, paymentContext: nil)?.id, request.id)
+        XCTAssertNil(preparation.visibleRequest(identity: nil, paymentContext: nil), "A sign-out closed the wallet")
+        XCTAssertNil(preparation.visibleRequest(identity: otherIdentity, paymentContext: nil))
+    }
+
     /// A scene with an active session and a read under it.
     private func readyScene() -> Scene {
         let scene = Scene(store: store)
@@ -179,31 +188,30 @@ final class PaymentRequestPresenterTests: XCTestCase {
         return scene
     }
 
-    func testAReadBeforeTheSessionPresentsOnlyAfterTheWokenRead() async {
+    func testAReadBeforeTheSessionPresentsOnceTheSessionIsThere() async {
         let host = FakeHost(answers: [[request], [request], [request]])
         let presenter = makePresenter(host)
         let scene = Scene(store: store)
         let feedReads = PaykitFeedReads()
 
-        // A read before the session, by a wallet the sign-in reopened, counts for nothing.
+        // The read of a wallet that was opened again since counts for nothing.
         feedReads.opened(identity: identity)
         feedReads.read()
         feedReads.opened(identity: identity)
+        scene.session = identity
+        scene.lastFeedReadIdentity = feedReads.lastReadIdentity
+        await presenter.presentIfReady(scene.live)?.value
+        XCTAssertEqual(scene.shown, [], "No read of this wallet yet")
+
+        scene.session = nil
+        feedReads.read()
         scene.lastFeedReadIdentity = feedReads.lastReadIdentity
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [], "No session yet")
 
         scene.session = identity
-        XCTAssertTrue(feedReads.takeWake(identity: identity), "The session's activation wakes the feed")
-        XCTAssertFalse(feedReads.takeWake(identity: identity), "Once")
         await presenter.presentIfReady(scene.live)?.value
-        XCTAssertEqual(scene.shown, [], "No read under the session's identity yet")
-
-        feedReads.read()
-        scene.lastFeedReadIdentity = feedReads.lastReadIdentity
-        await presenter.presentIfReady(scene.live)?.value
-        XCTAssertEqual(scene.shown, [request.id], "The woken read presents")
-        XCTAssertFalse(feedReads.takeWake(identity: identity), "A read under it needs no wake")
+        XCTAssertEqual(scene.shown, [request.id], "It takes no further read")
     }
 
     func testARequestAnAllowanceMayStillPayOpensOnlyOnceItIsTheUsers() async {

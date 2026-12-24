@@ -3,7 +3,7 @@ import Foundation
 /// The passes over what waits to be sent to contacts, beside the feed and what the user does, so neither waits for one: looking up
 /// contacts who can't be reached takes seconds each.
 final class PaykitSendPasses: @unchecked Sendable {
-    private let screenReads: PaykitScreenReads
+    let screenReads: PaykitScreenReads
     private let lock = NSLock()
     private var asked: AsyncStream<Void>.Continuation?
 
@@ -48,7 +48,7 @@ final class PaykitScreenReads: @unchecked Sendable {
     private var waits: [UUID: (change: Int, end: AsyncStream<Void>.Continuation)] = [:]
     private var observer: NSObjectProtocol?
 
-    /// `limit` is how long a list that doesn't end its read can hold up the sending.
+    /// `limit` is how long a list that doesn't end its read can hold up what waits for it.
     init(limit: Duration = .seconds(2)) {
         self.limit = limit
         observer = NotificationCenter.default.addObserver(
