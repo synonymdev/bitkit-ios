@@ -423,6 +423,19 @@ final class PaykitStoreBackupsTests: XCTestCase {
         XCTAssertTrue(PaykitWalletPause.shared.stands)
     }
 
+    func testABackupOfAWalletThatWasReplacedMeanwhilePausesNothing() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let backups = launch()
+        let wallet = FakeBackupWallet(failures: [WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))])
+        // Another wallet opens.
+        await wallet.set(duringBackup: { PaykitWalletPause.shared.set(false) })
+        try await backups.received(wallet, cursor: cursor(1))
+
+        _ = try await backups.take()
+
+        XCTAssertFalse(PaykitWalletPause.shared.stands)
+    }
+
     func testEventsTooLargeForABackupAreAcknowledgedOnce() async throws {
         let tooLarge = WalletError.NotSent(failure: PaykitFakeFailure(code: "duties_too_large"))
         let handled = WalletEvent(id: Data([7]), owners: [], data: .other)

@@ -33,6 +33,7 @@ final class PaykitContactListsTests: XCTestCase {
         private var waiting: [ListWaitingForEndpoints] = []
         private var failures: [Error] = []
         private var isPaused = false
+        private var duringWithdrawal: (@Sendable () -> Void)?
         private var held: [PrivateListEndpoint]?
         private var withdrawalFailures: [Error] = []
         private var onPublish: (() -> Void)?
@@ -112,8 +113,13 @@ final class PaykitContactListsTests: XCTestCase {
             isPaused = true
         }
 
+        func set(duringWithdrawal: @escaping @Sendable () -> Void) {
+            self.duringWithdrawal = duringWithdrawal
+        }
+
         func withdrawListFrom(recipient: Data) async throws {
             withdrawn.append(recipient)
+            duringWithdrawal?()
             if isPaused {
                 throw WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
             }
@@ -1711,6 +1717,20 @@ final class PaykitContactListsTests: XCTestCase {
         await lists.withdrawAll(wallet)
         let asked = await wallet.withdrawn
         XCTAssertEqual(asked.count, 1, "The first refusal ends it")
+    }
+
+    func testAWithdrawalThatOutlivesItsWalletPausesNothing() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.standStill()
+        // The sign-out no longer waited, and the wallet of the next sign-in opens.
+        await wallet.set(duringWithdrawal: { PaykitWalletPause.shared.set(false) })
+
+        await lists.withdrawAll(wallet)
+
+        XCTAssertFalse(PaykitWalletPause.shared.stands)
     }
 
     func testAContactGetsANewListOnceThisPhoneCarriesOnAgain() async throws {

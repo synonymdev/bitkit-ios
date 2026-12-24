@@ -139,7 +139,7 @@ extension NativeWallet: PaykitBackupWallet {
             }
             return report
         } catch {
-            PaykitWalletPause.shared.isTold(by: error)
+            PaykitWalletPause.shared.isTold(by: error, at: version)
             throw error
         }
     }
@@ -262,6 +262,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
 
     /// The open wallet's state now, or nil when Paykit has none to give any more.
     func take() async throws -> Taken? {
+        let version = PaykitWalletPause.shared.version
         guard let (current, changes) = lock.withLock({ open.map { ($0, changes) } }) else { throw CancellationError() }
         guard !isPayScreenOpen else { throw Unavailable.payScreenOpen }
         do {
@@ -271,7 +272,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
             )
         } catch let error as WalletError {
             Logger.warn("Paykit's store not backed up: \(PaykitWalletService.describe(error))", context: Self.context)
-            PaykitWalletPause.shared.isTold(by: error)
+            PaykitWalletPause.shared.isTold(by: error, at: version)
             // The app left its identity or stopped, or another phone took over: what is backed up stays.
             if case .Recovery = error {
                 return nil

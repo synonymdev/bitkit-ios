@@ -38,11 +38,11 @@ final class PaykitWalletPause: Sendable {
         }
     }
 
-    /// Whether `error` is the refusal of a wallet that stands still, which it does from then on.
+    /// Whether `error` is the refusal of a wallet that stands still, which it does from then on. With a `version` as in `set`.
     @discardableResult
-    func isTold(by error: Error) -> Bool {
+    func isTold(by error: Error, at version: Int? = nil) -> Bool {
         guard Self.isRefusal(error) else { return false }
-        set(true)
+        set(true, at: version)
         return true
     }
 

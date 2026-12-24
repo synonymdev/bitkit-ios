@@ -384,10 +384,11 @@ actor PaykitContactLists {
     /// Forgets the withdrawal once Paykit kept it and delivers it by itself. False while it has to be tried again.
     @discardableResult
     private func withdrawList(of contact: String, _ wallet: PaykitContactsWallet) async -> Bool {
+        let version = PaykitWalletPause.shared.version
         do {
             try await wallet.withdrawListFrom(recipient: PaykitWalletContacts.peer(contact))
         } catch {
-            PaykitWalletPause.shared.isTold(by: error)
+            PaykitWalletPause.shared.isTold(by: error, at: version)
             Logger.warn("Private payment list not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
             // Kept before, and Paykit can't tell whether the contact got it.
             guard Self.refusalCode(error) == "list_delivery_unknown" else { return false }
