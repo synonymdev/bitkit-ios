@@ -2175,6 +2175,8 @@ struct SendConfirmationView: View {
                     paymentHash: lightningPaymentHash
                 )
             }
+            // The preparation above waits, and a link opened meanwhile would be paid in the request's place.
+            try app.ensurePaysReviewed(of: generation)
 
             if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
                 let amount = wallet.sendAmountSats ?? invoice.amountSatoshis
