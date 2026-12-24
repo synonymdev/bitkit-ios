@@ -548,7 +548,13 @@ struct PaykitAppApproval: Sendable {
         let grants = grants(signer)
         let resume = {
             let resumed = try await callSigner(signer) { try await $0.resumeAppApprovals(identitySecret: $1, grants: grants) }
-            await signer.wallet.keepSignerId(resumed.signerId)
+            switch resumed.periodicWorkError {
+            case nil, .SignerRestoreRequired:
+                await signer.wallet.keepSignerId(resumed.signerId)
+            default:
+                // As without a network, another phone may be the signer by now, whose ID the backup may hold already.
+                break
+            }
             return resumed
         }
         var resumed = try await resume()

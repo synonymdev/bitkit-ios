@@ -872,6 +872,19 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(host.keptSignerIds, [Data([9]), Data([9])], "The ID of each answer")
     }
 
+    func testTheSignerIdOfAResumeThatCannotTellWhetherThisPhoneStillSignsIsNotKept() async {
+        // The backup may hold the ID of another phone's signer already, which a restore needs.
+        for error in [WalletError.NotSigner, .RuntimeUnavailable] {
+            let host = FakeAppHost()
+            host.periodicWorkErrors = [error]
+
+            _ = await approval(host).resume()
+
+            XCTAssertEqual(host.calls, ["prepare", "resume"], "\(error)")
+            XCTAssertTrue(host.keptSignerIds.isEmpty, "\(error)")
+        }
+    }
+
     func testAnApprovalResumedBeforeTheRepairFailedStillCounts() async {
         let host = FakeAppHost()
         host.periodicWorkErrors = [.SignerRestoreRequired]

@@ -8,6 +8,7 @@ import UIKit
 /// The `NativeWallet` calls the contact lists make, so they can run against a fake.
 protocol PaykitListsWallet: PaykitContactsWallet {
     func identity() async throws -> Data
+    func appId() async throws -> Data
     func publishListTo(recipient: Data, endpoints: [PrivateListEndpoint]) async throws
     /// From the wallet's own copy, as Paykit knows it after a read of the feed. `used` is what the contact says and doesn't
     /// show that money arrived.
@@ -62,6 +63,8 @@ struct PaykitContactListRecords: Codable, Equatable {
     static let keptPaymentHashes = 100
 
     var identity: String?
+    /// Whose lists these are: another app of the identity gave its contacts none.
+    var appId: Data?
     var lists: [String: List] = [:]
     /// Removed contacts whose list Paykit still has to take back.
     var withdrawing: Set<String> = []
@@ -500,9 +503,15 @@ actor PaykitContactLists {
     private func run(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         guard await sources.isReady() else { return }
         let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
+        let appId = try await wallet.appId()
         try attempt.check()
-        if try file.load().identity != identity {
-            try file.update { $0 = PaykitContactListRecords(identity: identity) }
+        try file.update {
+            if $0.identity != identity {
+                $0 = PaykitContactListRecords(identity: identity)
+            }
+            if $0.appId != appId {
+                ($0.appId, $0.lists, $0.withdrawing) = (appId, [:], [])
+            }
         }
         try await sendFirstLists(wallet, attempt)
         removed.subtract(endedRemovals)

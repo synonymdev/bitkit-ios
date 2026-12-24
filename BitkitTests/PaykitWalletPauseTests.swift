@@ -29,6 +29,9 @@ final class PaykitWalletPauseTests: XCTestCase {
                 try await restore()
             },
             mayRestore: { mayRestore },
+            forgetLists: {
+                try? step("forget lists")
+            },
             restore: { backup in
                 XCTAssertEqual(backup, store)
                 try step("restore")
@@ -52,7 +55,7 @@ final class PaykitWalletPauseTests: XCTestCase {
 
     func testTheNewestBackupIsRestoredWhileTheWalletIsClosed() async {
         let result = await takeBack()
-        XCTAssertEqual(result.steps, ["fetch", "close", "restore", "open"])
+        XCTAssertEqual(result.steps, ["fetch", "close", "forget lists", "restore", "open"])
         XCTAssertNil(result.error)
     }
 
@@ -61,8 +64,8 @@ final class PaykitWalletPauseTests: XCTestCase {
             // Nothing changed yet, so the wallet stays open.
             ("fetch", ["fetch"]),
             ("close", ["fetch", "close", "open"]),
-            ("restore", ["fetch", "close", "restore", "open"]),
-            ("open", ["fetch", "close", "restore", "open"]),
+            ("restore", ["fetch", "close", "forget lists", "restore", "open"]),
+            ("open", ["fetch", "close", "forget lists", "restore", "open"]),
         ]
         for (failing, steps) in cases {
             let result = await takeBack(failing: [failing])
