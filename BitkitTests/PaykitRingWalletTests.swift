@@ -151,7 +151,11 @@ final class PaykitRingWalletTests: XCTestCase {
         addTeardownBlock {
             try await PaykitWalletService.shared.wipe()
             for (key, data) in saved {
-                if let data { try Keychain.upsert(key: key, data: data) } else { try Keychain.delete(key: key) }
+                if let data {
+                    try Keychain.upsert(key: key, data: data)
+                } else {
+                    try Keychain.delete(key: key)
+                }
             }
         }
         let (fileManager, pending) = (FileManager.default, PaykitRingWallet.pendingStorage)
