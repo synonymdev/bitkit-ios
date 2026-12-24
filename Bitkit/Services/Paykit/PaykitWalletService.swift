@@ -120,8 +120,10 @@ final class PaykitWalletService: Sendable {
     /// Paykit starts no further message after 20 seconds, and no further swap request after another 20, so only a flush that
     /// hangs takes longer.
     private static let flushLimit: Duration = .seconds(300)
-    private static let feedReads = PaykitFeedReads()
+    static let feedReads = PaykitFeedReads()
     static let lastReads = PaykitLastReads<FeedRead>()
+    /// Whether each read left no more to read at once, which the public endpoints go by.
+    private static let publications = PaykitLastReads<Bool>()
 
     /// The identity the open wallet made its last complete feed read under, whatever the screen showed meanwhile; nil
     /// from a feed's start until its first, and while the wallet stands still, so nothing opens by itself to be paid here.
@@ -167,31 +169,34 @@ final class PaykitWalletService: Sendable {
     /// Answers with what kept the wallet closed, if anything did.
     @discardableResult
     func start() async -> Error? {
-        await PaykitWalletStarts.shared.begin()
-        await Self.closeOther(in: lifecycle)
-        let failure = await lifecycle.start()
-        PaykitWalletStarts.end()
-        if let failure {
+        if let failure = await open() {
             return failure
         }
         return await checkSession()
     }
 
-    /// Closes the open wallet of another identity than `held`: one that opened before its session, which was never restored, while
-    /// the user signed in with another pubky.
-    static func closeOther(
-        in lifecycle: PaykitWalletLifecycle<some Sendable>, open: String? = openWalletIdentity, held: String? = heldIdentity()
-    ) async {
-        guard let open, let held, open != held else { return }
-        await lifecycle.shutdown(identityLeaves: true)
+    /// Opens the wallet without waiting for its session.
+    @discardableResult
+    private func open() async -> Error? {
+        await PaykitWalletStarts.shared.begin()
+        defer { PaykitWalletStarts.end() }
+        return await lifecycle.start()
+    }
+
+    /// Whether the open wallet is another identity's than the one signed in now: one that opened before its session, which was
+    /// never restored, while the user signed in with another pubky.
+    static func isOfAnother(open: String? = openWalletIdentity, held: String? = heldIdentity()) -> Bool {
+        guard let open, let held else { return false }
+        return !PubkyPublicKeyFormat.matches(open, held)
     }
 
     /// Closes the open wallet once its session answers that there is none for it, and answers with that.
     @discardableResult
     private func checkSession() async -> Error? {
         await lifecycle.check {
-            // Pubky Ring granted the session of the others, which open with that one.
-            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), state.ringSession == nil,
+            // Pubky Ring granted the session of the others, which open with that one. The session of an identity signed in since
+            // says nothing about this wallet, which that one's start closes.
+            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), state.ringSession == nil, !Self.isOfAnother(),
                   let secretKeyHex = Self.heldSecretKeyHex(),
                   try await Self.hasSession({ try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }),
                   Self.feedReads.takeMissingSession()
@@ -299,12 +304,24 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Opens the wallet if the sign-in didn't, and has what follows a read of the feed go by the last one again: only while the node
-    /// runs can the payment method tell which payments arrived or are still open.
-    func nodeStarted() async {
-        await start()
+    /// runs can the payment method tell which payments arrived or are still open, and whether the public invoice was paid. None of
+    /// that waits for the session.
+    func nodeStarted(checkSession: @escaping @Sendable () async -> Void = { await shared.checkSession() }) async {
+        await open()
+        Task { await checkSession() }
         Self.lastReads.followAgain()
+        Self.publications.followAgain()
         PaykitPaymentResumes.shared.nodeStarted()
         PaykitAttemptLookups.shared.attemptMayHaveChanged()
+    }
+
+    /// Whether `failure` kept the wallet closed only because a server couldn't be reached or has to be waited for.
+    static func couldNotReach(_ failure: Error) -> Bool {
+        switch failure {
+        case WalletError.RetryLater: true
+        case let WalletError.OutcomeUnknown(failure): failure.code() == "transport_no_answer"
+        default: BackupService.isTemporaryBackupFailure(failure)
+        }
     }
 
     /// Whether `error` proves that the identity's signer removed this app: the one place that decides it. Only `app_removed`
@@ -454,6 +471,22 @@ final class PaykitWalletService: Sendable {
         await PaykitPublicEndpoints.shared.sync(wallet, in: attempt)
     }
 
+    /// Opens the wallet before its profile is deleted, as only the open one tells which subscriptions still run. Throws while
+    /// one that opened on this phone before stays closed just because a server can't be reached, or doesn't open in time. One
+    /// that can't be opened here for another reason keeps nobody from deleting the profile.
+    static func openBeforeProfileDeletion(
+        isEnrolled: () -> Bool = { heldIdentity().flatMap { enrollment(of: $0) }?.appId != nil },
+        within timeout: Duration = .seconds(30),
+        start: @escaping () async -> Error? = { await shared.start() }
+    ) async throws {
+        let answer = await withDeadline(timeout) { await start() }
+        guard isEnrolled() else { return }
+        guard let answer else { throw PaykitRequestsError.walletUnavailable }
+        if let failure = answer, couldNotReach(failure) {
+            throw failure
+        }
+    }
+
     /// Carries on here with the wallet another phone took over. Only the user's tap calls it.
     func useThisPhone() async throws {
         guard let identity = Self.heldIdentity(), let enrollment = Self.enrollment(of: identity) else {
@@ -510,6 +543,14 @@ final class PaykitWalletService: Sendable {
             openSigningWallet.withLock { $0 }?.close()
             _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
         },
+        leaving: {
+            // Neither its requests nor its contacts' names show from here on, however long the rest takes.
+            feedReads.closed()
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
+        },
+        isOfAnother: { isOfAnother() },
+        otherClosed: { await forgetIdentityState() },
         feed: { wallet, attempt in
             let finishRestore = unfinishedRestore.withLock { finish in
                 defer { finish = nil }
@@ -1012,7 +1053,7 @@ final class PaykitWalletService: Sendable {
         await withTaskGroup(of: Void.self) { beside in
             if !PaykitWalletPause.shared.stands {
                 let reads = lastReads.start()
-                let publications = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()
                 let asks = passes.start()
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
@@ -1023,21 +1064,22 @@ final class PaykitWalletService: Sendable {
                     guard !Task.isCancelled else { return }
                     await followPayments(of: wallet, resumes, isNodeRunning: isNodeRunning)
                 }
-                beside.addTask { await publish(after: publications.stream, wallet, attempt: attempt) }
+                beside.addTask { await publish(after: publishable, wallet, attempt: attempt) }
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
                     if let read {
                         lastReads.ended(read)
                         firstRead.continuation.finish()
                     }
-                    publications.continuation.yield(read != nil)
+                    publications.ended(read != nil)
                 }
                 beside.cancelAll()
                 // The next feed doesn't join a wait on this one.
                 feedWaker.reset()
             }
-            if PaykitWalletPause.shared.stands, !Task.isCancelled {
-                await standStill(wallet)
-            }
+        }
+        // Only now, as a Paykit call goes on when its task is cancelled, and what follows it could remind and pay again.
+        if PaykitWalletPause.shared.stands, !Task.isCancelled {
+            await standStill(wallet)
         }
     }
 
@@ -1099,7 +1141,7 @@ final class PaykitWalletService: Sendable {
         guard !PaykitWalletPause.shared.stands else { return }
         _ = await withDeadline(flushLimit) {
             do {
-                try await wallet.flush()
+                try await PaykitWalletReads.shared.changing { try await wallet.flush() }
             } catch WalletError.Closed {
                 // Closing the wallet ends it, and the next start sends what is left.
             } catch {
