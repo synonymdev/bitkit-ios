@@ -539,7 +539,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// The reminders follow a subscription accepted, paid or cancelled here at once, not at the next `receive`, which may
     /// never come before the app is closed.
     private func refreshReminders() async {
-        await reminders { try? await self.subscriptions() }
+        await reminders {
+            // The phone that took over reminds of them.
+            guard !PaykitWalletPause.shared.stands else { return nil }
+            return try? await self.subscriptions()
+        }
     }
 
     /// Only the icons of the paid requests need them, so they stay as last read when they can't be read.
@@ -1658,9 +1662,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             },
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }
         )
+        // Also for those handled before one fails.
+        defer {
+            storeChanged()
+            notifyChanged()
+        }
         try await handler.handle(outcomes)
-        storeChanged()
-        notifyChanged()
     }
 
     /// What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit their own payments;
