@@ -2605,6 +2605,17 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
+    /// As while the notification extension reads a push.
+    func testAStartThatFindsTheStoreInUseIsMadeAgainByItself() async {
+        let starts = await startsThatFail([WalletError.Storage(failure: .InUse)])
+
+        await waitUntil { await starts[0].lifecycle.wallet != nil }
+
+        let wallet = await starts[0].lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet2")
+        await starts[0].lifecycle.shutdown()
+    }
+
     /// As when Dispatch limits the rate.
     func testAStartIsNotMadeAgainByItselfBeforeTheServerAllowsIt() async {
         for (asked, pause) in [(UInt64(1500), Duration.milliseconds(1500)), (10, .seconds(1))] {

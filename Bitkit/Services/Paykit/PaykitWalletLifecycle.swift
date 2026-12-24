@@ -250,9 +250,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     /// After a return unless another installation signs or only a newer Bitkit can open it, after a start only while something
-    /// can't be reached.
+    /// can't be reached or the notification extension reads a push.
     private func mayOpenLater(after failure: Error) -> Bool {
-        guard isAway else { return PaykitWalletService.couldNotReach(failure) }
+        guard isAway else { return PaykitWalletService.couldNotReach(failure) || PaykitWalletWake.isInUse(failure) }
         if case WalletError.UpdateRequired = failure {
             return false
         }
