@@ -1636,6 +1636,42 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(source.update { $0.addresses.count }, 1)
     }
 
+    func testASaveThatFailsLeavesAWithdrawalStillOwedToBeTriedAgain() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+        await receive(lists, wallet)
+        await wallet.failNextWithdrawals([Offline(), Offline()])
+        try await contacts.removeContact(publicKey: alice.publicKey)
+        await receive(lists, wallet)
+        // The next try is due while she is being saved.
+        source.update { $0.now += 60 }
+        let withdrawnDuringTheSave = OSAllocatedUnfairLock(initialState: 0)
+        await wallet.duringNextKeep {
+            await lists.passEnded()
+            let withdrawn = await wallet.withdrawn.count
+            withdrawnDuringTheSave.withLock { $0 = withdrawn }
+            throw Offline()
+        }
+
+        do {
+            try await contacts.saveContact(publicKey: alice.publicKey)
+            XCTFail("The save must fail")
+        } catch is Offline {}
+        await receive(lists, wallet)
+
+        XCTAssertEqual(source.update { $0.addresses.count }, 2, "Her next list is made beside the save")
+        XCTAssertEqual(withdrawnDuringTheSave.withLock { $0 }, 2, "Both tries from before it")
+        let withdrawn = await wallet.withdrawn.count
+        XCTAssertEqual(withdrawn, 3, "She still holds the list sent before")
+
+        try await contacts.saveContact(publicKey: alice.publicKey)
+        await lists.passEnded()
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
     func testAContactRemovedOrBlockedRightAfterTheirSaveGetsNoList() async throws {
         let alice = try key(1)
         let endings: [@Sendable (PaykitWalletContacts) async throws -> Void] = [
@@ -1855,6 +1891,10 @@ final class PaykitContactListsTests: XCTestCase {
             source.update { $0.now += 60 }
             await receive(lists, wallet)
         }
+        // Removed in another app of the identity since.
+        await wallet.set(contacts: [])
+        source.update { $0.now += PaykitContactLists.contactsReadPauseSecs }
+        await receive(lists, wallet)
 
         let (published, withdrawn) = await (wallet.published, wallet.withdrawn)
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])

@@ -66,7 +66,7 @@ struct PaykitContactListRecords: Codable, Equatable {
     /// Whose lists these are: another app of the identity gave its contacts none.
     var appId: Data?
     var lists: [String: List] = [:]
-    /// Removed contacts whose list Paykit still has to take back.
+    /// Removed contacts whose list Paykit still has to take back, until one saved again got the next.
     var withdrawing: Set<String> = []
     /// By contact, the newest last. A list that was replaced or withdrawn can still be paid until its invoice expires.
     var paymentHashes: [String: [String]] = [:]
@@ -85,7 +85,6 @@ struct PaykitContactListRecords: Codable, Equatable {
 
     mutating func give(_ list: List, to contact: String) {
         lists[contact] = list
-        withdrawing.remove(contact)
         if let hash = list.invoice?.paymentHash {
             paymentHashes[contact] = (paymentHashes[contact, default: []] + [hash]).suffix(Self.keptPaymentHashes)
         }
@@ -465,8 +464,9 @@ actor PaykitContactLists {
     /// Tries again to take back the lists of removed contacts, who could pay them until they expire.
     private func repeatWithdrawals(except contacts: [String], _ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
         for contact in try file.load().withdrawing.subtracting(contacts).sorted() {
-            // Saved or removed meanwhile, or tried a moment ago.
-            guard try file.load().withdrawing.contains(contact), !removed.contains(contact), canTry(contact) else { continue }
+            // Removed or being saved meanwhile, or tried a moment ago.
+            guard try file.load().withdrawing.contains(contact), added[contact] == nil, !removed.contains(contact), canTry(contact)
+            else { continue }
             let isKept = await withdrawList(of: contact, wallet)
             try attempt.check()
             retries[contact] = isKept ? nil : Retry(after: retries[contact], now: sources.now())
@@ -757,6 +757,8 @@ actor PaykitContactLists {
                 try file.update { records in
                     if records.lists[contact] == sent {
                         records.lists[contact]?.isSent = true
+                        // Paykit replaced the one still to be taken back.
+                        records.withdrawing.remove(contact)
                     }
                     // Paykit took the address, so it never held the list with the invoice before, which nobody can pay.
                     if sent.invoice != kept.invoice, let replaced = kept.invoice?.paymentHash {
