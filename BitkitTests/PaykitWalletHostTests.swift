@@ -883,7 +883,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         steps.feed = [.ended]
         var callsAtRemoval: [Step] = []
         var endedApps: [Data?] = []
-        let storeRemoved = {
+        let storeRemoved: (Data?) -> Void = {
             callsAtRemoval = steps.calls
             endedApps.append($0)
         }
