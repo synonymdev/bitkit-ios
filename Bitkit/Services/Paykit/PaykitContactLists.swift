@@ -635,11 +635,13 @@ actor PaykitContactLists {
         var changes: Int
         repeat {
             changes = railsChanges
+            // Right before each: the invoice may name no way in through what becomes ready while it is made.
+            let ready = await sources.rails().ready
             invoice = try await sources.newInvoice()
             try attempt.check()
+            invoice?.readyRails = ready
         } while invoice == nil && changes != railsChanges
         isUnreachable = invoice == nil
-        invoice?.readyRails = rails.ready
         return invoice
     }
 

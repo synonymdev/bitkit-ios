@@ -574,6 +574,28 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(counts, [1, 2, 2, 2])
     }
 
+    /// Only the invoice that was being made may name no way in through it.
+    func testAChannelThatBecomesReadyDuringAPassReplacesNoInvoiceMadeAfterIt() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        makeInvoices(onSpark: false, ready: ["channel"])
+        source.update {
+            $0.duringInvoice = { [source] in
+                source.update {
+                    $0.duringInvoice = nil
+                    $0.rails.ready = ["channel", "channel2"]
+                }
+                await lists.railsChanged()
+            }
+        }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes, alice.bytes])
+    }
+
     func testAnInboundThatMovesAroundTheLimitReplacesAListAtMostOnceADay() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()
