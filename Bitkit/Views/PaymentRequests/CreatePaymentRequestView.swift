@@ -569,6 +569,10 @@ struct PaymentRequestAmountView: View {
         .padding(.horizontal, 16)
         .sheetBackground()
         .navigationBarHidden(true)
+        .onAppear {
+            guard let target else { return }
+            ReceiveAddressReservationStore.prepareRequestAddressForWallet(for: target.publicKey)
+        }
         .task {
             guard !didLoadAmount else { return }
             didLoadAmount = true
@@ -699,7 +703,11 @@ struct PaymentRequestDetailsView: View {
         .disabled(isSending)
         // A swipe back mid-send would leave the screen while the request still goes out.
         .allowSwipeBack(!isSending)
-        .onAppear { isShown = true }
+        .onAppear {
+            isShown = true
+            // A request that starts with an amount opens here. Otherwise the one made for the amount screen stays.
+            ReceiveAddressReservationStore.prepareRequestAddressForWallet(for: target.publicKey)
+        }
         .onDisappear { isShown = false }
         .task {
             restrictedEndpoints = initialDraft.acceptedPaymentEndpointIdentifiers
