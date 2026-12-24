@@ -1347,6 +1347,30 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(path, [])
     }
 
+    /// Send closes for a request that is over once no payment is submitted, and only the new details tell why this one isn't paid.
+    func testAPaymentToChangedDetailsIsSubmittedUntilTheNewOnesWereAskedFor() async throws {
+        requirePinForPayments(false)
+        let wallet = savingsWallet()
+        let (setup, payment, paykit) = try (SendConfirmationTestSetup(), firstPayment(), AnsweringHost())
+        paykit.answer = .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil))
+        var isSubmitting = false
+        var submittedWhileAsking: [Bool] = []
+        let window = hostSavingsRequest(
+            wallet: wallet, setup: setup, isSubmittingPayment: Binding(get: { isSubmitting }, set: { isSubmitting = $0 }),
+            firstPayment: payment, paykit: paykit, onDestinationChanged: { _ in submittedWhileAsking.append(isSubmitting) }
+        )
+        defer { close(window) }
+
+        setup.isPending = false
+        await fulfillment(of: [wallet.started], timeout: 3)
+        wallet.resume()
+        await waitUntil { !payment.isAutomatic }
+
+        XCTAssertEqual(paykit.paid.count, 1)
+        XCTAssertEqual(submittedWhileAsking, [true])
+        XCTAssertFalse(isSubmitting)
+    }
+
     /// A contact who gets the whole balance is asked for a new amount once the fee turned out higher.
     func testAFeeAboveTheReviewedOneLeavesTheAmountOfALinkOpenedMeanwhile() async throws {
         requirePinForPayments()
@@ -1489,9 +1513,11 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         sheets: SheetViewModel? = nil,
         path: Binding<[SendRoute]>? = nil,
         setup: SendConfirmationTestSetup,
+        isSubmittingPayment: Binding<Bool> = .constant(false),
         firstPayment: SubscriptionFirstPayment?,
         hwSend: HwSendCoordinator? = nil,
         paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
+        onDestinationChanged: @escaping (ContactPaymentContext) async -> Void = { _ in },
         ownsSend: @escaping () -> Bool = { true }
     ) -> UIWindow {
         let (app, sheets) = (app ?? AppViewModel(), sheets ?? SheetViewModel())
@@ -1506,7 +1532,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         var shownPath: [SendRoute] = []
         return host(
             app: app, wallet: wallet, sheets: sheets, path: path ?? Binding(get: { shownPath }, set: { shownPath = $0 }), setup: setup,
-            hwSend: hwSend, firstPayment: firstPayment, paykit: paykit, ownsSend: ownsSend
+            isSubmittingPayment: isSubmittingPayment, hwSend: hwSend, firstPayment: firstPayment, paykit: paykit,
+            onDestinationChanged: onDestinationChanged, ownsSend: ownsSend
         )
     }
 
@@ -1530,6 +1557,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         hwSend: HwSendCoordinator? = nil,
         firstPayment: SubscriptionFirstPayment? = nil,
         paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
+        onDestinationChanged: @escaping (ContactPaymentContext) async -> Void = { _ in },
         ownsSend: @escaping () -> Bool = { true }
     ) -> UIWindow {
         // Confirm waits for a wallet that still starts.
@@ -1560,6 +1588,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 isSetupPending: isSetupPending,
                 firstPayment: firstPayment,
                 paykit: paykit,
+                onDestinationChanged: onDestinationChanged,
                 ownsSend: ownsSend
             )
         }
