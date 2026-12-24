@@ -589,7 +589,8 @@ class PubkyProfileManager: ObservableObject {
     ) async throws {
         try Self.beginSessionMutation()
         defer { Self.endSessionMutation() }
-        if let publicKey, isProfileSetupPending || AdoptedPubkyReference.current != nil {
+        // Signed in already, also when a load ended the setup while its form was open.
+        if let publicKey {
             try await createProfile(
                 publicKey: publicKey,
                 name: name,
@@ -1283,11 +1284,7 @@ class PubkyProfileManager: ObservableObject {
             status: profile?.status
         )
         commitProfile(updatedProfile)
-        let endsSetup = isProfileSetupPending
-        setProfileSetupPending(false)
-        if endsSetup {
-            Self.publishPublicEndpoints()
-        }
+        endProfileSetup()
         // The other fields are on pubky.app, so the screen shows them and a retry starts from their revision.
         if let tagsNotSavedAt {
             throw PubkyAppProfileError.tagsNotSaved(revision: tagsNotSavedAt)
@@ -1510,6 +1507,10 @@ class PubkyProfileManager: ObservableObject {
                 profile = loadedProfile
                 readOnlyProfile = nil
                 cacheProfileMetadata(loadedProfile)
+                // Created on pubky.app meanwhile. Bitkit's own copy has no revision, and is still to be published there.
+                if loadedProfile.revision != nil {
+                    endProfileSetup()
+                }
             }
         } catch PubkyServiceError.profileNotFound {
             // A profile deleted on pubky.app is set up again rather than left unreachable.
@@ -2031,6 +2032,13 @@ class PubkyProfileManager: ObservableObject {
     private func setProfileSetupPending(_ pending: Bool) {
         isProfileSetupPending = pending
         UserDefaults.standard.set(pending, forKey: Self.profileSetupPendingKey)
+    }
+
+    /// The pubky has a profile now, so the endpoints that waited for one are published.
+    private func endProfileSetup() {
+        guard isProfileSetupPending else { return }
+        setProfileSetupPending(false)
+        Self.publishPublicEndpoints()
     }
 
     private func clearAuthenticatedState(clearCachedProfile: Bool = true, clearReadOnlyProfile: Bool = true) {
