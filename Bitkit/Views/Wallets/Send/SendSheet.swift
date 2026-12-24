@@ -2141,6 +2141,7 @@ struct SendSheet: View {
                 retryRoute: retryRoute,
                 paymentRequest: paymentRequest,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                ownsSend: { ownsSendState },
                 navigationPath: $flow.navigationPath
             )
         case let .sparkWithdrawalPending(attempt):
