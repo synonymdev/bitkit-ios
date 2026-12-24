@@ -135,34 +135,55 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
     func testCallsAtOnceShareTheAddressTheyPrepareForAContact() async throws {
         let wallet = AddressWallet()
         var operations = wallet.operations
+        let (deriving, derivingContinuation) = AsyncStream<Void>.makeStream()
         let (gate, gateContinuation) = AsyncStream<Void>.makeStream()
         operations.derive = { addressType, isCurrent in
+            derivingContinuation.yield()
             for await _ in gate {}
             return try await wallet.derive(addressType, isCurrent)
         }
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: operations)
+        // The request takes the address once its backup ends, so the others have to have it before.
+        let (upload, uploadContinuation) = AsyncStream<Void>.makeStream()
+        let backUp: @Sendable () async -> Bool = {
+            for await _ in upload {}
+            return true
+        }
 
-        async let ahead: Void = store.prepareRequestAddress(for: bob, backUp: { true })
-        async let again: Void = store.prepareRequestAddress(for: bob, backUp: { true })
-        async let sent = store.newRequestAddress(for: bob) { true }
+        async let sent = store.newRequestAddress(for: bob, within: .seconds(60), backUp: backUp)
+        for await _ in deriving {
+            break
+        }
+        let (aheadAsks, aheadContinuation) = AsyncStream<Void>.makeStream()
+        let (againAsks, againContinuation) = AsyncStream<Void>.makeStream()
+        async let ahead: Void = store.prepareRequestAddress(for: bob, isCurrent: { aheadContinuation.yield(); return true }, backUp: backUp)
+        async let again: Void = store.prepareRequestAddress(for: bob, isCurrent: { againContinuation.yield(); return true }, backUp: backUp)
+        for asks in [aheadAsks, againAsks] {
+            for await _ in asks {
+                break
+            }
+        }
         async let others = store.newRequestAddress(for: carol) { true }
-        try await Task.sleep(for: .milliseconds(50))
         gateContinuation.finish()
-        _ = try await (ahead, again, sent, others)
+        _ = await (ahead, again)
+        uploadContinuation.finish()
+        _ = try await (sent, others)
 
         let given = await store.givenAddressesSnapshot()
         XCTAssertEqual(given?[bob]?.count, 1)
         XCTAssertEqual(given?[carol]?.count, 1)
     }
 
-    func testARequestMakesItsAddressWhenThePreparationItWaitedForFails() async throws {
+    func testAnAddressIsMadeWhenThePreparationWaitedForFails() async throws {
         let wallet = AddressWallet()
         var operations = wallet.operations
+        let (deriving, derivingContinuation) = AsyncStream<Void>.makeStream()
         let (gate, gateContinuation) = AsyncStream<Void>.makeStream()
         let failsFirst = OSAllocatedUnfairLock(initialState: true)
         operations.derive = { addressType, isCurrent in
+            derivingContinuation.yield()
             for await _ in gate {}
-            if failsFirst.withLock({ defer { $0 = false }; return $0 }) {
+            if failsFirst.withLock({ fails in defer { fails = false }; return fails }) {
                 throw URLError(.notConnectedToInternet)
             }
             return try await wallet.derive(addressType, isCurrent)
@@ -170,14 +191,21 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: operations)
 
         async let ahead: Void = store.prepareRequestAddress(for: bob, backUp: { true })
-        try await Task.sleep(for: .milliseconds(50))
-        async let sent = store.newRequestAddress(for: bob) { true }
-        try await Task.sleep(for: .milliseconds(50))
+        for await _ in deriving {
+            break
+        }
+        let (againAsks, againContinuation) = AsyncStream<Void>.makeStream()
+        async let again: Void = store.prepareRequestAddress(for: bob, isCurrent: { againContinuation.yield(); return true }, backUp: { true })
+        for await _ in againAsks {
+            break
+        }
         gateContinuation.finish()
-        let address = try await sent
-        await ahead
+        _ = await (ahead, again)
 
-        XCTAssertEqual(address, AddressWallet.address(0))
+        let given = await store.givenAddressesSnapshot()?[bob]?.map(\.address)
+        XCTAssertEqual(given, [AddressWallet.address(0)])
+        let sent = try await store.newRequestAddress(for: bob) { true }
+        XCTAssertEqual(sent, AddressWallet.address(0))
     }
 
     func testAnAddressGivenUpWhileItIsLookedUpIsNotPrepared() async throws {
@@ -399,6 +427,33 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         await store.clear()
 
         await eventually("the upload ended") { isEnded.withLock { $0 } }
+    }
+
+    func testAWipedWalletsFailedUploadLeavesTheNextOnesAlone() async throws {
+        var operations = AddressWallet().operations
+        operations.derive = { _, _ in .init(address: AddressWallet.address(0), index: 0) }
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: operations)
+        let (gate, gateContinuation) = AsyncStream<Void>.makeStream()
+        let isEnded = OSAllocatedUnfairLock(initialState: false)
+        await store.prepareRequestAddress(for: bob, backUp: {
+            for await _ in gate {}
+            isEnded.withLock { $0 = true }
+            return false
+        })
+        // Another phone reserved the address too, so it is given up here before the wipe.
+        await store.mergeBackup(["nativeSegwit": 0], legacyPublicAddresses: [])
+        await store.clear()
+        // The same wallet restored, which makes the same address.
+        await store.prepareRequestAddress(for: bob, backUp: { true })
+        gateContinuation.finish()
+        await eventually("the wiped wallet's upload ended") { isEnded.withLock { $0 } }
+
+        let atSend = Uploads()
+        let sent = try await store.newRequestAddress(for: bob) { await atSend.upload() }
+
+        XCTAssertEqual(sent, AddressWallet.address(0))
+        let uploadsAtSend = await atSend.count
+        XCTAssertEqual(uploadsAtSend, 0, "Its own backup was made ahead")
     }
 
     func testASendEndedDuringTheUploadLeavesTheAddressForTheNextRequest() async throws {
