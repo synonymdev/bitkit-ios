@@ -3,6 +3,7 @@ import SwiftUI
 
 /// A USDT wallet screen's send sheet, kept in the screen's route, since the app lock rebuilds the screen. Equal only to
 /// itself, so screens opened by the same link never share one.
+@Observable
 final class UsdtWalletSend: Hashable {
     /// What the payment link that opened the screen asks for, until its sheet closes; empty for a send the user starts.
     private(set) var recipient: String
@@ -120,6 +121,8 @@ struct UsdtWalletScreen: View {
                     showSend = false
                     selectedTransferId = id
                 }, initialRecipient: send.recipient, initialAmount: send.amount)
+                    // The send view takes what it pays once, so another link that comes while the sheet opens needs its own.
+                    .id([send.recipient, send.amount])
             }
         }
         .navigationDestination(isPresented: Binding(

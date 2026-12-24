@@ -228,6 +228,33 @@ final class UsdtSendSessionTests: XCTestCase {
         XCTAssertTrue(send.opensWithScreen)
     }
 
+    /// The first link's sheet can be on its way already, but no link comes in once it shows.
+    func testAnotherLinkStartsTheSheetOfTheOneStillToPayAnew() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SendingUsdtWallet(noPointer: .init())
+        let usdt = manager(for: wallet)
+        let navigation = NavigationViewModel()
+        navigation.navigate(.usdtPayment(UsdtWalletSend(recipient: Self.recipient, amount: "12.5")))
+        let window = try host(navigation: navigation, usdt: usdt, inStack: false) { LinkScreens(navigation: navigation) }
+        defer { window.isHidden = true; window.rootViewController = nil }
+        let sheet = { window.rootViewController?.presentedViewController }
+        await eventually("the first link's sheet comes") { sheet() != nil }
+
+        let other = "0x2222222222222222222222222222222222222222"
+        navigation.navigate(.usdtPayment(UsdtWalletSend(recipient: other, amount: "3.75")))
+
+        await eventually("the second link gets its quote") { wallet.quoted.last == "\(other) 3750000" }
+        let shown = await recognizedTexts(once: "3.75", name: "second-link") { sheet()?.view }
+        XCTAssertTrue(shown.contains { $0.contains(t("wallet__send_review")) }, "\(shown)")
+        XCTAssertFalse(shown.contains { $0.contains("12.5") }, "\(shown)")
+        XCTAssertTrue(usdt.isSendPresented, "No further link comes in while it shows")
+
+        let quotes = wallet.quoted
+        navigation.navigate(.usdtPayment(UsdtWalletSend(recipient: other, amount: "3.75")))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(wallet.quoted, quotes, "The same link again leaves its review as it is")
+    }
+
     func testAPaymentThatIsBeingSentStaysWhenItsSheetIsTakenAway() throws {
         for paysFromSpending in [false, true] {
             let send = UsdtWalletSend(recipient: Self.recipient, amount: "12.5")
@@ -325,7 +352,7 @@ final class UsdtSendSessionTests: XCTestCase {
     }
 
     private func host(
-        lock: AppLock = AppLock(), navigation: NavigationViewModel? = nil, inStack: Bool = true,
+        lock: AppLock = AppLock(), navigation: NavigationViewModel? = nil, usdt: UsdtWalletManager? = nil, inStack: Bool = true,
         @ViewBuilder _ view: @escaping () -> some View
     ) throws -> UIWindow {
         snapshotAppDefaultsDomain()
@@ -353,7 +380,7 @@ final class UsdtSendSessionTests: XCTestCase {
             }
         }
         window.rootViewController = UIHostingController(rootView: AppLockContent(lock: lock, content: content)
-            .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials }))
+            .environment(usdt ?? UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials }))
             .environment(PaykitPaymentRequestManager())
             .environmentObject(AppViewModel())
             .environmentObject(ContactsManager())
@@ -387,6 +414,7 @@ private final class SendingUsdtWallet: UsdtWallet, @unchecked Sendable {
     private let lock = NSLock()
     private var sent: [String] = []
     private var transfers: [UsdtTransfer] = []
+    private var quotes: [String] = []
     private var holds = false
     private var error: UsdtError?
 
@@ -397,6 +425,11 @@ private final class SendingUsdtWallet: UsdtWallet, @unchecked Sendable {
         lock.withLock { sent }
     }
 
+    /// The recipient and the amount of each quote asked for.
+    var quoted: [String] {
+        lock.withLock { quotes }
+    }
+
     var holdsFirstSend: Bool {
         get { lock.withLock { holds } }
         set { lock.withLock { holds = newValue } }
@@ -405,6 +438,20 @@ private final class SendingUsdtWallet: UsdtWallet, @unchecked Sendable {
     var sendError: UsdtError? {
         get { lock.withLock { error } }
         set { lock.withLock { error = newValue } }
+    }
+
+    override func receiveAddress() -> String {
+        "0x3333333333333333333333333333333333333333"
+    }
+
+    override func orchestraDestinations() async throws -> [UsdtDestination] {
+        []
+    }
+
+    override func quoteTransfer(recipient: String, amount: UInt64, destination: UsdtDestination) async throws -> UsdtQuote {
+        lock.withLock { quotes.append("\(recipient) \(amount)") }
+        return UsdtQuote(bridgeProvider: nil, id: recipient, recipient: recipient, destination: destination, amount: amount,
+                         receivedAmount: amount, maximumFee: 20, expiresAt: .max)
     }
 
     override func history() throws -> [UsdtTransfer] {
