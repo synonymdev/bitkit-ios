@@ -261,9 +261,15 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     private func payRequests(_ wallet: PaykitAutomaticPaymentsWallet) async throws {
         let isReconciled = lock.withLock { reconciled === wallet as AnyObject }
-        let paying = try await payingAllowances(wallet)
-        // What is there as an Allowance starts stays the user's, also what a read still under way has brought by now.
-        let requests = try await startsAny(of: paying) ? wallet.requests() : reads.requests(of: wallet)
+        // The requests first: one that arrives in between with its Allowance then waits for the next pass, instead of looking as if
+        // no Allowance covered it.
+        var requests = try await reads.requests(of: wallet)
+        var paying = try await payingAllowances(wallet)
+        if try startsAny(of: paying) {
+            // What is there as an Allowance starts stays the user's, also what a read still under way has brought by now.
+            requests = try await wallet.requests()
+            paying = try await payingAllowances(wallet)
+        }
         guard !Task.isCancelled else { return }
         // An Allowance whose answer still waits may cover them.
         if !lock.withLock({ isAnswerDeferred }) {

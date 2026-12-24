@@ -50,6 +50,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
 
         func allowances() async throws -> AllowanceList {
+            defer { listRead() }
             guard !failsNextRead else {
                 failsNextRead = false
                 throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
@@ -64,7 +65,26 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
 
         func requests() async throws -> OneTimeRequestList {
-            OneTimeRequestList(entries: listed, leftOut: leftOut.requests)
+            defer { listRead() }
+            return OneTimeRequestList(entries: listed, leftOut: leftOut.requests)
+        }
+
+        private var arrivals: (lists: Int, allowances: [AllowanceView], requests: [OneTimeRequest])?
+
+        /// What a read of the feed brings right after the Allowances and the requests were asked for `lists` times in all.
+        func bring(after lists: Int, allowances: [AllowanceView], requests: [OneTimeRequest]) {
+            arrivals = (lists, allowances, requests)
+        }
+
+        private func listRead() {
+            guard let arrivals else { return }
+            guard arrivals.lists == 1 else {
+                self.arrivals?.lists -= 1
+                return
+            }
+            self.arrivals = nil
+            set(allowances: arrivals.allowances)
+            set(requests: arrivals.requests)
         }
     }
 
@@ -673,6 +693,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await read([during, after], by: service)
 
         XCTAssertEqual(payer.payments.map(\.request), [after.id])
+    }
+
+    /// The feed is read beside a pass.
+    func testARequestThatArrivesWithItsAllowanceBetweenTheListsOfAPassIsPaid() async throws {
+        for (before, lists) in [(false, 1), (false, 2), (false, 3), (true, 1), (true, 2), (true, 3)] {
+            startOver()
+            var (earlier, accepted) = try (allowance(1), allowance(2, perPayment: 1500))
+            (earlier.acceptanceCreatedAtMs, accepted.acceptanceCreatedAtMs) = (nowMs, nowMs)
+            earlier.counterparty = try peer(4).bytes
+            pass(minutes: 1)
+            let request = try request()
+            let service = service()
+            await wallet.set(allowances: before ? [earlier] : [])
+            await wallet.bring(after: lists, allowances: before ? [earlier, accepted] : [accepted], requests: [request])
+
+            // The last pass is the one of the read that brought them.
+            for _ in 1 ... 3 {
+                await service.afterReceive(wallet, isReconciled: true).value
+            }
+
+            XCTAssertEqual(payer.payments, [Payment(request: request.id, allowance: 2, sats: 1500)], "Another one starts: \(before), after \(lists)")
+        }
     }
 
     func testWhatWasAskedForWhileAllowancesWereOffStaysTheUsersAlsoWhenItArrivesLater() async throws {
