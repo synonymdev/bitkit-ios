@@ -65,6 +65,7 @@ class PubkyProfileManager: ObservableObject {
     typealias ProfilePublisher = @Sendable (_ profile: PubkyProfileData, _ expectedIdentity: String?) async throws -> Void
     typealias AvatarUploader = @Sendable (_ jpegData: Data, _ expectedIdentity: String?) async throws -> String
     typealias ProfileDeleter = @Sendable (_ expectedIdentity: String) async throws -> Void
+    typealias ActiveSubscriptionEnds = @Sendable () async throws -> [Date?]
 
     private enum SessionInitializationMode {
         case userVisible
@@ -150,6 +151,8 @@ class PubkyProfileManager: ObservableObject {
     private let profilePublisher: ProfilePublisher
     private let avatarUploader: AvatarUploader
     private let profileDeleter: ProfileDeleter
+    /// When each subscription that still runs ends, nil for one without an end; none while no Paykit wallet is open.
+    private let activeSubscriptionEnds: ActiveSubscriptionEnds
     /// Bumped whenever a profile save starts, `profile` is written or the identity changes, so a remote read that started
     /// earlier is dropped.
     private var profileWriteGeneration = 0
@@ -215,12 +218,17 @@ class PubkyProfileManager: ObservableObject {
                 expectedIdentity: $0,
                 keepPubkyAppProfile: PubkyProfileManager.isRingAdopted(publicKey: $0)
             )
+        },
+        activeSubscriptionEnds: @escaping ActiveSubscriptionEnds = {
+            guard await PaykitWalletService.shared.nativeWallet != nil else { return [] }
+            return try await PaykitWalletRequests.shared.activeSubscriptionEnds()
         }
     ) {
         self.remoteProfileResolver = remoteProfileResolver
         self.profilePublisher = profilePublisher
         self.avatarUploader = avatarUploader
         self.profileDeleter = profileDeleter
+        self.activeSubscriptionEnds = activeSubscriptionEnds
         cachedName = UserDefaults.standard.string(forKey: Self.cachedNameKey)
         cachedImageUri = UserDefaults.standard.string(forKey: Self.cachedImageUriKey)
         cachedProfileOwner = UserDefaults.standard.string(forKey: Self.cachedProfileOwnerKey)
@@ -1367,6 +1375,7 @@ class PubkyProfileManager: ObservableObject {
         try await operation()
     }
 
+    /// Refused before anything goes while a subscription still runs, which neither side could end afterwards.
     /// `afterProfileDeleted` runs once the profile is gone, while the session and the Paykit wallet still are, before the
     /// sign-out; a failed profile delete never reaches it.
     func deleteProfile(
@@ -1387,6 +1396,8 @@ class PubkyProfileManager: ObservableObject {
     }
 
     private func deleteProfile(for session: SignedInSession, afterProfileDeleted: @MainActor () async -> Void) async throws {
+        try requireCurrentSession(session)
+        try await PaykitContactsError.requireNoActiveSubscription(activeSubscriptionEnds())
         try requireCurrentSession(session)
         let delete = profileDeleter
         try await Task.detached {

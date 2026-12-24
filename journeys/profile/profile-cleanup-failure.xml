@@ -2,12 +2,16 @@
   <description>
     Requires a disposable test identity with saved contacts and a controlled homeserver proxy.
     Never use a personal profile. The profile is deleted first, then the contacts as far as possible,
-    then Bitkit signs out. First refuse the profile deletion, also with an error whose message contains
-    404 Not Found. Then, in a fresh fixture, let the profile deletion through and refuse the removal of some contacts.
+    then Bitkit signs out. A subscription that runs with a contact, paid by either side, refuses the deletion before
+    anything goes; prepare one and end it in the disposable fixture. Then refuse the profile deletion, also with an
+    error whose message contains 404 Not Found. Then, in a fresh fixture, let the profile deletion through and refuse the removal of some contacts.
     These controls are not available in standard staging. This journey covers stopping on a failed
     profile deletion, not cross-device conditional deletion or safe manual replay of an uncertain operation.
   </description>
   <actions>
+    <action>With an active subscription, confirm profile deletion or unlink and verify the notification "Active subscriptions prevent removing this profile."; it shows the latest expiry only when every active subscription has an end</action>
+    <action>Verify no failure dialog appears and the profile, the contacts and the session are kept</action>
+    <action>End the subscription</action>
     <action>Open Edit Profile and confirm deletion with the profile deletion refused</action>
     <action>Verify failure options appear without a success notification or onboarding navigation</action>
     <action>Verify no contact was removed and the session is kept</action>

@@ -116,10 +116,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     func removeContact(publicKey: String, isStillCurrent: @escaping @Sendable () async -> Bool) async throws {
         let peer = try Self.peer(publicKey)
         let wallet = try await openWallet(while: isStillCurrent)
-        let ends = try await subscriptionEnds(publicKey)
-        guard ends.isEmpty else {
-            throw PaykitContactsError.activeSubscription(endsAt: ends.contains(nil) ? nil : ends.compactMap(\.self).max())
-        }
+        try await PaykitContactsError.requireNoActiveSubscription(subscriptionEnds(publicKey))
         try await turns.run {
             // Another may be open by its turn, and the lists kept here are then that one's.
             guard try await (openWallet() as AnyObject) === (wallet as AnyObject) else { throw PaykitContactsError.walletUnavailable }

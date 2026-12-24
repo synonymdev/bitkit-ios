@@ -813,6 +813,34 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAProfileWithARunningSubscriptionIsNotDeleted() async throws {
+        try await withEmptyIdentityStorage {
+            let end = Date(timeIntervalSince1970: 2_000_000_000)
+            let later = end.addingTimeInterval(60)
+            let cases: [(ends: [Date?], expected: Date?)] = [([nil], nil), ([end, later], later), ([end, nil], nil)]
+            for (ends, expected) in cases {
+                let manager = PubkyProfileManager(
+                    profileDeleter: { _ in XCTFail("A refused deletion must not reach profile storage") },
+                    activeSubscriptionEnds: { ends }
+                )
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+                let session = try XCTUnwrap(manager.currentSession)
+
+                do {
+                    try await manager.deleteProfile { XCTFail("A refused deletion keeps the contacts") }
+                    XCTFail("Expected the deletion to be refused")
+                } catch {
+                    XCTAssertEqual(error as? PaykitContactsError, .activeSubscription(endsAt: expected))
+                }
+
+                XCTAssertEqual(manager.currentSession, session)
+                XCTAssertFalse(manager.isDeletingProfile)
+            }
+        }
+    }
+
+    @MainActor
     func testARefusedAdoptionLeavesTheSessionOfTheSignedInPubkyAlone() async throws {
         try await withEmptyIdentityStorage {
             let manager = PubkyProfileManager()
