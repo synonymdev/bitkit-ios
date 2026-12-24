@@ -175,6 +175,7 @@ final class PaykitContactListsTests: XCTestCase {
     /// The Bitcoin wallet the lists are made from: every address and invoice it gives is new.
     private final class FakeSources: @unchecked Sendable {
         struct State {
+            var enrollment: PaykitEnrollmentState?
             var isReady = true
             var rails = PaykitContactLists.Rails(lightning: .ready, openChannels: [7])
             var hasRouteHints = true
@@ -216,6 +217,7 @@ final class PaykitContactListsTests: XCTestCase {
 
         var sources: PaykitContactLists.Sources {
             PaykitContactLists.Sources(
+                enrollment: { self.update { $0.enrollment } },
                 isReady: { self.update { $0.isReady } },
                 rails: { self.update { $0.rails } },
                 newInvoice: {
@@ -2245,24 +2247,32 @@ final class PaykitContactListsTests: XCTestCase {
         func senders(_ lists: PaykitContactLists) -> [Bool] {
             [alice, bob, carol].map { lists.hasSentList($0.publicKey) }
         }
+        func enroll(_ identity: Key, appId: UInt8) throws {
+            var enrollment = try PaykitEnrollmentState.fresh(identity: identity.publicKey, scopes: "")
+            enrollment.appId = Data([appId])
+            source.update { $0.enrollment = enrollment }
+        }
         let wallet = try makeWallet([alice, bob])
         let lists = makeLists()
         await receive(lists, wallet)
-        XCTAssertEqual(senders(lists), [false, false, false])
+        lists.listsReceived(from: [alice.bytes])
+        XCTAssertEqual(senders(lists), [false, false, false], "No app is installed")
 
-        await lists.listsReceived(from: [alice.bytes], wallet)
-        await lists.listsReceived(from: [bob.bytes], wallet)
+        try enroll(key(99), appId: 1)
+        lists.listsReceived(from: [alice.bytes])
+        lists.listsReceived(from: [bob.bytes])
+        XCTAssertEqual(try PaykitContactListFile(url: file).load().lists.count, 2, "Those given to them stay")
         await lists.contactRemoved(bob.publicKey, wallet: wallet)
         await lists.withdrawAll(wallet)
         await lists.takenOver()
         XCTAssertEqual(senders(makeLists()), [true, true, false], "Also once the app starts again")
 
-        let nextApp = try FakeWallet(identity: key(99).bytes, appId: Data([2]), contacts: [alice.bytes])
-        await lists.listsReceived(from: [carol.bytes], nextApp)
+        try enroll(key(99), appId: 2)
+        lists.listsReceived(from: [carol.bytes])
         XCTAssertEqual(senders(lists), [false, false, true])
 
-        let nextIdentity = try FakeWallet(identity: key(98).bytes, appId: Data([2]), contacts: [alice.bytes])
-        await lists.listsReceived(from: [bob.bytes], nextIdentity)
+        try enroll(key(98), appId: 2)
+        lists.listsReceived(from: [bob.bytes])
         XCTAssertEqual(senders(lists), [false, true, false])
     }
 

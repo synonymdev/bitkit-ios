@@ -204,6 +204,8 @@ actor PaykitContactLists {
     }
 
     struct Sources: Sendable {
+        /// Names the open wallet's identity and app from before its first read of the feed.
+        var enrollment: @Sendable () throws -> PaykitEnrollmentState?
         /// Whether the wallet can give out addresses now: its node runs and synced since it started, with the app open.
         var isReady: @Sendable () async -> Bool
         var rails: @Sendable () async -> Rails
@@ -784,12 +786,14 @@ actor PaykitContactLists {
 
     // MARK: - Reads
 
-    /// Remembers who sent this wallet a list: Paykit answers the same for a used-up list as for none at all.
-    nonisolated func listsReceived(from senders: [Data], _ wallet: PaykitListsWallet) async {
+    /// Remembers who sent this app a list: Paykit answers the same for a used-up list as for none at all. Whose it is comes from
+    /// the enrollment, since the wallet would answer only after the call that holds it.
+    nonisolated func listsReceived(from senders: [Data]) {
         guard !senders.isEmpty else { return }
         do {
-            let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
-            let appId = try await wallet.appId()
+            guard let enrollment = try sources.enrollment(), let owner = enrollment.identity, let appId = enrollment.appId else { return }
+            // Written as in a pass, which starts anew for another identity.
+            let identity = try PaykitWalletContacts.publicKey(PaykitWalletContacts.peer(owner))
             let keys = try senders.map { try Self.key(PaykitWalletContacts.publicKey($0)) }
             try file.update {
                 $0.begin(for: identity, appId: appId)
@@ -918,6 +922,7 @@ actor PaykitContactLists {
 
 extension PaykitContactLists.Sources {
     static let live = PaykitContactLists.Sources(
+        enrollment: { try KeychainPaykitEnrollmentStateStore().load() },
         isReady: { await PaykitContactLists.isWalletReady() },
         rails: { await PaykitContactLists.Rails.live() },
         newInvoice: { try await PaykitContactLists.newInvoice() },
