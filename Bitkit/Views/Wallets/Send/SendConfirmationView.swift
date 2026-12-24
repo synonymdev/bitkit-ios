@@ -36,6 +36,8 @@ struct SendConfirmationView: View {
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
     /// Shows the review of where the payment goes now, once the payee's details changed since this one.
     var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
+    /// False once a link took Send over from this review.
+    var ownsSend: () -> Bool = { true }
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: PaykitIncomingRequest.ID?
@@ -1118,7 +1120,7 @@ struct SendConfirmationView: View {
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
         let reviewedDestination = app.paykitDestination
-        guard let reviewedGeneration = app.reviewedSendGeneration, !requiresAmountReview, preparingRequest == nil,
+        guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()), !requiresAmountReview, preparingRequest == nil,
               !isRequestSetupPending, walletSwitchContext == nil, !isRouteRefused, !isAwaitingRoute,
               !prepareRequestCoinsIfNeeded(), !isPreparingOnchainSend else { throw CancellationError() }
         try await Self.requireManualCoinSelection(
