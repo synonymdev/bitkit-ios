@@ -1,6 +1,7 @@
 import BitkitCore
 import Combine
 import Foundation
+import os
 import SwiftUI
 
 enum PubkyAuthState: Equatable {
@@ -136,6 +137,8 @@ class PubkyProfileManager: ObservableObject {
     private var readOnlySignOutRevision: UUID?
     private var savedIdentityLookup: (revision: UUID, exists: Bool)?
     private static var isRingAdoptionInFlight = false
+    /// Set while a sign-in through Pubky Ring, whose wallet is open already, doesn't know yet whether the pubky has a profile.
+    private nonisolated static let isLookingForRingProfile = OSAllocatedUnfairLock(initialState: false)
     /// Changes as every sign-in, sign-out, restore and profile deletion starts.
     private(set) static var sessionRevision = UUID()
     private static var sessionMutationCount = 0
@@ -854,8 +857,11 @@ class PubkyProfileManager: ObservableObject {
         try Self.beginSessionMutation()
         let revision = Self.sessionRevision
         Self.isRingAdoptionInFlight = true
+        // The endpoints of one that is signed in are out already.
+        Self.setLookingForRingProfile(publicKey == nil)
         defer {
             Self.isRingAdoptionInFlight = false
+            Self.setLookingForRingProfile(false)
             isAdoptingRingIdentity = false
             Self.endSessionMutation()
         }
@@ -897,7 +903,13 @@ class PubkyProfileManager: ObservableObject {
             throw error
         }
 
-        return try await completeRingAdoption(publicKey: adoptedPublicKey, fetchProfile: fetchProfile)
+        let adoptedProfile = try await completeRingAdoption(publicKey: adoptedPublicKey, fetchProfile: fetchProfile)
+        if adoptedProfile != nil {
+            // The endpoints of the open wallet waited for this.
+            Self.setLookingForRingProfile(false)
+            Self.publishPublicEndpoints()
+        }
+        return adoptedProfile
     }
 
     /// What Ring's approval did for a sign-in nobody waited for any more.
@@ -1199,13 +1211,19 @@ class PubkyProfileManager: ObservableObject {
         guard revision == Self.sessionRevision else { throw CancellationError() }
         try await approveSignupWithTimeout(authorizationTimeout, operation: approveAuth)
         guard revision == Self.sessionRevision else { throw CancellationError() }
-        try await activateIdentity(registeredSession)
-        guard revision == Self.sessionRevision else { throw CancellationError() }
+        // The wallet opens with the session, and its endpoints wait until the profile is stored.
+        setProfileSetupPending(true)
+        do {
+            try await activateIdentity(registeredSession)
+            guard revision == Self.sessionRevision else { throw CancellationError() }
+        } catch {
+            setProfileSetupPending(false)
+            throw error
+        }
 
         reloadCachedProfileMetadata()
         self.publicKey = publicKey
         authState = .authenticated
-        setProfileSetupPending(true)
         Self.notifyAppStateBackupChanged()
         Self.removeV01EndpointsOnce(publicKey)
     }
@@ -2104,6 +2122,15 @@ class PubkyProfileManager: ObservableObject {
     /// `isProfileSetupPending` for callers off the main actor.
     nonisolated static var isStoredProfileSetupPending: Bool {
         UserDefaults.standard.bool(forKey: profileSetupPendingKey)
+    }
+
+    /// Whether the public endpoints wait for a profile: the pubky has none yet, or its sign-in is still looking for one.
+    nonisolated static var isAwaitingProfile: Bool {
+        isStoredProfileSetupPending || isLookingForRingProfile.withLock { $0 }
+    }
+
+    private static func setLookingForRingProfile(_ isLooking: Bool) {
+        isLookingForRingProfile.withLock { $0 = isLooking }
     }
 
     var displayName: String? {

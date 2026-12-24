@@ -1925,6 +1925,77 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(manager.isProfileSetupPending)
     }
 
+    /// The wallet opens before anything says whether the pubky has a profile. Create Profile opens only once it has none.
+    @MainActor
+    func testARingSignInPublishesNoEndpointsBeforeItsProfileIsFound() async {
+        enum SignInResult { case profile, noProfile, failure }
+        let savedReference = AdoptedPubkyReference.current
+        let savedCheck = PubkyProfileManager.isAdoptedIdentityManagedElsewhere
+        let publish = PubkyProfileManager.publishPublicEndpoints
+        defer {
+            AdoptedPubkyReference.current = savedReference
+            PubkyProfileManager.isAdoptedIdentityManagedElsewhere = savedCheck
+            PubkyProfileManager.publishPublicEndpoints = publish
+        }
+        for (result, isSignedIn) in [(SignInResult.profile, false), (.noProfile, false), (.failure, false), (.profile, true)] {
+            let name = "\(result) signed in: \(isSignedIn)"
+            await withRestoredProfileDefaults(case: name) {
+                AdoptedPubkyReference.current = nil
+                UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+                let manager = RecoveryProfileManager()
+                if isSignedIn {
+                    manager.publicKey = ringKeyA
+                }
+                let steps = TeardownEvents()
+                let note: @MainActor @Sendable (String) -> Void = { step in
+                    let isPublishing = PaykitPublicEndpoints.isPublishing(isEnabled: true)
+                    steps.record("\(step), publishing: \(isPublishing), pending: \(manager.isProfileSetupPending)")
+                }
+                PubkyProfileManager.isAdoptedIdentityManagedElsewhere = {
+                    note("wallet opened")
+                    return result == .failure
+                }
+                PubkyProfileManager.publishPublicEndpoints = { note("publish") }
+                let profile = makeProfile(publicKey: ringKeyA, name: "Alice")
+
+                do {
+                    _ = try await manager.adoptRingIdentity(
+                        pubky: ringKeyA,
+                        loadSecret: { _, _ in String(repeating: "02", count: 32) },
+                        signIn: { _ in },
+                        signOut: {},
+                        fetchProfile: { _ in
+                            await note("looked up")
+                            return result == .profile ? profile : nil
+                        }
+                    )
+                    XCTAssertNotEqual(result, .failure)
+                } catch is PubkyProfileManager.RingManagesIdentity {
+                    XCTAssertEqual(result, .failure)
+                }
+                note("done")
+
+                let expected = switch (result, isSignedIn) {
+                case (.profile, false): [
+                        "wallet opened, publishing: false, pending: false", "looked up, publishing: false, pending: false",
+                        "publish, publishing: true, pending: false", "done, publishing: true, pending: false",
+                    ]
+                case (.noProfile, _): [
+                        "wallet opened, publishing: false, pending: false", "looked up, publishing: false, pending: false",
+                        "done, publishing: false, pending: true",
+                    ]
+                case (.failure, _): ["wallet opened, publishing: false, pending: false", "done, publishing: true, pending: false"]
+                // Its endpoints are out already, and stay.
+                case (.profile, true): [
+                        "wallet opened, publishing: true, pending: false", "looked up, publishing: true, pending: false",
+                        "publish, publishing: true, pending: false", "done, publishing: true, pending: false",
+                    ]
+                }
+                XCTAssertEqual(steps.take(), expected, name)
+            }
+        }
+    }
+
     @MainActor
     func testAPubkyAnotherInstallationManagesIsLeftAsItWas() async throws {
         TeardownSeams.stub()
@@ -3242,6 +3313,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             } catch is CancellationError {}
             XCTAssertNil(manager.publicKey)
             XCTAssertEqual(manager.authState, .idle)
+            XCTAssertFalse(manager.isProfileSetupPending)
             XCTAssertFalse(UserDefaults.standard.bool(forKey: "pubky_profile_setup_pending"))
         }
         let manager = KeyDerivationProbeProfileManager()
@@ -3273,7 +3345,8 @@ final class PubkyProfileManagerTests: XCTestCase {
             )
             var events: [String] = []
             func perform(_ step: String) throws {
-                XCTAssertFalse(manager.isProfileSetupPending)
+                // The wallet opens during the activation, so its public endpoints wait for the profile from there on.
+                XCTAssertEqual(manager.isProfileSetupPending, step == "activate")
                 XCTAssertNil(manager.publicKey)
                 events.append(step)
                 if step == failingStep {
