@@ -522,6 +522,7 @@ class ContactsManager: ObservableObject {
         let contactsHost = contactsHost
         while isCurrent() {
             let revision = contactsRevision
+            let pauseVersion = PaykitWalletPause.shared.version
             do {
                 let entries = try await contactsHost.contacts()
                 guard isCurrent() else { return .dropped }
@@ -548,7 +549,7 @@ class ContactsManager: ObservableObject {
                 guard isCurrent() else { return .dropped }
                 guard contactsRevision == revision else { continue }
 
-                if PaykitWalletPause.isRefusal(error) {
+                if PaykitWalletPause.shared.isTold(by: error, at: pauseVersion) {
                     // Another phone has the wallet, and this one doesn't read them again: those it listed last are all it knows.
                     hasLoaded = true
                     if isPaykitUIEnabled() {

@@ -46,16 +46,17 @@ final class AppViewModelToastTests: XCTestCase {
 
     func testWhatAPausedWalletRefusesSaysWhy() {
         let paused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+        let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), askForPause: {})
         addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
 
         for error in [paused, Bitkit.AppError(error: paused)] as [Error] {
             ToastWindowManager.shared.hideToast()
-            AppViewModel().toast(error)
+            app.toast(error)
             XCTAssertEqual(ToastWindowManager.shared.currentToast?.title, t("subscriptions__phone_paused_title"))
             XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, t("subscriptions__phone_paused_description"))
             XCTAssertEqual(AppViewModel.toastDescription(for: error), t("subscriptions__phone_paused_description"))
         }
-        XCTAssertFalse(AppViewModel().showWalletPaused(WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))))
+        XCTAssertFalse(app.showWalletPaused(WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))))
         for isRequest in [true, false] {
             let key = PaymentRequestDisplay.refusalKey("paused", isRequest: isRequest, otherwise: "other")
             XCTAssertEqual(key, "subscriptions__phone_paused_description")
