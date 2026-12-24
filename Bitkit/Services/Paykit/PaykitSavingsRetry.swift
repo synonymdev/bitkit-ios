@@ -14,7 +14,7 @@ struct PaykitSavingsRetry {
 
     /// Whether to offer it: a transaction that may be out is only waited for.
     func isOffered(_ attempt: OnchainSendAttempt) async -> Bool {
-        guard attempt.canRetrySamePayment, await isOpen(attempt) else { return false }
+        guard attempt.canRetrySamePayment, await isOpen(attempt, among: { try await host.incomingRequests() }) else { return false }
         if attempt.status == .rejected {
             return true
         }
@@ -24,8 +24,8 @@ struct PaykitSavingsRetry {
     /// Runs right before the broadcast. Keeps the new transaction with the payment, so Paykit learns of it whichever one
     /// confirms.
     func authorize(_ attempt: OnchainSendAttempt) async throws {
-        guard let attemptId = attempt.paykitAttemptId, let txids = attempt.recoveryContext?.candidateTxids, await isOpen(attempt),
-              sends.update(attemptId, { $0.retriedTxids = txids })
+        guard let attemptId = attempt.paykitAttemptId, let txids = attempt.recoveryContext?.candidateTxids,
+              await isOpen(attempt, among: host.incomingRequestsNow), sends.update(attemptId, { $0.retriedTxids = txids })
         else { throw OnchainSendAttemptError.retryUnavailable }
     }
 
@@ -35,7 +35,7 @@ struct PaykitSavingsRetry {
         guard attempt.paykitAttemptId != nil else { return {} }
         guard let payment = payment(attempt) else { throw OnchainSendAttemptError.retryUnavailable }
         guard let paysFor = payment.paysFor else { return {} }
-        guard let request = await request(paysFor) else { throw OnchainSendAttemptError.retryUnavailable }
+        guard let request = await request(paysFor, among: host.incomingRequestsNow) else { throw OnchainSendAttemptError.retryUnavailable }
         let reviewed = host.review(request)
         return {
             if reviewed.refusal != nil {
@@ -53,14 +53,14 @@ struct PaykitSavingsRetry {
     }
 
     /// Whether the payment is undecided, not being released, and its request can still be paid.
-    private func isOpen(_ attempt: OnchainSendAttempt) async -> Bool {
+    private func isOpen(_ attempt: OnchainSendAttempt, among requests: () async throws -> [PaykitIncomingRequest]) async -> Bool {
         guard attempt.releaseApproved != true, let payment = payment(attempt), payment.state == .submitting else { return false }
         guard let paysFor = payment.paysFor else { return true }
-        guard let request = await request(paysFor) else { return false }
+        guard let request = await request(paysFor, among: requests) else { return false }
         return [.payable, .held, .beingPaid, .mayBePaid].contains(request.status) && !request.isExpired(at: Date())
     }
 
-    private func request(_ paysFor: String) async -> PaykitIncomingRequest? {
-        try? await host.incomingRequests().first { $0.id.journalKey == paysFor }
+    private func request(_ paysFor: String, among requests: () async throws -> [PaykitIncomingRequest]) async -> PaykitIncomingRequest? {
+        try? await requests().first { $0.id.journalKey == paysFor }
     }
 }

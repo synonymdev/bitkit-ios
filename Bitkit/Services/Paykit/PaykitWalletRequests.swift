@@ -396,6 +396,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return addingPaidEndpoints(listed)
     }
 
+    func incomingRequestsNow() async throws -> [PaykitIncomingRequest] {
+        reads.expire()
+        return try await incomingRequests()
+    }
+
     func listedRequests() async throws -> Set<RequestId>? {
         let wallet = try await openWallet()
         let oneTime = try await reads.requests(of: wallet)

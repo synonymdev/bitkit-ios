@@ -63,6 +63,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             PaykitWalletReads.shared.expire()
         }
 
+        /// What the answers kept for the screens don't know yet.
+        func changesUntold(requests: [OneTimeRequest], blocked: Set<Data> = []) {
+            oneTimeRequests = requests
+            self.blocked = blocked
+        }
+
         func set(payResult: PaymentResult) {
             self.payResult = payResult
         }
@@ -1414,6 +1420,58 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await expires("block") { try await contacts.blockContact(publicKey: other.publicKey, evenIfSaved: { true }, isStillCurrent: { true }) }
         try await expires("unblock") { try await contacts.saveContact(publicKey: other.publicKey) }
         try await expires("close") { await host.walletClosed() }
+    }
+
+    /// The screen offers it by the kept answer, but what goes out is checked with the wallet.
+    func testAPaymentFromSavingsIsNotSentAgainOnceTheWalletHasItsRequestCancelledOrItsPayeeBlocked() async throws {
+        let suite = "PaykitWalletRequestsTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sends = PaykitRailOnchainSends(defaults: defaults)
+        try sends.save("a1", PaykitRailOnchainSend(route: .savings, address: "bcrt1qpayee", sats: 1500, startedAt: 1))
+        let payee = try key(1).bytes
+        func request(_ status: OneTimeRequestStatus) -> OneTimeRequest {
+            var request = oneTime(payee: payee, status: status)
+            request.proposalExpiresAtMs = nil
+            return request
+        }
+        let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "a1", endpoint: "btc-regtest-p2wpkh", payload: "bcrt1qpayee", amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
+            paysFor: PaykitIncomingRequest.ID(request: request(.open).id, periodStart: nil).journalKey
+        )]))
+        let txid = String(repeating: "cd", count: 32)
+        var attempt = OnchainSendAttempt(
+            id: UUID(), walletId: "node-0", requestId: OnchainSendRequestID(
+                paymentRequestId: "a1", counterparty: PaykitLivePaymentRails.requestCounterparty, billingPeriodStartsAt: nil
+            ), orderId: nil, address: "bcrt1qpayee", amountSats: 1500, isMaxAmount: false, status: .rejected, txid: txid
+        )
+        attempt.recoveryContext = OnchainSendRecoveryContext(
+            inputs: [OnchainSendInput(txid: String(repeating: "ef", count: 32), vout: 0)], satsPerVbyte: 2, paymentIdentity: nil,
+            candidateTxids: [txid]
+        )
+        let retry = PaykitSavingsRetry(host: host(), journal: journal, sends: sends, neverReachedNetwork: { _ in false })
+        // Whether the screen offers it, and whether each of the checks before the broadcast lets it go out.
+        func allowed(_ check: () async throws -> Void) async -> [Bool] {
+            let isOffered = await retry.isOffered(attempt)
+            return await [isOffered, (try? check()) != nil]
+        }
+        // The first check only needs the request to be there still, the one right before the broadcast judges its status too.
+        let submission: () async throws -> Void = { _ = try await retry.submissionCheck(attempt) }
+        let authorization: () async throws -> Void = { try await retry.authorize(attempt) }
+        let ends: [(String, OneTimeRequestStatus, () async throws -> Void)] = [
+            ("submission", .blocked, submission), ("authorization", .blocked, authorization), ("authorization", .cancelled, authorization),
+        ]
+
+        for (name, end, check) in ends {
+            await wallet.set(blocked: [])
+            await wallet.set(requests: [request(.open)])
+            var isAllowed = await allowed(check)
+            XCTAssertEqual(isAllowed, [true, true], "\(name), before \(end)")
+
+            await wallet.changesUntold(requests: [request(end)], blocked: end == .blocked ? [payee] : [])
+            isAllowed = await allowed(check)
+            XCTAssertEqual(isAllowed, [true, false], "\(name), \(end)")
+        }
     }
 
     func testAListThatLeavesSomethingOutIsReadAgain() async throws {
