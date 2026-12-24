@@ -17,6 +17,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     /// Nil once the store was revoked.
     private var db: OpaquePointer?
     private var revoked = false
+    private var isDamageLogged = false
     private let lockDirectory: URL
     private var owners: [String: (owner: Data, fd: Int32)] = [:]
     private var backgroundTime: BackgroundTime?
@@ -48,7 +49,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
             | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
-            throw StorageError.Unavailable
+            throw failure()
         }
         // Every namespace and process shares this file, so a writer waits for another's commit or checkpoint
         // instead of failing at once with SQLITE_BUSY.
@@ -111,7 +112,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
             switch sqlite3_step(stmt) {
             case SQLITE_ROW: return column(stmt, 0)
             case SQLITE_DONE: return nil
-            default: throw StorageError.Unavailable
+            default: throw failure()
             }
         }
     }
@@ -128,7 +129,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
                 switch sqlite3_step(stmt) {
                 case SQLITE_ROW: entries.append(StoreEntry(key: column(stmt, 0), value: column(stmt, 1)))
                 case SQLITE_DONE: return entries
-                default: throw StorageError.Unavailable
+                default: throw failure()
                 }
             }
         }
@@ -174,7 +175,7 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
             } catch {
                 // A failed COMMIT may still have applied; only a rollback that succeeds proves nothing did.
                 if sqlite3_exec(db, "ROLLBACK", nil, nil, nil) == SQLITE_OK {
-                    throw StorageError.Unavailable
+                    throw error
                 }
                 throw StorageError.Unknown
             }
@@ -182,6 +183,18 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     }
 
     // MARK: - SQLite
+
+    /// What the last call to SQLite failed with. Only a damaged file stays unreadable. One that is locked, in use or can't be read
+    /// right now, a full disk and a store that was revoked all pass.
+    private func failure() -> StorageError {
+        let code = sqlite3_extended_errcode(db)
+        guard [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF) else { return .Unavailable }
+        if !isDamageLogged {
+            isDamageLogged = true
+            Logger.error("The database of Paykit's store is damaged, code \(code)", context: "PaykitWalletStore")
+        }
+        return .Corrupt
+    }
 
     /// The keys that start with a prefix, only those after a key when one is given. SQLite finds these bounds in the primary key,
     /// while a condition on a function of the key makes it read every key of the namespace.
@@ -246,16 +259,16 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         let stmt = try prepare(sql)
         defer { sqlite3_finalize(stmt) }
         try bindValues(stmt)
-        guard sqlite3_step(stmt) == SQLITE_DONE else { throw StorageError.Unavailable }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw failure() }
     }
 
     private func exec(_ sql: String) throws {
-        guard db != nil, sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw StorageError.Unavailable }
+        guard db != nil, sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw failure() }
     }
 
     private func prepare(_ sql: String) throws -> OpaquePointer? {
         var stmt: OpaquePointer?
-        guard db != nil, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw StorageError.Unavailable }
+        guard db != nil, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw failure() }
         return stmt
     }
 

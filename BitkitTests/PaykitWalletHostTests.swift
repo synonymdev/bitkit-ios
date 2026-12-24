@@ -409,6 +409,56 @@ final class PaykitWalletStoreTests: XCTestCase {
         XCTAssertEqual(try stores[1].scan(namespace: "b", prefix: Data(), after: nil, limit: 200).count, 100)
     }
 
+    func testOnlyADamagedDatabaseIsToldAsOneThatStaysUnreadable() throws {
+        let url = PaykitWalletStore.databaseUrl(in: directory)
+        let (key, owner) = (Data(repeating: 1, count: 16), Data([1]))
+        func fill() throws {
+            try? FileManager.default.removeItem(at: directory)
+            let store = try PaykitWalletStore(directory: directory)
+            XCTAssertTrue(try store.acquire(namespace: "ns", owner: owner))
+            for page in UInt8(0) ..< 40 {
+                let write = StoreWrite.put(key: key + [page], value: Data(repeating: page, count: 4000))
+                XCTAssertTrue(try store.commitIf(namespace: "ns", owner: owner, writes: [write]))
+            }
+            store.revoke()
+        }
+        func read() throws {
+            let store = try PaykitWalletStore(directory: directory)
+            defer { store.revoke() }
+            _ = try store.scan(namespace: "ns", prefix: Data(), after: nil, limit: 100)
+        }
+        func assertFails(_ name: String, isDamaged: Bool) {
+            for _ in 1 ... 2 {
+                XCTAssertThrowsError(try read(), name) {
+                    switch $0 {
+                    case StorageError.Corrupt: XCTAssertTrue(isDamaged, name)
+                    case StorageError.Unavailable: XCTAssertFalse(isDamaged, name)
+                    default: XCTFail("\(name): \($0)")
+                    }
+                }
+            }
+        }
+
+        try fill()
+        try read()
+        try Data(repeating: 7, count: 8192).write(to: url)
+        assertFails("no database", isDamaged: true)
+
+        try fill()
+        let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int)
+        let file = try FileHandle(forWritingTo: url)
+        try file.seek(toOffset: 4096)
+        try file.write(contentsOf: Data(repeating: 0xEE, count: size - 4096))
+        try file.close()
+        assertFails("damaged pages", isDamaged: true)
+
+        try fill()
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: url.path)
+        assertFails("a file that can't be opened now", isDamaged: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        XCTAssertNoThrow(try read(), "It was there all the time")
+    }
+
     func testTheStoreIsExcludedFromBackup() throws {
         _ = try PaykitWalletStore(directory: directory)
         XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
