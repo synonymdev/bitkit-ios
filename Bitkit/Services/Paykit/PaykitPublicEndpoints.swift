@@ -12,6 +12,7 @@ protocol PaykitPublicEndpointsWallet: Sendable {
     func removePublicEndpoint(identifier: String) async throws -> PublicationState
     func notices() async throws -> [WalletNotice]
     func acknowledgeNotice(id: String) async throws
+    func catchUp() async throws -> PaykitFeedReadEnd
 }
 
 extension NativeWallet: PaykitPublicEndpointsWallet {}
@@ -368,10 +369,13 @@ actor PaykitPublicEndpoints {
         return takenDown.appId == appId && PubkyPublicKeyFormat.matches(takenDown.identity, identity)
     }
 
+    /// The refusal of an edit until the feed is read to its end.
+    private static let readOwed = "record_read_owed"
     /// The refusals of an edit that no other try ends, only what a later read of the feed brings.
-    private static let waitsForRead: Set<String> = ["record_read_owed", "record_renewal_refused"]
+    private static let waitsForRead: Set<String> = [readOwed, "record_renewal_refused"]
 
     private func withdrawNow(_ wallet: PaykitPublicEndpointsWallet, generation: PaykitOpenAttempt) async {
+        var hasRead = false
         while (try? Self.check(generation)) != nil {
             do {
                 // The empty set also when the own copy is empty already: that one only says that a withdrawal was
@@ -399,10 +403,12 @@ actor PaykitPublicEndpoints {
                 if PaykitWalletPause.shared.isTold(by: error) || PaykitWalletService.isRemoved(error) || Self.isFinal(error) {
                     return
                 }
-                // Paykit read the feed for it and isn't at its end yet, or its signer has to renew the app first, so the feed of a
-                // wallet opened later makes the edit.
+                // Paykit read the feed for it and isn't at its end yet, or its signer has to renew the app first. One read of its own
+                // can get to the end; else the feed of a wallet opened later makes the edit.
                 if case let WalletError.RetryLater(failure) = error, Self.waitsForRead.contains(failure.code()) {
-                    return
+                    guard failure.code() == Self.readOwed, !hasRead, await (try? wallet.catchUp()) != nil else { return }
+                    hasRead = true
+                    continue
                 }
             }
             try? await Task.sleep(for: Self.withdrawalPause)
