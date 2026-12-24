@@ -434,7 +434,7 @@ final class PaykitWalletStoreTests: XCTestCase {
 
 final class PaykitEnrollmentFlowTests: XCTestCase {
     private enum Step: Equatable {
-        case begin, prepare, approve, restoreSigner, runSigner, accept, complete, load, restore, read
+        case begin, prepare, approve, restoreSigner, startAgain, runSigner, accept, complete, load, restore, read
     }
 
     /// The identity's account, which one installation at a time signs for, and its signer's ID.
@@ -518,6 +518,19 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         func restoreOwnSigner(identitySecret _: Data, signerId: Data) async throws -> LocalSigner {
             try run(.restoreSigner)
+            guard signerId == account.signerId else { throw WalletError.NotSigner }
+            account.signer = installation
+            account.signerId = Data([signerId[0] + 1])
+            return LocalSigner(signerId: account.signerId, cutOff: [], recordsReplaced: false)
+        }
+
+        private(set) var startedLosses: [AccountLoss?] = []
+
+        func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
+            XCTAssertEqual(identitySecret, Data([9]))
+            XCTAssertEqual(dispatchOrigin, "https://dispatch.example")
+            startedLosses.append(loss)
+            try run(.startAgain)
             guard signerId == account.signerId else { throw WalletError.NotSigner }
             account.signer = installation
             account.signerId = Data([signerId[0] + 1])
@@ -1383,6 +1396,73 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         XCTAssertEqual(steps.calls, [.begin, .prepare, .approve, .restoreSigner])
         XCTAssertEqual(old.signerId, Data([1]))
+    }
+
+    private func startAgain(_ flow: PaykitEnrollmentFlow<FakeSteps>, _ loss: AccountLoss? = nil) async throws {
+        try await flow.startAccountAgain(identitySecret: Data([9]), dispatchOrigin: "https://dispatch.example", loss: loss)
+    }
+
+    func testAnAccountStartsAgainAsTheSignerTheBackupNames() async throws {
+        let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 3, reason: .dataLost)
+        let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
+        _ = try await open(flow(steps, stateStore, backup))
+        steps.calls = []
+
+        try await startAgain(flow(steps, stateStore, backup), loss)
+
+        XCTAssertEqual(steps.calls, [.startAgain])
+        XCTAssertEqual(steps.startedLosses, [loss])
+        XCTAssertEqual(backup.saved, [Data([1]), Data([2])], "The ID the start gives is kept at once")
+        XCTAssertNil(stateStore.state?.restoredSignerId)
+    }
+
+    /// The signer of a wallet restored after the loss can't come back before, and the restore ends by the new ID.
+    func testAStartKeepsTheNewSignerIdForARestoreThatIsNotFinished() async throws {
+        let (account, backup) = (Account(), Backup())
+        _ = try await open(flow(FakeSteps(account: account), MemoryStateStore(), backup))
+        let (steps, stateStore) = (FakeSteps(account: account), MemoryStateStore())
+        let restoring = flow(steps, stateStore, backup)
+        _ = try await restoring.restore(.init(appId: Data([0xC1]), cursor: .init(generation: 3, sequence: 9), data: Data([5])))
+        // Whatever the backup got since, the restore goes by the ID it began with.
+        backup.signerId = Data([7])
+
+        try await startAgain(restoring)
+
+        XCTAssertEqual(backup.signerId, Data([2]))
+        XCTAssertEqual(stateStore.state?.restoredSignerId, Data([2]))
+        XCTAssertTrue(try restoring.isRestoring())
+        try await restoring.finishRestore(identitySecret: Data([9]), restoringSigner: PaykitOpenAttempt().restoringSigner)
+        XCTAssertEqual(backup.signerId, Data([3]))
+        XCTAssertFalse(try restoring.isRestoring())
+    }
+
+    func testAStartThatFailedKeepsTheSignerIdSoTheNextOneIsTheSame() async throws {
+        let (steps, stateStore, backup) = (FakeSteps(), MemoryStateStore(), Backup())
+        _ = try await open(flow(steps, stateStore, backup))
+        steps.killAt = .startAgain
+
+        do {
+            try await startAgain(flow(steps, stateStore, backup))
+            XCTFail("expected the start to fail")
+        } catch is Killed {}
+        XCTAssertEqual(backup.signerId, Data([1]))
+        try await startAgain(flow(steps, stateStore, backup))
+
+        XCTAssertEqual(backup.signerId, Data([2]))
+    }
+
+    /// Paykit would take signing over from whichever installation signs.
+    func testWithoutASavedSignerIdNoAccountStartsAgain() async throws {
+        let (steps, stateStore) = (FakeSteps(), MemoryStateStore())
+        _ = try await open(flow(steps, stateStore))
+        steps.calls = []
+
+        do {
+            try await startAgain(flow(steps, stateStore, Backup()))
+            XCTFail("expected a refusal")
+        } catch WalletError.SignerRestoreRequired {}
+
+        XCTAssertEqual(steps.calls, [])
     }
 
     /// After a reinstall the signer ID in the backup tells whether Bitkit is still the signer or Ring took over.

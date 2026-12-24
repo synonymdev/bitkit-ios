@@ -1113,6 +1113,11 @@ final class PaykitWalletService: Sendable {
                 keepId: { signerId in
                     guard try flow.signerIds.load() != signerId else { return }
                     try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted) { try flow.signerIds.save(signerId) }
+                },
+                startAccountAgain: { identitySecret, loss in
+                    // Pubky Ring does it for a pubky it manages.
+                    guard adopted == nil else { throw WalletError.NotSigner }
+                    try await flow.startAccountAgain(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, loss: loss)
                 }
             )
             let signingWallet = signingWallet(
