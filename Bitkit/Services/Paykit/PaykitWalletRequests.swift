@@ -1523,7 +1523,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { lastRead = FeedRead(wallet: wallet as AnyObject, end: end, at: now()) }
     }
 
-    /// Runs `read`, a `receive` of the wallet, and notes how far it read.
+    /// Runs `read`, a `receive` of the wallet, notes how far it read and stops the payments being prepared whose request it ended,
+    /// also when the next read follows at once.
     func reading(_ wallet: PaykitRequestsWallet, _ read: () async throws -> WalletReceiveReport) async rethrows -> WalletReceiveReport {
         let id = ObjectIdentifier(wallet as AnyObject)
         let (ended, cancelled) = lock.withLock {
@@ -1545,6 +1546,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if end == .complete {
             lock.withLock { keptCancels.subtract(cancelled) }
         }
+        await stopEndedPayments(wallet)
         return report
     }
 
@@ -1974,20 +1976,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return deliveries
     }
 
-    /// After a flush: a request it delivered no longer shows as being sent. The feed says nothing of a delivery, so its next read
-    /// can be long after.
+    /// After a flush: a request or receipt it delivered no longer shows as being sent. The feed says nothing of a delivery, so its
+    /// next read can be long after.
     func followDeliveries(_ wallet: PaykitRequestsWallet) async {
+        defer {
+            if lock.withLock({ areOrdersUntold }) {
+                notifyChanged()
+            }
+        }
         do {
             let ended = try await keptDeliveries(wallet).mapValues(Self.status(sending:)).filter { $0.value != .sending }
-            guard !ended.isEmpty else { return }
-            try mutateOrders { orders in
-                for index in orders.indices where orders[index].status == .sending {
-                    orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
+            if !ended.isEmpty {
+                try mutateOrders { orders in
+                    for index in orders.indices where orders[index].status == .sending {
+                        orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
+                    }
                 }
             }
-            notifyChanged()
+            try await followReceipts(wallet)
         } catch {
-            Logger.warn("Paykit requests just sent not refreshed: \(PaykitWalletService.describe(error))", context: Self.context)
+            Logger.warn("Paykit messages just sent not refreshed: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
@@ -2163,12 +2171,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let sent = try lock.withLock { try orders.load() }.flatMap { [$0.receipt].compactMap(\.self) + ($0.periodReceipts ?? []) }
         for receipt in sent where receipt.state != .sent {
             do {
-                switch try await wallet.messageDelivery(msgId: receipt.msgId) {
-                case .accepted: states[receipt.msgId] = .sent
-                case .failed: states[receipt.msgId] = .failed
+                let state: PaykitSentReceipt.State = switch try await wallet.messageDelivery(msgId: receipt.msgId) {
+                case .accepted: .sent
+                case .failed: .failed
                 // Paykit forgets a delivery long after it was accepted, and at a restore.
-                case nil: states[receipt.msgId] = receipt.state == .failed ? .failed : .sent
-                default: states[receipt.msgId] = .sending
+                case nil: receipt.state == .failed ? .failed : .sent
+                default: .sending
+                }
+                if state != receipt.state {
+                    states[receipt.msgId] = state
                 }
             } catch {
                 Logger.warn("A receipt's delivery not read: \(PaykitWalletService.describe(error))", context: Self.context)

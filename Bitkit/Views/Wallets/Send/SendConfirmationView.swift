@@ -1135,6 +1135,8 @@ struct SendConfirmationView: View {
             try await wallet.setFeeRate(speed: settings.defaultTransactionSpeed)
         }
 
+        // A link opened meanwhile has its own review, so no step of this swipe shows or approves anything for it.
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         if try await showEarlierSendIfRepeat() {
             return
         }
@@ -1144,6 +1146,7 @@ struct SendConfirmationView: View {
 
         // Validate payment and show warnings if needed
         let warnings = await validatePayment()
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
         if !warnings.isEmpty {
             let shouldProceed = try await showWarnings(warnings)
             if !shouldProceed {
@@ -1151,7 +1154,6 @@ struct SendConfirmationView: View {
             }
         }
 
-        // A link opened meanwhile is authorized on its own review.
         try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
 
         // Check if authentication is required for payments
