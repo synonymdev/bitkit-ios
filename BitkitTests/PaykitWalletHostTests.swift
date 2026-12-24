@@ -2695,6 +2695,31 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// A Paykit call goes on when its task is cancelled, and what comes after it would remind and pay again.
+    func testAWalletStandsStillOnlyOnceWhatFollowsItsLastReadHasEnded() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let wallet = FeedWallet(allowance: AllowanceView(
+            record: Data([1]), counterparty: Data(repeating: 1, count: 32), role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .accepted, consented: false
+        ))
+        wallet.events = [WalletEvent(id: Data([1]), owners: [], data: .account(event: .renewalSeen))]
+        let passes = PaykitSendPasses(screenReads: PaykitScreenReads())
+        let feed = Task { await PaykitWalletService.runFeed(wallet, attempt: PaykitOpenAttempt(), passes: passes) }
+        await fulfillment(of: [wallet.allowanceResumes, wallet.noticesRead], timeout: 5)
+        let (acknowledged, allowanceReads) = (wallet.acknowledged.count, wallet.allowanceReads)
+
+        wallet.receiveError = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+        wallet.endWait()
+        try await waitUntil { PaykitWalletPause.shared.stands }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(wallet.acknowledged.count, acknowledged, "The Allowance still resumes")
+
+        wallet.release()
+        await feed.value
+        XCTAssertEqual(wallet.acknowledged.count, acknowledged + 1)
+        XCTAssertEqual(wallet.allowanceReads, allowanceReads, "No automatic payment is looked for")
+    }
+
     /// A payment can't be looked up without the node, and Paykit holds the wallet for seconds while it resumes.
     func testPaymentsResumeOnceTheNodeRunsAndAnOpenOneAtEachRead() async throws {
         let open = PaymentEntry(

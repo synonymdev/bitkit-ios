@@ -953,9 +953,10 @@ final class PaykitWalletService: Sendable {
                 // The next feed doesn't join a wait on this one.
                 feedWaker.reset()
             }
-            if PaykitWalletPause.shared.stands, !Task.isCancelled {
-                await standStill(wallet)
-            }
+        }
+        // Only now, as a Paykit call goes on when its task is cancelled, and what follows it could remind and pay again.
+        if PaykitWalletPause.shared.stands, !Task.isCancelled {
+            await standStill(wallet)
         }
     }
 

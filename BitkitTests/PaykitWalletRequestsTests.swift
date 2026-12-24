@@ -4874,6 +4874,19 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(options.last??.possiblyCancelledConfirmed === held)
     }
 
+    /// The phone that took over reminds of them.
+    func testAWalletThatStandsStillSchedulesNoReminder() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let payee = try key(3).bytes
+        await wallet.set(recurring: [recurring(status: .open, payee: payee)])
+        PaykitWalletPause.shared.set(true)
+
+        try await host().acceptSubscription(RequestId(payee: payee, requestHash: requestId.requestHash), isHoldShown: false)
+
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(scheduled.withLock { $0.count }, 0)
+    }
+
     func testAProposalIsNoPaymentRequest() async throws {
         try await wallet.set(recurring: [recurring(status: .open, payee: key(3).bytes, startsAt: Date().paykitMs - dayMs / 2)])
 
