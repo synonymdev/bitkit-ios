@@ -314,7 +314,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         for candidate in try candidates(requests.entries, allowances: paying.allowances) where candidate.request.id != openRequest {
             if candidate.allowances.isEmpty {
                 // Above what one payment may ever be, the user is asked at once rather than when the node is ready.
-                reachLimit(candidate)
+                await reachLimit(candidate)
             } else if isUserHere, isReconciled, !candidate.usable.isEmpty, await canPay(candidate.sats) {
                 payable.append(candidate)
             } else {
@@ -431,7 +431,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     handBack(candidate, forGood: true)
                 case .refused:
                     handBack(candidate, forGood: false)
-                case .mayBePaid, nil:
+                case nil:
+                    await noteRemoval(of: request.id.payee)
+                case .mayBePaid:
                     break
                 }
             } catch {
@@ -445,7 +447,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         // Another Allowance that covers it can't be used just now, so it waits for that one. It can also be over by now, or
         // the user's own.
         guard candidate.usable.count == candidate.allowances.count, await isOpen(candidate.request.id) else { return .notPaid }
-        reachLimit(candidate)
+        await reachLimit(candidate)
         return .notPaid
     }
 
@@ -488,11 +490,31 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return await (try? wallet()?.requestNow(id))?.status == .open
     }
 
-    private func reachLimit(_ candidate: Candidate) {
+    private func reachLimit(_ candidate: Candidate) async {
+        // Last, as the user can delete the contact and another phone take over while the request is looked at again.
+        guard await !noteRemoval(of: candidate.request.id.payee), !PaykitWalletPause.shared.stands else { return }
         handBack(candidate, forGood: true)
         if let counterparty = try? PaykitWalletContacts.publicKey(candidate.request.id.payee) {
             tell(.limitReached(counterparty: counterparty, sats: candidate.sats))
         }
+    }
+
+    /// Whether the contact was deleted or blocked during the pass, or that can't be told now. The Allowances with them are noted
+    /// as stopped, since they can be back before the next pass.
+    @discardableResult
+    private func noteRemoval(of peer: Data) async -> Bool {
+        guard let wallet = await wallet() else { return true }
+        do {
+            guard try await !wallet.admits(peer: peer) else { return false }
+            let stopped = try await payingAllowances(wallet).stopped
+            try mutateState { state in
+                state.stoppedAllowances.formUnion(stopped)
+                state.startedAtMs = state.startedAtMs.filter { !stopped.contains($0.key) }
+            }
+        } catch {
+            Logger.warn("A contact not checked again: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+        return true
     }
 
     // MARK: What is paid

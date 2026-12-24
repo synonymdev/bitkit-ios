@@ -17,6 +17,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             deleted.insert(peer)
         }
 
+        func addBack(peer: Data) {
+            deleted.remove(peer)
+        }
+
         private var deletedNext: Data?
 
         /// The contact is deleted while the wallet is asked for the requests the next time.
@@ -204,6 +208,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private let isAppActive = OSAllocatedUnfairLock(initialState: true)
     private let isSignedIn = OSAllocatedUnfairLock(initialState: true)
     private let isStoreLost = OSAllocatedUnfairLock(initialState: false)
+    /// What happens as the wallet is asked the next time whether it can pay.
+    private let whileAskedToPay = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
     /// How often what waits to be sent was asked to go out.
     private let asks = OSAllocatedUnfairLock(initialState: 0)
     private let date = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_800_000_000))
@@ -245,6 +251,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         whileAskingForWallet: @escaping @Sendable () -> Void = {}
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
+        let whileAskedToPay = whileAskedToPay
         let (isSignedIn, isStoreLost) = (isSignedIn, isStoreLost)
         return PaykitAutomaticPayments(
             wallet: {
@@ -256,7 +263,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             isEnabled: { isEnabled.withLock { $0 } },
             isAppActive: { isAppActive.withLock { $0 } },
             isSignedIn: { isSignedIn.withLock { $0 } },
-            canPay: ready ?? { _ in canPay.withLock { $0 } },
+            canPay: ready ?? { _ in
+                let change = whileAskedToPay.withLock { next in
+                    defer { next = nil }
+                    return next
+                }
+                await change?()
+                return canPay.withLock { $0 }
+            },
             isStoreLost: { isStoreLost.withLock { $0 } },
             pay: { request, record, sats, isDue in
                 guard await isDue() else { return nil }
@@ -323,6 +337,31 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, createdAtMs: madeAt ?? nowMs, status: status, held: held,
             manualOnly: manualOnly, divergent: false, receipt: nil
         )
+    }
+
+    private func request(_ hash: UInt8 = 1, sats: UInt64) throws -> OneTimeRequest {
+        try request(hash, amount: PaykitBitcoin.amount(sats: sats))
+    }
+
+    /// Reads `request`, which is above what one payment may be, and has `change` happen before that is found.
+    private func exceedOnePayment(
+        _ request: OneTimeRequest, by service: PaykitAutomaticPayments, _ change: @escaping @Sendable () async -> Void
+    ) async throws {
+        // The wallet is asked about the earlier one first.
+        whileAskedToPay.withLock { $0 = change }
+        try await read([self.request(9), request], by: service)
+    }
+
+    /// Reads `request`, which Paykit refuses as the month is used up, and has `change` happen before that.
+    private func useUpMonth(_ request: OneTimeRequest, by service: PaykitAutomaticPayments, _ change: () async -> Void) async {
+        payer.answer(.success(.refused(code: "allowance_limit")))
+        payer.holdNext()
+        await wallet.set(requests: [request])
+        let pass = service.afterReceive(wallet, isReconciled: true)
+        await payer.waitUntilHeld()
+        await change()
+        await payer.release()
+        await pass.value
     }
 
     private var nowMs: UInt64 {
@@ -852,6 +891,40 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [])
     }
 
+    /// Only a pass notes that Allowances stopped, and the contact can be back before the next one.
+    func testTheAllowancesOfAContactRemovedDuringAPassStartAnewOnceTheyAreBack() async throws {
+        let contact = try peer().bytes
+        for (index, name) in ["above a payment's limit", "the month is used up", "as the payment's turn comes"].enumerated() {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            let service = try await service(paying: [allowance()])
+            let request = try request(sats: index == 0 ? 6000 : 1500)
+
+            switch index {
+            case 0: try await exceedOnePayment(request, by: service) { await wallet.delete(peer: contact) }
+            case 1: await useUpMonth(request, by: service) { await wallet.delete(peer: contact) }
+            default:
+                whileAskedToPay.withLock { $0 = { await wallet.deleteDuringNextRequests(peer: contact) } }
+                await read([request], by: service)
+            }
+            let isAdmitted = try await wallet.admits(peer: contact)
+            XCTAssertFalse(isAdmitted, name)
+            let paidBefore = payer.payments.count
+            XCTAssertEqual(paidBefore, index == 1 ? 1 : 0, name)
+            XCTAssertEqual(told.withLock { $0 }, [], "\(name): nothing is told of a contact who is gone")
+            XCTAssertFalse(try file.load().manualRequests.contains(request.id.key), name)
+
+            await wallet.addBack(peer: contact)
+            pass(minutes: 1)
+            await read([request], by: service)
+            let later = try self.request(2)
+            await read([request, later], by: service)
+
+            XCTAssertEqual(payer.payments.dropFirst(paidBefore).map(\.request), [later.id], "\(name): only what was asked for since")
+            XCTAssertEqual(told.withLock { $0 }, [], name)
+        }
+    }
+
     func testNothingIsPaidWhileThePaymentJournalCantBeRead() async throws {
         let service = try await service(paying: [allowance()])
         store.breakStore()
@@ -1014,6 +1087,29 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         PaykitWalletPause.shared.set(false)
         await read(requests, by: service)
         XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: peer().publicKey, sats: 5001)])
+    }
+
+    func testAPauseFoundAsALimitIsReachedTellsOfNoneUntilTheTakeBack() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        for sats in [6000, 1500] as [UInt64] {
+            startAfresh()
+            PaykitWalletPause.shared.set(false)
+            let service = try await service(paying: [allowance()])
+            let request = try request(sats: sats)
+
+            if sats == 6000 {
+                try await exceedOnePayment(request, by: service) { PaykitWalletPause.shared.set(true) }
+            } else {
+                await useUpMonth(request, by: service) { PaykitWalletPause.shared.set(true) }
+            }
+            XCTAssertEqual(told.withLock { $0 }, [], "\(sats) sats")
+            XCTAssertFalse(try file.load().manualRequests.contains(request.id.key), "\(sats) sats")
+
+            PaykitWalletPause.shared.set(false)
+            payer.answer(.success(.refused(code: "allowance_limit")))
+            await read([request], by: service)
+            XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: peer().publicKey, sats: sats)])
+        }
     }
 
     /// Paykit's refusal can also come only after the user took the wallet back.
