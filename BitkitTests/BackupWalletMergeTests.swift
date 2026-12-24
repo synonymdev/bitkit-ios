@@ -135,6 +135,21 @@ final class BackupWalletMergeTests: XCTestCase {
         }
     }
 
+    func testAPhoneWithoutAutomaticPaymentsKeepsAnotherPhonesHistoryInEveryUpload() async throws {
+        let request = #"{"paymentRequestId":"r1","counterparty":"c"}"#
+        let state = try JSONDecoder().decode([String: JSONValue].self, from: Data(#"""
+        {"subscriptions":{},"pendingProofs":[],"allowances":{"\#(identity)":{"groups":[{"id":"g","allowanceIds":["a1"]}],
+         "journal":[{"attemptId":"j1","requestId":\#(request),"allowanceId":"a1","amountSats":12,"stage":"succeeded"}],
+         "autoPaidRequestIds":[\#(request)],"autoPaidSatsByAllowance":{"c:a1":12}}}}
+        """#.utf8))
+
+        let uploads = try await uploads(from: MemoryLegacyStorage(), over: legacyCopy(sdkState: nil, state))
+
+        for payload in uploads {
+            XCTAssertEqual(payload.paykitPaymentState?.legacyPaykitState["allowances"], state["allowances"])
+        }
+    }
+
     func testAProofAPhoneOnThreeTwoQueuesLaterStaysInEveryUpload() async throws {
         let storage = MemoryLegacyStorage()
         func proof(_ requestId: String, _ fields: String) -> String {
