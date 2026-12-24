@@ -42,6 +42,7 @@ final class PaykitContactListsTests: XCTestCase {
         private var duringKeep: (@Sendable () async throws -> Void)?
         private var afterRemoval: (@Sendable () throws -> Void)?
         private(set) var allowListReads = 0
+        private(set) var waitingListReads = 0
         private(set) var tries: [Published] = []
         private(set) var published: [Published] = []
         private(set) var withdrawn: [Data] = []
@@ -145,7 +146,8 @@ final class PaykitContactListsTests: XCTestCase {
         }
 
         func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints] {
-            waiting
+            waitingListReads += 1
+            return waiting
         }
 
         func keepPeer(peer: Data) async throws {
@@ -1607,6 +1609,29 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.recipient), [alice.bytes])
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
         XCTAssertEqual(source.update { $0.backups }, 1)
+    }
+
+    func testNothingElseIsDoneBetweenMakingASavedContactsListAndTheEndOfTheSave() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, lists: lists)
+        await receive(lists, wallet)
+        let readsDuringTheSave = OSAllocatedUnfairLock(initialState: 0)
+        await wallet.duringNextKeep { [source] in
+            await lists.passEnded()
+            XCTAssertEqual(source.update { $0.addresses }, ["bcrt1qlist1", "bcrt1qlist2"])
+            let reads = await wallet.waitingListReads
+            readsDuringTheSave.withLock { $0 = reads }
+        }
+
+        try await contacts.saveContact(publicKey: bob.publicKey)
+        await lists.passEnded()
+
+        XCTAssertEqual(readsDuringTheSave.withLock { $0 }, 1, "Only that of the first pass, as his list would wait for the rest of this one")
+        let (reads, published) = await (wallet.waitingListReads, wallet.published)
+        XCTAssertGreaterThan(reads, 1, "The pass after the save does the rest")
+        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes])
     }
 
     func testASavedContactsListGoesOutBeforeTheContactsAreReadAgain() async throws {

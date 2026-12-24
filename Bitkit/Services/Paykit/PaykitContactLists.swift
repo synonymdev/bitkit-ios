@@ -530,6 +530,8 @@ actor PaykitContactLists {
         try await sendFirstLists(wallet, attempt)
         removed.subtract(endedRemovals)
         endedRemovals = []
+        // The end of the save starts the pass that sends the list just made, so nothing else holds that one up.
+        guard added.isEmpty else { return }
         let contacts = try await readContacts(wallet)
         let waiting = try await wallet.listsWaitingForEndpoints()
         try attempt.check()
