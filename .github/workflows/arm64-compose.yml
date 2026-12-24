@@ -1,10 +1,11 @@
-name: Bitkit E2E on hosted ARM64 macOS
+name: Bitkit native E2E on hosted ARM64 macOS
 
 on:
   pull_request:
     paths:
       - .github/workflows/arm64-compose.yml
       - .github/native-trezor/**
+      - .github/native-regtest/**
   workflow_dispatch:
 
 permissions:
@@ -119,7 +120,9 @@ jobs:
       actions: read
     env:
       BITCOIN_FALLBACK_FEE: "0.00001"
-      COMPOSE_PROJECT_NAME: docker
+      BACKEND: local
+      LND_HOST: 127.0.0.1
+      ELECTRS_REV: 84c9a79cacc3cfb0131a75bd1d85f9bad27e6b45
     steps:
       - name: Check out the Bitkit E2E backend launcher
         uses: actions/checkout@v7
@@ -128,6 +131,18 @@ jobs:
           ref: 0ff5003ebf198d5da97d018da1cd3642c51913dd
           persist-credentials: false
 
+      - uses: actions/checkout@v7
+        with:
+          path: .ci
+          sparse-checkout: .github/native-regtest
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: synonymdev/react-native-ldk
+          ref: d55269e5f52a80e373590f87af8cf3d353cbde42
+          path: .ldk
+          sparse-checkout: backup-server
+          persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: "26.6"
@@ -145,11 +160,41 @@ jobs:
           test -x "$app/WebDriverAgentRunner-Runner"
           echo "IOS_PREBUILT_WDA_PATH=$app" >> "$GITHUB_ENV"
 
-      - name: Install E2E and Docker dependencies
+      - name: Install native Bitcoin Core, LND and LDK backup server
         run: |
-          brew install uv sdl3 sdl3_image jpeg-turbo colima qemu docker docker-compose
-          mkdir -p "$HOME/.docker/cli-plugins"
-          ln -sf "$(brew --prefix)/bin/docker-compose" "$HOME/.docker/cli-plugins/docker-compose"
+          brew install uv sdl3 sdl3_image jpeg-turbo
+          bash .ci/.github/native-regtest/install.sh
+          npm ci --prefix .ldk/backup-server --omit=dev
+          ./scripts/local-backend prepare
+          ./scripts/local-backend github-env | grep -vE '^LND_(TLS|MACAROON)_PATH=' >> "$GITHUB_ENV"
+          sed -i '' '/^        for container in /,/^            probe(f"{container}\.log"/d' scripts/collect-ios-diagnostics.py
+
+      - uses: actions/cache/restore@v5
+        id: electrs
+        with:
+          path: ${{ runner.temp }}/regtest/bin/electrs
+          key: electrs-macos26-arm64-v1-${{ env.ELECTRS_REV }}
+      - uses: actions/checkout@v7
+        if: steps.electrs.outputs.cache-hit != 'true'
+        with:
+          repository: romanz/electrs
+          ref: ${{ env.ELECTRS_REV }}
+          path: .electrs
+          persist-credentials: false
+      - name: Build native Electrs with bundled RocksDB
+        if: steps.electrs.outputs.cache-hit != 'true'
+        timeout-minutes: 45
+        working-directory: .electrs
+        run: |
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          cargo build --locked --release --bin electrs
+          install -m 755 target/release/electrs "$RUNNER_TEMP/regtest/bin/electrs"
+          electrs --version
+      - uses: actions/cache/save@v5
+        if: steps.electrs.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/regtest/bin/electrs
+          key: ${{ steps.electrs.outputs.cache-primary-key }}
 
       - name: Monitor macOS resources every 15 seconds
         id: monitor
@@ -164,74 +209,13 @@ jobs:
               date -u '+%Y-%m-%dT%H:%M:%SZ'
               sysctl vm.swapusage kern.memorystatus_vm_pressure_level
               vm_stat
-              ps -axo pid,pcpu,rss,comm | awk 'NR == 1 || /qemu-system|Simulator|simulator|launchd_sim|SpringBoard|WebDriverAgent|Bitkit|trezord|firmware-emu|node$/'
+              ps -axo pid,pcpu,rss,comm | awk 'NR == 1 || /bitcoind|electrs|lnd$|Simulator|simulator|launchd_sim|SpringBoard|WebDriverAgent|Bitkit|trezord|firmware-emu|node$/'
               sleep 15
             done
           ) > "$RUNNER_TEMP/resources/host.log" 2>&1 < /dev/null &
           echo "host_pid=$!" >> "$GITHUB_OUTPUT"
 
-      - name: Start ARM64 Docker with QEMU software emulation
-        id: engine
-        timeout-minutes: 20
-        run: |
-          template=$(colima template --print)
-          mkdir -p "$(dirname "$template")"
-          cat > "$template" <<'YAML'
-          runtime: docker
-          vmType: qemu
-          mountType: sshfs
-          mounts: []
-          network:
-            mode: shared
-            gatewayAddress: 192.168.5.2
-            dnsHosts:
-              host.docker.internal: host.lima.internal
-          provision:
-            - mode: system
-              script: |
-                set -eu
-                mkdir -p /etc/systemd/system/docker.socket.d
-                printf '[Socket]\nSocketUser={{ .User }}\n' > /etc/systemd/system/docker.socket.d/owner.conf
-                systemctl daemon-reload
-                if [ -S /run/docker.sock ]; then
-                  chown '{{ .User }}' /run/docker.sock
-                fi
-          YAML
-          colima start --verbose --vm-type qemu --arch aarch64 --cpu 2 --memory 3 --disk 30
-
-      - name: Keep writable LND data off Colima's SSHFS mount
-        run: |
-          ./scripts/local-backend prepare
-          cd "$(./scripts/local-backend path)"
-          cat > docker-compose.override.yml <<'YAML'
-          services:
-            lnd:
-              volumes: !override
-                - lnd_data:/home/lnd/.lnd
-          volumes:
-            lnd_data: {}
-          YAML
-          docker compose config --format json lnd |
-            jq -e '.services.lnd.volumes | any(.target == "/home/lnd/.lnd" and .type == "volume")'
-
-      - name: Pull regtest images before simulator boot
-        timeout-minutes: 15
-        shell: bash
-        run: |
-          cd "$(./scripts/local-backend path)"
-          log="$RUNNER_TEMP/regtest-pull.log"
-          for attempt in 1 2 3; do
-            if docker compose pull --quiet --policy missing \
-              bitcoind bitcoinsetup electrs darkhttpd lnd ldk-backup-server 2>&1 | tee "$log"; then
-              exit 0
-            fi
-            if [[ "$attempt" == 3 ]] || ! grep -Eiq 'TLS handshake timeout|i/o timeout|connection reset by peer|unexpected EOF|context deadline exceeded' "$log"; then
-              exit 1
-            fi
-            sleep "$((attempt * 10))"
-          done
-
-      - name: Start simulator boot alongside Docker Compose
+      - name: Start simulator boot alongside native regtest
         run: |
           defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
           udid=$(xcrun simctl list devices available -j | jq -er \
@@ -245,17 +229,8 @@ jobs:
         id: backend
         timeout-minutes: 25
         run: |
-          ./scripts/local-backend up
-          ./scripts/local-backend github-env >> "$GITHUB_ENV"
-
-      - name: Wait for Electrum to serve block headers
-        timeout-minutes: 6
-        run: |
-          for _ in {1..60}; do
-            python3 -c 'import socket; s = socket.create_connection(("127.0.0.1", 60001), 5); s.sendall(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"blockchain.headers.subscribe\",\"params\":[]}\n"); assert b"height" in s.recv(4096)' && exit 0
-            sleep 3
-          done
-          exit 1
+          uv run --no-project --python 3.13 --with pyyaml==6.0.3 python \
+            .ci/.github/native-regtest/backend.py start "$BITKIT_LOCAL_BACKEND_ROOT" .ldk/backup-server
 
       - name: Wait for the iOS simulator
         timeout-minutes: 10
@@ -346,9 +321,7 @@ jobs:
         timeout-minutes: 2
         run: |
           tail -50 "$RUNNER_TEMP/native-trezor/"*.log || true
-          tail -n 100 "$HOME"/.colima/_lima/colima/serial*.log || true
-          colima status || true
-          docker ps -a || true
+          tail -n 30 "$RUNNER_TEMP/regtest/logs/"*.log || true
           df -h
           vm_stat
 
@@ -356,15 +329,17 @@ jobs:
         if: always() && steps.gate.outcome != 'skipped'
         run: ./scripts/trezor-emulator stop
 
-      - name: Remove regtest containers and volumes
+      - name: Stop native backend
         if: always() && steps.backend.outcome != 'skipped'
-        timeout-minutes: 3
-        run: ./scripts/local-backend down --volumes --remove-orphans
-
-      - name: Stop Colima
-        if: always() && steps.engine.outcome != 'skipped'
         timeout-minutes: 2
-        run: colima stop
+        run: python3 .ci/.github/native-regtest/backend.py stop
+      - name: Upload native service logs
+        if: always() && steps.backend.outcome != 'skipped'
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-regtest-logs
+          path: ${{ runner.temp }}/regtest/logs/*.log
+          retention-days: 7
 
   timings:
     needs: [build-local, native-trezor, regtest]
@@ -401,8 +376,8 @@ jobs:
                 row('Native Trezor job', seconds(native), undefined),
                 row('Trezor smoke test', seconds(step('Verify native Trezor')), undefined),
                 row('E2E queue', seconds(test, 'created_at', 'started_at'), 3393),
-                row('Colima startup', seconds(step('Start ARM64 Docker')), undefined),
-                row('Regtest image pull', seconds(step('Pull regtest images')), undefined),
+                row('Install native dependencies', seconds(step('Install native Bitcoin')), undefined),
+                row('Electrs cold build', seconds(step('Build native Electrs')), undefined),
                 row('Regtest startup', seconds(step('Start Bitkit regtest')), 4),
                 row('Appium test step', seconds(step('Run E2E Tests')), 3448),
                 row('Entire E2E job including setup and cleanup', seconds(test), 3518),
