@@ -145,6 +145,8 @@ final class SendPresentationState {
     var isResumingAcceptedOrdinarySend = false
     var pinCheckContinuations: [CheckedContinuation<Bool, Never>] = []
     var setupTask: Task<Void, Never>?
+    /// The fee rate a payment from Spending loads beside its setup, for a change to Savings.
+    @ObservationIgnored var setupFeeRateTask: Task<Void, Never>?
     var usdtDetails: String?
     /// The USDT payment ended. Its screen shows how, with no route of its own for that.
     var isUsdtSubmitted = false {
@@ -1260,6 +1262,8 @@ struct SendSheet: View {
         }
         flow.setupTask?.cancel()
         flow.setupTask = nil
+        flow.setupFeeRateTask?.cancel()
+        flow.setupFeeRateTask = nil
         if retainsReview {
             flow.didStartSetup = false
             flow.isSetupPending = true
@@ -1333,6 +1337,8 @@ struct SendSheet: View {
             flow.ownedSendStateGeneration = app.sendStateGeneration
         }
         flow.setupTask?.cancel()
+        flow.setupFeeRateTask?.cancel()
+        flow.setupFeeRateTask = nil
         flow.isSetupPending = true
         flow.setupTask = Task {
             defer {
@@ -1366,17 +1372,32 @@ struct SendSheet: View {
                     Logger.warn("Could not inspect retained on-chain follow-up", context: "SendSheet")
                 }
             }
-            do {
-                try await wallet.loadFeeRateWithRetry(speed: settings.defaultTransactionSpeed)
-            } catch is CancellationError {
-                return
-            } catch {
-                Logger.error("Failed to set default fee rate: \(error)")
+            let speed = settings.defaultTransactionSpeed
+            if app.selectedWalletToPayFrom == .lightning {
+                // Spending needs no fee rate, and its server can take half a minute to not answer
+                flow.setupFeeRateTask = Task {
+                    await loadSetupFeeRate(speed: speed) {
+                        wallet.selectedSpeed == speed && wallet.selectedFeeRateSatsPerVByte == nil
+                    }
+                }
+            } else {
+                await loadSetupFeeRate(speed: speed)
             }
+            guard !Task.isCancelled else { return }
             // Savings can't be read while the node is off, which would look like a reason to pay from a hardware wallet
             if !holdsContactPayment, await pickRequestFunding(), !shouldShowSyncOverlay {
                 validatePaymentAfterSync()
             }
+        }
+    }
+
+    private func loadSetupFeeRate(speed: TransactionSpeed, isCurrentSend: @escaping () -> Bool = { true }) async {
+        do {
+            try await wallet.loadFeeRateWithRetry(speed: speed, isCurrentSend: isCurrentSend)
+        } catch is CancellationError {
+            return
+        } catch {
+            Logger.error("Failed to set default fee rate: \(error)")
         }
     }
 
@@ -1939,6 +1960,10 @@ struct SendSheet: View {
         amountSats: UInt64,
         requestId: PaykitIncomingRequest.ID
     ) async -> Bool {
+        guard isCurrentIncomingRequest(requestId) else { return false }
+        guard app.selectedWalletToPayFrom == .onchain else { return true }
+        // A payment that was to be paid from Spending didn't wait for the rate
+        await flow.setupFeeRateTask?.value
         guard isCurrentIncomingRequest(requestId) else { return false }
         guard app.selectedWalletToPayFrom == .onchain,
               let invoice = app.scannedOnchainInvoice,
