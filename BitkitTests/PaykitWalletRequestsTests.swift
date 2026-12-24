@@ -382,8 +382,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
             deliveries[msgId] = delivery
         }
 
+        private(set) var deliveryReads = 0
+        private var deliveryDelay = Duration.zero
+        private var closesAfterDeliveryReads: Int?
+
+        func set(deliveryDelay: Duration, closesAfterDeliveryReads: Int? = nil) {
+            self.deliveryDelay = deliveryDelay
+            self.closesAfterDeliveryReads = closesAfterDeliveryReads
+            deliveryReads = 0
+        }
+
+        /// Like a Paykit call, this ignores cancellation.
         func messageDelivery(msgId: String) async throws -> MessageDelivery? {
-            deliveries[msgId]
+            deliveryReads += 1
+            if let closesAfterDeliveryReads, deliveryReads > closesAfterDeliveryReads {
+                throw WalletError.Closed
+            }
+            await Task { [deliveryDelay] in try? await Task.sleep(for: deliveryDelay) }.value
+            return deliveries[msgId]
         }
 
         private var cancelSentError: WalletError?
@@ -3593,6 +3609,69 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         XCTAssertEqual(orders.saved.first?.status, .requested, "The send wrote its order before the close went on")
         _ = try await sending.value
+    }
+
+    func testAClosingWalletWaitsForADeliveryItsLastPassFollows() async throws {
+        try orders.save([sendingOrder()])
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "m1")
+        await wallet.set(deliveryDelay: .milliseconds(100))
+        let host = host()
+        let sender = try XCTUnwrap(wallet)
+        let following = Task { await host.followDeliveries(sender) }
+        await eventually("the pass asks what became of the request") { await sender.deliveryReads == 1 }
+
+        await host.ordersSettled()
+
+        XCTAssertEqual(orders.saved.first?.status, .requested, "The pass wrote it before the close went on")
+        await following.value
+    }
+
+    /// What ends after its wallet closed could otherwise write a deleted store's requests again.
+    func testReadingTheSentRequestsAgainWritesOnlyWhatChanged() async throws {
+        try orders.save([sendingOrder()])
+        await wallet.set(delivery: .queued(tries: 1, lastError: nil), for: "m1")
+        let writes = orders.saves.count
+
+        try await host().followOrders(wallet)
+        await host().followDeliveries(wallet)
+        XCTAssertEqual(orders.saves.count, writes)
+
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "m1")
+        try await host().followOrders(wallet)
+        XCTAssertEqual(orders.saves.count, writes + 1)
+        XCTAssertEqual(orders.saved.first?.status, .requested)
+    }
+
+    func testAPassThatOutlivesItsWalletWritesNoReceipt() async throws {
+        var order = sendingOrder()
+        order.status = .accepted
+        order.periodReceipts = ["r1", "r2"].map { PaykitSentReceipt(msgId: $0, payments: [$0]) }
+        try orders.save([order])
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "r1")
+        await wallet.set(delivery: .accepted(acceptedAtMs: 1), for: "r2")
+        let host = host()
+        let sender = try XCTUnwrap(wallet)
+
+        await sender.set(deliveryDelay: .zero, closesAfterDeliveryReads: 1)
+        await host.followDeliveries(sender)
+        XCTAssertEqual(orders.saved, [order], "The wallet closed")
+
+        await sender.set(deliveryDelay: .milliseconds(50))
+        let following = Task { await host.followDeliveries(sender) }
+        await eventually("the pass asks what became of a receipt") { await sender.deliveryReads == 1 }
+        following.cancel()
+        await following.value
+        XCTAssertEqual(orders.saved, [order], "The pass was cancelled")
+
+        await host.followDeliveries(sender)
+        XCTAssertEqual(orders.saved.first?.periodReceipts?.map(\.state), [.sent, .sent])
+    }
+
+    private func sendingOrder() -> PaykitSentRequest {
+        PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1]), msgId: "m1"
+        )
     }
 
     func testAClosingWalletWaitsForAPaymentUnderWay() async throws {
