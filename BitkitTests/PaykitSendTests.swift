@@ -237,6 +237,20 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.paid.map(\.recipient), ["request", "request"])
     }
 
+    /// No screen of Send says it.
+    func testAPaymentThatMayBePaidAlreadyIsToldAlsoWhileSendIsOpen() async throws {
+        host.answer = .success(PaykitPayment(result: .outcome(.uncertain(attemptId: "a1")), attempt: nil))
+        let plan = try send(request).plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain))
+
+        for isShown in [true, false] {
+            notices.withLock { $0 = [] }
+            let payment = try await send(request).pay(plan, isShown: { isShown })
+
+            XCTAssertEqual(payment != nil, isShown)
+            XCTAssertEqual(notices.withLock { $0 }, [.needsCheck], "open: \(isShown)")
+        }
+    }
+
     func testAPaymentThatEndsOnItsPendingScreenIsToldOnlyWithoutThatScreen() async throws {
         let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
         let spark = SendRoute.sparkWithdrawalPending(SparkWithdrawalAttempt(address: address, amountSats: 1500))
