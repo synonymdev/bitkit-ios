@@ -10,8 +10,8 @@ enum Route: Hashable {
     case savingsWallet
     case spendingWallet
     case hardwareWallet(walletId: String)
-    case usdtWallet
-    case usdtPayment(recipient: String, amount: String)
+    case usdtWallet(UsdtWalletSend)
+    case usdtPayment(UsdtWalletSend)
     case usdtActivity(transferId: String)
     case usdtDepositHistory
     case activityList
@@ -158,6 +158,14 @@ extension Route {
         default: false
         }
     }
+
+    /// The send sheet of a USDT wallet screen.
+    var usdtSend: UsdtWalletSend? {
+        switch self {
+        case let .usdtWallet(send), let .usdtPayment(send): send
+        default: nil
+        }
+    }
 }
 
 func shouldDiscardPendingImport(currentRoute: Route?, destination: Route?) -> Bool {
@@ -198,10 +206,10 @@ func resolveUsdtPaymentRoute(input: String, isEnabled: Bool = Env.isUsdtEnabled)
     guard isPaymentURI || input.lowercased().hasPrefix("0x") else { return nil }
     guard isEnabled else { throw ScanHandlingError.unsupportedRequest }
     if !isPaymentURI {
-        return try .usdtPayment(recipient: usdtValidateRecipient(value: input, destination: .arbitrum), amount: "")
+        return try .usdtPayment(UsdtWalletSend(recipient: usdtValidateRecipient(value: input, destination: .arbitrum)))
     }
     let request = try usdtParsePaymentRequest(value: input)
-    return .usdtPayment(recipient: request.recipient, amount: request.amount.map { usdtFormatAmount(amount: $0) } ?? "")
+    return .usdtPayment(UsdtWalletSend(recipient: request.recipient, amount: request.amount.map { usdtFormatAmount(amount: $0) } ?? ""))
 }
 
 @MainActor
@@ -226,6 +234,10 @@ class NavigationViewModel: ObservableObject {
     }
 
     func navigate(_ route: Route) {
+        // As while a send sheet shows, a link is ignored when the app lock covers the sheet of a payment that was swiped.
+        if case .usdtPayment = route, currentRoute?.usdtSend?.session.payment != nil {
+            return
+        }
         path.append(route)
     }
 

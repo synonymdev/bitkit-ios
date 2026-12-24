@@ -172,7 +172,7 @@ final class PaykitUsdtPaymentService {
         Self.paymentProtectionChanged.send()
     }
 
-    func send(_ quote: UsdtQuote, context: ContactPaymentContext, paymentTerms: PaykitRequestPricing.Payment?,
+    func send(_ quote: UsdtQuote, sendID: UUID? = nil, context: ContactPaymentContext, paymentTerms: PaykitRequestPricing.Payment?,
               wallet: UsdtWalletManager, authorize: @escaping @MainActor () async throws -> Void) async throws
     {
         let submissionDeadline = try context.incomingPaymentRequest?.submissionDeadline(quoteId: paymentTerms?.quoteId)
@@ -182,7 +182,7 @@ final class PaykitUsdtPaymentService {
         defer { sending = false }
         let wasResumable = try setPaymentStarted(quoteId: quote.id, started: true)
         do {
-            try await wallet.send(quote, submissionDeadline: submissionDeadline) {
+            try await wallet.send(quote, sendID: sendID, submissionDeadline: submissionDeadline) {
                 do {
                     try await authorize()
                     try Task.checkCancellation()

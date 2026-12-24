@@ -94,6 +94,7 @@ final class SendPresentationState {
     var rootOverride: SendRoute?
     var quickPaySession = 0
     let quickPayPresentationID = UUID()
+    let usdtSend = UsdtSendSession()
     var hasValidatedAfterSync = false
     /// The node started or Savings synced while a recipient step showed, so the target that step goes on to may have
     /// been decided before it, and is validated when it opens.
@@ -116,6 +117,11 @@ final class SendPresentationState {
     var confirmSwipeHolds = 0
     var isConfirmLocked: Bool {
         confirmSwipeHolds > 0
+    }
+
+    /// The sheet can't be dragged away while a swipe runs, nor while a USDT payment is sent, until its result shows.
+    var holdsDrag: Bool {
+        isConfirmLocked || usdtSend.payment?.isBusy == true
     }
 
     /// Swipes still running, Confirm shown or not: the sync overlay can replace Confirm while a swipe's authentication
@@ -303,7 +309,7 @@ struct SendSheet: View {
 
     let config: SendSheetItem
     let isEmbedded: Bool
-    /// Tells a sheet embedding this flow when Confirm holds the drag, as its own dismiss rule wins.
+    /// Tells a sheet embedding this flow when the flow holds the drag, as that sheet's own dismiss rule wins.
     var onConfirmLockChange: (Bool) -> Void = { _ in }
 
     @State private var flow: SendPresentationState
@@ -951,15 +957,17 @@ struct SendSheet: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
-        .interactiveDismissDisabled(!hwSend.canLeave || flow.isConfirmLocked)
+        .interactiveDismissDisabled(!hwSend.canLeave || flow.holdsDrag)
         .onChange(of: flow.swipeHoldsSource) { _, holds in
             // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
             if !holds {
                 runDeferredSpendingRecheck()
             }
         }
-        .onChange(of: flow.isConfirmLocked) { _, isLocked in
-            onConfirmLockChange(isLocked)
+        .onChange(of: flow.holdsDrag) { _, holds in
+            onConfirmLockChange(holds)
+        }
+        .onChange(of: flow.isConfirmLocked) {
             runDeferredSpendingRecheck()
         }
         .sheet(isPresented: reconnectPairingBinding) {
@@ -1980,7 +1988,7 @@ struct SendSheet: View {
             )
             .id(app.sendStateGeneration)
         case let .usdt(recipient, amount):
-            UsdtSendView(onDetails: { id in
+            UsdtSendView(session: flow.usdtSend, onDetails: { id in
                 flow.usdtDetails = id
             }, initialRecipient: recipient, initialAmount: amount, embedded: true, paymentContext: app.contactPaymentContext,
             sendPayment: { quote in
@@ -1991,7 +1999,9 @@ struct SendSheet: View {
                 guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
                 try await prepareIncomingPaymentRequest()
                 guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
-                try await PaykitUsdtPaymentService.shared.send(quote, context: context, paymentTerms: paymentTerms, wallet: wallet.usdtWallet) {
+                try await PaykitUsdtPaymentService.shared.send(quote, sendID: flow.usdtSend.id, context: context, paymentTerms: paymentTerms,
+                                                               wallet: wallet.usdtWallet)
+                {
                     if let request = context.incomingPaymentRequest {
                         try await paykitPaymentRequestManager.ensurePaymentAllowed(request)
                     }
@@ -2005,7 +2015,7 @@ struct SendSheet: View {
                 }
             }, onClose: { sheets.hideSheet() })
         case let .usdtAddress(recipient, amount):
-            UsdtSendView(onDetails: { id in
+            UsdtSendView(session: flow.usdtSend, onDetails: { id in
                 flow.usdtDetails = id
             }, initialRecipient: recipient, initialAmount: amount, hosted: true,
             onReviewChange: { flow.isReviewingUsdtPayment = $0 },

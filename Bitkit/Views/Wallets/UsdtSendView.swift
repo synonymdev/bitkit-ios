@@ -4,6 +4,7 @@ import PhotosUI
 import SwiftUI
 
 struct UsdtSendView: View {
+    let session: UsdtSendSession
     var onDetails: (String) -> Void
     var initialRecipient = ""
     var initialAmount = ""
@@ -30,7 +31,7 @@ struct UsdtSendView: View {
     @State private var amount = ""
     @State private var destination: UsdtDestination = .arbitrum
     @State private var destinations = Env.usdtDestinations
-    @State private var quote: UsdtQuote?
+    @State private var payment: UsdtSendPayment
     @State private var maximumQuote: UsdtQuote?
     @State private var preparedQuote: UsdtPreparedQuote?
     @State private var isMaximumAmount = false
@@ -39,12 +40,8 @@ struct UsdtSendView: View {
     @State private var editingAmount = false
     /// The recipient whose scanned or linked request named the amount; the payee set it, so it cannot be edited.
     @State private var fixedAmountRecipient: String?
-    @State private var busy = false
-    @State private var error: String?
-    @State private var submissionError: SubmissionFailure?
     @State private var retryingRecovery = false
     @State private var pin = false
-    @State private var submitted = false
     @State private var hasStartedInitialPayment = false
     @State private var automaticPayment = false
     @State private var paymentComplete = false
@@ -63,15 +60,13 @@ struct UsdtSendView: View {
     @State private var spendingRoute: CrossChainRoutePair?
     /// Spending became unavailable while a quote or send was busy, so the sheet switches to USDT once it ends.
     @State private var fallsBackToUsdt = false
-    @State private var spendingQuote: SparkCrossChainQuote?
     @State private var spendingMaximumQuote: SparkCrossChainQuote?
-    @State private var spendingPayment: BreezSdkSpark.Payment?
-    /// The recipient of a Spending send whose outcome isn't on screen yet (see `finishCrossChainSend`).
-    @State private var unfinishedSpendingRecipient: String?
     @State private var requotedOnExpiry = false
+    @State private var swipeLock = ConfirmSwipeLock()
     @FocusState private var recipientFocused: Bool
 
     init(
+        session: UsdtSendSession,
         onDetails: @escaping (String) -> Void,
         initialRecipient: String = "",
         initialAmount: String = "",
@@ -85,6 +80,7 @@ struct UsdtSendView: View {
         onBack: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
+        self.session = session
         self.onDetails = onDetails
         self.initialRecipient = initialRecipient
         self.initialAmount = initialAmount
@@ -97,12 +93,65 @@ struct UsdtSendView: View {
         self.onReviewChange = onReviewChange
         self.onBack = onBack
         self.onClose = onClose
+        // The app lock rebuilds the view, so a payment swiped before it goes on here with what the user entered. One that
+        // failed meanwhile is tried again only from the same start.
+        if let payment = session.payment, let entry = payment.entry,
+           payment.isRunning || entry.initialRecipient == initialRecipient && entry.initialAmount == initialAmount
+        {
+            _payment = State(initialValue: payment)
+            _recipient = State(initialValue: entry.recipient)
+            _amount = State(initialValue: entry.amount)
+            _destination = State(initialValue: entry.destination)
+            _fundingSource = State(initialValue: entry.fundingSource)
+            _isSourcePicked = State(initialValue: entry.isSourcePicked)
+            _isMaximumAmount = State(initialValue: entry.isMaximumAmount)
+            _fixedAmountRecipient = State(initialValue: entry.fixedAmountRecipient)
+            _editingAmount = State(initialValue: true)
+            _hasStartedInitialPayment = State(initialValue: true)
+            return
+        }
+        _payment = State(initialValue: UsdtSendPayment())
         _recipient = State(initialValue: initialRecipient)
         _amount = State(initialValue: (try? usdtParseAmount(value: initialAmount)) == 0 ? "" : initialAmount)
         _editingAmount = State(initialValue: !initialRecipient.isEmpty)
         _fixedAmountRecipient = State(
             initialValue: (try? usdtParseAmount(value: initialAmount)).map { $0 > 0 } == true ? initialRecipient : nil
         )
+    }
+
+    private var quote: UsdtQuote? {
+        get { payment.quote }
+        nonmutating set { payment.quote = newValue }
+    }
+
+    private var spendingQuote: SparkCrossChainQuote? {
+        get { payment.spendingQuote }
+        nonmutating set { payment.spendingQuote = newValue }
+    }
+
+    private var spendingPayment: BreezSdkSpark.Payment? {
+        get { payment.spendingPayment }
+        nonmutating set { payment.spendingPayment = newValue }
+    }
+
+    private var busy: Bool {
+        get { payment.isBusy }
+        nonmutating set { payment.isBusy = newValue }
+    }
+
+    private var submitted: Bool {
+        get { payment.isSubmitted }
+        nonmutating set { payment.isSubmitted = newValue }
+    }
+
+    private var error: String? {
+        get { payment.error }
+        nonmutating set { payment.error = newValue }
+    }
+
+    private var submissionError: SubmissionFailure? {
+        get { payment.submissionError }
+        nonmutating set { payment.submissionError = newValue }
     }
 
     private var paymentRequest: PaykitPaymentRequest? {
@@ -269,7 +318,8 @@ struct UsdtSendView: View {
             }
         }
         .task(id: "\(scenePhase == .active)-\(submitted)") {
-            guard scenePhase == .active, submitted else { return }
+            await viewUpdated()
+            guard !Task.isCancelled, scenePhase == .active, submitted else { return }
             if spendingPayment != nil {
                 await trackSpendingPayment()
                 return
@@ -298,6 +348,7 @@ struct UsdtSendView: View {
             }
         }
         .preference(key: SheetBackgroundPreferenceKey.self, value: .gray7)
+        .confirmSwipeLock(swipeLock, isSubmittingPayment: session.payment != nil, onLockChange: { _ in })
         .onAppear { usdt.isSendPresented = true }
         .onDisappear {
             usdt.isSendPresented = false
@@ -307,6 +358,12 @@ struct UsdtSendView: View {
         .onChange(of: usdt.recoveryGeneration) { _, _ in
             if submissionError?.canRetryRecovery == true {
                 submissionError = nil
+            }
+        }
+        .onChange(of: payment.isRunning, initial: true) { _, isRunning in
+            // Its error shows here now, so the payment is this view's to edit and try again.
+            if !isRunning, session.payment === payment {
+                session.payment = nil
             }
         }
         .onChange(of: isReviewingPayment, initial: true) { _, reviewing in
@@ -321,6 +378,7 @@ struct UsdtSendView: View {
             await loadSpendingRoute()
         }
         .task(id: settings.isUsdtEnabled) {
+            await viewUpdated()
             if !embedded {
                 do { destinations = try await usdt.sendDestinations() }
                 catch { Logger.warn("Could not load USDT bridge destinations", context: "UsdtSendView") }
@@ -713,7 +771,7 @@ struct UsdtSendView: View {
             }
             SwipeButton(
                 title: t("wallet__send_swipe"), accentColor: .usdtAccent, isDisabled: busy,
-                isLoading: busy, isSubmitted: submitted, isComplete: paymentComplete, swipeProgress: $swipeProgress
+                isLoading: busy, isSubmitted: submitted || busy, isComplete: paymentComplete, swipeProgress: $swipeProgress
             ) {
                 automaticPayment = false
                 try await confirmPayment()
@@ -926,8 +984,8 @@ struct UsdtSendView: View {
         }
         // The outcome is on screen now, so the journal can close or mark it seen; a kill before this keeps the retry hold.
         .task(id: spendingPayment?.id) {
-            guard let spendingPayment, let recipient = unfinishedSpendingRecipient else { return }
-            unfinishedSpendingRecipient = nil
+            guard let spendingPayment, let recipient = payment.unfinishedSpendingRecipient else { return }
+            payment.unfinishedSpendingRecipient = nil
             await SparkManager.shared.finishCrossChainSend(spendingPayment, recipient: recipient)
         }
     }
@@ -1260,6 +1318,18 @@ struct UsdtSendView: View {
     }
 
     private func send() async {
+        guard hasReview, !busy else { return }
+        if let running = session.payment, running !== payment, running.isRunning {
+            // This review opened while an earlier view of the sheet still paid, so it goes on with that payment.
+            payment = running
+            return
+        }
+        payment.entry = UsdtSendPayment.Entry(
+            initialRecipient: initialRecipient, initialAmount: initialAmount, recipient: recipient, amount: amount,
+            destination: destination, fundingSource: fundingSource, isSourcePicked: isSourcePicked,
+            isMaximumAmount: isMaximumAmount, fixedAmountRecipient: fixedAmountRecipient
+        )
+        session.payment = payment
         if spendingQuote != nil {
             await sendFromSpending()
             return
@@ -1287,7 +1357,7 @@ struct UsdtSendView: View {
             if let sendPayment {
                 try await sendPayment(quote)
             } else {
-                try await usdt.send(quote)
+                try await usdt.send(quote, sendID: session.id)
             }
             submitted = true
             Task { await PaykitUsdtPaymentService.shared.reconcile(wallet: usdt) }
@@ -1312,6 +1382,12 @@ struct UsdtSendView: View {
 
     private func quoteErrorMessage(_ error: Error) -> String {
         paysFromSpending ? SparkCrossChain.message(for: error) : UsdtWalletManager.message(for: error)
+    }
+
+    /// A task can begin while SwiftUI still updates the view, which can miss what changes in the payment until it is done: a
+    /// payment that went out would show as being sent for good.
+    private func viewUpdated() async {
+        await Task.yield()
     }
 
     /// Finds the route Spending pays the recipient over on the selected network; without one, the sheet pays from USDT.
@@ -1476,8 +1552,8 @@ struct UsdtSendView: View {
             return
         }
         do {
-            spendingPayment = try await SparkManager.shared.sendCrossChain(spendingQuote)
-            unfinishedSpendingRecipient = spendingQuote.recipient
+            spendingPayment = try await SparkManager.shared.sendCrossChain(spendingQuote, sendID: session.id)
+            payment.unfinishedSpendingRecipient = spendingQuote.recipient
             submitted = true
         } catch is CancellationError {
         } catch SparkCrossChainError.quoteExpired where !requotedOnExpiry {

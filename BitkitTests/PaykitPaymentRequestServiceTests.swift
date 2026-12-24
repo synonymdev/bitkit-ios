@@ -355,10 +355,84 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         XCTAssertFalse(SwipeBackState.allowSwipeBack)
     }
 
+    func testAnAppLockDuringAUsdtSendNeverPaysAgainAndShowsItsResult() async throws {
+        for sendEndsWhileLocked in [false, true] {
+            var quotes = 0
+            var sends = 0
+            var submission: CheckedContinuation<Void, Never>?
+            let session = UsdtSendSession()
+            let lock = AppLock()
+            let manager = UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials })
+            let window = try hostInitialUsdtPayment(session: session, manager: manager, lock: lock, quotePayment: { _, _, _ in
+                quotes += 1
+                return self.initialUsdtQuote
+            }, authenticatePayment: { true }, sendPayment: { _ in
+                sends += 1
+                guard sends == 1 else { return }
+                await withCheckedContinuation { submission = $0 }
+            })
+            defer { window.isHidden = true; window.rootViewController = nil }
+            await eventually("the payment is being sent") { submission != nil }
+
+            lock.isLocked = true
+            await eventually("the lock replaced the sheet") { !manager.isSendPresented }
+            if sendEndsWhileLocked {
+                submission?.resume()
+                await eventually("the payment was sent") { session.payment?.isSubmitted == true }
+            }
+            lock.isLocked = false
+            await eventually("the sheet shows again") { manager.isSendPresented }
+            if !sendEndsWhileLocked {
+                let sending = await recognizedTexts(once: t("wallet__payment_request"), name: "usdt-unlocked-while-sending") {
+                    window.rootViewController?.view
+                }
+                XCTAssertFalse(sending.contains(t("usdt__submitted")), "\(sending)")
+                submission?.resume()
+            }
+            _ = await recognizedTexts(once: t("usdt__submitted"), name: "usdt-unlocked-\(sendEndsWhileLocked ? "after" : "before")-submission") {
+                window.rootViewController?.view
+            }
+            XCTAssertEqual(quotes, 1)
+            XCTAssertEqual(sends, 1)
+        }
+    }
+
+    func testAUsdtSendThatSurelyFailedBehindTheAppLockCanBeTriedAgain() async throws {
+        var quotes = 0
+        var sends = 0
+        let session = UsdtSendSession()
+        var submission: CheckedContinuation<Void, Never>?
+        let lock = AppLock()
+        let manager = UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials })
+        let window = try hostInitialUsdtPayment(session: session, manager: manager, lock: lock, quotePayment: { _, _, _ in
+            quotes += 1
+            return self.initialUsdtQuote
+        }, authenticatePayment: { true }, sendPayment: { _ in
+            sends += 1
+            guard sends == 1 else { return }
+            await withCheckedContinuation { submission = $0 }
+            throw UsdtError.InsufficientBalance
+        })
+        defer { window.isHidden = true; window.rootViewController = nil }
+        await eventually("the payment is being sent") { submission != nil }
+
+        lock.isLocked = true
+        await eventually("the lock replaced the sheet") { !manager.isSendPresented }
+        submission?.resume()
+        await eventually("the payment failed") { session.payment?.isRunning == false }
+        lock.isLocked = false
+        await eventually("the review is quoted again") { quotes == 2 }
+
+        let review = await recognizedTexts(once: t("wallet__send_swipe"), name: "usdt-unlocked-after-failure") { window.rootViewController?.view }
+        XCTAssertTrue(review.contains(t("usdt__error_balance")), "\(review)")
+        XCTAssertEqual(sends, 1, "A failed payment waits for another swipe")
+        XCTAssertNil(session.payment)
+    }
+
     func testUsdtPaymentReviewDisplaysExactAmountsBeforeAuthorization() async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
-        let view = UsdtSendView(onDetails: { _ in }, authenticatePayment: {
+        let view = UsdtSendView(session: UsdtSendSession(), onDetails: { _ in }, authenticatePayment: {
             XCTFail("Displaying review must not authorize payment")
             return false
         }, sendPayment: { _ in XCTFail("Displaying review must not send payment") })
@@ -433,9 +507,11 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
 
     private func hostInitialUsdtPayment(
         automatic: Bool = true,
+        session: UsdtSendSession = UsdtSendSession(),
         manager: UsdtWalletManager? = nil,
         pushed: Bool = false,
         navigation: InitialUsdtPaymentTestNavigation? = nil,
+        lock: AppLock = AppLock(),
         quotePayment: @escaping (String, String, UsdtDestination) async throws -> UsdtQuote,
         authenticatePayment: (() async -> Bool)? = nil,
         sendPayment: @escaping (UsdtQuote) async throws -> Void
@@ -465,17 +541,10 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
                                             isInitialSubscriptionPayment: true, endpoints: [endpoint])
         XCTAssertEqual(context.initialUsdtSubscriptionPayment() != nil, automatic)
         let manager = manager ?? UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials })
-        let view = UsdtSendView(onDetails: { _ in }, initialRecipient: endpoint.value, initialAmount: "1", embedded: true,
-                                paymentContext: context, quotePayment: quotePayment, authenticatePayment: authenticatePayment,
-                                sendPayment: sendPayment)
-            .environment(manager)
-            .environment(PaykitPaymentRequestManager())
-            .environmentObject(AppViewModel())
-            .environmentObject(ContactsManager())
-            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
-            .environmentObject(settings)
-            .environment(\.scenePhase, .active)
-            .preferredColorScheme(.dark)
+        func view() -> some View {
+            UsdtSendView(session: session, onDetails: { _ in }, initialRecipient: endpoint.value, initialAmount: "1", embedded: true,
+                         paymentContext: context, quotePayment: quotePayment, authenticatePayment: authenticatePayment, sendPayment: sendPayment)
+        }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
@@ -485,11 +554,11 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
         }
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        let root = Group {
+        let root = AppLockContent(lock: lock) {
             if let navigation {
                 @Bindable var navigation = navigation
                 NavigationStack(path: $navigation.path) {
-                    view.navigationDestination(for: Int.self) { _ in
+                    view().navigationDestination(for: Int.self) { _ in
                         Color.black
                             .onAppear { navigation.authorizationVisible = true }
                             .onDisappear { navigation.authorizationVisible = false }
@@ -498,13 +567,21 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
             } else {
                 NavigationStack(path: .constant(pushed ? [1] : [])) {
                     if pushed {
-                        Color.black.navigationDestination(for: Int.self) { _ in view }
+                        Color.black.navigationDestination(for: Int.self) { _ in view() }
                     } else {
-                        view
+                        view()
                     }
                 }
             }
         }
+        .environment(manager)
+        .environment(PaykitPaymentRequestManager())
+        .environmentObject(AppViewModel())
+        .environmentObject(ContactsManager())
+        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        .environmentObject(settings)
+        .environment(\.scenePhase, .active)
+        .preferredColorScheme(.dark)
         window.rootViewController = UIHostingController(rootView: root)
         window.makeKeyAndVisible()
         window.rootViewController?.view.layoutIfNeeded()
