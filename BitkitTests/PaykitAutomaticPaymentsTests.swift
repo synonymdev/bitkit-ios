@@ -8,7 +8,7 @@ import Paykit
 import XCTest
 
 final class PaykitAutomaticPaymentsTests: XCTestCase {
-    private actor FakeWallet: PaykitAutomaticPaymentsWallet {
+    private actor FakeWallet: PaykitAutomaticPaymentsWallet, PaykitContactsWallet {
         private var views: [AllowanceView] = []
         private var listed: [OneTimeRequest] = []
         private var deleted: Set<Data> = []
@@ -32,6 +32,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         func addBack(peer: Data) {
             deleted.remove(peer)
         }
+
+        func allowList() async throws -> AllowList {
+            AllowList(peers: [], deny: Array(blocked), flagged: [], inviteCodes: [])
+        }
+
+        func keepPeer(peer: Data) async throws {
+            addBack(peer: peer)
+        }
+
+        func removeKeptPeer(peer: Data) async throws {
+            delete(peer: peer)
+        }
+
+        func removeReply(peer _: Data) async throws {}
+
+        func withdrawListFrom(recipient _: Data) async throws {}
 
         private var deletedNext: Data?
 
@@ -978,6 +994,35 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
             XCTAssertEqual(payer.payments.dropFirst().map(\.request), [later.id], "\(end): only what was asked for since")
             XCTAssertEqual(told.withLock { $0 }, [], "\(end)")
+        }
+    }
+
+    /// No pass has to run while the contact is gone.
+    func testTheAllowancesOfAContactSavedAgainStartAnew() async throws {
+        let contact = try peer()
+        for (name, isGone) in [("deleted", true), ("blocked", true), ("saved again without being gone", false)] {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            let service = try await service(paying: [allowance()])
+            await read([], by: service)
+            let older = try request()
+
+            switch name {
+            case "deleted": await wallet.delete(peer: contact.bytes)
+            case "blocked": await wallet.block(peer: contact.bytes)
+            default: break
+            }
+            let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: {}, contactReturning: { await service.noteRemoval(of: $0) })
+            try await contacts.saveContact(publicKey: contact.publicKey)
+            let isAdmitted = try await wallet.admits(peer: contact.bytes)
+            XCTAssertTrue(isAdmitted, name)
+
+            pass(minutes: 1)
+            await read([older], by: service)
+            let later = try request(2)
+            await read([older, later], by: service)
+
+            XCTAssertEqual(payer.payments.map(\.request), isGone ? [later.id] : [older.id, later.id], "\(name): what was asked for before")
         }
     }
 

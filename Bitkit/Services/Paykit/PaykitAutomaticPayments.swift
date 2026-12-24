@@ -499,10 +499,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         tell(.limitReached(counterparty: counterparty, sats: candidate.sats))
     }
 
-    /// Whether the contact was deleted or blocked during the pass, or that can't be told now. The Allowances with them are noted
-    /// as stopped, since they can be back before the next pass.
+    /// Whether the contact is deleted or blocked, or that can't be told now. The Allowances with them are noted as stopped, since
+    /// they can be back before the next pass.
     @discardableResult
-    private func noteRemoval(of peer: Data) async -> Bool {
+    func noteRemoval(of peer: Data) async -> Bool {
         guard let wallet = await wallet() else { return true }
         do {
             guard try await !wallet.admits(peer: peer) else { return false }
