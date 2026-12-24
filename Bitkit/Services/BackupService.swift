@@ -859,11 +859,13 @@ class BackupService {
     private func backUpPaykitStore(wipeGeneration: UInt64) async throws {
         guard putMerged != nil, let taken = try await paykitStores.take() else { return }
         do {
-            try await changePaykitStores(storedPaykitStores(), wipeGeneration: wipeGeneration) {
+            try await changePaykitStores(storedPaykitStores(), wipeGeneration: wipeGeneration) { [paykitStores] in
                 // Another phone took over meanwhile, so the stored copy is its.
                 guard !PaykitWalletPause.shared.stands else { throw CancellationError() }
                 try $0.set(taken.store, of: taken.identity)
+                paykitStores.willStore(taken)
             }
+            paykitStores.stored(taken)
         } catch let refusal as PaykitStoreBackup.Refusal where refusal != .tooLarge {
             Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
         }

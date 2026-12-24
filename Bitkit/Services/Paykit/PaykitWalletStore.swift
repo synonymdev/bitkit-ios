@@ -72,6 +72,11 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         directory.appendingPathComponent("backed-up.json")
     }
 
+    /// Which copies of the store in the wallet backup are this phone's, see `PaykitStoreBackups`.
+    static func lastBackupUrl(in directory: URL) -> URL {
+        directory.appendingPathComponent("last-backup.json")
+    }
+
     deinit {
         releaseAll()
         sqlite3_close_v2(db)
