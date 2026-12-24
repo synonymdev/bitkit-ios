@@ -26,6 +26,7 @@ struct UsdtSendView: View {
     @EnvironmentObject private var navigation: NavigationViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @State private var viewID = UUID()
     @State private var showingNetworks = false
     @State private var recipient = ""
     @State private var amount = ""
@@ -349,9 +350,9 @@ struct UsdtSendView: View {
         }
         .preference(key: SheetBackgroundPreferenceKey.self, value: .gray7)
         .confirmSwipeLock(swipeLock, isSubmittingPayment: session.payment != nil, onLockChange: { _ in })
-        .onAppear { usdt.isSendPresented = true }
+        .onAppear { usdt.shownSends.insert(viewID) }
         .onDisappear {
-            usdt.isSendPresented = false
+            usdt.shownSends.remove(viewID)
             preparedQuote = nil
             resolveWarning(proceed: false)
         }

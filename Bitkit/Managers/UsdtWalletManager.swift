@@ -53,7 +53,12 @@ final class UsdtWalletManager {
     private(set) var refreshing = false
     private(set) var recoveryGeneration = 0
     var errorMessage: String?
-    var isSendPresented = false
+    /// The send views on screen. One that starts anew and the one it replaces appear and go in any order.
+    var shownSends: Set<UUID> = []
+    var isSendPresented: Bool {
+        !shownSends.isEmpty
+    }
+
     private var core: UsdtWallet?
     private var paymentEndpointCache: (fingerprint: SHA256.Digest, endpoint: PublicPaykitService.Endpoint)?
     private let storageDirectory: URL
