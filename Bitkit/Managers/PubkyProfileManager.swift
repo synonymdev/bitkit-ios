@@ -158,7 +158,8 @@ class PubkyProfileManager: ObservableObject {
     private let profilePublisher: ProfilePublisher
     private let avatarUploader: AvatarUploader
     private let profileDeleter: ProfileDeleter
-    /// When each subscription that still runs ends, nil for one without an end; none while no Paykit wallet is open.
+    /// When each subscription that still runs ends, nil for one without an end; none while no Paykit wallet is open, which
+    /// `performProfileDeletion` allows only for one that can't be opened here.
     private let activeSubscriptionEnds: ActiveSubscriptionEnds
     /// Bumped whenever a profile save starts, `profile` is written or the identity changes, so a remote read that started
     /// earlier is dropped.
@@ -1369,7 +1370,7 @@ class PubkyProfileManager: ObservableObject {
 
     func performProfileDeletion(_ operation: () async throws -> Void) async throws {
         // Only an open wallet tells which subscriptions still run, and none opens once the deletion is under way.
-        await Self.openPaykitWallet()
+        try await Self.openPaykitWallet()
         try Task.checkCancellation()
         guard !Self.isProfileDeletionInFlight, Self.sessionMutationCount == 0, initializationTask == nil else {
             throw PubkyServiceError.identityChanged
@@ -2095,11 +2096,10 @@ class PubkyProfileManager: ObservableObject {
         Task.detached { await PaykitWalletService.shared.start() }
     }
 
-    /// Returns once the Paykit wallet is open or nothing can open it now, at the latest after the time a contact link waits for
-    /// it; a test seam.
-    static var openPaykitWallet: @MainActor () async -> Void = {
+    /// Opens the Paykit wallet before the profile is deleted, see `PaykitWalletService.openBeforeProfileDeletion`; a test seam.
+    static var openPaykitWallet: @MainActor () async throws -> Void = {
         guard !Env.isUnitTest else { return }
-        _ = await withDeadline(.seconds(30)) { await PaykitWalletService.shared.start() }
+        try await PaykitWalletService.openBeforeProfileDeletion()
     }
 
     /// Publishes where anyone can pay, which waits for the profile of a new pubky; a test seam.

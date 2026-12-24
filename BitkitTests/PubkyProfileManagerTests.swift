@@ -872,6 +872,29 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testADeletionStopsWhileTheWalletCantTellOfSubscriptions() async throws {
+        let savedOpen = PubkyProfileManager.openPaykitWallet
+        defer { PubkyProfileManager.openPaykitWallet = savedOpen }
+        try await withEmptyIdentityStorage {
+            PubkyProfileManager.openPaykitWallet = { throw URLError(.notConnectedToInternet) }
+            let manager = PubkyProfileManager()
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+
+            do {
+                try await manager.performProfileDeletion { XCTFail("Nothing of the profile goes") }
+                XCTFail("Expected the deletion to be refused")
+            } catch {
+                XCTAssertTrue(error is URLError, "\(error)")
+            }
+
+            XCTAssertEqual(manager.currentSession, session)
+            XCTAssertFalse(manager.isDeletingProfile)
+        }
+    }
+
+    @MainActor
     func testARefusedAdoptionLeavesTheSessionOfTheSignedInPubkyAlone() async throws {
         try await withEmptyIdentityStorage {
             let manager = PubkyProfileManager()
