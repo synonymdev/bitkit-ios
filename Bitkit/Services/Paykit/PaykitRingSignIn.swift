@@ -312,8 +312,7 @@ actor PaykitRingSignIn {
     }
 
     /// Saves the request before Ring opens. Core stops listening meanwhile: it takes the grant off the relay, and iOS may end
-    /// Bitkit while Ring is in front. The app's own record is all an enrollment may ask the homeserver for. Nil when Ring
-    /// didn't open.
+    /// Bitkit while Ring is in front. Paykit names what the app asks the homeserver for. Nil when Ring didn't open.
     private func request(pubky: String, attempt: PaykitOpenAttempt) async throws -> PaykitRingSignInState? {
         try attempt.check()
         calls.discardStore()

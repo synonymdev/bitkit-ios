@@ -52,7 +52,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     )
 
     func begin(reference: Data) async throws -> EnrollmentInfo {
-        try await enrollment.beginEnrollment(reference: reference)
+        try await enrollment.beginEnrollment(reference: reference, scopes: Self.scopes)
     }
 
     func prepare(reference: Data, clientId: String, clientKey: Data, capabilities: String, authSecret: Data) async throws -> EnrollmentRequest {
@@ -181,7 +181,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try stateStore.save(state)
 
         let info = try await steps.begin(reference: state.reference)
-        let capabilities = info.appRecordPath + ":rw"
+        let capabilities = info.capabilities
         let (clientKey, authSecret) = (state.clientKey, state.authSecret)
         let request: EnrollmentRequest
         do {

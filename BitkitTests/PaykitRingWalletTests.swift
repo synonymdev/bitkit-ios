@@ -66,14 +66,14 @@ final class PaykitRingWalletTests: XCTestCase {
         XCTAssertThrowsError(try PaykitRingWallet.mayTakeWallet(for: Self.pubky, adopted: nil, hasStoredIdentity: { throw Unreadable() }))
     }
 
-    /// The real calls up to the link Ring opens with, which need no network. An enrollment asks for the app's own record alone.
+    /// The real calls up to the link Ring opens with, which need no network. An enrollment asks for what Paykit names.
     func testPaykitMakesTheLinkRingOpensWith() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let enrollment = try WalletEnrollment(store: PaykitWalletStore(directory: directory))
         let (reference, secret) = (Data(repeating: 1, count: 16), Data(repeating: 2, count: 32))
         let clientKey = try XCTUnwrap(Data(base64Encoded: "UI2W2HTLVkgUMdGM+13Lkvv14DPnjLzDPsmkglnAJOE="))
-        let ownRecord = try await enrollment.beginEnrollment(reference: reference).appRecordPath + ":rw"
+        let capabilities = try await enrollment.beginEnrollment(reference: reference, scopes: PaykitSdkEnrollmentSteps.scopes).capabilities
         func prepare(_ capabilities: String) async throws -> Data {
             try await enrollment.prepareEnrollment(
                 reference: reference, clientId: PubkySessionService.clientID, clientKey: clientKey, capabilities: capabilities,
@@ -85,14 +85,14 @@ final class PaykitRingWalletTests: XCTestCase {
         grant.scheme = "pubkyauth"
         grant.host = "signin_grant"
         grant.queryItems = [
-            .init(name: "caps", value: ownRecord), .init(name: "relay", value: "https://httprelay.pubky.app/inbox"),
+            .init(name: "caps", value: capabilities), .init(name: "relay", value: "https://httprelay.pubky.app/inbox"),
             .init(name: "cid", value: PubkySessionService.clientID), .init(
                 name: "cpk",
                 value: "kng3psdw3pmrofbt4ggxszqm1m79mabuh6gm3o363g1ersqyruoo"
             ),
             .init(name: "secret", value: secret.base64EncodedString().replacingOccurrences(of: "=", with: "")),
         ]
-        let link = try await dispatchAuthUrl(grantUrl: XCTUnwrap(grant.string), signedRequest: prepare(ownRecord), dispatchOrigin: nil)
+        let link = try await dispatchAuthUrl(grantUrl: XCTUnwrap(grant.string), signedRequest: prepare(capabilities), dispatchOrigin: nil)
 
         let url = try XCTUnwrap(PaykitRingLink.request(authUrl: link, pubky: Self.pubky, nonce: "n"))
         XCTAssertTrue(url.absoluteString.hasPrefix("pubkyring://pubkyauth://signin_grant?"))

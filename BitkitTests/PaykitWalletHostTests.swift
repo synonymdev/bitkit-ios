@@ -468,14 +468,14 @@ final class PaykitWalletStoreTests: XCTestCase {
         let enrollment = try WalletEnrollment(store: PaykitWalletStore(directory: directory))
         let reference = Data(repeating: 7, count: 16)
 
-        let first = try await enrollment.beginEnrollment(reference: reference)
-        let again = try await enrollment.beginEnrollment(reference: reference)
+        let first = try await enrollment.beginEnrollment(reference: reference, scopes: PaykitSdkEnrollmentSteps.scopes)
+        let again = try await enrollment.beginEnrollment(reference: reference, scopes: PaykitSdkEnrollmentSteps.scopes)
 
         XCTAssertEqual(first.appId, again.appId)
-        XCTAssertEqual(first.appRecordPath, again.appRecordPath)
+        XCTAssertEqual(first.capabilities, again.capabilities)
         let request = try await enrollment.prepareEnrollment(
             reference: reference, clientId: "bitkit.to", clientKey: Data(repeating: 1, count: 32),
-            capabilities: first.appRecordPath + ":rw", authSecret: Data(repeating: 2, count: 32), scopes: PaykitSdkEnrollmentSteps.scopes
+            capabilities: first.capabilities, authSecret: Data(repeating: 2, count: 32), scopes: PaykitSdkEnrollmentSteps.scopes
         )
         XCTAssertEqual(request.appId, first.appId)
         XCTAssertFalse(request.signedRequest.isEmpty)
@@ -496,6 +496,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     private struct Killed: Error {}
 
     private final class FakeSteps: PaykitEnrollmentSteps {
+        private static let capabilities = "/pub/pubky-dispatch/v1/apps/a1.json:rw,/priv/paykit/v1/payer/:rw"
+
         var calls: [Step] = []
         var references: Set<Data> = []
         var authValues: Set<[Data]> = []
@@ -534,13 +536,13 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         func begin(reference: Data) async throws -> EnrollmentInfo {
             references.insert(reference)
             try run(.begin)
-            return EnrollmentInfo(appId: Data([0xA1]), appRecordPath: "/pub/paykit/v0/apps/a1")
+            return EnrollmentInfo(appId: Data([0xA1]), capabilities: Self.capabilities)
         }
 
         func prepare(reference: Data, clientId _: String, clientKey: Data, capabilities: String, authSecret: Data) async throws
             -> EnrollmentRequest
         {
-            XCTAssertEqual(capabilities, "/pub/paykit/v0/apps/a1:rw")
+            XCTAssertEqual(capabilities, Self.capabilities, "Paykit refuses a request without one of them")
             references.insert(reference)
             authValues.insert([clientKey, authSecret])
             try run(.prepare)
