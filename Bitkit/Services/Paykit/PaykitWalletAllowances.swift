@@ -235,6 +235,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let tell: @Sendable (PaykitAllowanceEvent) -> Void
     /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
     private let storeChanged: @Sendable () -> Void
+    /// Takes note of a call that failed, which can have left a message all the same. `isRepeated` when the feed makes it again.
+    private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     private let isAway: @Sendable () -> Bool
     private let reads = PaykitWalletReads.shared
     private let lock = NSLock()
@@ -256,6 +258,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             PaykitWalletReads.shared.expire()
             PaykitStoreBackups.shared.changed()
         },
+        callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callFailed($0, isRepeated: $1) },
         isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
         self.isAway = isAway
@@ -267,6 +270,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         self.isEnabled = isEnabled
         self.tell = tell
         self.storeChanged = storeChanged
+        self.callFailed = callFailed
     }
 
     static func tell(_ event: PaykitAllowanceEvent) {
@@ -357,15 +361,26 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         try await pendingChanges.run { try await acceptNow(allowance) }
     }
 
+    /// Makes a call that can leave a message for a contact, also when it fails.
+    private func sending<T>(isRepeated: Bool = false, _ call: () async throws -> T) async throws -> T {
+        do {
+            let answer = try await reads.changing(call)
+            storeChanged()
+            return answer
+        } catch {
+            callFailed(error, isRepeated)
+            throw error
+        }
+    }
+
     private func acceptNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
         if allowance.isAllower {
             try await automaticPayments.leaveOpenRequests()
-            _ = try await reads.changing { try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true) }
+            _ = try await sending { try await wallet.acceptExecutableAllowance(record: allowance.record, userConfirmed: true) }
         } else {
-            _ = try await reads.changing { try await wallet.acceptAllowance(record: allowance.record) }
+            _ = try await sending { try await wallet.acceptAllowance(record: allowance.record) }
         }
-        storeChanged()
         if allowance.isAllower {
             await automaticPayments.payWaiting()
         }
@@ -378,8 +393,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private func rejectNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
-        _ = try await reads.changing { try await wallet.rejectAllowance(record: allowance.record) }
-        storeChanged()
+        _ = try await sending { try await wallet.rejectAllowance(record: allowance.record) }
         notifyChanged()
     }
 
@@ -389,8 +403,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private func endNow(_ allowance: PaykitAllowance) async throws {
         let wallet = try await openWallet()
-        _ = try await reads.changing { try await wallet.endAllowance(record: allowance.record) }
-        storeChanged()
+        _ = try await sending { try await wallet.endAllowance(record: allowance.record) }
         await automaticPayments.payWaiting()
         notifyChanged()
     }
@@ -535,8 +548,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             // A feed that teardown cancelled resumes nothing more on the closing wallet.
             guard !Task.isCancelled else { return }
             do {
-                try await reads.changing { try await wallet.resumeAllowanceExecutor(record: allowance.record) }
-                storeChanged()
+                try await sending(isRepeated: true) { try await wallet.resumeAllowanceExecutor(record: allowance.record) }
             } catch {
                 if Self.isNotResumed(error) {
                     automaticPayments.setNotResumed(allowance.record)
@@ -557,8 +569,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard !Task.isCancelled, isEnabled() else { return }
             do {
                 try mutateState { $0.unannouncedOffers.insert(offer.record.hex) }
-                _ = try await reads.changing { try await wallet.acceptAllowance(record: offer.record) }
-                storeChanged()
+                _ = try await sending(isRepeated: true) { try await wallet.acceptAllowance(record: offer.record) }
             } catch {
                 Logger.warn("Offered Allowance not accepted: \(PaykitWalletService.describe(error))", context: Self.context)
             }

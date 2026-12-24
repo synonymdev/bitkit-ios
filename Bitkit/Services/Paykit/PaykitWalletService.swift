@@ -1262,6 +1262,36 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// After a call that failed: it can have left a message for a contact all the same. The next read of the feed finishes that,
+    /// and only then can it go out.
+    ///
+    /// `isRepeated` for a call the feed makes again after its next read. That one comes by itself, as a call that keeps failing
+    /// would have the feed read without a pause.
+    static func callFailed(_ error: Error, isRepeated: Bool = false) {
+        guard leavesMessage(error) else { return }
+        if !isRepeated {
+            feedWaker.wake()
+        }
+        PaykitStoreBackups.shared.changed()
+    }
+
+    private static func leavesMessage(_ error: Error) -> Bool {
+        if case WalletError.OutcomeUnknown = error {
+            return true
+        }
+        return isKept(error)
+    }
+
+    /// Whether Paykit kept what the call that failed was to do, and does it at its next read of the feed.
+    static func isKept(_ error: Error) -> Bool {
+        switch error as? WalletError {
+        case let .OutcomeUnknown(failure), let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure), let .Permanent(failure):
+            failure.keptBatch() != nil
+        default:
+            false
+        }
+    }
+
     /// Another phone took over. This one pays, sends and backs up nothing more, and doesn't ask the user to. What the wallet
     /// holds stays readable.
     private static func standStill(_ wallet: NativeWallet) async {

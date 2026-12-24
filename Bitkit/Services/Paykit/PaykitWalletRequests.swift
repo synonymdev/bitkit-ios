@@ -239,6 +239,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let awaitsFirstRead: @Sendable () throws -> Bool
     /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
     private let storeChanged: @Sendable () -> Void
+    /// Takes note of a call that failed, which can have left a message all the same. `isRepeated` when the feed makes it again.
+    private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     private let locksReaders: @Sendable () -> PaykitLocksReaders
     private let resumes: PaykitPaymentResumes
     private let namePayers: @Sendable () async -> Bool
@@ -330,6 +332,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try KeychainPaykitEnrollmentStateStore().load()?.awaitsFirstRead == true
         },
         storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
+        callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callFailed($0, isRepeated: $1) },
         locksReaders: @escaping @Sendable () -> PaykitLocksReaders = { .shared },
         resumes: PaykitPaymentResumes = .shared,
         namePayers: @escaping @Sendable () async -> Bool = { await PaykitWalletRequests.nameReceivedPayments() },
@@ -340,6 +343,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.openIdentity = openIdentity
         self.awaitsFirstRead = awaitsFirstRead
         self.storeChanged = storeChanged
+        self.callFailed = callFailed
         self.locksReaders = locksReaders
         self.resumes = resumes
         self.namePayers = namePayers
@@ -501,7 +505,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let held = isHoldShown ? proposal?.held : nil
             let due = await duePeriod(of: proposal, held: held)
             do {
-                let sent = try await reads.changing {
+                let sent = try await sending {
                     try await wallet.acceptSubscription(
                         id: id, options: held.map { AcceptOptions(possiblyCancelledConfirmed: $0, blockedConfirmed: nil) }
                     )
@@ -515,7 +519,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return due
         }
-        storeChanged()
         notifyChanged()
         // Not awaited: they ask the wallet, which can be sending.
         Task { await refreshReminders() }
@@ -1150,12 +1153,23 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { reviewedRequests.filter { $0.key.request == id }.compactMap { $0.value() } }.forEach { $0.close() }
         try await orderWork {
             let wallet = try await openWallet()
-            _ = try await reads.changing { try await answer(wallet) }
+            _ = try await sending { try await answer(wallet) }
         }
-        storeChanged()
         notifyChanged()
         // As after an acceptance.
         Task { await refreshReminders() }
+    }
+
+    /// Makes a call that can leave a message for a contact, also when it fails.
+    private func sending<T>(isRepeated: Bool = false, _ call: () async throws -> T) async throws -> T {
+        do {
+            let answer = try await reads.changing(call)
+            storeChanged()
+            return answer
+        } catch {
+            callFailed(error, isRepeated)
+            throw error
+        }
     }
 
     /// Closes the requests that can't be paid any more, so a payment of one still being prepared stops before it goes out.
@@ -1286,7 +1300,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         defer { lock.withLock { _ = sendsInFlight.remove(order.id) } }
         let sent: SentRequest
         do {
-            sent = try await reads.changing { try await wallet.sendRequest(to: peer, draft: draft) }
+            sent = try await sending { try await wallet.sendRequest(to: peer, draft: draft) }
         } catch {
             switch error as? WalletError {
             // The call was cut short, and the next wallet's feed decides.
@@ -1295,11 +1309,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 try? dropOrder(order.id)
                 throw Self.failure(of: refusal)?.code() == Self.notAdmittedCode ? PaykitRequestsError.contactCantReceive : error
             default:
-                storeChanged()
                 return try await lookedUp(order, after: error, wallet: wallet)
             }
         }
-        storeChanged()
         // Only the hash, the message and the sending status change: the feed may have matched the order to its record
         // meanwhile. A request Paykit only queued stays sending until the payer's inbox accepts it.
         let requestHash = sent.request?.requestHash
@@ -1432,12 +1444,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try await followOrders(wallet)
         }
         if let record = try order(id)?.record {
-            _ = try await reads.changing { try await wallet.cancelSentRequest(record: record, reason: nil) }
+            _ = try await sending { try await wallet.cancelSentRequest(record: record, reason: nil) }
         } else if !undecided.contains(id) {
             // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
             throw PaykitRequestsError.unknownRequest
         }
-        storeChanged()
         try setCancelled(id)
         notifyChanged()
     }
@@ -1646,8 +1657,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             guard let record = order.record else { continue }
             do {
                 try await orderWork {
-                    _ = try await reads.changing { try await wallet.cancelSentRequest(record: record, reason: Self.paidOutsideReason) }
-                    storeChanged()
+                    _ = try await sending(isRepeated: true) {
+                        try await wallet.cancelSentRequest(record: record, reason: Self.paidOutsideReason)
+                    }
                     try setCancelled(order.id)
                 }
             } catch {
@@ -1898,14 +1910,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // A subscription is credited by Billing Period, each with its own record (host guide, "Selling with a request").
         for period in records.filter(\.recurring).flatMap(\.periods) where period.paid && !period.credited {
             do {
-                _ = try await reads.changing { try await wallet.confirmPayment(record: period.record, details: nil) }
+                _ = try await sending(isRepeated: true) { try await wallet.confirmPayment(record: period.record, details: nil) }
                 changed = true
             } catch {
                 Logger.warn("Paykit subscription payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
-        }
-        if changed {
-            storeChanged()
         }
         let current = changed ? try await ownActivity(wallet).records : records
         var deliveries: [String: MessageDelivery] = [:]
@@ -1962,7 +1971,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         var receiptMsgId: String?
         // Also when Paykit refuses the payment: the order then says why its USDT transfer doesn't pay it.
         defer { keepFound(receiptMsgId, of: record) }
-        receiptMsgId = try await reads.changing { try await wallet.confirmPayment(record: record.record, details: nil) }
+        receiptMsgId = try await sending(isRepeated: true) { try await wallet.confirmPayment(record: record.record, details: nil) }
     }
 
     /// Keeps the receipt Paykit sent for the payment of `record` and the USDT transfer found for it in one save, before the

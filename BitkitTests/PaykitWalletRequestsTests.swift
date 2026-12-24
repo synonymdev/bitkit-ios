@@ -377,7 +377,16 @@ final class PaykitWalletRequestsTests: XCTestCase {
             deliveries[msgId]
         }
 
+        private var cancelSentError: WalletError?
+
+        func set(cancelSentError: WalletError?) {
+            self.cancelSentError = cancelSentError
+        }
+
         func cancelSentRequest(record: Data, reason: String?) async throws -> String {
+            if let cancelSentError {
+                throw cancelSentError
+            }
             cancelledRecords.append(record)
             cancelReasons.append(reason)
             return "msg"
@@ -599,6 +608,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private let scheduled = OSAllocatedUnfairLock<[[PaykitSubscription.ID]]>(initialState: [])
     /// How often a backup of the store was asked for.
     private let storeChanges = OSAllocatedUnfairLock(initialState: 0)
+    /// Whether each call that failed is one the feed repeats after its next read.
+    private let failedCalls = OSAllocatedUnfairLock(initialState: [Bool]())
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: automaticFile.url)
@@ -659,6 +670,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             openIdentity: { openIdentity },
             awaitsFirstRead: awaitsFirstRead,
             storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
+            callFailed: { [failedCalls] _, isRepeated in failedCalls.withLock { $0.append(isRepeated) } },
             locksReaders: { locksReaders },
             resumes: resumes,
             namePayers: namePayers,
@@ -1349,6 +1361,57 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let applied = await effects.applied
         XCTAssertEqual(applied.map(\.outcome), [paid, earlier])
         XCTAssertEqual(applied.map(\.isShown), [true, false])
+    }
+
+    func testEachCallThatCanLeaveAMessageTellsThatItFailed() async throws {
+        let refused = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown"))
+        func tells(_ name: String, isRepeated: Bool = false, _ call: () async throws -> Void) async {
+            failedCalls.withLock { $0 = [] }
+            try? await call()
+            XCTAssertEqual(failedCalls.withLock { $0 }, [isRepeated], name)
+        }
+        let payer = try key(2).publicKey
+        let sent = sentOrder()
+        await start(sent, .requested)
+        await wallet.set(rejectError: refused)
+        await wallet.set(cancelError: refused)
+        await wallet.set(acceptError: refused)
+        await wallet.set(cancelSentError: refused)
+        var host = host()
+
+        await tells("decline") { try await host.decline(requestId) }
+        await tells("end") { try await host.endSubscription(requestId) }
+        await tells("accept") { try await host.acceptSubscription(requestId, isHoldShown: false) }
+        await tells("cancel") { try await host.cancelSentRequest(sent.id) }
+        for code in ["outcome_unknown", "maybe_sent"] {
+            await wallet.set(sendResult: .failure(WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: code))))
+            await tells("send, \(code)") {
+                _ = try await host.sendRequest(to: payer, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
+            }
+        }
+
+        let paid = PaykitReceivedPayment(rail: .lightning, paidAtMs: UInt64(paidAt.timeIntervalSince1970 * 1000))
+        await start(sent, .requested)
+        await wallet.set(cancelSentError: refused)
+        host = self.host(received: PaykitReceivedPayments { _ in paid }, now: { [paidAt] in paidAt.addingTimeInterval(60 * 60) })
+        await tells("cancel of one paid outside Paykit", isRepeated: true) { await host.afterReceive(wallet) }
+
+        let period = PeriodView(
+            record: Data([2]), billingPeriod: BillingPeriod(startsAt: 1, endsAt: 2), details: [], paid: true, credited: false, receipt: nil
+        )
+        var subscription = payee(3, hash: Data([3]), status: .accepted, recurring: true)
+        subscription.periods = [period]
+        for (name, record) in [
+            ("proof", payee(1, hash: sent.requestHash, status: .proofReceived)),
+            ("missed receipt", payee(1, hash: sent.requestHash, status: .receipted)),
+            ("period", subscription),
+        ] {
+            await start(sent, .requested)
+            await wallet.set(activity: [[record]])
+            await wallet.set(receiptMsgIdOfRecord: { _ in throw refused })
+            host = self.host()
+            await tells(name, isRepeated: true) { await host.afterReceive(wallet) }
+        }
     }
 
     func testWhatThisWalletDoesItselfAsksForABackupOfTheStore() async throws {
