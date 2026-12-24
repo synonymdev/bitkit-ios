@@ -251,7 +251,10 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         automaticPayments: PaykitAutomaticPayments = .shared,
         isEnabled: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.areAllowancesEnabled },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { PaykitWalletAllowances.tell($0) },
-        storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
+        storeChanged: @escaping @Sendable () -> Void = {
+            PaykitWalletReads.shared.expire()
+            PaykitStoreBackups.shared.changed()
+        },
         isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
         self.isAway = isAway

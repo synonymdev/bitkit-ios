@@ -96,39 +96,3 @@ final class PaykitScreenReads: @unchecked Sendable {
         _ = await withDeadline(limit) { for await _ in wait {} }
     }
 }
-
-/// Has all who ask for the same read of the wallet while it is under way share it, as the lists, the bell and the request sheet do
-/// when they hear of news. A read that began before the last change told of answers nobody who asks after it.
-final class PaykitSharedRead<Value: Sendable>: @unchecked Sendable {
-    private struct Key: Equatable {
-        let wallet: ObjectIdentifier
-        let change: Int
-    }
-
-    private let lock = NSLock()
-    private var running: (key: Key, task: Task<Value, Error>)?
-
-    func value(of wallet: AnyObject, _ read: @escaping @Sendable () async throws -> Value) async throws -> Value {
-        let key = Key(wallet: ObjectIdentifier(wallet), change: PaykitScreenReads.shared.change)
-        let task = lock.withLock {
-            if let running, running.key == key {
-                return running.task
-            }
-            let task = Task {
-                defer { ended(key) }
-                return try await read()
-            }
-            running = (key, task)
-            return task
-        }
-        return try await task.value
-    }
-
-    private func ended(_ key: Key) {
-        lock.withLock {
-            if running?.key == key {
-                running = nil
-            }
-        }
-    }
-}

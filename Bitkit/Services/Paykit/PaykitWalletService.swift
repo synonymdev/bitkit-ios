@@ -978,6 +978,7 @@ final class PaykitWalletService: Sendable {
         } catch {
             Logger.warn("Paykit events of a paused wallet not acknowledged: \(describe(error))", context: context)
         }
+        PaykitWalletReads.shared.expire()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
         NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
     }
@@ -1079,7 +1080,7 @@ final class PaykitWalletService: Sendable {
     /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise.
     private static func finishReconciliation(_ wallet: NativeWallet) async -> Bool {
         do {
-            switch try await wallet.finishReconciliation() {
+            switch try await PaykitWalletReads.shared.changing({ try await wallet.finishReconciliation() }) {
             case let .done(report):
                 if let report {
                     // `paymentOutcomes` has the same ones, which are handled after this read.

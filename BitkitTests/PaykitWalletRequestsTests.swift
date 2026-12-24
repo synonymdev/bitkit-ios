@@ -57,8 +57,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.paymentsDelay = paymentsDelay
         }
 
+        /// As for all that the wallet lists, a read of the feed brought it.
         func set(requests: [OneTimeRequest]) {
             oneTimeRequests = requests
+            PaykitWalletReads.shared.expire()
         }
 
         func set(payResult: PaymentResult) {
@@ -90,6 +92,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         func set(payments: [PaymentEntry], outcomes: [PaymentOutcome]) {
             paymentList = payments
             self.outcomes = outcomes
+            PaykitWalletReads.shared.expire()
         }
 
         private var holdsPay = false
@@ -126,10 +129,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func set(blocked: Set<Data>) {
             self.blocked = blocked
+            PaykitWalletReads.shared.expire()
         }
 
+        private(set) var blockedReads = 0
+
         func blockedCounterparties() async throws -> [Data] {
-            Array(blocked)
+            blockedReads += 1
+            return Array(blocked)
         }
 
         private var ownIdentity: Data?
@@ -205,10 +212,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func set(requestsLeftOut: UInt64) {
             self.requestsLeftOut = requestsLeftOut
+            PaykitWalletReads.shared.expire()
         }
 
         func set(recurring: [RecurringRequest]) {
             self.recurring = recurring
+            PaykitWalletReads.shared.expire()
         }
 
         private var heldRecurring: [CheckedContinuation<Void, Never>]?
@@ -223,7 +232,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             heldRecurring = nil
         }
 
+        private(set) var recurringReads = 0
+
         func recurringRequests() async throws -> RecurringRequestList {
+            recurringReads += 1
             if heldRecurring != nil {
                 await withCheckedContinuation { heldRecurring?.append($0) }
             }
@@ -395,6 +407,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         func set(paymentsError: WalletError) {
             self.paymentsError = paymentsError
+            PaykitWalletReads.shared.expire()
         }
 
         private var heldPayments: [CheckedContinuation<Void, Never>]?
@@ -875,7 +888,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(incoming.isEmpty && sent.isEmpty)
 
         let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
-        let contacts = PaykitWalletContacts(wallet: { wallet }, denyListChanged: { host.notifyChanged() })
+        let contacts = PaykitWalletContacts(wallet: { wallet })
         try await contacts.saveContact(publicKey: contact.publicKey)
         await fulfillment(of: [told], timeout: 1)
 
@@ -1299,6 +1312,96 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await asks("outcome of a payment") { await host.afterReceive(wallet) }
         try await asks("accept a subscription") { try await host.acceptSubscription(requestId, isHoldShown: false) }
         try await asks("end a subscription") { try await host.endSubscription(requestId) }
+    }
+
+    // MARK: One read for all
+
+    /// How often the wallet was asked for each of its lists.
+    private func reads() async throws -> [String: Int] {
+        let wallet = try XCTUnwrap(wallet)
+        return await [
+            "requests": wallet.requestReads, "recurring": wallet.recurringReads, "payments": wallet.paymentsReads,
+            "blocked": wallet.blockedReads,
+        ]
+    }
+
+    func testTheListsTheBellAndTheRequestSheetReadOnePieceOfNewsOnce() async throws {
+        let contact = try key(1)
+        try orders.save([sentOrder(to: contact.publicKey)])
+        await wallet.set(requests: [oneTime(payee: contact.bytes)])
+        try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: Date().paykitMs - dayMs / 2)])
+        let host = host()
+        for read in 1 ... 2 {
+            // One after the other as well as together.
+            async let list = (host.subscriptions(), host.incomingRequests(), host.sentRequests())
+            async let bell = host.incomingRequests()
+            _ = try await (list, bell)
+            let (sheet, listed) = try await (host.incomingRequests(), host.listedRequests())
+            XCTAssertEqual(sheet.count, 2)
+            XCTAssertEqual(listed?.count, 2)
+            let counts = try await reads()
+            XCTAssertEqual(counts, ["requests": read, "recurring": read, "payments": read, "blocked": read])
+
+            await wallet.set(requests: [oneTime(payee: contact.bytes, value: "0.00002")])
+        }
+    }
+
+    func testWhatThisWalletDoesItselfHasTheListsReadAnewAlsoWhenItFails() async throws {
+        let (host, payer, other) = try (host(), key(2), key(4))
+        await wallet.set(requests: [oneTime(payee: requestId.payee)])
+        func expires(_ name: String, _ change: () async throws -> Void) async throws {
+            _ = try await host.incomingRequests()
+            let kept = try await reads()
+            _ = try await host.incomingRequests()
+            let again = try await reads()
+            XCTAssertEqual(again, kept, "Kept before: \(name)")
+
+            try? await change()
+            let changed = try await reads()
+            _ = try await host.incomingRequests()
+            let anew = try await reads()
+            XCTAssertEqual(anew["requests"], changed["requests"].map { $0 + 1 }, name)
+            // The reminders can have read it first.
+            XCTAssertGreaterThan(try XCTUnwrap(anew["blocked"]), try XCTUnwrap(kept["blocked"]), name)
+        }
+        let refused = WalletError.NotSent(failure: PaykitFakeFailure(code: "not_now"))
+        let wallet = try XCTUnwrap(wallet)
+        let contacts = PaykitWalletContacts(wallet: { wallet })
+
+        try await expires("payment") { _ = try await host.pay(requestId, plan: lightningPlan) }
+        await wallet.set(payError: URLError(.timedOut))
+        try await expires("payment that throws") { _ = try await host.pay(requestId, plan: lightningPlan) }
+        try await expires("accept") { try await host.acceptSubscription(requestId, isHoldShown: false) }
+        await wallet.set(acceptError: refused)
+        try await expires("accept that fails") { try await host.acceptSubscription(requestId, isHoldShown: false) }
+        try await expires("decline") { try await host.decline(requestId) }
+        await wallet.set(rejectError: refused)
+        try await expires("decline that fails") { try await host.decline(requestId) }
+        try await expires("end") { try await host.endSubscription(requestId) }
+        await wallet.set(cancelError: refused)
+        try await expires("end that fails") { try await host.endSubscription(requestId) }
+        try await expires("send that fails") {
+            _ = try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: Self.ownEndpoints)
+        }
+        var sent = sentOrder(to: payer.publicKey)
+        sent.record = Data([5])
+        try orders.save([sent])
+        try await expires("cancel") { try await host.cancelSentRequest(sent.id) }
+        try await expires("resume") { await host.afterReceive(wallet, isResumeOwed: true) }
+        try await expires("block") { try await contacts.blockContact(publicKey: other.publicKey, evenIfSaved: { true }, isStillCurrent: { true }) }
+        try await expires("unblock") { try await contacts.saveContact(publicKey: other.publicKey) }
+        try await expires("close") { await host.walletClosed() }
+    }
+
+    func testAListThatLeavesSomethingOutIsReadAgain() async throws {
+        try await wallet.set(requests: [oneTime(payee: key(1).bytes)])
+        await wallet.set(requestsLeftOut: 1)
+        let host = host()
+        for read in 1 ... 2 {
+            _ = try await host.incomingRequests()
+            let counts = try await reads()
+            XCTAssertEqual([counts["requests"], counts["recurring"], counts["blocked"]], [read, read, 1])
+        }
     }
 
     @MainActor

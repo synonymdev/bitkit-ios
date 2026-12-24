@@ -25,8 +25,12 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             views = allowances
         }
 
-        func set(requests: [OneTimeRequest]) {
+        /// `isTold` as by the read of the feed that brought them.
+        func set(requests: [OneTimeRequest], isTold: Bool = true) {
             listed = requests
+            if isTold {
+                PaykitWalletReads.shared.expire()
+            }
         }
 
         private var failsNextRead = false
@@ -42,6 +46,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         func leaveOut(allowances: Set<UInt8> = [], requests: UInt64 = 0, awaitsKey: Bool = false) {
             leftOut = (allowances, requests)
             self.awaitsKey = awaitsKey
+            PaykitWalletReads.shared.expire()
         }
 
         func allowances() async throws -> AllowanceList {
@@ -302,6 +307,22 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         XCTAssertEqual(payer.payments, [Payment(request: request.id, allowance: 1, sats: 1500)], "Also when its record still calls it open")
         XCTAssertEqual(told.withLock { $0 }, [], "The payment's outcome tells the user")
+    }
+
+    func testNothingIsPaidByAListReadBeforeTheRequestWasOver() async throws {
+        let service = try await service(paying: [allowance()])
+        for status in [OneTimeRequestStatus.cancelled, .paid, .rejected] {
+            let request = try request()
+            await wallet.set(requests: [request])
+            let kept = try await PaykitWalletReads.shared.requests(of: wallet)
+            XCTAssertEqual(kept.entries.map(\.status), [.open])
+
+            try await wallet.set(requests: [self.request(status: status)], isTold: false)
+            await service.afterReceive(wallet, isReconciled: true).value
+
+            XCTAssertEqual(payer.payments, [], "The wallet itself is asked right before: \(status)")
+        }
+        XCTAssertEqual(told.withLock { $0 }, [])
     }
 
     func testRequestsOlderThanTheAllowanceStayTheUsersForGood() async throws {

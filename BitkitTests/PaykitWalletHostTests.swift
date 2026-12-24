@@ -2747,12 +2747,12 @@ final class PaykitWalletServiceTests: XCTestCase {
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
                 held: nil, manualOnly: true, divergent: false, receipt: nil
             ))
-            // Once for the screens, and once for the automatic payments, which never go by a read of theirs.
-            try await waitUntil { wallet.count(of: "requests") == 2 }
+            // Once for the screens and the automatic payments.
+            try await waitUntil { wallet.count(of: "requests") == 1 }
             let bell = Task { try? await requests.incomingRequests() }
             let subscriptions = Task { try? await requests.subscriptions() }
             try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(wallet.count(of: "requests"), 2)
+            XCTAssertEqual(wallet.count(of: "requests"), 1)
             XCTAssertEqual(wallet.count(of: "recurring requests"), 1)
             XCTAssertEqual(wallet.count(of: "flush"), 0, "It waits for the list")
 
@@ -2762,7 +2762,8 @@ final class PaykitWalletServiceTests: XCTestCase {
             XCTAssertEqual(listed, [.payable])
             _ = await (bell.value, subscriptions.value)
             try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(wallet.count(of: "recurring requests"), 1, "Nothing else changed")
+            XCTAssertEqual(wallet.count(of: "requests"), 1, "Nothing else changed")
+            XCTAssertEqual(wallet.count(of: "recurring requests"), 1)
             wallet.releaseFlushes()
         }
     }
