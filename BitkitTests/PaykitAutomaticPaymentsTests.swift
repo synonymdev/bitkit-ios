@@ -1039,6 +1039,43 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, 1)
     }
 
+    func testAllowancesTurnedOffAsALimitIsReachedTellOfNoneAndLeaveTheRequestToTheUser() async throws {
+        let isEnabled = isEnabled
+        for sats in [6000, 1500] as [UInt64] {
+            startAfresh()
+            let service = try await service(paying: [allowance()])
+            let request = try request(sats: sats)
+
+            if sats == 6000 {
+                try await exceedOnePayment(request, by: service) { isEnabled.withLock { $0 = false } }
+            } else {
+                await useUpMonth(request, by: service) { isEnabled.withLock { $0 = false } }
+            }
+            XCTAssertEqual(told.withLock { $0 }, [], "\(sats) sats")
+            XCTAssertTrue(try file.load().manualRequests.contains(request.id.key), "\(sats) sats")
+
+            isEnabled.withLock { $0 = true }
+            let paidBefore = payer.payments.count
+            await read([request], by: service)
+            XCTAssertEqual(payer.payments.count, paidBefore, "\(sats) sats: it came before they were turned on")
+            XCTAssertEqual(told.withLock { $0 }, [], "\(sats) sats")
+        }
+    }
+
+    func testAWalletThatClosesAsALimitIsReachedTellsOfItOnlyOnceItIsOpenAgain() async throws {
+        let service = try await service(paying: [allowance()])
+        let request = try request(sats: 6000)
+
+        try await exceedOnePayment(request, by: service) { service.stop() }
+        XCTAssertEqual(payer.payments, [])
+        XCTAssertEqual(told.withLock { $0 }, [])
+        XCTAssertFalse(try file.load().manualRequests.contains(request.id.key))
+
+        await read([request], by: service)
+        XCTAssertEqual(payer.payments, [])
+        XCTAssertEqual(told.withLock { $0 }, try [.limitReached(counterparty: peer().publicKey, sats: 6000)])
+    }
+
     func testAWalletThatStandsStillLooksForNothingToPay() async throws {
         defer { PaykitWalletPause.shared.set(false) }
         let service = try await service(paying: [allowance()])

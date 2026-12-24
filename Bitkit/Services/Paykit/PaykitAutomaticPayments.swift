@@ -491,12 +491,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     private func reachLimit(_ candidate: Candidate) async {
-        // Last, as the user can delete the contact and another phone take over while the request is looked at again.
-        guard await !noteRemoval(of: candidate.request.id.payee), !PaykitWalletPause.shared.stands else { return }
+        // Last, as the user can delete the contact, another phone take over and the wallet close while the request is looked at
+        // again.
+        guard await !noteRemoval(of: candidate.request.id.payee), !PaykitWalletPause.shared.stands, !Task.isCancelled else { return }
         handBack(candidate, forGood: true)
-        if let counterparty = try? PaykitWalletContacts.publicKey(candidate.request.id.payee) {
-            tell(.limitReached(counterparty: counterparty, sats: candidate.sats))
-        }
+        guard isEnabled(), let counterparty = try? PaykitWalletContacts.publicKey(candidate.request.id.payee) else { return }
+        tell(.limitReached(counterparty: counterparty, sats: candidate.sats))
     }
 
     /// Whether the contact was deleted or blocked during the pass, or that can't be told now. The Allowances with them are noted
