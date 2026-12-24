@@ -36,6 +36,7 @@ final class AppViewModelToastTests: XCTestCase {
             MethodError.NotSubmitted(reason: "no route"),
             HomeserverError.Timeout,
             StorageError.InUse,
+            PaykitSignerRestoreUsed(),
         ]
         for error in errors {
             XCTAssertEqual(AppViewModel.toastDescription(for: error), t("other__try_again"), "\(error)")
@@ -56,6 +57,21 @@ final class AppViewModelToastTests: XCTestCase {
         }
         XCTAssertFalse(AppViewModel().showWalletPaused(WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))))
         XCTAssertEqual(PaymentRequestDisplay.refusalKey("paused", otherwise: "other"), "subscriptions__phone_paused_description")
+    }
+
+    func testOnceTheUserReadsOfAPauseTheOpenWalletIsAskedForIt() async {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let asked = expectation(description: "asked")
+        asked.expectedFulfillmentCount = 2
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel(), askForPause: { asked.fulfill() }
+        )
+
+        app.toast(WalletError.Closed)
+        app.toast(WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")))
+        PaymentRequestObstacle.walletPaused.toast(in: app)
+
+        await fulfillment(of: [asked], timeout: 5)
     }
 
     func testOtherErrorsKeepTheirDescription() {

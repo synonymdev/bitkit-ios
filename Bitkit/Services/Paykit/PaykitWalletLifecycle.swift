@@ -74,7 +74,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private var isPaused = false
     private var waitingForReturn: [CheckedContinuation<Void, Never>] = []
     private let away = OSAllocatedUnfairLock(initialState: false)
-    /// Opens the wallet again after a return, and tries again while that fails.
+    /// Opens the wallet again after a return or a start that failed, and tries again while that fails.
     private var reopening: Task<Void, Never>?
     private var isOpening = false
     private var waitingForOpening: [CheckedContinuation<Void, Never>] = []
@@ -87,6 +87,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// Answers with what kept the wallet closed, which is logged already: nil when it is open, when there is nothing to open,
     /// or when a shutdown or wipe overtook the start. In the background it opens nothing and answers only after the return.
+    /// One that couldn't reach something is made again by itself, as nothing else may tell once that can be reached.
     @discardableResult
     func start() async -> Error? {
         var attempt = currentAttempt()
@@ -97,6 +98,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             do {
                 try await run(.open(attempt))
             } catch {
+                if attempt.isCurrent, reopening == nil, PaykitWalletService.couldNotReach(error) {
+                    reopening = Task { await reopen(after: error) }
+                }
                 return error
             }
             guard let next = attempt.next else { return nil }
@@ -207,10 +211,26 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    private func reopen() async {
+    /// Tries again as long as `mayOpenLater` says that this can help.
+    private func reopen(after failure: Error? = nil) async {
+        defer {
+            if !Task.isCancelled {
+                reopening = nil
+            }
+        }
         let start = ContinuousClock.now
         var pause = Duration.seconds(1)
-        while !Task.isCancelled, isAway {
+        var failure = failure
+        while !Task.isCancelled {
+            if let failure {
+                guard mayOpenLater(after: failure) else {
+                    staysClosed()
+                    return
+                }
+                try? await Task.sleep(for: pause)
+                pause = min(pause * 2, Self.longestRetryPause)
+                guard !Task.isCancelled else { return }
+            }
             do {
                 try await run(.open(currentAttempt()))
                 if wallet != nil {
@@ -218,14 +238,19 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 }
                 return
             } catch {
-                guard !PaykitWalletService.isManagedElsewhere(error) else {
-                    staysClosed()
-                    return
-                }
-                try? await Task.sleep(for: pause)
-                pause = min(pause * 2, Self.longestRetryPause)
+                failure = error
             }
         }
+    }
+
+    /// After a return unless another installation signs or only a newer Bitkit can open it, after a start only while something
+    /// can't be reached.
+    private func mayOpenLater(after failure: Error) -> Bool {
+        guard isAway else { return PaykitWalletService.couldNotReach(failure) }
+        if case WalletError.UpdateRequired = failure {
+            return false
+        }
+        return !PaykitWalletService.isManagedElsewhere(failure)
     }
 
     private func comesBack(_ isAway: Bool) {

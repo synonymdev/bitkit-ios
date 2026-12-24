@@ -78,6 +78,16 @@ final class AuthorizedAppsViewTests: XCTestCase {
         XCTAssertEqual(AuthorizedAppsView.Content(PaykitAppApprovalError.walletUnavailable), .failed)
     }
 
+    func testAShownListStaysAfterAFailedLoadUntilNothingOfItCanBeDisconnectedHere() {
+        let shown = AuthorizedAppsView.Content.apps([app(scopes: serviceScopes)])
+
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsList: true), shown)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.Closed, keepsList: false), .failed)
+        XCTAssertEqual(AuthorizedAppsView.Content.loading.afterFailedLoad(WalletError.Closed, keepsList: true), .failed)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.NotSigner, keepsList: true), .otherSigner)
+        XCTAssertEqual(shown.afterFailedLoad(WalletError.UpdateRequired, keepsList: true), .updateRequired)
+    }
+
     func testProfileLinksToTheAppsOnlyWhilePaykitCanListThem() {
         XCTAssertTrue(ProfileView.showsAuthorizedApps(isPaykitEnabled: true, hasPaykitKey: true))
         XCTAssertFalse(ProfileView.showsAuthorizedApps(isPaykitEnabled: false, hasPaykitKey: true))

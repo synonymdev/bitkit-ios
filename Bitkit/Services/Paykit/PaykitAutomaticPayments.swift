@@ -87,8 +87,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var leftOut: [AllowanceView] = []
         /// Those that were accepted and pay nothing now, by record in hex.
         var stopped: Set<String> = []
-        /// Every Allowance Paykit lists, by record in hex, and its contact.
-        var listed: [String: Data] = [:]
+        /// Every Allowance Paykit lists, by record in hex.
+        var listed: Set<String> = []
+        /// The contacts with one among them that this wallet pays under or still may.
+        var contacts: Set<Data> = []
         /// Whether Paykit can read all it holds.
         var isWhole = true
     }
@@ -490,18 +492,17 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// Notes since when each Allowance pays, and leaves the open requests none covers yet to the user, who may have seen them for
-    /// a decision. While Paykit can't read every Allowance, a contact it lists none for may have one all the same, so its
-    /// requests aren't decided yet.
+    /// a decision. While Paykit can't read every Allowance, a contact it lists none for that may pay can have one all the same,
+    /// so its requests aren't decided yet.
     private func noteStarts(_ paying: Paying, requests: OneTimeRequestList) throws {
         let nowMs = now().paykitMs
-        let contacts = Set(paying.listed.values)
         let running = Set(paying.allowances.map(\.record.hex))
-        let isHeld = { !paying.isWhole || paying.listed[$0] != nil }
+        let isHeld = { !paying.isWhole || paying.listed.contains($0) }
         try mutateState { state in
             let last = state
             // Those of a blocked contact are open again once it is unblocked.
             let uncovered = requests.entries.filter { request in
-                [.open, .blocked].contains(request.status) && (paying.isWhole || contacts.contains(request.id.payee))
+                [.open, .blocked].contains(request.status) && (paying.isWhole || paying.contacts.contains(request.id.payee))
                     && !(paying.allowances + paying.leftOut).contains { Self.covers($0, request, in: last) }
             }
             state.manualRequests.formUnion(uncovered.map(\.id.key))
@@ -566,7 +567,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let appId = try await wallet.appId()
         let list = try await Self.list(wallet)
         paying.isWhole = list.leftOut == 0
-        paying.listed = Dictionary(list.entries.map { ($0.record.hex, $0.counterparty) }) { first, _ in first }
+        paying.listed = Set(list.entries.map(\.record.hex))
+        paying.contacts = Set(list.entries.filter(Self.mayStillPay).map(\.counterparty))
         let known = lock.withLock { lastAllowances.records(list.entries, leftOut: list.leftOut, of: wallet as AnyObject) }
         for allowance in known {
             let mayPay = isEnabled && Self.pays(allowance) && !isNotResumed(allowance.record) && allowance.isExecuted(by: appId)
@@ -576,10 +578,10 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 }
                 continue
             }
-            if paying.listed[allowance.record.hex] == nil {
-                paying.leftOut.append(allowance)
-            } else {
+            if paying.listed.contains(allowance.record.hex) {
                 paying.allowances.append(allowance)
+            } else {
+                paying.leftOut.append(allowance)
             }
         }
         return paying
@@ -597,6 +599,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Not one that waits for its answer, or for the check of its acceptance: it starts with that acceptance.
     private static func wasAccepted(_ allowance: AllowanceView) -> Bool {
         allowance.role == .allower && ![.proposed, .awaitingConflictCheck].contains(allowance.status)
+    }
+
+    /// Neither over nor one the contact pays under: this wallet pays under it, or may once it is accepted or goes on.
+    private static func mayStillPay(_ allowance: AllowanceView) -> Bool {
+        allowance.role != .allowee && ![.rejected, .ended, .conflicted].contains(allowance.status)
     }
 
     /// Active, on Bitkit's own terms, and not paused.

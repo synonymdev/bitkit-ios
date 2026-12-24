@@ -5,6 +5,7 @@ import os
 import Paykit
 import SQLite3
 import SwiftUI
+import VssRustClientFfi
 import XCTest
 
 final class PaykitWalletStoreTests: XCTestCase {
@@ -2514,6 +2515,76 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(restores.events.count, 2)
     }
 
+    /// Lifecycles whose first opening fails, one for each of `failures`, with the openings each of them records.
+    private func startsThatFail(_ failures: [Error]) async -> [(failure: Error, openings: Recorder, lifecycle: PaykitWalletLifecycle<String>)] {
+        var starts: [(failure: Error, openings: Recorder, lifecycle: PaykitWalletLifecycle<String>)] = []
+        for failure in failures {
+            let openings = Recorder()
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { attempt in
+                    let name = openings.opening(attempt)
+                    openings.record(name)
+                    guard name != "wallet1" else { throw failure }
+                    return name
+                },
+                close: { _ in },
+                feed: { _, _ in },
+                removeStore: {}
+            ))
+            let answer = await lifecycle.start()
+            XCTAssertNotNil(answer, "Whoever starts it learns at once that the wallet stays closed")
+            starts.append((failure, openings, lifecycle))
+        }
+        return starts
+    }
+
+    func testAStartThatCouldntReachSomethingIsMadeAgainByItself() async {
+        let starts = await startsThatFail([
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
+            PubkyError.Transport(reason: "offline"),
+            VssError.ConnectionError(errorDetails: "offline"),
+        ])
+
+        for (failure, _, lifecycle) in starts {
+            await waitUntil { await lifecycle.wallet != nil }
+            let wallet = await lifecycle.wallet
+            XCTAssertEqual(wallet, "wallet2", "\(failure)")
+            XCTAssertFalse(lifecycle.isAway)
+            await lifecycle.shutdown()
+        }
+    }
+
+    func testAStartThatIsRefusedForGoodIsNotMadeAgainByItself() async throws {
+        let starts = await startsThatFail([
+            WalletError.UpdateRequired,
+            WalletError.NotSigner,
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "certificate_refused")),
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")),
+            WalletError.Storage(failure: .Corrupt),
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "invalid_response")),
+        ])
+        try await Task.sleep(for: .milliseconds(1500))
+
+        for (failure, openings, lifecycle) in starts {
+            XCTAssertEqual(openings.events, ["wallet1"], "\(failure)")
+            await lifecycle.start()
+            let wallet = await lifecycle.wallet
+            XCTAssertEqual(wallet, "wallet2", "The next start still opens it")
+            await lifecycle.shutdown()
+        }
+    }
+
+    func testAFailedStartIsNotMadeAgainByItselfOffScreenOrAfterASignOut() async throws {
+        let offline = PubkyError.Transport(reason: "offline")
+        let starts = await startsThatFail([offline, offline])
+        await starts[0].lifecycle.pause()
+        await starts[1].lifecycle.shutdown(identityLeaves: true)
+        try await Task.sleep(for: .milliseconds(1500))
+
+        XCTAssertEqual(starts.map(\.openings.events), [["wallet1"], ["wallet1"]])
+    }
+
     // MARK: In the background
 
     private func makePausable(
@@ -2665,6 +2736,27 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let wallet = await lifecycle.wallet
         XCTAssertEqual(wallet, "wallet3")
         XCTAssertFalse(recorder.events.contains("forgotten"))
+    }
+
+    func testAReturnIsNotTriedAgainWhereOnlyANewerBitkitOpensTheWallet() async throws {
+        let recorder = Recorder()
+        let lifecycle = makePausable(recorder, open: { attempt in
+            let name = recorder.opening(attempt)
+            recorder.record(name)
+            if name == "wallet2" {
+                throw WalletError.UpdateRequired
+            }
+            return name
+        })
+        await lifecycle.start()
+        await lifecycle.pause()
+
+        await lifecycle.resume()
+        await waitUntil { recorder.events.contains("wallet2") }
+        try await Task.sleep(for: .milliseconds(1500))
+
+        XCTAssertFalse(recorder.events.contains("wallet3"))
+        XCTAssertFalse(lifecycle.isAway, "The wallet counts as any other closed one")
     }
 
     func testASignOutAfterAReturnThatFailedToReopenTakesListsAndEndpointsBackThroughTheInstalledWallet() async {
@@ -2852,7 +2944,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 final class PaykitWalletServiceTests: XCTestCase {
     /// A start is busy: the scene redraws many times between the wallet's news and the main thread's next turn.
     @MainActor
-    func testAViewThatRedrawsMeanwhileStillLearnsOfTheOpenedWalletItsFeedReadAndItsNewReaders() async {
+    func testAViewThatRedrawsMeanwhileStillLearnsWhatTheWalletTells() async {
         final class Model: ObservableObject {
             @Published var redraws = 0
             var received: [String] = []
@@ -2865,6 +2957,7 @@ final class PaykitWalletServiceTests: XCTestCase {
                     .onReceive(PaykitWalletService.walletOpenedPublisher) { model.received.append("opened") }
                     .onReceive(PaykitWalletService.feedReadPublisher) { model.received.append("read") }
                     .onReceive(PaykitLocksReaders.savedPublisher) { model.received.append("saved") }
+                    .onReceive(PaykitRingRemoval.removedPublisher) { model.received.append("removed") }
             }
         }
         let model = Model()
@@ -2874,7 +2967,10 @@ final class PaykitWalletServiceTests: XCTestCase {
         window.layoutIfNeeded()
         defer { window.isHidden = true }
 
-        let names = [PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification, PaykitLocksReaders.savedNotification]
+        let names = [
+            PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification, PaykitLocksReaders.savedNotification,
+            PaykitRingRemoval.removedNotification,
+        ]
         for name in names {
             NotificationCenter.default.post(name: name, object: nil)
         }
@@ -2886,7 +2982,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
         }
 
-        XCTAssertEqual(model.received.sorted(), ["opened", "read", "saved"])
+        XCTAssertEqual(model.received.sorted(), ["opened", "read", "removed", "saved"])
     }
 
     func testAFeedReadShowsItsRequestsWhileThePublicEndpointsStillWaitForTheHomeserver() async {
@@ -2901,6 +2997,26 @@ final class PaykitWalletServiceTests: XCTestCase {
         feed.cancel()
         wallet.release()
         await feed.value
+    }
+
+    func testAPauseFoundLateCountsOnlyWhileNoOtherWalletOpened() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        for (isTakenBack, stands) in [(false, true), (true, false)] {
+            PaykitWalletPause.shared.set(false)
+            let wallet = FeedWallet()
+            wallet.pause = WalletPause(n: 2, seenAtMs: 1)
+            wallet.holdsPause = true
+
+            // Before a payment, which doesn't wait for the pause.
+            _ = try await wallet.catchUp()
+            if isTakenBack {
+                PaykitWalletPause.shared.set(false)
+            }
+            wallet.release()
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(PaykitWalletPause.shared.stands, stands)
+        }
     }
 
     /// The feed is all that pays, sends, publishes and backs up by itself.
@@ -3907,6 +4023,8 @@ final class PaykitWalletServiceTests: XCTestCase {
 private final class FeedWallet: NativeWallet, @unchecked Sendable {
     /// Whether another phone took over, and what the read of the feed that finds it out ends with.
     var pause: WalletPause?
+    /// Whether that is told only once released.
+    var holdsPause = false
     var receiveError: Error?
     var events: [WalletEvent] = []
     private(set) var acknowledged: [Data] = []
@@ -3963,7 +4081,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func paused() async throws -> WalletPause? {
-        pause
+        if holdsPause {
+            await waitForRelease()
+        }
+        return pause
     }
 
     override func acknowledgeEvents(through: Data) async throws {

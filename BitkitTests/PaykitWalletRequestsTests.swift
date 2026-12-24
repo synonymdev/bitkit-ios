@@ -5888,6 +5888,25 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(orders.saved.isEmpty)
     }
 
+    func testAPausedPhoneRefusesAProposalBeforeItsIconIsUploaded() async throws {
+        PaykitWalletPause.shared.set(true)
+        defer { PaykitWalletPause.shared.set(false) }
+        let uploads = OSAllocatedUnfairLock(initialState: 0)
+        let service = host(uploadIcon: { _, _ in
+            uploads.withLock { $0 += 1 }
+            return "pubky://creator/icon"
+        })
+
+        do {
+            _ = try await service.sendSubscription(proposal(iconData: Data([1])), to: key(2).publicKey)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertTrue(PaykitWalletPause.isRefusal(error), "The user reads that another phone goes on with the wallet: \(error)")
+        }
+
+        XCTAssertEqual(uploads.withLock { $0 }, 0)
+    }
+
     func testANamePaykitRefusesAsksToShortenItAndLeavesNoOrder() async throws {
         await wallet.set(sendResult: .failure(WalletError.InvalidInput(field: "payment_reference")))
 

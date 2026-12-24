@@ -80,6 +80,17 @@ final class PaykitWalletService: Sendable {
         get async { await lifecycle.openedWallet() }
     }
 
+    /// The user was told that a call was refused because another phone goes on. The open wallet says whether that is so for it,
+    /// as the refusal can be an earlier one's.
+    func askForPause() async {
+        let version = PaykitWalletPause.shared.version
+        do {
+            try await nativeWallet?.checkPause(at: version)
+        } catch {
+            Logger.warn("Not read whether the Paykit wallet is paused: \(Self.describe(error))", context: Self.context)
+        }
+    }
+
     private static let openSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)
     /// The last one, which the next goes on with after a close for the background.
     private static let closedSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)
@@ -796,7 +807,7 @@ final class PaykitWalletService: Sendable {
     /// The key that signs for a pubky made in Bitkit; nil for one Pubky Ring signs for. Throws when it can't be read now, and
     /// when a sign-out took it away meanwhile: neither says that there is no signer.
     static func signerKeyHex(
-        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current,
+        adopted: (sourceApp: String, pubky: String)?,
         storedKey: () throws -> String? = { try Keychain.loadString(key: .pubkySecretKey) }
     ) throws -> String? {
         guard adopted == nil else { return nil }
@@ -816,7 +827,7 @@ final class PaykitWalletService: Sendable {
     /// another installation signs for it. A pubky made in Bitkit shares none.
     static func sharingSignerId<Wallet>(
         _ signerIds: PaykitSignerIdStore, attempt: PaykitOpenAttempt,
-        adopted: (sourceApp: String, pubky: String)? = AdoptedPubkyReference.current, open: () async throws -> Wallet
+        adopted: (sourceApp: String, pubky: String)?, open: () async throws -> Wallet
     ) async throws -> Wallet {
         guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return try await open() }
         do {
@@ -934,7 +945,7 @@ final class PaykitWalletService: Sendable {
         let signerIds = PaykitSignerIdStore.backedUp(attempt, identity: peer)
         var opensWith: (host: WalletHost, store: PaykitWalletStore, method: PaykitWalletPaymentMethod)?
         let opening = PaykitWalletOpening(
-            signsItself: AdoptedPubkyReference.current == nil,
+            signsItself: adopted == nil,
             flow: {
                 let store = try PaykitWalletStore(directory: Env.paykitStorage)
                 let isWalletOpen = { @Sendable in attempt.isCurrent }
@@ -960,13 +971,13 @@ final class PaykitWalletService: Sendable {
                 restore: { identitySecret in
                     // Where another phone took over, it signs too.
                     guard !PaykitWalletPause.shared.stands else { throw WalletError.SignerRestoreRequired }
-                    try await sharingSignerId(flow.signerIds, attempt: attempt) {
+                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted) {
                         try await flow.repairSigner(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                     }
                 },
                 keepId: { signerId in
                     guard try flow.signerIds.load() != signerId else { return }
-                    try await sharingSignerId(flow.signerIds, attempt: attempt) { try flow.signerIds.save(signerId) }
+                    try await sharingSignerId(flow.signerIds, attempt: attempt, adopted: adopted) { try flow.signerIds.save(signerId) }
                 }
             )
             let signingWallet = signingWallet(
@@ -974,7 +985,7 @@ final class PaykitWalletService: Sendable {
             )
             opens(signingWallet, store: opensWith.store, method: opensWith.method)
             if let unfinished = opened.unfinished {
-                unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
+                unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, adopted: adopted, signingWallet: signingWallet) }
             }
         }
         await noteOpened(opened.wallet, identity: identity, adopted: adopted, attempt: attempt)
@@ -1013,7 +1024,8 @@ final class PaykitWalletService: Sendable {
     /// Beside the feed, so the wallet opens without waiting for its signer. A failure leaves the restore unfinished, and a
     /// later opening tries again.
     private static func finishing(
-        _ flow: PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps>, attempt: PaykitOpenAttempt, signingWallet: PaykitSigningWallet
+        _ flow: PaykitEnrollmentFlow<PaykitSdkEnrollmentSteps>, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?,
+        signingWallet: PaykitSigningWallet
     ) -> @Sendable () async -> Void {
         {
             var identitySecret: Data?
@@ -1023,7 +1035,7 @@ final class PaykitWalletService: Sendable {
                 }
             }
             do {
-                identitySecret = try signerKeyHex()?.hexaData
+                identitySecret = try signerKeyHex(adopted: adopted)?.hexaData
                 try await signingWallet.run { [identitySecret] _ in
                     try await flow.finishRestore(identitySecret: identitySecret, restoringSigner: attempt.restoringSigner)
                 }

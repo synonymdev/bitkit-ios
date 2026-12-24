@@ -123,23 +123,28 @@ extension NativeWallet: PaykitBackupWallet {
     /// that is waited for, nor that another phone took over: the read that finds that out still answers, and Paykit refuses those
     /// after it. A payment about to be made doesn't wait for that, as Paykit refuses it too.
     func readFeed(waitsForPause: Bool = true) async throws -> WalletReceiveReport {
+        let version = PaykitWalletPause.shared.version
         do {
             // Also a read without events can change what the wallet lists.
             let report = try await PaykitWalletReads.shared.changing { try await receive() }
             PaykitStoreBackups.shared.read(report)
             PaykitWalletRequests.noteLists(in: report.events)
-            let pause = Task {
-                if try await paused() != nil {
-                    PaykitWalletPause.shared.set(true)
-                }
-            }
             if waitsForPause {
-                try await pause.value
+                try await checkPause(at: version)
+            } else {
+                Task { try? await checkPause(at: version) }
             }
             return report
         } catch {
-            PaykitWalletPause.shared.isTold(by: error)
+            PaykitWalletPause.shared.isTold(by: error, at: version)
             throw error
+        }
+    }
+
+    /// Whether another phone took over, which Paykit knows from the store, without a request.
+    func checkPause(at version: Int) async throws {
+        if try await paused() != nil {
+            PaykitWalletPause.shared.set(true, at: version)
         }
     }
 }
@@ -261,6 +266,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
 
     /// The open wallet's state now, or nil when Paykit has none to give any more.
     func take() async throws -> Taken? {
+        let version = PaykitWalletPause.shared.version
         guard let (current, changes) = lock.withLock({ open.map { ($0, changes) } }) else { throw CancellationError() }
         guard !isPayScreenOpen else { throw Unavailable.payScreenOpen }
         do {
@@ -270,7 +276,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
             )
         } catch let error as WalletError {
             Logger.warn("Paykit's store not backed up: \(PaykitWalletService.describe(error))", context: Self.context)
-            PaykitWalletPause.shared.isTold(by: error)
+            PaykitWalletPause.shared.isTold(by: error, at: version)
             // The app left its identity or stopped, or another phone took over: what is backed up stays.
             if case .Recovery = error {
                 return nil
