@@ -77,6 +77,9 @@ actor ReceiveAddressReservationStore {
     /// Moves on with each `clear()`, so a reveal or an address the wiped wallet started stops before the next wallet's node.
     private nonisolated let walletEpoch = OSAllocatedUnfairLock(initialState: 0)
     private var ledger: Ledger
+    /// The stored ledger has reservations this version can't read, such as one of a newer version. It stays as it is until a
+    /// restore or a wipe replaces it.
+    private var storedLedgerWasUnreadable = false
     /// Moves on at each clear or restore, so a public address resolved across one is not saved over it.
     private var generation = 0
     private var requestAddressPreparations: [RequestAddressKey: Task<String, Error>] = [:]
@@ -87,14 +90,22 @@ actor ReceiveAddressReservationStore {
     init(defaults: UserDefaults = .standard, operations: AddressOperations = .live) {
         self.defaults = defaults
         self.operations = operations
-        if let data = defaults.data(forKey: Self.defaultsKey), let decoded = try? JSONDecoder().decode(Ledger.self, from: data) {
+        if let data = defaults.data(forKey: Self.defaultsKey), let decoded = try? JSONDecoder().decode(Ledger.self, from: data),
+           decoded.version == Self.schemaVersion
+        {
             ledger = decoded.keepingCurrentAssignmentsAsGiven()
         } else {
             ledger = .empty
+            storedLedgerWasUnreadable = defaults.object(forKey: Self.defaultsKey) != nil
         }
     }
 
     // MARK: - Backup
+
+    /// A wallet backup taken now would carry none of the reservations of a ledger that can't be read.
+    func requireReadableForBackup() throws {
+        try requireReadableLedger()
+    }
 
     func backupSnapshot() -> [String: UInt32]? {
         let highest = highestReservedReceiveIndexByAddressType()
@@ -128,6 +139,7 @@ actor ReceiveAddressReservationStore {
         _ highestReservedReceiveIndexByAddressType: [String: UInt32]?, givenAddresses: [String: [PaykitGivenAddress]]? = nil,
         legacyPublicAddresses: [String]? = nil
     ) {
+        storedLedgerWasUnreadable = false
         generation += 1
         endRequestAddressWork()
         let legacyAddresses = Set(legacyPublicAddressesSnapshot() ?? []).union(legacyPublicAddresses ?? [])
@@ -161,6 +173,10 @@ actor ReceiveAddressReservationStore {
         _ highestReservedReceiveIndexByAddressType: [String: UInt32], givenAddresses: [String: [PaykitGivenAddress]] = [:],
         legacyPublicAddresses: [String]
     ) {
+        guard !storedLedgerWasUnreadable else {
+            Logger.warn("Reservations of another device not merged into an unreadable ledger", context: "ReceiveAddressReservationStore")
+            return
+        }
         let (known, unsent) = (ledger.contactAssignmentHistory, ledger.unsentAddresses)
         giveUpUnsentAddresses(
             reservedIn: Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses), orAmong: legacyPublicAddresses
@@ -204,7 +220,7 @@ actor ReceiveAddressReservationStore {
         let givenUp = history.values.joined().filter(isGivenUp).compactMap(\.address)
         ledger.unsentAddresses = unsent.subtracting(givenUp)
         ledger.unsentRequestAddresses?.subtract(givenUp)
-        givenUp.forEach { requestAddressBackups[$0] = nil }
+        givenUp.forEach { requestAddressBackups.removeValue(forKey: $0)?.cancel() }
         ledger.contactAssignmentHistory = history.mapValues { $0.filter { !isGivenUp($0) } }.filter { !$0.value.isEmpty }
     }
 
@@ -257,6 +273,7 @@ actor ReceiveAddressReservationStore {
         generation += 1
         endRequestAddressWork()
         defaults.removeObject(forKey: Self.legacyPublicAddressesKey)
+        storedLedgerWasUnreadable = false
         ledger = .empty
         defaults.removeObject(forKey: Self.defaultsKey)
         Self.walletBackupDataChangedSubject.send()
@@ -403,6 +420,7 @@ actor ReceiveAddressReservationStore {
         guard let contact = PubkyPublicKeyFormat.normalized(contact) else {
             throw AppError(message: "Unable to reserve an address for an unknown contact", debugMessage: nil)
         }
+        try requireReadableLedger()
         let addressType = addressType ?? .fromStorage(defaults.string(forKey: "selectedAddressType"))
         let info = try await nextUnshown(addressType: addressType, isCurrent: isCurrent)
         reserve(info.index, addressType: addressType)
@@ -432,9 +450,10 @@ actor ReceiveAddressReservationStore {
         for contact: String, isCurrent: @escaping @Sendable () -> Bool = { true },
         backUp: @escaping () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending(within: .seconds(30)) }
     ) async {
+        let started = generation
         do {
             let address = try await unsentRequestAddress(for: contact, isCurrent: isCurrent)
-            backUpRequestAddress(address, by: backUp)
+            backUpRequestAddress(address, started: started, by: backUp)
         } catch {
             Logger.debug("No address ahead of a payment request: \(error)", context: "ReceiveAddressReservationStore")
         }
@@ -447,19 +466,20 @@ actor ReceiveAddressReservationStore {
         for contact: String, within timeout: Duration = .seconds(3),
         backUp: @escaping () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending() }
     ) async throws -> String {
-        let started = walletEpoch.withLock { $0 }
-        let isCurrent: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == started }
+        let epoch = walletEpoch.withLock { $0 }
+        let isCurrent: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == epoch }
         while true {
+            let started = generation
             let address = try await unsentRequestAddress(for: contact, isCurrent: isCurrent)
             let madeAhead = requestAddressBackups[address]
             _ = await withDeadline(timeout) {
-                if await madeAhead?.value != true, !Task.isCancelled, isCurrent() {
-                    _ = await self.backUpRequestAddress(address, by: backUp).value
+                if await madeAhead?.value != true, !Task.isCancelled {
+                    _ = await self.backUpRequestAddress(address, started: started, by: backUp)?.value
                 }
             }
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
-            requestAddressBackups[address] = nil
+            requestAddressBackups.removeValue(forKey: address)?.cancel()
             // Meanwhile another request can have taken it, or the backup found that another phone has it too.
             if ledger.unsentRequestAddresses?.remove(address) != nil {
                 ledger.unsentAddresses?.remove(address)
@@ -517,14 +537,17 @@ actor ReceiveAddressReservationStore {
         return try await newAddress(for: contact, addressType: addressType, isForRequest: true, isCurrent: isCurrent)
     }
 
-    /// Joins the backup under way or made for `address`, else starts one.
+    /// Joins the backup under way or made for `address`, else starts one. None once the address was sent or given up, or the
+    /// wallet or its record replaced since `started`.
     @discardableResult
-    private func backUpRequestAddress(_ address: String, by backUp: @escaping () async -> Bool) -> Task<Bool, Never> {
+    private func backUpRequestAddress(_ address: String, started: Int, by backUp: @escaping () async -> Bool) -> Task<Bool, Never>? {
+        guard generation == started, ledger.unsentRequestAddresses?.contains(address) == true else { return nil }
         if let backup = requestAddressBackups[address] {
             return backup
         }
         let backup = Task {
             let isBackedUp = await backUp()
+            // A backup dropped before is cancelled, and the entry may be another one's by now.
             if !isBackedUp, !Task.isCancelled {
                 requestAddressBackups[address] = nil
             }
@@ -621,6 +644,7 @@ actor ReceiveAddressReservationStore {
         isMonitored: ((LDKNode.AddressType) -> Bool)? = nil,
         isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws -> String {
+        try requireReadableLedger()
         let addressType = addressType ?? .fromStorage(defaults.string(forKey: "selectedAddressType"))
         // The node always monitors the selected type, also when a restore left it out of the monitored list.
         let state = LightningService.addressTypeStateFromUserDefaults(defaults)
@@ -770,7 +794,18 @@ actor ReceiveAddressReservationStore {
 
     // MARK: - Persistence
 
+    /// Which addresses someone holds is unknown without the ledger, so no one gets a new one.
+    private func requireReadableLedger() throws {
+        guard !storedLedgerWasUnreadable else {
+            throw AppError(message: "Unable to allocate reserved payment address", debugMessage: "The stored ledger can't be read")
+        }
+    }
+
     private func persist() {
+        guard !storedLedgerWasUnreadable else {
+            Logger.warn("Kept the unreadable reservation ledger instead of replacing it", context: "ReceiveAddressReservationStore")
+            return
+        }
         do {
             try defaults.set(JSONEncoder().encode(ledger), forKey: Self.defaultsKey)
         } catch {

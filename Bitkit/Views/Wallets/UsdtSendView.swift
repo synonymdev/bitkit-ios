@@ -117,7 +117,7 @@ struct UsdtSendView: View {
 
     private var contact: PubkyContact? {
         guard let key = paymentContext?.publicKey else { return nil }
-        return contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, key) }
+        return contactsManager.shownContact(key)
     }
 
     private var contactName: String {

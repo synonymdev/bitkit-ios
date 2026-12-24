@@ -1668,7 +1668,7 @@ struct AppScene: View {
         }
         let preparation = PaymentRequestPreparation(
             request: request,
-            session: pubkyProfile.currentSession,
+            identity: PaykitWalletService.openWalletIdentity,
             openingId: openingId,
             firstPayment: firstPayment.map { SubscriptionFirstPayment($0.subscription, request: request.id) }
         )
@@ -1721,7 +1721,7 @@ struct AppScene: View {
                 markPaymentRequestShown(request)
                 return nil
             }
-            _ = preparation.complete(route: route, session: pubkyProfile.currentSession, app: app, sheets: sheets)
+            _ = preparation.complete(route: route, identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets)
             return nil
         } catch let error as PaykitAmountError {
             guard isCurrent(preparation) else { return nil }
@@ -1740,14 +1740,14 @@ struct AppScene: View {
     }
 
     private func markPaymentRequestShown(_ request: PaykitIncomingRequest) {
-        guard let identity = pubkyProfile.publicKey else { return }
+        guard let identity = PaykitWalletService.openWalletIdentity else { return }
         PaykitShownRequests.keychain.markShown(request.id, identity: identity)
     }
 
     private func isCurrent(_ preparation: PaymentRequestPreparation) -> Bool {
         scenePhase == .active && (isPinVerified || !settings.pinEnabled) && PaykitFeatureFlags.isUIEnabled &&
             !app.showDrawer && preparation.ownsSheet(sheets) &&
-            preparation.visibleRequest(session: pubkyProfile.currentSession, paymentContext: app.contactPaymentContext) != nil
+            preparation.visibleRequest(identity: PaykitWalletService.openWalletIdentity, paymentContext: app.contactPaymentContext) != nil
     }
 
     private var isPaymentRequestPreparationInvalid: Bool {
@@ -1755,7 +1755,7 @@ struct AppScene: View {
         if paymentRequestPreparation.resolvedRoute != nil {
             return !paymentRequestPreparation.ownsSheet(sheets) ||
                 (paymentRequestPreparation.isSuspendedForAppLock &&
-                    !paymentRequestPreparation.ownsResolvedContext(session: pubkyProfile.currentSession, app: app, sheets: sheets))
+                    !paymentRequestPreparation.ownsResolvedContext(identity: PaykitWalletService.openWalletIdentity, app: app, sheets: sheets))
         }
         return !isCurrent(paymentRequestPreparation)
     }

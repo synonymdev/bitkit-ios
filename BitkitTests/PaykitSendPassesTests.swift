@@ -17,7 +17,7 @@ final class PaykitSendPassesTests: XCTestCase {
     }
 
     func testAPassRunsOnlyWhenAskedForAndOnceMoreForAllThatAskDuringIt() async throws {
-        let passes = PaykitSendPasses()
+        let passes = PaykitSendPasses(screenReads: PaykitScreenReads())
         let holds = AsyncStream<Void>.makeStream()
         passes.ask()
         let asks = passes.start()

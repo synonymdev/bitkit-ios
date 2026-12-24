@@ -69,7 +69,10 @@ struct SendContactSelectView: View {
         let presentationID = sheets.activeSheetConfiguration?.presentationID
         let isCurrent = PaymentNavigationHelper.contactPickCheck(app: app, sheets: sheets, visit: currentVisit)
         selectedContactKey = contact.publicKey
-        defer { selectedContactKey = nil }
+        defer {
+            selectedContactKey = nil
+            lookup = nil
+        }
 
         do {
             let includesUsdt = settings.isUsdtEnabled
@@ -85,6 +88,9 @@ struct SendContactSelectView: View {
             case let .failure(messageKey):
                 app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t(messageKey))
             }
+        } catch is CancellationError {
+            // The user left the picker.
+            return
         } catch {
             Logger.error("Failed to pay contact \(PubkyPublicKeyFormat.redacted(contact.publicKey)): \(error)", context: "SendContactSelectView")
             if isCurrent(), !app.showWalletPaused(error), let description = PaymentNavigationHelper.contactPaymentErrorDescription(error) {
