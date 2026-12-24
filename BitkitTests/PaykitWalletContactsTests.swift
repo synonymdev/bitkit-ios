@@ -58,8 +58,17 @@ final class PaykitWalletContactsTests: XCTestCase {
             calls.append(.block(peer))
         }
 
+        private var unblockError: Error?
+
+        func set(unblockError: Error?) {
+            self.unblockError = unblockError
+        }
+
         func unblock(peer: Data) async throws {
             calls.append(.unblock(peer))
+            if let unblockError {
+                throw unblockError
+            }
         }
 
         func withdrawListFrom(recipient: Data) async throws {
@@ -112,6 +121,27 @@ final class PaykitWalletContactsTests: XCTestCase {
             .allowList, .keep(denied.bytes), .unblock(denied.bytes),
             .allowList, .keep(other.bytes),
         ])
+    }
+
+    func testABlockedPeerPaykitCantUnblockNowIsUnblockedByTheNextSave() async throws {
+        let denied = try key(1)
+        let wallet = FakeWallet(peers: [AllowedPeer(pubky: denied.bytes, kept: true, reply: nil)], deny: [denied.bytes])
+        await wallet.set(unblockError: WalletError.RetryLater(failure: PaykitFakeFailure(code: "floor_unreadable")))
+        let contacts = contacts(wallet)
+
+        do {
+            try await contacts.saveContact(publicKey: denied.publicKey)
+            XCTFail("They are blocked still")
+        } catch {
+            XCTAssertEqual(LocalizationHelper.inEnglish { AppViewModel.toastDescription(for: error) }, "Please try again.")
+        }
+        let listed = try await contacts.contacts()
+        XCTAssertEqual(listed, [])
+
+        await wallet.set(unblockError: nil)
+        try await contacts.saveContact(publicKey: denied.publicKey)
+        let unblocks = await wallet.calls.filter { $0 == .unblock(denied.bytes) }
+        XCTAssertEqual(unblocks.count, 2)
     }
 
     func testASaveOrRemovalOverASignOutTouchesNoOtherWallet() async throws {

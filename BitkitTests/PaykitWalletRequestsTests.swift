@@ -3152,6 +3152,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(texts, ["Rejected", "Canceled"])
     }
 
+    /// Paykit lists it like that until its record names who canceled.
+    func testAnEndNotRecordedYetIsShownAsEnded() async throws {
+        try await wallet.set(requests: [oneTime(payee: key(1).bytes, status: .cancelled)])
+        try await wallet.set(recurring: [recurring(status: .cancelled, payee: key(3).bytes)])
+
+        let shown = try await host().incomingRequests()
+        let subscriptions = try await host().subscriptions()
+
+        XCTAssertEqual(shown.map(\.status), [.cancelled], "No period is offered")
+        XCTAssertEqual(subscriptions.map(\.lifecycleState), [.canceled])
+    }
+
+    func testASubscriptionWhoseRecordKeptChangingIsNotEndedAndSaysToTryAgain() async throws {
+        try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes)])
+        await wallet.set(cancelError: .RetryLater(failure: PaykitFakeFailure(code: "conflict")))
+        let host = host()
+
+        do {
+            try await host.endSubscription(requestId)
+            XCTFail("Nothing was canceled")
+        } catch {
+            XCTAssertEqual(LocalizationHelper.inEnglish { AppViewModel.toastDescription(for: error) }, "Please try again.")
+        }
+        let subscriptions = try await host.subscriptions()
+        XCTAssertEqual(subscriptions.map(\.lifecycleState), [.activeRecurring])
+    }
+
     // MARK: Sending requests
 
     func testSendRequestKeepsTheOrderBeforeSendingAndRecordsItsHash() async throws {
@@ -5460,6 +5487,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 XCTAssertEqual(after.map(\.status), [.beingPaid, .payable], "\(error), thrown: \(throwsIt)")
             }
         }
+    }
+
+    /// As after the wallet lost its records: Paykit can't tell whether the period was paid.
+    func testAPeriodThatMayBePaidIsNeverPaidAgain() async throws {
+        let start = Date().paykitMs - dayMs / 2
+        try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: start)])
+        for doubt in [doubt(unknown: 1), nil] {
+            await wallet.set(payResult: refusing(PaykitFakeRefusal(.mayBePaid(doubt: doubt)), code: "may_be_paid"))
+            let host = host()
+            let due = try await host.incomingRequests()
+
+            let result = try await host.pay(XCTUnwrap(due.first), plan: lightningPlan).result
+
+            XCTAssertEqual(result, .mayBePaid)
+        }
+        let calls = await wallet.periodCalls
+        XCTAssertEqual(calls.count, 2, "Each Pay asks Paykit once")
+        XCTAssertTrue(calls.allSatisfy(\.call.options.confirmedRefusals.isEmpty))
     }
 
     func testAPeriodsPaymentThatHadBegunIsKeptAsPendingWhateverTheErrorSays() async throws {
