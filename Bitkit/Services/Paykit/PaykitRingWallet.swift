@@ -91,8 +91,9 @@ enum PaykitRingWallet {
         guard fileManager.fileExists(atPath: pending.path) else { throw StoreMissing() }
         if fileManager.fileExists(atPath: storage.path) {
             try fileManager.removeItem(at: storage)
-            storeRemoved()
         }
+        // Also when the old store was set aside already.
+        storeRemoved()
         lists.removed()
         try fileManager.moveItem(at: pending, to: storage)
     }

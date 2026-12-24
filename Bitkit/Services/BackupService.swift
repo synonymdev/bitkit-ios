@@ -840,16 +840,19 @@ class BackupService {
         paykitStores.settled(taken)
     }
 
-    /// Takes the app of a deleted profile out of the stored copy. Tried once: while the server can't be reached it stays there,
-    /// and a wallet restored with it finds that the app left and enrolls a new one.
-    func removePaykitStore(appId: Data, of identity: Data) async {
+    /// Takes the app of a deleted profile out of the stored copy, unless another phone backed it up further on than `cursor`.
+    /// Tried once: while the server can't be reached it stays there, and a wallet restored with it finds that the app left and
+    /// enrolls a new one.
+    func removePaykitStore(appId: Data, of identity: Data, readTo cursor: PaykitStoreBackup.Cursor) async {
         do {
             let wipeGeneration = try captureWipeGeneration()
             // An upload still under way would put it back.
             _ = await (try? ServiceQueue.background(.backup) { self.runningBackupTasks[.paykitStore] })?.value
             var stored = try await storedPaykitStores()
-            guard stored.remove(appId: appId, of: identity) else { return }
-            try await changePaykitStores(stored, wipeGeneration: wipeGeneration) { _ = $0.remove(appId: appId, of: identity) }
+            guard stored.remove(appId: appId, of: identity, readTo: cursor) else { return }
+            try await changePaykitStores(stored, wipeGeneration: wipeGeneration) {
+                _ = $0.remove(appId: appId, of: identity, readTo: cursor)
+            }
         } catch {
             Logger.warn("The Paykit store of a deleted profile stays in the backup: \(error)", context: "BackupService")
         }

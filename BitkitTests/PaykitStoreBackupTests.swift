@@ -85,6 +85,17 @@ final class PaykitStoreBackupTests: XCTestCase {
         XCTAssertEqual(backup.store(of: other), store(1, 1))
     }
 
+    /// A copy further on is of another phone that took over.
+    func testOnlyACopyThisPhoneGotAsFarAsIsRemoved() throws {
+        for (stored, isRemoved) in [(store(2, 5), true), (store(1, 900), true), (store(2, 6), false), (store(3, 0), false)] {
+            var backup = PaykitStoreBackup()
+            try backup.set(stored, of: identity)
+
+            XCTAssertEqual(backup.remove(appId: app, of: identity, readTo: .init(generation: 2, sequence: 5)), isRemoved, "\(stored.cursor)")
+            XCTAssertEqual(backup.store(of: identity), isRemoved ? nil : stored)
+        }
+    }
+
     func testACopyTheServerWouldRefuseIsNotEncoded() throws {
         var backup = PaykitStoreBackup()
         try backup.set(store(1, 1, data: Data(count: PaykitStoreBackup.maxSize * 3 / 4)), of: identity)
@@ -241,6 +252,27 @@ final class PaykitStoreBackupsTests: XCTestCase {
         try await third.received(FakeBackupWallet(), cursor: cursor(1))
         XCTAssertEqual(asked, 3)
         XCTAssertTrue(third.needsBackup)
+    }
+
+    func testKnowsHowFarItGotFromTheOpenWalletAndElseFromTheLastBackup() async throws {
+        let first = launch()
+        let wallet = FakeBackupWallet()
+        XCTAssertNil(first.position(of: wallet.app))
+        try await first.received(wallet, cursor: cursor(1))
+        try await upload(first)
+        try await first.received(wallet, cursor: cursor(2))
+        XCTAssertEqual(first.position(of: wallet.app), cursor(2))
+        XCTAssertNil(first.position(of: Data([0xC2])), "Another app's")
+        try await upload(first)
+        first.closed()
+        XCTAssertEqual(first.position(of: wallet.app), cursor(2))
+
+        let second = launch()
+        XCTAssertEqual(second.position(of: wallet.app), cursor(2))
+        XCTAssertNil(second.position(of: Data([0xC2])))
+        try await second.received(wallet, cursor: cursor(3))
+        second.closed()
+        XCTAssertNil(second.position(of: wallet.app), "No backup has what it read since")
     }
 
     func testANewReceiveKeyFromBeforeTheWalletWasOpenIsBackedUp() async throws {
@@ -427,6 +459,7 @@ final class PaykitStoreUploadTests: XCTestCase {
         var writeError: Error?
         var beforeBuild: () async -> Void = {}
         var beforeWrite: () async -> Void = {}
+        var afterRead: () -> Void = {}
         private(set) var writes = 0
         /// As the server's client does: it hands a copy over once, also when the write after it failed.
         private var seen: Set<Data> = []
@@ -480,6 +513,7 @@ final class PaykitStoreUploadTests: XCTestCase {
             if let error = server.error ?? server.readError {
                 throw error
             }
+            defer { server.afterRead() }
             return server.stored
         })
     }
@@ -652,19 +686,33 @@ final class PaykitStoreUploadTests: XCTestCase {
         server.stored = try stored.encoded()
         stores.closed()
 
-        await service.removePaykitStore(appId: Data([0xFF]), of: identity)
+        await service.removePaykitStore(appId: Data([0xFF]), of: identity, readTo: left.cursor)
         let kept = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
         XCTAssertEqual(kept.store(of: identity), left, "Another app of the pubky has its own")
 
-        await service.removePaykitStore(appId: left.appId.hexaData, of: identity)
+        await service.removePaykitStore(appId: left.appId.hexaData, of: identity, readTo: left.cursor)
         let remaining = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
         XCTAssertNil(remaining.store(of: identity))
         XCTAssertEqual(remaining.store(of: other), left)
         let writes = server.writes
 
         server.error = VssMergeError.Unavailable(errorDetails: "offline")
-        await service.removePaykitStore(appId: left.appId.hexaData, of: other)
+        await service.removePaykitStore(appId: left.appId.hexaData, of: other, readTo: left.cursor)
         XCTAssertEqual(server.writes, writes)
+    }
+
+    func testTheCopyOfAPhoneThatTookOverOutlivesAProfileDeletedHere() async throws {
+        let service = service(PaykitStoreBackups(directory: directory))
+        let (own, others) = try (entry(sequence: 5, of: identity), entry(sequence: 6, of: identity))
+        for isStoredMeanwhile in [false, true] {
+            server.stored = isStoredMeanwhile ? own : others
+            server.afterRead = { [server] in server.stored = others }
+
+            await service.removePaykitStore(appId: Data([0xC1]), of: identity, readTo: .init(generation: 1, sequence: 5))
+
+            let stored = try PaykitStoreBackup(stored: XCTUnwrap(server.stored))
+            XCTAssertEqual(stored.store(of: identity)?.sequence, 6, "Stored meanwhile: \(isStoredMeanwhile)")
+        }
     }
 
     func testAnUploadUnderWayPutsNoDeletedProfilesStoreBack() async throws {
@@ -682,7 +730,9 @@ final class PaykitStoreUploadTests: XCTestCase {
         }
         stores.closed()
 
-        let removal = Task { [identity] in await service.removePaykitStore(appId: Data([0xC1]), of: identity) }
+        let removal = Task { [identity] in
+            await service.removePaykitStore(appId: Data([0xC1]), of: identity, readTo: .init(generation: 1, sequence: 5))
+        }
         try await Task.sleep(for: .milliseconds(100))
         release.finish()
         _ = await running.value
