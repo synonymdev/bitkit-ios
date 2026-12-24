@@ -5354,6 +5354,50 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(didRemoveSharedRecords)
     }
 
+    func testRestoreSessionBackupStateFailsWhileCredentialsItReplacesStay() async throws {
+        let cases: [(backup: PubkySessionBackupV1?, failure: String)] = [
+            (nil, "session"), (nil, "secret"), (nil, "shared"),
+            (PubkySessionBackupV1(kind: .localSeed), "secret"), (PubkySessionBackupV1(kind: .localSeed), "session"),
+        ]
+        for (backup, failure) in cases {
+            let store = makeKeychainStore(
+                mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                paykitSession: "stale-session", pubkySecretKey: "stale-secret"
+            )
+            do {
+                try await PubkyProfileManager.restoreSessionBackupState(
+                    backup,
+                    loadKeychainString: { store[$0.storageKey] },
+                    persistKeychainString: { _, _ in
+                        if failure == "secret" {
+                            throw Bitkit.KeychainError.failedToSave
+                        }
+                    },
+                    deleteKeychainValue: { key in
+                        if key.storageKey == KeychainEntryType.paykitSession.storageKey ? failure == "session" : failure == "secret" {
+                            throw Bitkit.KeychainError.failedToDelete
+                        }
+                    },
+                    removeOwnSharedRecords: {
+                        if failure == "shared" {
+                            throw Bitkit.KeychainError.failedToDelete
+                        }
+                    },
+                    forgetSessionAccess: {},
+                    signInWithSecretKey: { _ in
+                        XCTFail("No sign-in beside another profile's credentials")
+                        return "unused-session"
+                    },
+                    activateRestoredIdentity: { _ in XCTFail("The restored identity isn't in place") }
+                )
+                XCTFail("Expected the restore to fail: \(failure)")
+            } catch {
+                XCTAssertTrue(error is Bitkit.KeychainError, "\(error)")
+                XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(.metadata, error: error), "The restore runs again")
+            }
+        }
+    }
+
     func testRestoreSessionBackupStateForLegacyExternalSessionClearsCredentials() async throws {
         let json = #"{"kind":"externalSession","sessionSecret":"external-session"}"#
         let backup = try JSONDecoder().decode(PubkySessionBackupV1.self, from: XCTUnwrap(json.data(using: .utf8)))

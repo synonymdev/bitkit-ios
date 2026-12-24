@@ -19,6 +19,10 @@ enum BackupRestoreFailurePolicy {
             if current is CancellationError || current is VssSetupSupersededError {
                 return true
             }
+            // Another profile's keys would stay beside the restored wallet.
+            if category == .metadata, current is KeychainError {
+                return true
+            }
             guard let wrapped = current as? AppError else { break }
             current = wrapped.underlyingError
         }

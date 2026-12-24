@@ -2314,6 +2314,7 @@ class PubkyProfileManager: ObservableObject {
         return PubkySessionBackupV1(kind: .localSeed)
     }
 
+    /// Throws `KeychainError` while this device still holds credentials the backup replaces or removes.
     nonisolated static func restoreSessionBackupState(
         _ backup: PubkySessionBackupV1?,
         loadKeychainString: (KeychainEntryType) throws -> String? = {
@@ -2328,8 +2329,8 @@ class PubkyProfileManager: ObservableObject {
         deleteKeychainValue: (KeychainEntryType) throws -> Void = {
             try Keychain.delete(key: $0)
         },
-        removeOwnSharedRecords: () -> Void = {
-            SharedPubkyKeychain.removeAllOwn()
+        removeOwnSharedRecords: () throws -> Void = {
+            try SharedPubkyKeychain.removeAllOwnOrThrow()
         },
         forgetSessionAccess: @escaping () async throws -> Void = {
             try await PubkyService.forgetSessionAccess()
@@ -2352,13 +2353,13 @@ class PubkyProfileManager: ObservableObject {
             switch backup?.kind {
             case .none:
                 // No kind, or one this version no longer restores: the backup carries no usable pubky credentials.
-                try? deleteKeychainValue(.paykitSession)
-                try? deleteKeychainValue(.pubkySecretKey)
-                removeOwnSharedRecords()
+                try deleteKeychainValue(.paykitSession)
+                try deleteKeychainValue(.pubkySecretKey)
+                try removeOwnSharedRecords()
             case .localSeed:
                 let secretKeyHex = try deriveLocalSecretKeyFromWalletSeed(loadKeychainString: loadKeychainString)
                 try persistKeychainString(.pubkySecretKey, secretKeyHex)
-                try? deleteKeychainValue(.paykitSession)
+                try deleteKeychainValue(.paykitSession)
                 // The restored identity owns the cached metadata from here, also when the sign-in below fails and is deferred.
                 let publicKey = try publicKeyFromSecretKey(secretKeyHex)
                 await activateRestoredIdentity(publicKey)
