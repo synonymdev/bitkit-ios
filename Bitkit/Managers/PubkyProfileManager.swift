@@ -665,6 +665,12 @@ class PubkyProfileManager: ObservableObject {
         avatarImage: UIImage? = nil,
         loadStoredSecretKey: () async throws -> String? = {
             await Task.detached { PubkyProfileManager.activeSecretKeyHex() }.value
+        },
+        signIn: (String) async throws -> String = { secretKeyHex in
+            try await Task.detached {
+                _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex)
+                return try PubkyProfileManager.publicKeyFromSecretKey(secretKeyHex)
+            }.value
         }
     ) async throws {
         try Self.beginSessionMutation()
@@ -687,21 +693,19 @@ class PubkyProfileManager: ObservableObject {
 
         // The wallet opens as soon as the sign-up is done, and its endpoints wait until the profile is stored.
         setProfileSetupPending(true)
+        let clears = Self.identityClears
+        var isSignedIn = false
         do {
             try await Self.completeIdentityCreation(
                 loadStoredSecretKey: loadStoredSecretKey,
-                signIn: { secretKeyHex in
-                    try await Task.detached {
-                        _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex)
-                        return try Self.publicKeyFromSecretKey(secretKeyHex)
-                    }.value
-                },
+                signIn: signIn,
                 signUp: {
                     let (publicKey, secretKeyHex) = try await self.deriveKeys()
                     try await Task.detached { try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: secretKeyHex) }.value
                     return publicKey
                 },
                 createProfile: { publicKey in
+                    isSignedIn = true
                     try await self.createProfile(
                         publicKey: publicKey,
                         name: name,
@@ -717,7 +721,8 @@ class PubkyProfileManager: ObservableObject {
                 discardSessionAccess: { await self.discardAbandonedSession() }
             )
         } catch {
-            setProfileSetupPending(false)
+            // The wallet of an identity that stays signed in is open, and its endpoints go on waiting for the profile.
+            setProfileSetupPending(isSignedIn && Self.identityClears == clears)
             throw error
         }
 
