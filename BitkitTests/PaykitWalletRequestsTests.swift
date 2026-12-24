@@ -6093,12 +6093,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
     private func app(
         isEnabled: @escaping @Sendable () -> Bool = { true },
         isAppActive: @escaping @Sendable () -> Bool = { true },
+        canPay: @escaping @Sendable () -> Bool = { true },
         tell: @escaping @Sendable (PaykitAllowanceEvent) -> Void = { _ in }
     ) -> (host: PaykitWalletRequests, automatic: PaykitAutomaticPayments) {
         let (wallet, paying) = (wallet, OSAllocatedUnfairLock<PaykitWalletRequests?>(initialState: nil))
         let automatic = PaykitAutomaticPayments(
             wallet: { wallet }, file: automaticFile, journal: PaykitMethodJournal(store: journalStore),
-            isEnabled: isEnabled, isAppActive: { isAppActive() }, canPay: { _ in true },
+            isEnabled: isEnabled, isAppActive: { isAppActive() }, canPay: { _ in canPay() },
             pay: { try await paying.withLock { $0 }?.payAutomatically($0, allowance: $1, sats: $2, isDue: $3) },
             tell: tell, sleep: { _ in }
         )
@@ -6177,7 +6178,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     /// What can change while an automatic payment waits for another payment to end.
     private enum Change: CaseIterable {
-        case none, allowancesOff, appLeft, cancelled, paused, ended, paidByHand
+        case none, allowancesOff, appLeft, cancelled, paused, ended, opened, paidByHand
     }
 
     func testAnAutomaticPaymentIsCheckedAgainWhenItsTurnComes() async throws {
@@ -6218,6 +6219,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
 
             var byHand: Task<PaykitPayment, Error>?
+            var sheets: SheetViewModel?
             switch change {
             case .none: break
             case .allowancesOff: isEnabled.withLock { $0 = false }
@@ -6230,6 +6232,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 changed.resumeNeeded = change == .paused
                 changed.status = change == .ended ? .ended : .accepted
                 await wallet.set(allowances: [changed])
+            case .opened: sheets = try await self.sheets(showing: request, for: automatic)
             case .paidByHand:
                 await wallet.set(payResult: refusing(PaykitFakeRefusal(.attemptFailed)))
                 byHand = Task { [id = request.id, lightningPlan] in try await host.pay(id, plan: lightningPlan) }
@@ -6245,6 +6248,63 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let paid = await wallet.allowancePayCalls.count - paidBefore
             XCTAssertEqual(paid, change == .none ? 1 : 0, name)
             XCTAssertEqual(told.withLock { $0 }, [], "\(name): no limit was reached")
+            XCTAssertEqual(try automaticFile.load().manualRequests.contains(request.id.key), change == .paidByHand, name)
+            withExtendedLifetime(sheets) {}
+        }
+    }
+
+    /// The sheets with the payment sheet of `request` open, as the scene opens it.
+    @MainActor
+    private func sheets(showing request: OneTimeRequest, for automatic: PaykitAutomaticPayments) throws -> SheetViewModel {
+        let sheets = SheetViewModel(allowsWalletWork: { true }, automaticPayments: automatic)
+        let request = try PaykitIncomingRequest(request, payee: PaykitWalletContacts.publicKey(request.id.payee))
+        sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: PaymentRequestPreparation(request: request, session: nil)))
+        return sheets
+    }
+
+    @MainActor
+    func testARequestIsTheUsersOnlyWhileItsPaymentSheetIsOpen() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let payee = try key(5).bytes
+        await wallet.set(allowances: [allowance(from: payee)])
+        let ends: [(name: String, wakes: Bool, end: (inout SheetViewModel?) -> Void)] = [
+            ("swiped down", true, { $0?.sendSheetItem = nil }),
+            ("closed", true, { $0?.hideSheet() }),
+            ("replaced", true, { $0?.showSheet(.receive) }),
+            ("gone with its scene", false, { $0 = nil }),
+        ]
+        for (index, (name, wakes, end)) in ends.enumerated() {
+            var request = oneTime(payee: payee)
+            request.id = RequestId(payee: payee, requestHash: Data(repeating: UInt8(index + 1), count: 32))
+            request.manualOnly = false
+            let canPay = OSAllocatedUnfairLock(initialState: false)
+            let told = OSAllocatedUnfairLock(initialState: [PaykitAllowanceEvent]())
+            let app = app(canPay: { canPay.withLock { $0 } }, tell: { event in told.withLock { $0.append(event) } })
+            await wallet.set(requests: [])
+            await app.automatic.afterReceive(wallet, isReconciled: true).value
+            await wallet.set(requests: [request])
+            await app.automatic.payWaiting()?.value
+            let before = await wallet.allowancePayCalls.count
+
+            var sheets = try Optional(sheets(showing: request, for: app.automatic))
+            canPay.withLock { $0 = true }
+            await app.automatic.payWaiting()?.value
+
+            var payments = await wallet.allowancePayCalls.count - before
+            XCTAssertEqual(payments, 0, "\(name): the user has it open")
+            let listed = try await app.host.incomingRequests()
+            XCTAssertEqual(listed.map(\.status), [.payable], name)
+            XCTAssertEqual(try automaticFile.load().manualRequests, [], name)
+
+            end(&sheets)
+            for _ in 0 ..< 200 where payments == 0 && wakes {
+                try await Task.sleep(for: .milliseconds(10))
+                payments = await wallet.allowancePayCalls.count - before
+            }
+            await app.automatic.payWaiting()?.value
+            payments = await wallet.allowancePayCalls.count - before
+            XCTAssertEqual(payments, 1, name)
+            XCTAssertEqual(told.withLock { $0 }, [], name)
         }
     }
 
