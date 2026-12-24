@@ -135,11 +135,16 @@ class PubkyProfileManager: ObservableObject {
     private var readOnlySignOutRevision: UUID?
     private var savedIdentityLookup: (revision: UUID, exists: Bool)?
     private static var isRingAdoptionInFlight = false
-    /// Changes with every sign-in, sign-out, restore and profile deletion.
+    /// Changes as every sign-in, sign-out, restore and profile deletion starts.
     private(set) static var sessionRevision = UUID()
     private static var sessionMutationCount = 0
     /// Read by the Paykit wallet's open, which opens nothing for the identity being deleted.
     private(set) static var isProfileDeletionInFlight = false
+    /// Nil while one of these is under way, as what this phone keeps of the profile may be from before or after it.
+    static var settledSessionRevision: UUID? {
+        sessionMutationCount == 0 && !isProfileDeletionInFlight ? sessionRevision : nil
+    }
+
     /// A sign-out that failed inside a profile deletion owes the wallet it stopped a start, which waits for the deletion
     /// to end, since the open refuses while one runs.
     private static var isWalletStartOwedAfterDeletion = false
