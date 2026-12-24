@@ -465,14 +465,18 @@ final class PaykitWalletService: Sendable {
         await cleanup.run(leaving: .seconds(3)) { _ in await backUp() }
     }
 
+    /// Ends a session Pubky Ring granted on the server; a test seam.
+    nonisolated(unsafe) static var revokeRingSession: @Sendable (String) async throws -> Void = { try await PaykitRingWallet.revoke($0) }
+
     /// The session goes from this phone at once, so the wallet's next opening writes through the identity's own one, which needs
     /// no approval in Ring. The server is told beside it, as nobody waits for that.
     private static func endRingSession() {
         do {
             guard let session = try KeychainPaykitEnrollmentStateStore().endRingSession() else { return }
+            let revoke = revokeRingSession
             Task.detached {
                 do {
-                    try await PaykitRingWallet.revoke(session)
+                    try await revoke(session)
                 } catch {
                     Logger.warn("The session Pubky Ring granted not ended: \(describe(error))", context: context)
                 }

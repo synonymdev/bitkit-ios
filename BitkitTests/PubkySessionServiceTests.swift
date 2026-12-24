@@ -1410,22 +1410,37 @@ final class PubkySessionServiceTests: XCTestCase {
     /// The next sign-in opens the same app, with the identity's own session and without asking Ring.
     func testOnlyASignOutEndsTheSessionPubkyRingGranted() async throws {
         let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
-        var kept = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
-        kept.appId = Data([4])
-        kept.ringSession = "ring"
-        let marker = KeychainPaykitEnrollmentStateStore()
-        try marker.save(kept)
-        try signOutLocally()
+        let (marker, kept) = try ringMarker(of: identity)
         AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, identity)
+        let isServerTold = expectation(description: "The server ends the session")
+        PaykitWalletService.revokeRingSession = { session in
+            XCTAssertEqual(session, "ring")
+            isServerTold.fulfill()
+        }
 
         await PaykitWalletService.shared.shutdown(identityLeaves: false)
         XCTAssertEqual(try marker.load(), kept)
 
         await PaykitWalletService.shared.shutdown(identityLeaves: true)
+        await fulfillment(of: [isServerTold], timeout: 5)
         let left = try marker.load()
         XCTAssertNil(left?.ringSession)
         let opens = try XCTUnwrap(PaykitRingWallet.enrollment(of: identity, marker: left, databaseExists: true))
         XCTAssertEqual(opens.appId, Data([4]))
+    }
+
+    /// The marker of an app Pubky Ring approved for `identity`, with nobody signed in, no store and no server to end its session.
+    private func ringMarker(of identity: String) throws -> (KeychainPaykitEnrollmentStateStore, PaykitEnrollmentState) {
+        try isolatePaykitStorage()
+        let revoke = PaykitWalletService.revokeRingSession
+        addTeardownBlock { PaykitWalletService.revokeRingSession = revoke }
+        var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        state.appId = Data([4])
+        state.ringSession = "ring"
+        let marker = KeychainPaykitEnrollmentStateStore()
+        try marker.save(state)
+        try signOutLocally()
+        return (marker, state)
     }
 
     private func signOutLocally() throws {
