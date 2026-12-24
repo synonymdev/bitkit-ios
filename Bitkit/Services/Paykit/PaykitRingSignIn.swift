@@ -44,7 +44,7 @@ struct PaykitRingSignInState: Codable, Equatable {
 
 /// The calls a sign-in makes, replaceable in tests. None of them signs for the pubky: Ring does.
 struct PaykitRingSignInCalls {
-    var begin: (_ reference: Data) async throws -> (appId: Data, appRecordPath: String)
+    var begin: (_ reference: Data) async throws -> (appId: Data, capabilities: String)
     var prepare: (_ reference: Data, _ grant: PubkyGrantAuthRequest) async throws -> Data
     var accept: (_ reference: Data, _ pubky: String, _ claim: Data) async throws -> Void
     /// Whether the wallet's store may be replaced by one of `pubky`: this phone has no identity yet, or has this one.
@@ -320,7 +320,7 @@ actor PaykitRingSignIn {
         let reference = try calls.random(16)
         let app = try await calls.begin(reference)
         try attempt.check()
-        let grant = try await calls.startGrant(app.appRecordPath + ":rw", nil, nil)
+        let grant = try await calls.startGrant(app.capabilities, nil, nil)
         await calls.cancelGrant(grant.requestId)
         try attempt.check()
         let signedRequest = try await calls.prepare(reference, grant)
@@ -369,7 +369,7 @@ actor PaykitRingSignIn {
             switch try await waitForGrant(state, attempt: attempt) {
             case let .granted(session):
                 let isExpected = PubkyPublicKeyFormat.matches(session.publicKey, state.pubky)
-                    && session.capabilities == state.capabilities && session.clientId == PubkySessionService.clientID
+                    && Self.isExpected(session.capabilities, asked: state.capabilities) && session.clientId == PubkySessionService.clientID
                 state.step = .granted(session: session.sessionSecret)
                 guard saveGrant(state, isExpected: isExpected) else {
                     await Self.revoke(session.sessionSecret, calls)
@@ -427,6 +427,14 @@ actor PaykitRingSignIn {
         deleteState()
         calls.discardStore()
         return false
+    }
+
+    /// Whether what the user granted lets the app join: its own record, which is asked for first. The wallet works without a folder
+    /// they declined. Anything that wasn't asked for makes it another grant.
+    private static func isExpected(_ granted: String, asked: String) -> Bool {
+        let (granted, asked) = (granted.split(separator: ","), asked.split(separator: ","))
+        guard let record = asked.first else { return false }
+        return granted.contains(record) && Set(granted).isSubset(of: asked)
     }
 
     /// Enrolls the wallet with `session`, then saves `state`, the step after it.

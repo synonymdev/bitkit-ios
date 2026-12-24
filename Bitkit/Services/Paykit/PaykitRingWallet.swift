@@ -117,7 +117,7 @@ extension PaykitRingSignInCalls {
             begin: { reference in
                 guard Env.paykitDispatchOrigin != nil else { throw WalletError.InvalidInput(field: "dispatch origin") }
                 let info = try await enrollment().beginEnrollment(reference: reference)
-                return (info.appId, info.appRecordPath)
+                return (info.appId, info.appRecordPath + ":rw")
             },
             prepare: { reference, grant in
                 try await enrollment().prepareEnrollment(
