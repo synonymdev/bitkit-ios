@@ -582,6 +582,61 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testAUsdtPaymentThatMayBePaidShowsNoBitcoinAmountOfAnEarlierChoice() async {
+        let (app, wallet) = (AppViewModel(), WalletViewModel())
+        // A source picked before USDT left it.
+        wallet.sendAmountSats = 4321
+
+        for usesUsdt in [false, true] {
+            app.paykitUsesUsdt = usesUsdt
+            let screen = SendPendingScreen(
+                paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, routingCacheResetAttempted: false, isUnclear: true,
+                navigationPath: .constant([])
+            )
+            let text = await shownText(of: screen, with: t("wallet__send_pending"), app: app, wallet: wallet)
+            XCTAssertEqual(text.contains("321"), !usesUsdt, text)
+        }
+    }
+
+    func testAFailedUsdtPaymentIsNotNamedAfterTheBitcoinWalletChosenBefore() async {
+        let app = AppViewModel()
+        app.selectedWalletToPayFrom = .lightning
+        let context = SendFailureContext(error: PaykitSendRefused(reason: "blocked", message: "No"), retryRoute: .confirm)
+
+        for usesUsdt in [false, true] {
+            app.paykitUsesUsdt = usesUsdt
+            let text = await shownText(
+                of: SendFailure(context: context) { _ in }, with: t("common__try_again"), app: app, wallet: WalletViewModel()
+            )
+            XCTAssertEqual(text.contains(t("wallet__send_error_tx_failed").lowercased()), usesUsdt, text)
+            XCTAssertEqual(SendFailure.paymentMethod(in: app), usesUsdt ? "usdt" : "lightning")
+        }
+    }
+
+    /// What `screen` shows once `known` is there.
+    private func shownText(of screen: some View, with known: String, app: AppViewModel, wallet: WalletViewModel) async -> String {
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = UIHostingController(rootView: screen
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(ActivityListViewModel())
+            .environmentObject(app)
+            .environmentObject(NavigationViewModel())
+            .environmentObject(SheetViewModel())
+            .environmentObject(wallet))
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        var text = ""
+        await eventually("\(known) is shown", pollEvery: .milliseconds(100)) {
+            text = (try? renderedText(window)) ?? ""
+            return text.contains(known.lowercased())
+        }
+        return text
+    }
+
     /// Runs `body` while Send shows the pending screen of the signed payment `a1`. `path` is where Send went from there.
     private func whilePending(_ app: AppViewModel, _ body: (_ path: () -> [SendRoute]) async throws -> Void) async throws {
         try keepAttempt(.submitting)
