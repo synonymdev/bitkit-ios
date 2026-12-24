@@ -197,7 +197,7 @@ final class PaykitSendTests: XCTestCase {
         let signed = HwFundingSignedTx(serializedTx: transaction.bytes, miningFeeSats: 200, feeRate: 2, totalSpent: 1700)
         do {
             _ = try await HwSendSignView.pay(
-                signed, with: send(contact), walletId: "hw", sats: 1500, satsPerVbyte: 2,
+                signed, wasHandedOver: false, with: send(contact), walletId: "hw", sats: 1500, satsPerVbyte: 2,
                 destination: contact.destination(.onchain), tags: [], isShown: { true }, onOpen: { _ in XCTFail("Nothing is under way") }
             )
             XCTFail("Nothing was paid")
@@ -276,12 +276,14 @@ final class PaykitSendTests: XCTestCase {
         try sends.save("a1", PaykitRailOnchainSend(route: .signed, address: address, sats: 1500, startedAt: 1))
         let attempt = attempt(.onchain, signed: transaction)
 
-        func pay(_ result: PaykitPayResult, isShown: Bool = true) async -> (result: Result<HwFundingBroadcastResult, Error>, open: SendRoute?) {
+        func pay(
+            _ result: PaykitPayResult, wasHandedOver: Bool = false, isShown: Bool = true
+        ) async -> (result: Result<HwFundingBroadcastResult, Error>, open: SendRoute?) {
             host.answer = .success(PaykitPayment(result: result, attempt: attempt))
             var open: SendRoute?
             do {
                 return try await (.success(HwSendSignView.pay(
-                    signed, with: send(request), walletId: transaction.walletId, sats: 1500, satsPerVbyte: 2,
+                    signed, wasHandedOver: wasHandedOver, with: send(request), walletId: transaction.walletId, sats: 1500, satsPerVbyte: 2,
                     destination: request.destination(.onchain), tags: ["Rent"], isShown: { isShown }, onOpen: { open = $0 }
                 )), open)
             } catch {
@@ -294,6 +296,8 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertNil(paid.open)
         XCTAssertEqual(host.paid.first?.plan.signedTransaction, transaction)
         XCTAssertEqual(host.paid.first?.plan.tags, ["Rent"])
+        _ = await pay(.outcome(.paid(attemptId: "a1", proofMessageId: nil)), wasHandedOver: true)
+        XCTAssertEqual(host.paid.last?.plan.signedTransaction?.wasHandedOver, true, "A server refusing it proves nothing any more")
 
         for (result, route) in [
             (.outcome(.pending(attemptId: "a1")), .hardwarePending(attemptId: "a1", walletId: transaction.walletId, transactionId: transaction.txid)),

@@ -155,9 +155,10 @@ struct HwSendSignView: View {
                         satsPerVByte: UInt64(feeRate),
                         beforeBroadcastAttempt: { try Self.checkBroadcastAgain(retainedSignedTx) },
                         broadcast: paykit.map { context in
-                            { signed in
+                            { signed, wasHandedOver in
                                 try await Self.pay(
-                                    signed, with: PaykitSend(context: context), walletId: walletId, sats: amount, satsPerVbyte: feeRate,
+                                    signed, wasHandedOver: wasHandedOver, with: PaykitSend(context: context), walletId: walletId, sats: amount,
+                                    satsPerVbyte: feeRate,
                                     destination: app.paykitDestination, tags: tags, isShown: { app.ownsContactPaymentContext(context) },
                                     onOpen: { openRoute = $0 }
                                 )
@@ -207,7 +208,7 @@ struct HwSendSignView: View {
     /// Hands the signed transaction to Paykit, which broadcasts it as the payment's only one. Throws
     /// `PreparedOnchainSendNotSubmitted` when nothing went out, and another error after `onOpen` when it may have.
     static func pay(
-        _ signed: HwFundingSignedTx, with send: PaykitSend, walletId: String, sats: UInt64, satsPerVbyte: UInt32,
+        _ signed: HwFundingSignedTx, wasHandedOver: Bool, with send: PaykitSend, walletId: String, sats: UInt64, satsPerVbyte: UInt32,
         destination: PaykitDestination?, tags: [String], isShown: () -> Bool, onOpen: (SendRoute) -> Void
     ) async throws -> HwFundingBroadcastResult {
         let txid: String
@@ -218,7 +219,8 @@ struct HwSendSignView: View {
             plan.satsPerVbyte = satsPerVbyte
             plan.tags = tags
             plan.signedTransaction = PaykitSignedTransaction(
-                txid: txid, bytes: signed.serializedTx, feeSats: signed.miningFeeSats, walletId: walletId
+                txid: txid, bytes: signed.serializedTx, feeSats: signed.miningFeeSats, walletId: walletId,
+                wasHandedOver: wasHandedOver ? true : nil
             )
             payment = try await send.pay(plan, isShown: isShown)
         } catch {

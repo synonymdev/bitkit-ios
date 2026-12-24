@@ -576,8 +576,8 @@ final class HwSendCoordinator {
         }
     }
 
-    /// `broadcast` sends the signed transaction in the signer's place, and throws `PreparedOnchainSendNotSubmitted` when it
-    /// never went out.
+    /// `broadcast` sends the signed transaction in the signer's place, told whether a server may have had it before, and throws
+    /// `PreparedOnchainSendNotSubmitted` when it never went out.
     func signAndBroadcast(
         manager: HwWalletManager,
         address: String,
@@ -585,7 +585,7 @@ final class HwSendCoordinator {
         satsPerVByte: UInt64,
         beforeFirstBroadcast: @escaping (HwFundingSignedTx) async throws -> Void = { _ in },
         beforeBroadcastAttempt: @escaping () async throws -> Void = {},
-        broadcast: ((HwFundingSignedTx) async throws -> HwFundingBroadcastResult)? = nil,
+        broadcast: ((HwFundingSignedTx, _ wasHandedOver: Bool) async throws -> HwFundingBroadcastResult)? = nil,
         afterBroadcast: @escaping (HwFundingBroadcastResult) async -> Void = { _ in }
     ) async throws -> HwFundingBroadcastResult {
         guard let walletId else {
@@ -759,6 +759,8 @@ final class HwSendCoordinator {
                 broadcastWasAttempted = true
                 pendingPayment?.hasBroadcastAttempted = true
                 pendingPayment?.replacementOverRestoredRecord = nil
+                // Signing anew can give bytes identical to the held record, and those may already be out.
+                let isRetry = hadPriorBroadcastAttempt || retainOutcome == .alreadyHeld
                 do {
                     @MainActor func checkCurrent() throws {
                         try Task.checkCancellation()
@@ -767,7 +769,7 @@ final class HwSendCoordinator {
                     let result: HwFundingBroadcastResult
                     if let broadcast {
                         do { try checkCurrent() } catch { throw PreparedOnchainSendNotSubmitted(underlying: error) }
-                        result = try await broadcast(signed)
+                        result = try await broadcast(signed, isRetry)
                     } else {
                         result = try await signer.broadcastSignedFunding(signed) { try checkCurrent() }
                     }
@@ -809,8 +811,7 @@ final class HwSendCoordinator {
                         address: address,
                         sats: sats,
                         failure: failure,
-                        // Signing anew can give bytes identical to the held record, and those may already be out.
-                        isRetry: hadPriorBroadcastAttempt || retainOutcome == .alreadyHeld,
+                        isRetry: isRetry,
                         signed: signed,
                         retainOutcome: retainOutcome,
                         replacement: replacement

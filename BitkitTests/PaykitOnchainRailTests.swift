@@ -778,21 +778,47 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(sent, .sent(txid: signed.txid))
     }
 
-    func testASignedTransactionAServerRefusedStaysInDoubtUntilTheChainShowsIt() async throws {
+    /// Core hands it over once per call, so a server's answer to the first one is about no earlier copy.
+    func testASignedTransactionItsFirstServerRefusedForItsFeeOrTimeWasNotSent() async throws {
         let signed = PaykitSignedTransaction.paying([(address, 1500)])
-        let refusals: [Error] = ["mempool min fee not met", "sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent"].map {
-            BroadcastError.ElectrumError(errorDetails: "broadcast failed: \($0)")
-        }
+        let answers = [
+            #""min relay fee not met""#, #""non-final""#, #""mempool min fee not met, 100 < 110""#,
+            #"{"code":1,"message":"the transaction was rejected by network rules.\n\nmin relay fee not met\n[0200]"}"#,
+            #""sendrawtransaction RPC error: {\"code\":-26,\"message\":\"min relay fee not met, 100 < 110\"}""#,
+        ]
 
-        for refusal in refusals + refusals.map({ Bitkit.AppError(error: $0) as Error }) {
+        for refusal in answers.map(Self.refusal(json:)) + [Bitkit.AppError(error: Self.refusal("non-final"))] {
+            defaults.removeObject(forKey: PaykitRailOnchainSends.key)
+            chain.error = refusal
+
+            await assertNotSent("signed transaction not broadcast") { _ = try await self.broadcast(signed) }
+
+            let status = try await rails().onchainSend(attemptId: "attempt-1")
+            XCTAssertEqual(status, .unsent, "\(refusal)")
+        }
+    }
+
+    func testAnyOtherRefusalOfASignedTransactionStaysInDoubtUntilTheChainShowsIt() async throws {
+        let signed = PaykitSignedTransaction.paying([(address, 1500)])
+        let replacement = "insufficient fee, rejecting replacement \(signed.txid); new feerate 0.00001000 BTC/kvB <= old feerate 0.00002000 BTC/kvB"
+        let refusals: [Error] = [
+            "bad-txns-inputs-missingorspent", "sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent", "txn-mempool-conflict",
+            "txn-mempool-conflict, min relay fee not met", replacement, "transaction outputs already in utxo set", "min relay fee", "busy",
+        ].map { Self.refusal($0) } + ["min relay fee not met", "no answer from the server"].map {
+            BroadcastError.ElectrumError(errorDetails: "Broadcast failed: \($0)")
+        } + [
+            Self.refusal(json: "min relay fee not met"),
+            BroadcastError.TaskError(errorDetails: #"Broadcast failed: Electrum server error: "min relay fee not met""#),
+        ]
+
+        for refusal in refusals + [Bitkit.AppError(error: Self.refusal("txn-mempool-conflict"))] {
             defaults.removeObject(forKey: PaykitRailOnchainSends.key)
             chain.isOut = false
-            XCTAssertTrue(refusal.isHardwareBroadcastRefusal(), "\(refusal)")
             chain.error = refusal
             await assertInDoubt { _ = try await self.broadcast(signed) }
 
             let unknown = try await rails().onchainSend(attemptId: "attempt-1")
-            XCTAssertEqual(unknown, .pending, "Another server may have taken it: \(refusal)")
+            XCTAssertEqual(unknown, .pending, "It or an earlier one of its payment may be out: \(refusal)")
             await assertNotSent("transaction of another payment", attemptId: "attempt-2", isRecorded: false) {
                 _ = try await self.broadcast(signed, attemptId: "attempt-2")
             }
@@ -800,6 +826,50 @@ final class PaykitOnchainRailTests: XCTestCase {
             chain.isOut = true
             let sent = try await rails().onchainSend(attemptId: "attempt-1")
             XCTAssertEqual(sent, .sent(txid: signed.txid))
+        }
+    }
+
+    func testARefusalProvesNothingOnceAServerHadTheTransactionBefore() async throws {
+        var signed = PaykitSignedTransaction.paying([(address, 1500)])
+        signed.wasHandedOver = true
+        chain.error = Self.refusal("min relay fee not met")
+
+        await assertInDoubt { _ = try await self.broadcast(signed) }
+
+        let status = try await rails().onchainSend(attemptId: "attempt-1")
+        XCTAssertEqual(status, .pending)
+    }
+
+    /// Without its record the app would take the transaction for one that may be out, as after a crash.
+    func testARefusalThatCannotBeKeptLeavesThePaymentInDoubt() async {
+        chain.error = Self.refusal("min relay fee not met")
+        chain.whileBroadcasting = { [defaults] in defaults?.set(Data("unreadable".utf8), forKey: PaykitRailOnchainSends.key) }
+
+        await assertInDoubt { _ = try await self.broadcast(.paying([(self.address, 1500)])) }
+    }
+
+    /// Paid again with the same coins at the same fee, a hardware wallet signs the very same transaction.
+    func testARefusedTransactionCanPayALaterPaymentAndSettlesThatOneAlone() async throws {
+        let signed = PaykitSignedTransaction.paying([(address, 1500)])
+        let refusal = Self.refusal("min relay fee not met")
+        for (name, error, second) in [
+            ("refused again", refusal, .unsent), ("accepted", nil, .sent(txid: signed.txid)),
+            ("unanswered", URLError(.networkConnectionLost), .pending),
+        ] as [(String, Error?, PaykitRailOnchainStatus)] {
+            defaults.removeObject(forKey: PaykitRailOnchainSends.key)
+            chain.isOut = false
+            chain.error = refusal
+            await assertNotSent("signed transaction not broadcast") { _ = try await self.broadcast(signed) }
+
+            chain.error = error
+            _ = try? await broadcast(signed, attemptId: "attempt-2")
+
+            let status = try await rails().onchainSend(attemptId: "attempt-2")
+            XCTAssertEqual(status, second, name)
+            chain.isOut = true
+            let first = try await rails().onchainSend(attemptId: "attempt-1")
+            XCTAssertEqual(first, .unsent, name)
+            XCTAssertNil(sends.send("attempt-1")?.candidateTxid, name)
         }
     }
 
@@ -879,6 +949,15 @@ final class PaykitOnchainRailTests: XCTestCase {
         } catch {
             XCTAssertTrue(error is PaykitRailInDoubt, "\(error)", line: line)
         }
+    }
+
+    /// As Core reports what an Electrum server answered to the one broadcast.
+    private static func refusal(json answer: String) -> Error {
+        BroadcastError.ElectrumError(errorDetails: "Broadcast failed: Electrum server error: \(answer)")
+    }
+
+    private static func refusal(_ message: String) -> Error {
+        refusal(json: "\"\(message)\"")
     }
 
     private func broadcast(_ signed: PaykitSignedTransaction, attemptId: String = "attempt-1") async throws -> String {
@@ -1080,6 +1159,7 @@ private final class FakeChain: @unchecked Sendable {
     private var _broadcasts: [String] = []
     /// Thrown once the bytes are handed over.
     var error: Error?
+    var whileBroadcasting: (() -> Void)?
     var isOut = false
 
     var broadcasts: [String] {
@@ -1089,6 +1169,7 @@ private final class FakeChain: @unchecked Sendable {
     func broadcast(_ bytes: String, _ beforeDispatch: @escaping @MainActor @Sendable () async throws -> Void) async throws {
         _ = try await OnChainHwService.broadcastAtBoundary(beforeDispatch: beforeDispatch) {
             lock.withLock { _broadcasts.append(bytes) }
+            whileBroadcasting?()
             if let error {
                 throw error
             }
