@@ -36,6 +36,8 @@ struct SendConfirmationView: View {
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
     /// Shows the review of where the payment goes now, once the payee's details changed since this one.
     var onDestinationChanged: (ContactPaymentContext) async -> Void = { _ in }
+    /// False once a link took Send over from this review.
+    var ownsSend: () -> Bool = { true }
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: PaykitIncomingRequest.ID?
@@ -1118,7 +1120,7 @@ struct SendConfirmationView: View {
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
         let reviewedDestination = app.paykitDestination
-        guard let reviewedGeneration = app.reviewedSendGeneration, !requiresAmountReview, preparingRequest == nil,
+        guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()), !requiresAmountReview, preparingRequest == nil,
               !isRequestSetupPending, walletSwitchContext == nil, !isRouteRefused, !isAwaitingRoute,
               !prepareRequestCoinsIfNeeded(), !isPreparingOnchainSend else { throw CancellationError() }
         try await Self.requireManualCoinSelection(
@@ -1148,6 +1150,9 @@ struct SendConfirmationView: View {
                 throw CancellationError()
             }
         }
+
+        // A link opened meanwhile is authorized on its own review.
+        try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
 
         // Check if authentication is required for payments
         if settings.requirePinForPayments && settings.pinEnabled {
@@ -1831,12 +1836,14 @@ struct SendConfirmationView: View {
     private func performPayment(reviewedFeeSats: UInt64) async throws {
         isSubmittingPayment = true
         defer { isSubmittingPayment = false }
+        // Read before the first wait, as a link opened meanwhile replaces it.
         let generation = app.sendStateGeneration
+        let lightningInvoice = app.selectedWalletToPayFrom == .lightning ? app.scannedLightningInvoice : nil
         var createdMetadataPaymentId: String? = nil
         var onchainSend: (address: String, requestedSats: UInt64, isMaxAmount: Bool)?
 
         do {
-            if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
+            if let invoice = lightningInvoice {
                 let amount = wallet.sendAmountSats ?? invoice.amountSatoshis
                 try Self.checkLightningAmount(invoiceAmountSats: invoice.amountSatoshis, reviewedAmountSats: amount)
                 // Set the amount for other screens
@@ -1938,8 +1945,8 @@ struct SendConfirmationView: View {
                     domain: "Payment", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid payment method or missing invoice data"]
                 )
             }
-        } catch is CancellationError {
-            return
+        } catch let error as CancellationError {
+            throw error
         } catch {
             if let attemptError = error as? OnchainSendAttemptError {
                 switch attemptError {
@@ -1984,7 +1991,7 @@ struct SendConfirmationView: View {
                 error: error,
                 retryRoute: .confirm,
                 routingCacheResetAttempted: routingCacheResetAttempted,
-                paymentRequest: app.selectedWalletToPayFrom == .lightning ? app.scannedLightningInvoice?.bolt11 : nil
+                paymentRequest: lightningInvoice?.bolt11
             )))
         }
     }

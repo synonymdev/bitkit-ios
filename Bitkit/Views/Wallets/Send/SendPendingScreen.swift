@@ -49,6 +49,8 @@ struct SendPendingScreen: View {
     var releaseService: OnchainFundingReleaseService = .shared
     var paykitRetry = PaykitSavingsRetry()
     var requestPinCheck: () async -> Bool = { false }
+    /// False once another send took over, whose amount this payment must not change.
+    var ownsSend: () -> Bool = { true }
     @Binding var navigationPath: [SendRoute]
 
     @EnvironmentObject private var activityList: ActivityListViewModel
@@ -634,7 +636,7 @@ struct SendPendingScreen: View {
         guard let paymentHash, let resolution = app.consumeSendSheetPendingResolution(paymentHash: paymentHash) else { return }
         if resolution.success {
             Task { @MainActor in
-                if retryRoute == .quickpay, let feePaidSats = resolution.feePaidSats, let amountSats = wallet.sendAmountSats {
+                if retryRoute == .quickpay, ownsSend(), let feePaidSats = resolution.feePaidSats, let amountSats = wallet.sendAmountSats {
                     wallet.sendAmountSats = QuickPayLimits.amountWithFeeSats(
                         amountSats: amountSats,
                         feePaidSats: feePaidSats

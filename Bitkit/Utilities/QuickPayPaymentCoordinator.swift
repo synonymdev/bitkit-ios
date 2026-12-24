@@ -416,7 +416,7 @@ final class QuickPayPaymentCoordinator {
         }
 
         if store.record(matching: invoiceHash) == nil || op.terminalSuccess == true {
-            applyFee(op, wallet: wallet)
+            applyFee(op, app: app, wallet: wallet)
             emitSuccess(op)
             return
         }
@@ -426,7 +426,7 @@ final class QuickPayPaymentCoordinator {
             let settled = try await wallet.waitForLightningPayment(hash: invoiceHash) { _ in
                 self.emitPending(op)
             }
-            applyFee(op, wallet: wallet, feePaidSats: settled.feePaidSats)
+            applyFee(op, app: app, wallet: wallet, feePaidSats: settled.feePaidSats)
             emitSuccess(op, paymentId: String(settled.paymentHash))
         } catch is PaymentTimeoutError {
             emitPending(op)
@@ -583,9 +583,10 @@ final class QuickPayPaymentCoordinator {
         return operations.values.filter { seen.insert(ObjectIdentifier($0)).inserted }
     }
 
-    private func applyFee(_ op: InFlightOp, wallet: WalletViewModel, feePaidSats: UInt64? = nil) {
+    /// Another send that took over meanwhile keeps its own amount.
+    private func applyFee(_ op: InFlightOp, app: AppViewModel, wallet: WalletViewModel, feePaidSats: UInt64? = nil) {
         let fee = feePaidSats ?? op.feePaidSats
-        guard let fee, let amountSats = wallet.sendAmountSats else { return }
+        guard let fee, app.sendStateGeneration == op.ownerSendStateGeneration, let amountSats = wallet.sendAmountSats else { return }
         wallet.sendAmountSats = QuickPayLimits.amountWithFeeSats(amountSats: amountSats, feePaidSats: fee)
     }
 

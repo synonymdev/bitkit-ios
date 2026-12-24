@@ -2517,7 +2517,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         let later: [Error] = [
             WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
             WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
-            PubkyError.Transport(reason: "offline"),
+            PubkyError.Transport(reason: "offline"), WalletError.Storage(failure: .InUse),
         ]
         let never: [Error?] = [
             nil, WalletError.UpdateRequired, WalletError.NotSigner, WalletError.Storage(failure: .Corrupt),
@@ -2534,7 +2534,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 
         for failure in later {
             let isRefused = await (isRefused { failure }, isRefused(isEnrolled: false) { failure })
-            XCTAssertTrue(isRefused.0, "Its subscriptions are told once a server can be reached: \(failure)")
+            XCTAssertTrue(isRefused.0, "Its subscriptions are told once it opens: \(failure)")
             XCTAssertFalse(isRefused.1, "A wallet never opened here has none")
         }
         for failure in never {

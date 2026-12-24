@@ -291,7 +291,7 @@ final class PaykitSendTests: XCTestCase {
         let failed = PaymentOutcome.failed(attemptId: "a1", reason: "refused")
         let cases: [(outcome: PaymentOutcome, shown: Bool?, toast: String?)] = [
             (paid, nil, "PaymentRequestPaidToast"), (failed, nil, "PaymentRequestFailedToast"),
-            (paid, true, nil), (failed, false, nil), (paid, false, "PaymentRequestPaidToast"),
+            (paid, true, nil), (failed, false, nil), (paid, false, "PaymentRequestPaidToast"), (failed, true, nil),
         ]
 
         for (outcome, shown, toast) in cases {

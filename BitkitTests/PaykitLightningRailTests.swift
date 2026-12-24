@@ -559,6 +559,39 @@ final class PaykitLightningRailTests: XCTestCase {
         XCTAssertNil(app.sendSheetPendingResolutions[invoiceHash])
     }
 
+    /// It can end right before its pending screen appears, and the user close Send then.
+    func testAnEndItsPendingScreenDidNotTakeIsToldOnceSendCloses() async {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let paid = Event.paymentSuccessful(paymentId: invoiceHash, paymentHash: invoiceHash, paymentPreimage: nil, feePaidMsat: nil)
+        let failed = Event.paymentFailed(paymentId: invoiceHash, paymentHash: invoiceHash, reason: nil)
+        let cases: [(event: Event, isOpen: Bool, isTaken: Bool, toast: String?)] = [
+            (paid, true, false, "PaymentSuccessToast"), (failed, true, false, "PaymentFailedToast"), (paid, true, true, nil),
+            // One that ended without a screen was told right then.
+            (paid, false, false, nil),
+        ]
+
+        for (event, isOpen, isTaken, toast) in cases {
+            let name = "\(event), open: \(isOpen), taken: \(isTaken)"
+            ToastWindowManager.shared.hideToast()
+            let app = AppViewModel()
+            app.contactPaymentContext = isOpen ? context : nil
+            _ = await following(in: app)
+            app.handleLdkNodeEvent(event)
+            if isTaken {
+                XCTAssertNotNil(app.consumeSendSheetPendingResolution(paymentHash: invoiceHash), name)
+            }
+            XCTAssertEqual(ToastWindowManager.shared.currentToast == nil, isOpen, name)
+            ToastWindowManager.shared.hideToast()
+
+            app.resetSendState()
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, toast, name)
+
+            ToastWindowManager.shared.hideToast()
+            app.resetSendState()
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(name): told once")
+        }
+    }
+
     /// A payment dismissed while pending can end while the next one's status is still being read.
     func testOverlappingPaymentsEachKeepTheirOwnEnd() async {
         let failure = SendSheetPendingResolution(paymentHash: "bb", success: false, failureReason: .routeNotFound)
