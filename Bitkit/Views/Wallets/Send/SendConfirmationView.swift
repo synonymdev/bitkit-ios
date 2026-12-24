@@ -1214,10 +1214,10 @@ struct SendConfirmationView: View {
         isSubmittingPayment = true
         defer { isSubmittingPayment = false }
         let send = PaykitSend(context: context, host: paykit)
+        let generation = app.sendStateGeneration
         do {
             let plan = try await paykitPlan(send, reviewedFeeSats: reviewedFeeSats)
-            // Pending and Sent read the amount from here.
-            wallet.sendAmountSats = plan.amountSats
+            Self.showSentAmount(plan.amountSats, of: generation, app: app, wallet: wallet)
             guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else {
                 // No other screen follows, so a first payment's review has to be uncovered.
                 if firstPayment != nil {
@@ -1819,9 +1819,17 @@ struct SendConfirmationView: View {
         offersSparkLeg && savingsSendableSats < amountSats
     }
 
+    /// Pending and Sent read the amount from the wallet. So does the review of a link opened while `generation` was being paid,
+    /// which keeps its own.
+    static func showSentAmount(_ sats: UInt64, of generation: UUID, app: AppViewModel, wallet: WalletViewModel) {
+        guard app.sendStateGeneration == generation else { return }
+        wallet.sendAmountSats = sats
+    }
+
     private func performPayment(reviewedFeeSats: UInt64) async throws {
         isSubmittingPayment = true
         defer { isSubmittingPayment = false }
+        let generation = app.sendStateGeneration
         var createdMetadataPaymentId: String? = nil
         var onchainSend: (address: String, requestedSats: UInt64, isMaxAmount: Bool)?
 
@@ -1918,7 +1926,7 @@ struct SendConfirmationView: View {
                 }
 
                 // The accepted attempt owns the original amount and metadata during local resume.
-                wallet.sendAmountSats = savedActivity?.value ?? amount
+                Self.showSentAmount(savedActivity?.value ?? amount, of: generation, app: app, wallet: wallet)
 
                 Logger.info("Onchain send result txid: \(txid)")
 
