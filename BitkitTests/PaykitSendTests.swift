@@ -272,13 +272,14 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
-    /// As when another wallet of this identity paid it. The review would call it submitted, or offer it for another swipe.
-    func testAUsdtPaymentRefusedAsPaidBeforeLeavesItsReview() async throws {
+    /// As when another wallet of this identity paid it, or its payee canceled it. The review would call it submitted, or offer it
+    /// for another swipe.
+    func testAUsdtPaymentOfARequestThatIsOverLeavesItsReview() async throws {
         let send = send(ContactPaymentContext(
             publicKey: request.publicKey, incomingPaymentRequest: request.incomingPaymentRequest, destinations: [usdt]
         ))
 
-        for (result, messageKey) in paidBefore {
+        for (result, messageKey) in requestOver {
             host.answer = .success(PaykitPayment(result: result, attempt: nil))
             for isShown in [true, false] {
                 var opened: [SendRoute] = []
@@ -455,7 +456,7 @@ final class PaykitSendTests: XCTestCase {
                 }
             }
 
-            for (result, messageKey) in paidBefore {
+            for (result, messageKey) in requestOver {
                 let refused = await pay(result, isShown: isShown)
                 try checkEnd(XCTUnwrap(refused.open, "\(result) shown: \(isShown)"), of: result, messageKey: messageKey)
                 XCTAssertThrowsError(try refused.result.get()) {
@@ -1014,8 +1015,12 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Helpers
 
-    /// What Paykit answers for a request that was paid before or may have been, and the text its failure screen has for it.
-    private let paidBefore: [(result: PaykitPayResult, messageKey: String?)] = [
+    /// What Paykit answers for a request that is over or may have been paid before, and the text its failure screen has for it.
+    private let requestOver: [(result: PaykitPayResult, messageKey: String?)] = [
+        (.refused(code: "deadline_passed"), "wallet__payment_request_expired"),
+        (.refused(code: "cancelled"), "wallet__payment_request_unavailable"),
+        (.refused(code: "rejected"), "wallet__payment_request_unavailable"),
+        (.refused(code: "not_found"), "wallet__payment_request_unavailable"),
         (.refused(code: "already_paid"), "subscriptions__allowance_request_already_paid"),
         (.refused(code: "being_handled_by_other_wallet"), "wallet__payment_request_needs_check"),
         (.mayBePaid, nil),
