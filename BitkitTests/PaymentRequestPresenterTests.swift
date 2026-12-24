@@ -171,6 +171,15 @@ final class PaymentRequestPresenterTests: XCTestCase {
         PaymentRequestPresenter(host: host, shown: store.requests)
     }
 
+    /// The wallet opens, and lists its requests, before its identity is signed in.
+    func testARequestOpenedBeforeTheSignInStaysInSend() {
+        let preparation = PaymentRequestPreparation(request: request, identity: identity)
+
+        XCTAssertEqual(preparation.visibleRequest(identity: identity, paymentContext: nil)?.id, request.id)
+        XCTAssertNil(preparation.visibleRequest(identity: nil, paymentContext: nil), "A sign-out closed the wallet")
+        XCTAssertNil(preparation.visibleRequest(identity: otherIdentity, paymentContext: nil))
+    }
+
     /// A scene with an active session and a read under it.
     private func readyScene() -> Scene {
         let scene = Scene(store: store)
