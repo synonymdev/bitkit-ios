@@ -71,7 +71,7 @@ def up(stack, backup):
     bitcoin = root / "bitcoin"
     bitcoin.mkdir()
     (bitcoin / "bitcoin.conf").write_text(
-        "regtest=1\nserver=1\ntxindex=1\nmaxmempool=500\n"
+        "regtest=1\nserver=1\ntxindex=1\nmaxmempool=500\nkeypool=100\n"
         "rpcuser=polaruser\nrpcpassword=polarpass\n[regtest]\n"
         "rpcport=43782\nport=39388\nbind=127.0.0.1:39388\n"
         f"fallbackfee={os.environ['BITCOIN_FALLBACK_FEE']}\n"

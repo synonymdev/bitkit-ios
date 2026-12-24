@@ -206,7 +206,14 @@ jobs:
           ) > "$RUNNER_TEMP/resources/host.log" 2>&1 < /dev/null &
           echo "host_pid=$!" >> "$GITHUB_OUTPUT"
 
-      - name: Start simulator boot alongside native regtest
+      - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
+        id: backend
+        timeout-minutes: 25
+        run: |
+          uv run --no-project --python 3.13 --with pyyaml==6.0.3 python \
+            .ci/.github/native-regtest/backend.py start "$BITKIT_LOCAL_BACKEND_ROOT" .ldk/backup-server
+
+      - name: Boot the iOS simulator after native regtest is ready
         run: |
           defaults write com.apple.iphonesimulator DisableAllNotifications -bool true
           udid=$(xcrun simctl list devices available -j | jq -er \
@@ -215,13 +222,6 @@ jobs:
           echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           open -a Simulator --args -CurrentDeviceUDID "$udid"
-
-      - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
-        id: backend
-        timeout-minutes: 25
-        run: |
-          uv run --no-project --python 3.13 --with pyyaml==6.0.3 python \
-            .ci/.github/native-regtest/backend.py start "$BITKIT_LOCAL_BACKEND_ROOT" .ldk/backup-server
 
       - name: Wait for the iOS simulator
         timeout-minutes: 10
