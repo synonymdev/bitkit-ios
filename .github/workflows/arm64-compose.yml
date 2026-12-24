@@ -17,7 +17,7 @@ env:
   GIT_LFS_SKIP_SMUDGE: "1"
 
 concurrency:
-  group: arm64-compose-${{ github.ref }}
+  group: arm64-node-bridge-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -26,7 +26,6 @@ jobs:
     timeout-minutes: 45
     env:
       FIRMWARE: ac0b9396ef4f54b5d546758159ab7bb6aeb2529b
-      BRIDGE: a58468e4f70619d4ca7dd6404bdf9bdcff8011f0
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,7 +35,7 @@ jobs:
         id: binaries
         with:
           path: native
-          key: trezor-t2t1-macos26-arm64-v1-${{ env.FIRMWARE }}-${{ env.BRIDGE }}
+          key: trezor-t2t1-macos26-arm64-v2-${{ env.FIRMWARE }}-${{ hashFiles('.github/native-trezor/install-bridge.sh') }}
       - uses: actions/checkout@v7
         if: steps.binaries.outputs.cache-hit != 'true'
         with:
@@ -45,26 +44,18 @@ jobs:
           submodules: recursive
           path: firmware
           persist-credentials: false
-      - uses: actions/checkout@v7
-        if: steps.binaries.outputs.cache-hit != 'true'
-        with:
-          repository: trezor/trezord-go
-          ref: ${{ env.BRIDGE }}
-          submodules: recursive
-          path: bridge
-          persist-credentials: false
-      - name: Build native Model T emulator, Python client and Bridge
+      - name: Build native Model T emulator and Python client, install Node Bridge
         if: steps.binaries.outputs.cache-hit != 'true'
         env:
           RUSTUP_TOOLCHAIN: nightly-2026-03-16
         run: |
-          brew install go uv sdl3 sdl3_image jpeg-turbo pkgconf protobuf
+          brew install uv sdl3 sdl3_image jpeg-turbo pkgconf protobuf
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src,rustfmt
           export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
           export PKG_CONFIG_PATH="$(brew --prefix jpeg-turbo)/lib/pkgconfig:$(brew --prefix)/lib/pkgconfig"
           pkg-config --modversion sdl3 sdl3-image libjpeg
           mkdir native
-          go -C bridge build -o ../native/trezord .
+          bash .github/native-trezor/install-bridge.sh
           cd firmware
           uv sync --frozen --python 3.13
           uv build --wheel python --out-dir "$GITHUB_WORKSPACE/native"
@@ -209,7 +200,7 @@ jobs:
               date -u '+%Y-%m-%dT%H:%M:%SZ'
               sysctl vm.swapusage kern.memorystatus_vm_pressure_level
               vm_stat
-              ps -axo pid,pcpu,rss,comm | awk 'NR == 1 || /bitcoind|electrs|lnd$|Simulator|simulator|launchd_sim|SpringBoard|WebDriverAgent|Bitkit|trezord|firmware-emu|node$/'
+              ps -axo pid,pcpu,rss,comm | awk 'NR == 1 || /bitcoind|electrs|lnd$|Simulator|simulator|launchd_sim|SpringBoard|WebDriverAgent|Bitkit|firmware-emu|node$/'
               sleep 15
             done
           ) > "$RUNNER_TEMP/resources/host.log" 2>&1 < /dev/null &
@@ -276,6 +267,7 @@ jobs:
           install -m 755 "$native/launcher" scripts/trezor-emulator
           trap './scripts/trezor-emulator stop' EXIT
           ./scripts/trezor-emulator start --json
+          "$native/venv/bin/python" "$native/device.py" check-app-transport
           ./scripts/trezor-emulator status --json
           "$native/venv/bin/python" "$(./scripts/local-backend path)/scripts/trezor-fixture-check.py"
           ./scripts/trezor-emulator send-json '{"type":"emulator-press-yes"}'

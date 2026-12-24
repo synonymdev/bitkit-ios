@@ -25,7 +25,7 @@ case "$1" in
     export SDL_VIDEODRIVER=dummy TREZOR_DISABLE_ANIMATION=1 TREZOR_DISABLE_FADE=1
     ./firmware-emu -O0 -X heapsize=20M -m main </dev/null >emulator.log 2>&1 &
     echo $! > emulator.pid
-    ./trezord -e 21324 -u=false -r=false </dev/null >bridge.log 2>&1 &
+    node bin.js udp </dev/null >bridge.log 2>&1 &
     echo $! > bridge.pid
     venv/bin/python device.py start
     ;;
