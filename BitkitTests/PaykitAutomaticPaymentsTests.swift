@@ -396,6 +396,48 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    func testAfterARestartAnotherAllowanceOfTheContactDecidesOnlyWhileItMayPay() async throws {
+        let others = try [
+            (allowance(2, status: .ended), true), (allowance(2, role: .allowee), true),
+            // While this one is paused, what its contact asks for is the user's.
+            (allowance(2, confirmationNeeded: true), false),
+        ]
+        for (other, isPaid) in others {
+            _ = try await service(paying: [allowance(), other])
+            let (older, request) = try (request(1, madeAt: nowMs - 60000), request(2))
+            let service = service()
+            await wallet.leaveOut(allowances: [1])
+            await read([older, request], by: service)
+            XCTAssertEqual(payer.payments, [])
+
+            await wallet.leaveOut()
+            await read([older, request], by: service)
+            await read([older, request], by: self.service())
+
+            XCTAssertEqual(payer.payments.map(\.request), isPaid ? [request.id] : [], "\(other.status) as \(String(describing: other.role))")
+            startOver()
+        }
+    }
+
+    func testARequestIsTheUsersWhileTheOnlyAllowanceThatPaysItIsLeftOut() async throws {
+        _ = try await service(paying: [allowance(), allowance(2, status: .ended)])
+        let request = try request()
+        let service = service()
+        await wallet.leaveOut(allowances: [1])
+
+        await read([request], by: service)
+        await read([request], by: self.service())
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(payer.payments, [])
+        XCTAssertEqual(covered, .init(), "It shows like any other request")
+
+        service.leaveToUser(request.id)
+        await wallet.leaveOut()
+        await read([request], by: service)
+        await read([request], by: self.service())
+        XCTAssertEqual(payer.payments, [], "The user pays it by hand, so nothing pays it a second time")
+    }
+
     func testARequestIsPaidThoughTheAnswerToItsAllowanceWaitedInTheFeed() async throws {
         try await wallet.set(allowances: [allowance(status: .proposed)])
         let request = try request()

@@ -14,33 +14,43 @@ final class PaykitWalletPause: Sendable {
     static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
         .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
-    private let state = OSAllocatedUnfairLock(initialState: false)
+    private let state = OSAllocatedUnfairLock(initialState: (stands: false, version: 0))
 
     /// Stays as it is while the wallet is closed, so what tells of it doesn't go and come back.
     var stands: Bool {
-        state.withLock { $0 }
+        state.withLock { $0.stands }
     }
 
-    func set(_ stands: Bool) {
+    /// Rises with each `set`, as at every opening of a wallet.
+    var version: Int {
+        state.withLock { $0.version }
+    }
+
+    /// With a `version` only while that is the current one, so a wallet's late answer doesn't count for another one opened since.
+    func set(_ stands: Bool, at version: Int? = nil) {
         let isChanged = state.withLock { state in
-            defer { state = stands }
-            return state != stands
+            guard version == nil || version == state.version else { return false }
+            defer { state = (stands, state.version + 1) }
+            return state.stands != stands
         }
         if isChanged {
             NotificationCenter.default.post(name: Self.changedNotification, object: nil)
         }
     }
 
-    /// Whether `error` is the refusal of a wallet that stands still, which it does from then on.
+    /// Whether `error` is the refusal of a wallet that stands still, which it does from then on. With a `version` as in `set`.
     @discardableResult
-    func isTold(by error: Error) -> Bool {
+    func isTold(by error: Error, at version: Int? = nil) -> Bool {
         guard Self.isRefusal(error) else { return false }
-        set(true)
+        set(true, at: version)
         return true
     }
 
     /// Whether `error` is the refusal of a wallet that stood still. Also one that ends only after the wallet was taken back.
     static func isRefusal(_ error: Error) -> Bool {
+        if case PaykitRequestsError.walletPaused = error {
+            return true
+        }
         guard case let WalletError.Recovery(failure) = error else { return false }
         return failure.code() == "paused"
     }

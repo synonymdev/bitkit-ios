@@ -200,6 +200,7 @@ class AppViewModel: ObservableObject {
     private(set) var postMigrationSyncTask: Task<Void, Never>?
     private let migrations: MigrationsService
     private let postMigrationSyncOperations: PostMigrationSyncOperations
+    private let askForPause: () async -> Void
     // Send flow
     @Published var scannedLightningInvoice: LightningInvoice?
     @Published var scannedOnchainInvoice: OnChainInvoice?
@@ -554,8 +555,10 @@ class AppViewModel: ObservableObject {
         scanPaymentOperations: ScanPaymentOperations? = nil,
         usdtBalance: @escaping () -> UInt64? = { nil },
         migrations: MigrationsService = .shared,
-        postMigrationSyncOperations: PostMigrationSyncOperations? = nil
+        postMigrationSyncOperations: PostMigrationSyncOperations? = nil,
+        askForPause: @escaping () async -> Void = { await PaykitWalletService.shared.askForPause() }
     ) {
+        self.askForPause = askForPause
         self.migrations = migrations
         self.postMigrationSyncOperations = postMigrationSyncOperations ?? .live(migrations: migrations)
         self.lightningService = lightningService
@@ -811,6 +814,8 @@ extension AppViewModel {
     }
 
     func toastWalletPaused() {
+        // Whichever call was refused, the card that offers to carry on here shows now, not with the next read of the feed.
+        Task { await askForPause() }
         toast(
             type: .error, title: t("subscriptions__phone_paused_title"), description: t("subscriptions__phone_paused_description"),
             accessibilityIdentifier: "WalletPausedToast"
@@ -849,6 +854,7 @@ extension AppViewModel {
 
     private nonisolated static func isPaykitError(_ error: Error) -> Bool {
         error is WalletError || error is DispatchApprovalError || error is MethodError || error is StorageError || error is HomeserverError
+            || error is PaykitSignerRestoreUsed
     }
 
     func toast(_ error: HwTransferError) {

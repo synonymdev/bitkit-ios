@@ -75,6 +75,16 @@ struct AuthorizedAppsView: View {
             }
         }
 
+        /// What shows after the apps couldn't be read. A list the user already sees stays with `keepsList`, unless nothing of it
+        /// can be disconnected from here any more.
+        func afterFailedLoad(_ error: Error, keepsList: Bool) -> Content {
+            let failed = Content(error)
+            if keepsList, case .apps = self, failed.refusal == nil {
+                return self
+            }
+            return failed
+        }
+
         /// What the screen says instead of the apps, without a way to try again.
         var refusal: String? {
             switch self {
@@ -187,10 +197,7 @@ struct AuthorizedAppsView: View {
             return
         } catch {
             Logger.error("Failed to load the apps: \(PaykitWalletService.describe(error))", context: Self.context)
-            if keepsList, case .apps = content {
-                return
-            }
-            show(Content(error))
+            show(content.afterFailedLoad(error, keepsList: keepsList))
         }
     }
 

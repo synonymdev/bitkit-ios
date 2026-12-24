@@ -144,6 +144,20 @@ final class PaykitWalletPauseTests: XCTestCase {
         XCTAssertTrue(pause.stands)
     }
 
+    func testALateRefusalOfAWalletThatWasReplacedDoesntPauseTheNextOne() {
+        let pause = PaykitWalletPause()
+        let refusal = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+        let version = pause.version
+
+        // Another wallet opens.
+        pause.set(false)
+        XCTAssertTrue(pause.isTold(by: refusal, at: version), "It still is a refusal, so what was refused ends")
+        XCTAssertFalse(pause.stands)
+
+        XCTAssertTrue(pause.isTold(by: refusal, at: pause.version))
+        XCTAssertTrue(pause.stands)
+    }
+
     func testTheScreensHearOfAChangeAlone() {
         let pause = PaykitWalletPause()
         var changes = 0
