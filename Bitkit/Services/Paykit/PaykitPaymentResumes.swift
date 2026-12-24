@@ -116,7 +116,10 @@ final class PaykitPaymentResumes: @unchecked Sendable {
         }
         waking.yield()
         var timer: Task<Void, Never>?
-        defer { timer?.cancel() }
+        defer {
+            timer?.cancel()
+            lock.withLock { self.waking = nil }
+        }
         var pause = Self.firstPause
         // The attempts still open when Paykit asked last, nil while that isn't known.
         var open: Set<String>? = []
@@ -139,7 +142,7 @@ final class PaykitPaymentResumes: @unchecked Sendable {
 
     private func wake(after pause: Duration) -> Task<Void, Never> {
         Task { [sleep] in
-            guard await (try? sleep(pause)) != nil else { return }
+            guard await (try? sleep(pause)) != nil, !Task.isCancelled else { return }
             news { $0.reason = $0.reason ?? .stillOpen }
         }
     }

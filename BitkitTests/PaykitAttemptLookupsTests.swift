@@ -51,6 +51,24 @@ final class PaykitAttemptLookupsTests: XCTestCase {
         await task.value
     }
 
+    /// A pause can end just when news cancels it.
+    func testAPauseThatIsCancelledHasNothingLookedUp() async throws {
+        let lookups = PaykitAttemptLookups { [pauses] pause in
+            pauses.withLock { $0.append(pause) }
+            try? await Task.sleep(for: .seconds(60))
+        }
+        let task = Task { [lookedUp] in
+            await lookups.run(open: { ["a1"] }, lookUp: { attempt in lookedUp.withLock { $0.append(attempt) } })
+        }
+        try await waitUntil { pauses.withLock { $0.count } == 1 }
+        lookups.attemptMayHaveChanged()
+        try await waitUntil { pauses.withLock { $0.count } == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(lookedUp.withLock { $0.count }, 2)
+        task.cancel()
+        await task.value
+    }
+
     func testTheJournalTellsOfEachAttemptThatBeganOrEnded() throws {
         let told = OSAllocatedUnfairLock(initialState: [String]())
         let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore()) { attempt in
