@@ -104,7 +104,7 @@ final class UsdtSendFailureTests: XCTestCase {
     func testAPaymentThatEndsAfterALinkTookOverShowsAsSubmittedOnlyWhenItMayHaveGoneOut() async throws {
         let ends: [(result: PaykitPayResult, mayHaveGoneOut: Bool)] = [
             (.refused(code: "blocked"), false), (.outcome(.failed(attemptId: "a1", reason: "no balance")), false),
-            (.outcome(.pending(attemptId: "a1")), true), (.unknown, true),
+            (.mayBePaid, false), (.outcome(.pending(attemptId: "a1")), true), (.unknown, true),
         ]
         for (result, mayHaveGoneOut) in ends {
             let app = AppViewModel()
@@ -119,7 +119,7 @@ final class UsdtSendFailureTests: XCTestCase {
             let end = try await payRequest(in: app, core: CountingUsdtWallet(noPointer: .init()), sendPayment: { quote in
                 let context = try XCTUnwrap(app.contactPaymentContext)
                 _ = try await PaykitSend(context: context, host: host, effects: effects)
-                    .pay(usdt: quote, isShown: { app.ownsContactPaymentContext(context) })
+                    .pay(usdt: quote, isShown: { app.ownsContactPaymentContext(context) }, onOpen: { _ in })
             })
 
             XCTAssertEqual(host.paid.count, 1, "\(result)")

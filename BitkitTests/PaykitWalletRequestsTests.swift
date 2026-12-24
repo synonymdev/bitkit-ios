@@ -3020,6 +3020,38 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// As a request that this identity's earlier wallet paid: it reads open until Paykit is asked to pay it.
+    func testARequestAnotherWalletMayHavePaidOffersNoPaymentRightAfterItsRefusal() async throws {
+        let unclear = PaykitFakeRefusal(.mayBePaid(doubt: doubt(otherAppFailed: 1)))
+        let orphaned = PaykitFakeRefusal(.mayBePaid(doubt: nil))
+        let handled = "being_handled_by_other_wallet"
+        let ends: [(error: WalletError, result: PaykitPayResult, status: OneTimeRequestStatus, shown: PaykitIncomingRequest.Status)] = [
+            (.NeedsUser(failure: PaykitFakeFailure(code: "may_be_paid", refusal: unclear)), .mayBePaid, .mayBePaid, .mayBePaid),
+            (.NeedsUser(failure: PaykitFakeFailure(code: "may_be_paid_reconcile", refusal: orphaned)), .mayBePaid, .mayBePaid, .mayBePaid),
+            (
+                .RetryLater(failure: PaykitFakeFailure(code: handled)), .refused(code: handled), .beingHandledByOtherWallet, .handledElsewhere
+            ),
+            (.RetryLater(failure: PaykitFakeFailure(code: handled)), .refused(code: handled), .mayBePaid, .mayBePaid),
+        ]
+        for (error, result, status, shown) in ends {
+            var request = try oneTime(payee: key(1).bytes)
+            await wallet.set(requests: [request])
+            await wallet.set(payResult: PaymentResult(decision: .error(error: error), publicFailures: []))
+            let host = host()
+            let before = try await host.incomingRequests()
+            XCTAssertEqual(before.map(\.isPayable), [true], "\(error)")
+            request.status = status
+            await wallet.set(requests: [request])
+
+            let payment = try await host.pay(requestId, plan: lightningPlan)
+
+            XCTAssertEqual(payment, PaykitPayment(result: result, attempt: nil), "Nothing began: \(error)")
+            let after = try await host.incomingRequests()
+            XCTAssertEqual(after.map(\.status), [shown], "\(error)")
+            XCTAssertEqual(after.map(\.isPayable), [false], "\(error)")
+        }
+    }
+
     func testAnyOtherRefusalPaysNothingAndIsNeverConfirmed() async throws {
         let refusals: [(PaymentRefusal, String)] = [
             (PaykitFakeRefusal(.blocked(payee: Data([7]), request: requestId, period: nil, amount: PaykitBitcoin.amount(sats: 1500))), "blocked"),
