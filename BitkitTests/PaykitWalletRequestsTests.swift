@@ -6711,7 +6711,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     /// The sheets with the payment sheet of `request` open, as the scene opens it.
     @MainActor
     private func sheets(showing request: OneTimeRequest, for automatic: PaykitAutomaticPayments) throws -> SheetViewModel {
-        let sheets = SheetViewModel(allowsWalletWork: { true }, automaticPayments: automatic)
+        let stores = PaykitStoreBackups(directory: FileManager.default.temporaryDirectory)
+        let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: stores, automaticPayments: automatic)
         let request = try PaykitIncomingRequest(request, payee: PaykitWalletContacts.publicKey(request.id.payee))
         sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: PaymentRequestPreparation(request: request, identity: nil)))
         return sheets
