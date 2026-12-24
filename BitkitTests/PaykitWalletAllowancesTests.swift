@@ -262,6 +262,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
     /// How often a backup of the store was asked for.
     private let storeChanges = OSAllocatedUnfairLock(initialState: 0)
+    /// Whether each call that failed is one the feed repeats after its next read.
+    private let failedCalls = OSAllocatedUnfairLock(initialState: [Bool]())
     private let identity = Data(repeating: 4, count: 32)
     private let savedBackup = OSAllocatedUnfairLock<Data?>(initialState: nil)
     /// What the app keeps for the wallet backup, across launches.
@@ -287,7 +289,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     private func host(identity: Data? = nil) -> PaykitWalletAllowances {
-        let (wallet, told, isEnabled, storeChanges) = (wallet, told, isEnabled, storeChanges)
+        let (wallet, told, isEnabled, storeChanges, failedCalls) = (wallet, told, isEnabled, storeChanges, failedCalls)
         let open = identity ?? self.identity
         let automaticFile = PaykitStateFile<PaykitAutomaticPaymentState>(
             url: stateFile.url.deletingLastPathComponent().appendingPathComponent("automatic.json")
@@ -297,7 +299,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             automaticPayments: PaykitAutomaticPayments(wallet: { nil }, file: automaticFile),
             isEnabled: { isEnabled.withLock { $0 } },
             tell: { event in told.withLock { $0.append(event) } },
-            storeChanged: { storeChanges.withLock { $0 += 1 } }
+            storeChanged: { storeChanges.withLock { $0 += 1 } },
+            callFailed: { _, isRepeated in failedCalls.withLock { $0.append(isRepeated) } }
         )
     }
 
@@ -884,8 +887,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
     }
 
-    /// Paykit can have made part of the change before it failed.
-    func testAChangeThatFailsHasTheListsReadAnew() async throws {
+    /// Paykit can have made part of the change before it failed, or have kept its message.
+    func testAChangeThatFailsHasTheListsReadAnewAndIsTold() async throws {
         let failure = WalletError.NotSent(failure: PaykitFakeFailure(code: "not_now"))
         await wallet.failProposals(with: failure)
         await wallet.failChanges(with: failure)
@@ -894,21 +897,24 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let paying = try XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false)))
         let offered = try XCTUnwrap(PaykitAllowance(offer(2)))
         let (host, payer) = try (host(), counterparty().publicKey)
-        let changes: [(name: String, make: () async throws -> Void)] = [
-            ("propose", { try await host.propose(to: payer, terms: Self.terms, limits: Self.limits) }),
-            ("accept to pay", { try await host.accept(paying) }),
-            ("accept an offer", { try await host.accept(offered) }),
-            ("decline", { try await host.reject(paying) }),
-            ("end", { try await host.end(paying) }),
-            ("resume and accept after a read", { await host.afterReceive(self.wallet) }),
+        let changes: [(name: String, failed: [Bool], make: () async throws -> Void)] = [
+            // Its end is looked up in a read of its own.
+            ("propose", [], { try await host.propose(to: payer, terms: Self.terms, limits: Self.limits) }),
+            ("accept to pay", [false], { try await host.accept(paying) }),
+            ("accept an offer", [false], { try await host.accept(offered) }),
+            ("decline", [false], { try await host.reject(paying) }),
+            ("end", [false], { try await host.end(paying) }),
+            ("resume and accept after a read", [true, true], { await host.afterReceive(self.wallet) }),
         ]
         for change in changes {
+            failedCalls.withLock { $0 = [] }
             let requests = Requests()
             _ = try await PaykitWalletReads.shared.requests(of: requests)
             try? await change.make()
             _ = try await PaykitWalletReads.shared.requests(of: requests)
             let reads = await requests.reads
             XCTAssertEqual(reads, 2, change.name)
+            XCTAssertEqual(failedCalls.withLock { $0 }, change.failed, change.name)
         }
         let calls = await wallet.calls
         XCTAssertEqual(calls, ["acceptExecutable 01 true", "accept 02", "reject 01", "end 01", "accept 02"])

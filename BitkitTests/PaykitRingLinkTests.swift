@@ -62,13 +62,14 @@ final class PaykitRingLinkTests: XCTestCase {
         let url = try XCTUnwrap(PaykitRingLink.request(authUrl: "pubkyauth://signin_grant?secret=a", pubky: Self.pubky, nonce: "n1"))
         let refused = [
             "other-pubky", "managed-by-app", "first-account-present", "request", "link", "signature", "origin", "no-dispatch",
-            "outside-paths", "encryption", "other-signer", "label-taken", "unknown",
+            "outside-paths", "encryption", "other-signer", "unknown",
         ]
         var expected = Dictionary(uniqueKeysWithValues: refused.map { ("dispatch-refused/\($0)", PaykitRingReturn.refused) })
         for code in ["retry", "clock", "unknown"] {
             expected["dispatch-pending/\(code)"] = .pending
         }
         expected["dispatch-pending/unconfirmed"] = .unconfirmed
+        expected["dispatch-refused/label-taken"] = .labelTaken
         for code in ["dispatch-refused/first-enrollment-held", "AUTH_FAILED", "AUTH_ERROR", "UNKNOWN", ""] {
             expected[code] = .failed
         }

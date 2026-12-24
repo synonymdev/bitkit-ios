@@ -34,7 +34,8 @@ final class PaykitRingShopApprovalTests: XCTestCase {
         let link = shopTestAuthUrl()
         let returns: [(name: String, code: String?, ending: PaykitRingShopApproval.Ending, step: PaykitRingShopState.Step?)] = [
             ("x-success", nil, .approved, .approved), ("x-error", "dispatch-pending/unconfirmed", .unconfirmed, .unconfirmed),
-            ("x-cancel", nil, .cancelled, nil), ("x-error", "dispatch-refused/label-taken", .refused, nil),
+            ("x-cancel", nil, .cancelled, nil), ("x-error", "dispatch-refused/label-taken", .labelTaken, nil),
+            ("x-error", "dispatch-refused/origin", .refused, nil),
             ("x-error", "dispatch-pending/retry", .failed, .waiting), ("x-error", "dispatch-pending/clock", .failed, .waiting),
             ("x-error", "AUTH_ERROR", .failed, .waiting), ("x-error", nil, .failed, .waiting),
         ]

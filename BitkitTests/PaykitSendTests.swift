@@ -170,6 +170,7 @@ final class PaykitSendTests: XCTestCase {
         let cases: [(context: ContactPaymentContext, code: String, asksForReview: Bool)] = [
             (request, "destination_changed", true), (contact, "destination_changed", true),
             (request, "public_endpoint_changed", true), (contact, "public_endpoint_changed", true),
+            (request, "conflict", true), (contact, "conflict", true),
             (contact, "no_destination", true), (request, "no_destination", false), (contact, "identity_unconfirmed", false),
             (request, "unsupported_endpoint", false),
         ]
@@ -422,7 +423,9 @@ final class PaykitSendTests: XCTestCase {
             (WalletError.Closed, .refused),
             (URLError(.notConnectedToInternet), .refused),
             (WalletError.RetryLater(failure: PaykitFakeFailure(code: "identity_unavailable")), .contactUnchecked),
+            (WalletError.Permanent(failure: PaykitFakeFailure(code: "already_paid")), .alreadyPaid),
             (WalletError.Permanent(failure: PaykitFakeFailure(code: "cancelled")), .unavailable),
+            (WalletError.Permanent(failure: PaykitFakeFailure(code: "rejected")), .unavailable),
             (PaykitSendRefused(reason: "blocked", message: ""), .unavailable),
             (WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")), .walletPaused),
             (CancellationError(), nil),

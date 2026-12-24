@@ -3473,6 +3473,73 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Paykit can keep the message of a call that failed. Its next read of the feed finishes that, and the pass after it sends it.
+    func testACallThatLeftItsMessageHasTheFeedReadAtOnce() async throws {
+        func failure(_ code: String, isKept: Bool = false) -> PaykitFakeFailure {
+            PaykitFakeFailure(code: code, keptBatch: isKept ? Data([1]) : nil)
+        }
+        let cases: [(name: String, error: Error, calls: [String])] = [
+            ("no answer", WalletError.OutcomeUnknown(failure: failure("transport_no_answer")), ["receive", "flush"]),
+            ("kept", WalletError.OutcomeUnknown(failure: failure("outcome_unknown", isKept: true)), ["receive", "flush"]),
+            ("warning", WalletError.NeedsUser(failure: failure("settlement_warning_unsaved", isKept: true)), ["receive", "flush"]),
+            ("not sent", WalletError.NotSent(failure: failure("conflict")), []),
+            ("later", WalletError.RetryLater(failure: failure("transport_no_connection")), []),
+            ("user", WalletError.NeedsUser(failure: failure("blocked")), []),
+            ("for good", WalletError.Permanent(failure: failure("unknown")), []),
+            ("closed", WalletError.Closed, []),
+            ("none of Paykit's", URLError(.timedOut), []),
+        ]
+        let wallet = FeedWallet()
+        try await whileTheFeedRuns(wallet, passes: PaykitWalletService.sendPasses) {
+            try await waitUntil { wallet.flushCount == 1 }
+            for (name, error, calls) in cases {
+                wallet.calls.withLock { $0 = [] }
+                PaykitWalletService.callFailed(error)
+                try await waitUntil { wallet.feedCalls.count >= calls.count }
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(wallet.feedCalls, calls, name)
+            }
+        }
+    }
+
+    /// Read at once, a call that keeps failing would have the feed read without a pause.
+    func testWhatACallTheFeedRepeatsLeftWaitsForTheNextReadThatComesByItself() async throws {
+        let wallet = FeedWallet()
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.flushCount == 1 }
+            PaykitWalletService.callFailed(WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), isRepeated: true)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.receives, 1)
+        }
+    }
+
+    /// A restored wallet pays nothing until its reconciliation is over, which needs only more reads. The one after it asks the
+    /// contacts to send again what the wallet lacks.
+    func testARestoredWalletReadsOnWithoutNewsUntilItIsReconciled() async throws {
+        let wallet = FeedWallet()
+        wallet.reconciliations = [.later, .later, .done(report: WalletReconciliation(resolved: [], doubtful: [], payerSkipped: false))]
+        let start = ContinuousClock.now
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives == 2 }
+            XCTAssertGreaterThan(ContinuousClock.now - start, .milliseconds(900))
+            try await waitUntil { wallet.receives > 2 }
+            XCTAssertGreaterThan(ContinuousClock.now - start, .milliseconds(2900))
+            try await waitUntil { wallet.receives == 4 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.receives, 4)
+        }
+    }
+
+    func testAReconciliationThatFailedWaitsForTheNextReadThatComesByItself() async throws {
+        let wallet = FeedWallet()
+        wallet.reconciliationError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "try_later"))
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives == 1 }
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertEqual(wallet.receives, 1)
+        }
+    }
+
     /// The first read of the feed holds the wallet for seconds, and what the wallet has needs none.
     func testTheListsShowWhatTheWalletHasBeforeTheFirstReadOfTheFeed() async throws {
         let wallet = FeedWallet()
@@ -3835,14 +3902,14 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAListingThatKeepsFailingIsReadLessOften() {
-        var pauses = PaykitWalletService.ListingPauses()
+        var pauses = PaykitWalletService.ReadPauses()
 
         XCTAssertEqual(
             (0 ..< 7).map { _ in pauses.next() },
             [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(30), .seconds(30)]
         )
 
-        pauses.recordsListed()
+        pauses.reset()
 
         XCTAssertEqual(pauses.next(), .seconds(1))
     }
@@ -4198,6 +4265,11 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var holdsReads = false
     let calls = OSAllocatedUnfairLock(initialState: [String]())
 
+    /// The reads of the feed and the passes, in the order they came.
+    var feedCalls: [String] {
+        calls.withLock { $0.filter { ["receive", "flush"].contains($0) } }
+    }
+
     private let listed = OSAllocatedUnfairLock(initialState: [OneTimeRequest]())
     private let flushEnds = AsyncStream<Void>.makeStream()
     private let readEnds = AsyncStream<Void>.makeStream()
@@ -4247,6 +4319,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func receive() async throws -> WalletReceiveReport {
         receives += 1
+        calls.withLock { $0.append("receive") }
         if holdsReceives {
             await waitForRelease()
         }
@@ -4326,8 +4399,15 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return RecurringRequestList(entries: [], leftOut: 0)
     }
 
+    /// What the next ones end with; done once there are none left.
+    var reconciliations: [ReconciliationFinish] = []
+    var reconciliationError: Error?
+
     override func finishReconciliation() async throws -> ReconciliationFinish {
-        .done(report: nil)
+        if let reconciliationError {
+            throw reconciliationError
+        }
+        return reconciliations.isEmpty ? .done(report: nil) : reconciliations.removeFirst()
     }
 
     override func appId() async throws -> Data {
