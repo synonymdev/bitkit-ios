@@ -643,6 +643,13 @@
 "other__connection_reconnect_msg" = "Lost connection to Electrum, trying to reconnect...";
 "other__connection_back_title" = "Internet Connection Restored";
 "other__connection_back_msg" = "Bitkit successfully reconnected to the Internet.";
+"other__contact_restart__nav_title" = "Restart Contact Payments";
+"other__contact_restart__title" = "Contact payments\n<accent>stopped</accent>";
+"other__contact_restart__text" = "The server for your payment requests lost data. Your money, contacts and history are safe. Restart to pay contacts and get requests again. Automatic payments stay off until you resume them.";
+"other__contact_restart__text_ring" = "The server for your payment requests lost data. Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Manage this pubky in Ring”.";
+"other__contact_restart__continue" = "Restart";
+"other__contact_restart__open_ring" = "Open Pubky Ring";
+"other__contact_restart__success" = "Contact payments work again";
 "other__high_balance__nav_title" = "High Balance";
 "other__high_balance__title" = "High\n<accent>Balance</accent>";
 "other__high_balance__text" = "<accent>Your wallet balance exceeds $500.</accent>\nFor your security, consider moving some of your savings to an offline wallet.";

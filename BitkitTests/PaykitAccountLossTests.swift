@@ -21,6 +21,21 @@ final class PaykitAccountLossTests: XCTestCase {
 
     // MARK: Asking the user
 
+    func testTheUserIsAskedOnceForEachLoss() async {
+        let first = ContactRestartTimedSheet(loss: accountLoss(.lost(loss)))
+        let asks = await first.shouldShow()
+        XCTAssertTrue(asks)
+        first.onShown()
+
+        for state in [PaykitAccountLoss.State.lost(loss), .inRing(loss)] {
+            let asksAgain = await ContactRestartTimedSheet(loss: accountLoss(state)).shouldShow()
+            XCTAssertFalse(asksAgain, "after another launch: \(state)")
+        }
+        let next = AccountLoss(dispatchOrigin: loss.dispatchOrigin, generation: 4, reason: .dataContradicts)
+        XCTAssertTrue(accountLoss(.lost(next)).asksUser)
+        XCTAssertTrue(accountLoss(.inRing(next)).asksUser)
+    }
+
     func testTheNextIdentityIsAskedForItsOwnLoss() {
         let accountLoss = accountLoss(.lost(loss))
         accountLoss.userWasAsked()

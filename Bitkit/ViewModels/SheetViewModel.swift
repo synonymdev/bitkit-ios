@@ -7,6 +7,7 @@ enum SheetID: String, CaseIterable {
     case backup
     case boost
     case connectionClosed
+    case contactRestart
     case forceTransfer
     case forgotPin
     case highBalance
@@ -380,6 +381,18 @@ class SheetViewModel: ObservableObject {
         get {
             guard let config = activeSheetConfiguration, config.id == .forgotPin else { return nil }
             return ForgotPinSheetItem()
+        }
+        set {
+            if newValue == nil {
+                activeSheetConfiguration = nil
+            }
+        }
+    }
+
+    var contactRestartSheetItem: ContactRestartSheetItem? {
+        get {
+            guard activeSheetConfiguration?.id == .contactRestart else { return nil }
+            return ContactRestartSheetItem()
         }
         set {
             if newValue == nil {

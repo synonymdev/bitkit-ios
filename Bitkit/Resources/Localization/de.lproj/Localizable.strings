@@ -649,6 +649,13 @@
 "other__connection_reconnect_msg" = "Verbindung zu Electrum verloren, wiederverbinden...";
 "other__connection_back_title" = "Internetverbindung wiederhergestellt";
 "other__connection_back_msg" = "Bitkit wurde erfolgreich mit dem Internet verbunden.";
+"other__contact_restart__nav_title" = "Kontaktzahlungen neu starten";
+"other__contact_restart__title" = "Kontaktzahlungen\n<accent>gestoppt</accent>";
+"other__contact_restart__text" = "Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Starte neu, um wieder Kontakte zu bezahlen und Anforderungen zu erhalten. Automatische Zahlungen bleiben aus, bis du sie fortsetzt.";
+"other__contact_restart__text_ring" = "Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Pubky Ring verwaltet deinen pubky: Öffne ihn dort und tippe auf „Manage this pubky in Ring“.";
+"other__contact_restart__continue" = "Neu starten";
+"other__contact_restart__open_ring" = "Pubky Ring öffnen";
+"other__contact_restart__success" = "Kontaktzahlungen funktionieren wieder";
 "other__high_balance__nav_title" = "Hoher Kontostand";
 "other__high_balance__title" = "Hoher\n<accent>Kontostand</accent>";
 "other__high_balance__text" = "<accent>Dein Wallet-Kontostand übersteigt $500.</accent>\nZu deiner Sicherheit solltest du einen Teil deiner Ersparnisse in ein Offline-Wallet verschieben.";

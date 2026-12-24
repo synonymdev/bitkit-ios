@@ -652,6 +652,13 @@
 "other__connection_reconnect_msg" = "Conexión con Electrum perdida, intentando reconectar";
 "other__connection_back_title" = "Conexión a Internet restablecida ";
 "other__connection_back_msg" = "Bitkit se ha reconectado con éxito a Internet.";
+"other__contact_restart__nav_title" = "Reiniciar pagos a contactos";
+"other__contact_restart__title" = "Pagos a contactos\n<accent>detenidos</accent>";
+"other__contact_restart__text" = "El servidor de sus solicitudes de pago perdió datos. Su dinero, sus contactos y su historial están a salvo. Reinicie para volver a pagar a sus contactos y recibir solicitudes. Los pagos automáticos seguirán desactivados hasta que los reanude.";
+"other__contact_restart__text_ring" = "El servidor de sus solicitudes de pago perdió datos. Su dinero, sus contactos y su historial están a salvo. Pubky Ring administra su pubky: ábralo allí y toque «Gestionar este pubky en Ring».";
+"other__contact_restart__continue" = "Reiniciar";
+"other__contact_restart__open_ring" = "Abrir Pubky Ring";
+"other__contact_restart__success" = "Los pagos a contactos vuelven a funcionar";
 "other__high_balance__nav_title" = "Saldo Elevado";
 "other__high_balance__title" = "Saldo\n<accent>Elevado</accent>";
 "other__high_balance__text" = "<accent>Su saldo supera los 500 dólares.</accent>\nPor su seguridad, considere trasladar parte de sus fondos a una billetera offline.";

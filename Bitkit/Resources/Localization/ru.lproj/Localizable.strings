@@ -647,6 +647,13 @@
 "other__connection_reconnect_msg" = "Соединение с Electrum потеряно, пытаемся переподключиться...";
 "other__connection_back_title" = "Интернет-Соединение Восстановлено";
 "other__connection_back_msg" = "Bitkit успешно переподключился к Интернету.";
+"other__contact_restart__nav_title" = "Перезапустить платежи контактам";
+"other__contact_restart__title" = "Платежи контактам\n<accent>остановлены</accent>";
+"other__contact_restart__text" = "Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Перезапустите платежи, чтобы снова платить контактам и получать запросы. Автоматические платежи останутся выключенными, пока вы их не возобновите.";
+"other__contact_restart__text_ring" = "Сервер ваших запросов на оплату потерял данные. Ваши деньги, контакты и история в безопасности. Вашим pubky управляет Pubky Ring: откройте его там и нажмите «Manage this pubky in Ring».";
+"other__contact_restart__continue" = "Перезапустить";
+"other__contact_restart__open_ring" = "Открыть Pubky Ring";
+"other__contact_restart__success" = "Платежи контактам снова работают";
 "other__high_balance__nav_title" = "Высокий Баланс";
 "other__high_balance__title" = "Высокий\n<accent>Баланс</accent>";
 "other__high_balance__text" = "<accent>Баланс вашего кошелька превышает $500.</accent>\nДля вашей безопасности рассмотрите возможность перемещения части ваших сбережений в офлайн-кошелёк.";

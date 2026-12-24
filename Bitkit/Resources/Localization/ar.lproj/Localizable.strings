@@ -566,6 +566,13 @@
 "other__connection_issue_explain" = "يبدو أنك غير متصل، جارٍ محاولة إعادة الاتصال...";
 "other__connection_back_title" = "تمت استعادة اتصال الإنترنت";
 "other__connection_back_msg" = "أعاد Bitkit الاتصال بالإنترنت بنجاح.";
+"other__contact_restart__nav_title" = "إعادة تشغيل المدفوعات لجهات الاتصال";
+"other__contact_restart__title" = "المدفوعات لجهات الاتصال\n<accent>توقفت</accent>";
+"other__contact_restart__text" = "فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. أعد التشغيل لتدفع لجهات الاتصال وتتلقى الطلبات من جديد. تبقى الدفعات التلقائية متوقفة حتى تستأنفها.";
+"other__contact_restart__text_ring" = "فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. يدير Pubky Ring الـ pubky الخاص بك: افتحه هناك واضغط على «Manage this pubky in Ring».";
+"other__contact_restart__continue" = "إعادة التشغيل";
+"other__contact_restart__open_ring" = "فتح Pubky Ring";
+"other__contact_restart__success" = "عادت المدفوعات لجهات الاتصال إلى العمل";
 "other__high_balance__nav_title" = "رصيد مرتفع";
 "other__high_balance__title" = "رصيد\n<accent>مرتفع</accent>";
 "other__high_balance__text" = "<accent>رصيد محفظتك يتجاوز 500 دولار.</accent>\nلأمانك، فكر في نقل بعض مدخراتك إلى محفظة غير متصلة بالإنترنت.";

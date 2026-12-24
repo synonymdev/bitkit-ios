@@ -649,6 +649,13 @@
 "other__connection_reconnect_msg" = "Verbindung zu Electrum verloren, wiederverbinden...";
 "other__connection_back_title" = "Internetverbindung wiederhergestellt";
 "other__connection_back_msg" = "Bitkit wurde erfolgreich mit dem Internet verbunden.";
+"other__contact_restart__nav_title" = "Contactbetalingen herstarten";
+"other__contact_restart__title" = "Contactbetalingen\n<accent>gestopt</accent>";
+"other__contact_restart__text" = "De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Herstart om weer contacten te betalen en verzoeken te ontvangen. Automatische betalingen blijven uit totdat u ze hervat.";
+"other__contact_restart__text_ring" = "De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Manage this pubky in Ring”.";
+"other__contact_restart__continue" = "Herstarten";
+"other__contact_restart__open_ring" = "Pubky Ring openen";
+"other__contact_restart__success" = "Contactbetalingen werken weer";
 "other__high_balance__nav_title" = "Hoog Saldo";
 "other__high_balance__title" = "Hoog\n<accent>Saldo</accent>";
 "other__high_balance__text" = "<accent>Uw wallet saldo overschrijdt $500.</accent>\nVoor uw veiligheid, overweeg een deel van uw spaargeld naar een offline wallet te verplaatsen.";

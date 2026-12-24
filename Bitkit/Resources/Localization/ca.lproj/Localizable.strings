@@ -622,6 +622,13 @@
 "other__connection_reconnect_msg" = "Pèrdua de connexió amb Electrum, intentant tornar a connectar...";
 "other__connection_back_title" = "Connexió a Internet restaurada";
 "other__connection_back_msg" = "Bitkit s\'ha reconnectat amb èxit a Internet.";
+"other__contact_restart__nav_title" = "Reinicia els pagaments a contactes";
+"other__contact_restart__title" = "Pagaments a contactes\n<accent>aturats</accent>";
+"other__contact_restart__text" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis.";
+"other__contact_restart__text_ring" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre'l allà i toca «Manage this pubky in Ring».";
+"other__contact_restart__continue" = "Reinicia";
+"other__contact_restart__open_ring" = "Obre Pubky Ring";
+"other__contact_restart__success" = "Els pagaments a contactes tornen a funcionar";
 "other__high_balance__nav_title" = "Saldo alt";
 "other__high_balance__title" = "Saldo\n<accent>alt</accent>";
 "other__high_balance__text" = "<accent>El saldo de la teva cartera supera els 500 $.</accent>\nPer a la teva seguretat, considera moure part dels teus estalvis a una cartera fora de línia.";

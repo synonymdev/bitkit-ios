@@ -627,6 +627,13 @@
 "other__connection_issue_explain" = "Parece que está desligado, a tentar voltar a ligar...";
 "other__connection_back_title" = "Conexão com a Internet Restaurada.";
 "other__connection_back_msg" = "Bitkit se reconectou com sucesso.";
+"other__contact_restart__nav_title" = "Reiniciar pagamentos a contatos";
+"other__contact_restart__title" = "Pagamentos a contatos\n<accent>parados</accent>";
+"other__contact_restart__text" = "O servidor dos seus pedidos de pagamento perdeu dados. O seu dinheiro, os seus contatos e o seu histórico estão seguros. Reinicie para voltar a pagar a contatos e receber pedidos. Os pagamentos automáticos ficam desativados até os retomar.";
+"other__contact_restart__text_ring" = "O servidor dos seus pedidos de pagamento perdeu dados. O seu dinheiro, os seus contatos e o seu histórico estão seguros. O Pubky Ring gere o seu pubky: abra-o lá e toque em “Manage this pubky in Ring”.";
+"other__contact_restart__continue" = "Reiniciar";
+"other__contact_restart__open_ring" = "Abrir o Pubky Ring";
+"other__contact_restart__success" = "Os pagamentos a contatos voltaram a funcionar";
 "other__high_balance__nav_title" = "Saldo Alto";
 "other__high_balance__title" = "Alto\n<accent>Saldo de Gastos</accent>";
 "other__high_balance__text" = "<accent>O saldo de sua carteira ultrapassa US$ 500.</accent>\nPara sua segurança, considere transferir parte de suas economias para uma carteira offline.";

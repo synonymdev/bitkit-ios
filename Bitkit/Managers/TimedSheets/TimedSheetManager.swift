@@ -54,6 +54,8 @@ class TimedSheetManager: ObservableObject {
         let appUpdateSheet = AppUpdateTimedSheet(appViewModel: appViewModel)
         registerSheet(appUpdateSheet)
 
+        registerSheet(ContactRestartTimedSheet())
+
         let backupSheet = BackupTimedSheet(appViewModel: appViewModel, walletViewModel: walletViewModel)
         registerSheet(backupSheet)
 

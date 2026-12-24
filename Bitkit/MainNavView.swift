@@ -254,6 +254,11 @@ struct MainNavView: View {
             }) { config in
                 UsdtIntroSheet(config: config)
             }
+            .sheet(item: $sheets.contactRestartSheetItem, onDismiss: {
+                sheets.hideSheetIfActive(.contactRestart, reason: "Contact restart dismissed")
+            }) { config in
+                ContactRestartSheet(config: config)
+            }
             .sheet(
                 item: $sheets.quickpaySheetItem,
                 onDismiss: {

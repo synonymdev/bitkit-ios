@@ -625,6 +625,13 @@
 "other__connection_reconnect_msg" = "Se perdió la conexión a Electrum, intentando reconectar...";
 "other__connection_back_title" = "Conexión a Internet Restaurada";
 "other__connection_back_msg" = "Reconectado con éxito a Internet.";
+"other__contact_restart__nav_title" = "Reiniciar pagos a contactos";
+"other__contact_restart__title" = "Pagos a contactos\n<accent>detenidos</accent>";
+"other__contact_restart__text" = "El servidor de sus solicitudes de pago ha perdido datos. Su dinero, sus contactos y su historial están a salvo. Reinicie para volver a pagar a sus contactos y recibir solicitudes. Los pagos automáticos seguirán desactivados hasta que los reanude.";
+"other__contact_restart__text_ring" = "El servidor de sus solicitudes de pago ha perdido datos. Su dinero, sus contactos y su historial están a salvo. Pubky Ring gestiona su pubky: ábralo allí y toque «Gestionar este pubky en Ring».";
+"other__contact_restart__continue" = "Reiniciar";
+"other__contact_restart__open_ring" = "Abrir Pubky Ring";
+"other__contact_restart__success" = "Los pagos a contactos vuelven a funcionar";
 "other__high_balance__nav_title" = "Saldo Alto";
 "other__high_balance__title" = "Saldo\n<accent>Alto</accent>";
 "other__high_balance__text" = "<accent>El saldo de su monedero excede $500.</accent>\nPor su seguridad, considere mover parte de sus ahorros a un monedero no conectado a Internet.";
