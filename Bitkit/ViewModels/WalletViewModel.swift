@@ -1190,8 +1190,9 @@ class WalletViewModel: ObservableObject {
         onTimeout: (@MainActor (String) -> Void)? = nil
     ) async throws -> SettledLightningPayment {
         let paymentHash: String
+        let admitted = SubmissionMark()
         do {
-            paymentHash = try await String(lightningService.send(bolt11: bolt11, sats: sats))
+            paymentHash = try await String(lightningService.send(bolt11: bolt11, sats: sats, onAdmitted: { _ in admitted.set() }))
         } catch {
             guard let unsettledHash = await lightningService.unsettledRailSend(bolt11: bolt11) else { throw error }
             // The earlier payment of an amountless invoice isn't this one when their amounts differ.
@@ -1199,13 +1200,13 @@ class WalletViewModel: ObservableObject {
                 throw error
             }
             Logger.warn("Waiting for the outcome of '\(unsettledHash)', Spark may still pay it: \(error)", context: "WalletViewModel")
-            paymentHash = unsettledHash
+            return try await waitForLightningPayment(hash: unsettledHash, timeoutSeconds: timeoutSeconds, onTimeout: onTimeout)
         }
-        return try await waitForLightningPayment(
-            hash: paymentHash,
-            timeoutSeconds: timeoutSeconds,
-            onTimeout: onTimeout
-        )
+        // This send sent nothing, as an earlier one paid the invoice. It only reads as this one with the same amount.
+        if let sats, !admitted.isSet, SparkSendAttempts.latestAmountSats(paymentHash: paymentHash) != sats {
+            throw InvoiceAlreadyPaidError()
+        }
+        return try await waitForLightningPayment(hash: paymentHash, timeoutSeconds: timeoutSeconds, onTimeout: onTimeout)
     }
 
     func waitForLightningPayment(

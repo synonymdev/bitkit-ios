@@ -139,8 +139,9 @@ actor PaykitContactLists {
     /// How long a list that didn't arrive stays before a new one uses up another address. It may never arrive, as when the
     /// contact doesn't add this user back, and a contact who wants to pay asks for one.
     static let undeliveredPauseSecs: UInt64 = 24 * 60 * 60
-    /// How long a list still to be sent keeps its invoice. Paykit counts a list's 30 days from when it takes it.
-    static let unsentInvoiceMaxAgeSecs: UInt64 = 60 * 60
+    /// How long a list still to be sent keeps its invoice. Paykit counts a list's 30 days from when it takes it. A new one at
+    /// each try would push the invoices of the lists sent before out of the last `keptPaymentHashes`.
+    static let unsentInvoiceMaxAgeSecs: UInt64 = 24 * 60 * 60
     /// How long an address the server showed no money on isn't asked about again.
     static let balanceMaxAgeSecs: UInt64 = 24 * 60 * 60
     /// How long after a sync the server counts as reachable. The node syncs every ten seconds.
@@ -660,6 +661,10 @@ actor PaykitContactLists {
                 try file.update { records in
                     if records.lists[contact] == sent {
                         records.lists[contact]?.isSent = true
+                    }
+                    // Paykit took the address, so it never held the list with the invoice before, which nobody can pay.
+                    if sent.invoice != kept.invoice, let replaced = kept.invoice?.paymentHash {
+                        records.paymentHashes[contact]?.removeAll { $0 == replaced }
                     }
                 }
             case let .failure(error):
