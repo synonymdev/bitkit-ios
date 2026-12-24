@@ -1,0 +1,28 @@
+diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+--- a/test/helpers/outcome.ts
++++ b/test/helpers/outcome.ts
+@@ -184,7 +184,10 @@
+             for (const target of outcome.anyVisible ?? []) {
+               observed[label(target)] = false;
+               observed[label(target)] = await element(target).isDisplayed();
+-              if (observed[label(target)]) anyPassed = true;
++              if (observed[label(target)]) {
++                anyPassed = true;
++                break;
++              }
+             }
+             let allPassed = true;
+             for (const condition of outcome.all ?? []) {
+diff --git a/wdio.conf.ts b/wdio.conf.ts
+--- a/wdio.conf.ts
++++ b/wdio.conf.ts
+@@ -113,8 +113,7 @@
+       : {
+           platformName: 'iOS',
+           'appium:automationName': 'XCUITest',
+-          // Declare XCTest's defaults (seconds) so scoped transient steps can restore them.
+-          'appium:settings': { waitForIdleTimeout: 10, animationCoolOffTimeout: 2 },
++          'appium:settings': { waitForIdleTimeout: 1, animationCoolOffTimeout: 0.3 },
+           ...(process.env.IOS_WDA_LOCAL_PORT
+             ? { 'appium:wdaLocalPort': Number(process.env.IOS_WDA_LOCAL_PORT) }
+             : {}),

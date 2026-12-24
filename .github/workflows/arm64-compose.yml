@@ -6,6 +6,7 @@ on:
       - .github/workflows/arm64-compose.yml
       - .github/native-trezor/**
       - .github/native-regtest/**
+      - .github/ios-gate/**
   workflow_dispatch:
 
 permissions:
@@ -17,7 +18,7 @@ env:
   GIT_LFS_SKIP_SMUDGE: "1"
 
 concurrency:
-  group: arm64-node-bridge-${{ github.ref }}
+  group: arm64-gate-perf-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -125,8 +126,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: .ci
-          sparse-checkout: .github/native-regtest
+          sparse-checkout: |
+            .github/native-regtest
+            .github/ios-gate
           persist-credentials: false
+      - name: Short-circuit visibility checks and tune XCUITest waits
+        run: git apply --whitespace=error .ci/.github/ios-gate/performance.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk
