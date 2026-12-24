@@ -3908,11 +3908,11 @@ final class PaykitWalletServiceTests: XCTestCase {
         try result.get()
     }
 
-    private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
+    private func waitUntil(_ name: String = "", _ condition: () -> Bool, line: UInt = #line) async throws {
         for _ in 0 ..< 300 where !condition() {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertTrue(condition(), line: line)
+        XCTAssertTrue(condition(), name, line: line)
     }
 
     /// What waits behind the event could cancel a request.
@@ -3968,6 +3968,48 @@ final class PaykitWalletServiceTests: XCTestCase {
             feed.cancel()
             wallet.release()
             await feed.value
+        }
+    }
+
+    /// A payment being prepared looks at its review last.
+    func testEveryReadOfTheFeedEndsTheReviewsOfItsCanceledRequests() async throws {
+        let request = OneTimeRequest(
+            id: RequestId(payee: Data(repeating: 7, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .cancelled,
+            held: nil, manualOnly: true, divergent: false, receipt: nil
+        )
+        func review() -> PaykitReviewedRequest {
+            PaykitWalletRequests.shared.review(PaykitIncomingRequest(request, payee: "pubkycontact"))
+        }
+        let (longFeed, unlisted, unhandled, alone) = (FeedWallet(hasMore: true), FeedWallet(), FeedWallet(), FeedWallet(hasMore: true))
+        unlisted.recordsUnlisted = "busy"
+        unhandled.eventsError = URLError(.notConnectedToInternet)
+        let feeds: [(name: String, wallet: FeedWallet)] = [
+            ("more to read", longFeed), ("a listing that failed", unlisted), ("what follows the read failed", unhandled),
+        ]
+        for feed in feeds {
+            feed.wallet.arrives(request)
+            let reviewed = review()
+            try await whileTheFeedRuns(feed.wallet) {
+                try await waitUntil(feed.name) { reviewed.refusal == .requestClosed }
+            }
+        }
+
+        alone.arrives(request)
+        let reviewed = review()
+        _ = try await alone.catchUp()
+        XCTAssertEqual(reviewed.refusal, .requestClosed, "a read outside the feed")
+    }
+
+    func testAReadOfTheFeedAsksForNoListWhileNothingIsBeingPaid() async throws {
+        let wallet = FeedWallet(hasMore: true)
+
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives > 2 }
+        }
+
+        for list in ["requests", "recurring requests", "blocked"] {
+            XCTAssertEqual(wallet.count(of: list), 0, list)
         }
     }
 
@@ -4489,6 +4531,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     /// Whether a read of the feed ends only once released.
     var holdsReceives = false
     var receiveError: Error?
+    /// Why a read of the feed couldn't list its records.
+    var recordsUnlisted: String?
+    /// What the read of the events that follows ends with.
+    var eventsError: Error?
     /// What each read of the feed brings.
     var feed: [WalletEvent] = []
     /// Whether another call holds the wallet until released.
@@ -4578,7 +4624,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return WalletReceiveReport(
             generation: 1, sequence: news.withLock { $0 }, stopped: isStopped, more: hasMore, heldCursor: nil, events: feed, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [],
+            certificateRefused: nil, recordsUnlisted: recordsUnlisted, scopeKeysAwaited: false, keyEpochsAwaited: [],
             accountGone: false, divergent: [], appRecordOwed: nil
         )
     }
@@ -4596,7 +4642,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func unacknowledgedEvents() async throws -> [WalletEvent] {
-        events
+        if let eventsError {
+            throw eventsError
+        }
+        return events
     }
 
     var paymentEntries: [PaymentEntry] = []
@@ -4645,7 +4694,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func blockedCounterparties() async throws -> [Data] {
-        []
+        calls.withLock { $0.append("blocked") }
+        return []
     }
 
     override func recurringRequests() async throws -> RecurringRequestList {

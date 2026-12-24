@@ -1523,7 +1523,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { lastRead = FeedRead(wallet: wallet as AnyObject, end: end, at: now()) }
     }
 
-    /// Runs `read`, a `receive` of the wallet, and notes how far it read.
+    /// Runs `read`, a `receive` of the wallet, notes how far it read and stops the payments being prepared whose request it ended,
+    /// also when the next read follows at once.
     func reading(_ wallet: PaykitRequestsWallet, _ read: () async throws -> WalletReceiveReport) async rethrows -> WalletReceiveReport {
         let id = ObjectIdentifier(wallet as AnyObject)
         let (ended, cancelled) = lock.withLock {
@@ -1545,6 +1546,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if end == .complete {
             lock.withLock { keptCancels.subtract(cancelled) }
         }
+        await stopEndedPayments(wallet)
         return report
     }
 
