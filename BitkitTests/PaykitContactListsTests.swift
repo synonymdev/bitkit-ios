@@ -41,6 +41,7 @@ final class PaykitContactListsTests: XCTestCase {
         private var heldPublish: CheckedContinuation<Void, Never>?
         private var duringKeep: (@Sendable () async throws -> Void)?
         private var afterRemoval: (@Sendable () throws -> Void)?
+        private var blockFailures: [Error] = []
         private(set) var allowListReads = 0
         private(set) var waitingListReads = 0
         private(set) var tries: [Published] = []
@@ -88,6 +89,10 @@ final class PaykitContactListsTests: XCTestCase {
         /// Runs once, after the next peer was removed.
         func afterNextRemoval(_ run: @escaping @Sendable () throws -> Void) {
             afterRemoval = run
+        }
+
+        func failNextBlocks(_ failures: [Error]) {
+            blockFailures = failures
         }
 
         func releasePublish() {
@@ -166,6 +171,7 @@ final class PaykitContactListsTests: XCTestCase {
 
         func removeReply(peer _: Data) async throws {}
         func block(peer: Data) async throws {
+            guard blockFailures.isEmpty else { throw blockFailures.removeFirst() }
             denied.append(peer)
         }
 
@@ -2016,6 +2022,25 @@ final class PaykitContactListsTests: XCTestCase {
         await receive(lists, wallet)
 
         let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAContactWhoseBlockFailedGetsANewList() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        await wallet.failNextBlocks([Offline()])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        let contacts = PaykitWalletContacts(wallet: { wallet }, subscriptionEnds: { _ in [] }, denyListChanged: {}, lists: lists)
+        do {
+            try await contacts.blockContact(publicKey: alice.publicKey, evenIfSaved: { true }, isStillCurrent: { true })
+            XCTFail("The block must fail")
+        } catch is Offline {}
+        await lists.passEnded()
+
+        let (published, withdrawn) = await (wallet.published, wallet.withdrawn)
+        XCTAssertEqual(withdrawn, [alice.bytes])
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
