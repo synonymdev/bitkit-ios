@@ -859,6 +859,25 @@ final class PaykitAppApprovalTests: XCTestCase {
         XCTAssertEqual(Set(host.links).count, 1)
     }
 
+    func testNoShopIsApprovedUnderALabelThatTheRepairedRecordsNameForAnother() async {
+        let host = FakeAppHost()
+        host.answers = [.failure(WalletError.SignerRestoreRequired), .success(.completed)]
+        host.onApprove = {
+            host.apps = [AppSummaryView(
+                appId: Data([8]), standing: .listed, scopes: [.requestLabel(label: self.shop.label)], expiresAtMs: 1, appRecordPath: "/pub/8"
+            )]
+        }
+
+        do {
+            _ = try await approval(host).approve(shop, link: link())
+            XCTFail("Expected the refusal")
+        } catch {
+            XCTAssertEqual(error as? PaykitAppApprovalError, .labelTaken)
+        }
+
+        XCTAssertEqual(host.approvedReviews, [1])
+    }
+
     func testASignerThatStaysDamagedIsRepairedOnceForACall() async {
         let host = FakeAppHost()
         host.reviewErrors = [WalletError.SignerRestoreRequired, WalletError.SignerRestoreRequired]

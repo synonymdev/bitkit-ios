@@ -461,7 +461,11 @@ struct PaykitAppApproval: Sendable {
 
     /// Refuses a shop that would share its label with another connected app: nothing would tell their payment requests apart.
     func requireFreeLabel(for shop: PaykitShopRequest, signer: PaykitAppSigner) async throws {
-        let apps = try await callSigner(signer) { try await $0.apps(identitySecret: $1) }
+        try await callSigner(signer) { try await Self.requireFreeLabel(for: shop, on: $0, identitySecret: $1) }
+    }
+
+    private static func requireFreeLabel(for shop: PaykitShopRequest, on host: PaykitAppApprovalHost, identitySecret: Data) async throws {
+        let apps = try await host.apps(identitySecret: identitySecret)
         let scope = AppScope.requestLabel(label: shop.label)
         guard !apps.contains(where: { $0.standing == .listed && $0.appId != shop.appId && $0.scopes?.contains(scope) == true })
         else { throw PaykitAppApprovalError.labelTaken }
@@ -476,9 +480,11 @@ struct PaykitAppApproval: Sendable {
         let grants = grants(signer)
         let outcome: AppApprovalOutcome
         do {
-            // A signer that found its records damaged has used up the review, so the yes goes on with a new one.
+            // A signer that found its records damaged has used up the review, so the yes goes on with a new one. The restored
+            // records can name another app under the shop's label that the damaged ones didn't.
             outcome = try await callSigner(signer, again: { host, identitySecret in
-                try await approveReviewed(Self.review(link, on: host, identitySecret: identitySecret), identitySecret, grants)
+                try await Self.requireFreeLabel(for: shop, on: host, identitySecret: identitySecret)
+                return try await approveReviewed(Self.review(link, on: host, identitySecret: identitySecret), identitySecret, grants)
             }, { try await approveReviewed(app, $1, grants) })
         } catch let error as WalletError {
             // Only after a storage error can Paykit have kept the approval, and then resuming tells how it ended.
