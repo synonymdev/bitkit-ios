@@ -27,6 +27,16 @@ enum PaykitPayResult: Equatable {
         guard case let .outcome(outcome) = self else { return nil }
         return PaykitOutcomeRank.attemptId(outcome)
     }
+
+    /// Whether Paykit wrote how the payment ended, or made none. Otherwise it still has to ask the payment method, also about an
+    /// earlier payment of the same request.
+    var isDecided: Bool {
+        switch self {
+        case .outcome(.paid), .outcome(.failed), .mayBePaid: true
+        case .outcome, .unknown: false
+        case let .refused(code): code != "payment_in_progress"
+        }
+    }
 }
 
 /// What paying came to, with the attempt that paid. Paykit's own answer doesn't always name the attempt.

@@ -534,6 +534,16 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(status, .sent(txid: node.txid))
     }
 
+    func testAClaimedSwapHasTheOpenPaymentsLookedUp() async throws {
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+        await assertInDoubt { _ = try await self.swap(swaps) }
+        let onClaimed = try XCTUnwrap(swaps.onClaimed)
+
+        try await assertLooksUpOpenAttempts { [node] in onClaimed(node.txid) }
+
+        XCTAssertEqual(sends.send("attempt-1")?.txid, node.txid)
+    }
+
     func testASwapsTagsAreItsHoldPayments() async throws {
         let holdHash = try XCTUnwrap(rails().paymentHash(bolt11: ChannelFreeRailTests.invoice))
         let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
@@ -908,6 +918,7 @@ private final class FakeSwaps: @unchecked Sendable {
     /// Runs as the hold invoice is paid.
     var whilePaying: (() -> Void)?
     var claimed: String?
+    var onClaimed: ((_ txid: String) -> Void)?
     var maxFeeSats: UInt64?
 
     init(address: String, sats: UInt64, sends: PaykitRailOnchainSends) {
@@ -968,7 +979,7 @@ private final class FakeSwaps: @unchecked Sendable {
                 }
             },
             claimTxid: { [self] _ in claimed },
-            claimInBackground: { _, _ in }
+            claimInBackground: { [self] _, onClaimed in self.onClaimed = onClaimed }
         )
     }
 }

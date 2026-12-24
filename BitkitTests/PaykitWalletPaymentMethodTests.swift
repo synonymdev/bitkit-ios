@@ -3395,6 +3395,33 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(failed, .failed)
     }
 
+    /// Paykit asks only once it is told that the payment ended.
+    func testTheMethodLearnsHowAnOpenPaymentEndedWithoutBeingAsked() async throws {
+        let told = OSAllocatedUnfairLock(initialState: [PaykitMethodAttempt.State]())
+        store = PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+            rail: .lightning, createdAtMs: 1, paymentHash: preimageHash
+        )])
+        journal = PaykitMethodJournal(store: store) { attempt in told.withLock { $0.append(attempt.state) } }
+        rails = FakeRails(journal: journal)
+        rails.lightningPaymentStatus = PaykitRailPayment(status: .pending, preimage: nil, timestampMs: nil)
+        let subject = method()
+
+        let lookups = PaykitAttemptLookups()
+        let following = Task { await subject.followOpenAttempts(lookups) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(told.withLock { $0 }, [])
+        rails.lightningPaymentStatus = lightningPaid()
+        lookups.attemptMayHaveChanged()
+        for _ in 0 ..< 300 where told.withLock({ $0.isEmpty }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        following.cancel()
+        await following.value
+
+        XCTAssertEqual(told.withLock { $0 }, [.paid])
+    }
+
     func testAPaidAttemptIsReadBackAfterARestart() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningPaymentStatus = lightningPaid()

@@ -29,7 +29,7 @@ enum PaykitRingWallet {
 
     static func open(
         pubky: String, attempt: PaykitOpenAttempt
-    ) async throws -> (store: PaykitWalletStore, host: WalletHost, wallet: NativeWallet)? {
+    ) async throws -> (store: PaykitWalletStore, method: PaykitWalletPaymentMethod, host: WalletHost, wallet: NativeWallet)? {
         let database = PaykitWalletStore.databaseUrl(in: Env.paykitStorage)
         guard let enrollment = try enrollment(
             of: pubky,
@@ -39,18 +39,19 @@ enum PaykitRingWallet {
         try await PubkySessionService.shared.configureClient()
         try attempt.check()
         let store = try PaykitWalletStore(directory: Env.paykitStorage)
-        let host = try Self.host(pubky: pubky, session: enrollment.session, store: store, isWalletOpen: { attempt.isCurrent })
-        return try await (store, host, host.load(appId: enrollment.appId))
+        let method = PaykitWalletService.paymentMethod { attempt.isCurrent }
+        let host = try Self.host(pubky: pubky, session: enrollment.session, store: store, method: method)
+        return try await (store, method, host, host.load(appId: enrollment.appId))
     }
 
     /// Its homeserver session is the one Ring granted, and only for its own pubky.
     fileprivate static func host(
-        pubky: String, session: String, store: PaykitWalletStore, isWalletOpen: @escaping @Sendable () -> Bool
+        pubky: String, session: String, store: PaykitWalletStore, method: PaymentMethod
     ) throws -> WalletHost {
         try PaykitWalletService.walletHost(
             store: store,
             homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, pubky) ? session : nil }),
-            isWalletOpen: isWalletOpen
+            method: method
         )
     }
 
@@ -126,7 +127,8 @@ extension PaykitRingSignInCalls {
                 try await PubkySessionService.shared.configureClient()
                 // It only enrolls, so it pays nothing.
                 let wallet = try await PaykitRingWallet.host(
-                    pubky: state.pubky, session: session, store: PaykitWalletStore(directory: pending), isWalletOpen: { false }
+                    pubky: state.pubky, session: session, store: PaykitWalletStore(directory: pending),
+                    method: PaykitWalletService.paymentMethod { false }
                 ).completeEnrollment(reference: state.reference)
                 try await wallet.shutdown()
             },

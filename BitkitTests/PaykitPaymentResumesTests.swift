@@ -1,0 +1,439 @@
+@testable import Bitkit
+import os
+import Paykit
+import XCTest
+
+final class PaykitPaymentResumesTests: XCTestCase {
+    /// Paykit's list of payments, and the calls that have it ask how they ended.
+    private final class Payments: @unchecked Sendable {
+        private struct State {
+            var entries: [PaymentEntry] = []
+            var hasNode = true
+            var resumes = 0
+            var reads = 0
+            var error: Error?
+            var readError: Error?
+            var onResume: (() -> Void)?
+            var hold: AsyncStream<Void>?
+            var holdEnd: AsyncStream<Void>.Continuation?
+        }
+
+        private let state = OSAllocatedUnfairLock(uncheckedState: State())
+
+        var entries: [PaymentEntry] {
+            get { state.withLockUnchecked { $0.entries } }
+            set { state.withLockUnchecked { $0.entries = newValue } }
+        }
+
+        var hasNode: Bool {
+            get { state.withLockUnchecked { $0.hasNode } }
+            set { state.withLockUnchecked { $0.hasNode = newValue } }
+        }
+
+        /// What a resume ends with.
+        var error: Error? {
+            get { state.withLockUnchecked { $0.error } }
+            set { state.withLockUnchecked { $0.error = newValue } }
+        }
+
+        var readError: Error? {
+            get { state.withLockUnchecked { $0.readError } }
+            set { state.withLockUnchecked { $0.readError = newValue } }
+        }
+
+        /// Runs during the next resume.
+        var onResume: (() -> Void)? {
+            get { state.withLockUnchecked { $0.onResume } }
+            set { state.withLockUnchecked { $0.onResume = newValue } }
+        }
+
+        var resumes: Int {
+            state.withLockUnchecked { $0.resumes }
+        }
+
+        var reads: Int {
+            state.withLockUnchecked { $0.reads }
+        }
+
+        /// A resume lasts until `release`.
+        func hold() {
+            let (stream, end) = AsyncStream<Void>.makeStream()
+            state.withLockUnchecked { ($0.hold, $0.holdEnd) = (stream, end) }
+        }
+
+        func release() {
+            state.withLockUnchecked { state in
+                state.holdEnd?.finish()
+                state.hold = nil
+            }
+        }
+
+        func list() throws -> [PaymentEntry] {
+            state.withLockUnchecked { $0.reads += 1 }
+            if let readError {
+                throw readError
+            }
+            return entries
+        }
+
+        func resume() async throws -> [PaymentEntry] {
+            let (hold, onResume) = state.withLockUnchecked { state in
+                state.resumes += 1
+                defer { state.onResume = nil }
+                return (state.hold, state.onResume)
+            }
+            onResume?()
+            if let hold {
+                for await _ in hold {}
+            }
+            if let error {
+                throw error
+            }
+            return entries
+        }
+    }
+
+    /// The pauses asked for, each of which lasts until `endLast`.
+    private final class Clock: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (pauses: [Duration](), end: AsyncStream<Void>.Continuation?.none))
+
+        var pauses: [Duration] {
+            state.withLock { $0.pauses }
+        }
+
+        func sleep(_ pause: Duration) async throws {
+            let (stream, end) = AsyncStream<Void>.makeStream()
+            state.withLock {
+                $0.pauses.append(pause)
+                $0.end = end
+            }
+            for await _ in stream {}
+            try Task.checkCancellation()
+        }
+
+        func endLast() {
+            state.withLock { $0.end }?.finish()
+        }
+    }
+
+    private let payments = Payments()
+    private let clock = Clock()
+    private lazy var resumes = PaykitPaymentResumes { [clock] in try await clock.sleep($0) }
+
+    private func payment(_ stage: PaymentStage, _ attemptId: String = "a1", paidByMethod: Bool = false) -> PaymentEntry {
+        PaymentEntry(
+            attemptId: attemptId, attempt: PaykitFakeDoubtfulAttempt(attemptId), obligation: Data([1]), payee: Data([2]), requestHash: nil,
+            period: nil, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11, stage: stage,
+            commitPending: false, restored: false, paidByMethod: paidByMethod, recordHeld: false, paid: nil, rate: nil, receipt: nil
+        )
+    }
+
+    private func attempt(_ state: PaykitMethodAttempt.State, _ attemptId: String = "a1") -> PaykitMethodAttempt {
+        PaykitMethodAttempt(
+            attemptId: attemptId, endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015", rail: .lightning,
+            createdAtMs: 1, state: state
+        )
+    }
+
+    /// Runs `check` while the wallet is open, once the first resume of this opening ended.
+    private func whileOpen(asks first: Int = 1, _ check: () async throws -> Void) async throws {
+        let before = payments.resumes
+        let task = Task { [resumes, payments] in
+            await resumes.run(isNodeRunning: { payments.hasNode }, payments: { try payments.list() }, resume: { try await payments.resume() })
+        }
+        let result: Result<Void, Error>
+        do {
+            try await expect(before + first)
+            result = try await .success(check())
+        } catch {
+            result = .failure(error)
+        }
+        task.cancel()
+        payments.release()
+        await task.value
+        try result.get()
+    }
+
+    private func expect(_ count: Int, _ message: String = "", line: UInt = #line) async throws {
+        try await waitUntil(message, line: line) { payments.resumes >= count }
+        // Long enough for one too many.
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(payments.resumes, count, message, line: line)
+    }
+
+    private func waitUntil(_ message: String = "", line: UInt = #line, _ condition: () -> Bool) async throws {
+        for _ in 0 ..< 500 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(condition(), message, line: line)
+    }
+
+    // MARK: Returns
+
+    func testAReturnWithNothingSinceAsksNothing() async throws {
+        payments.entries = [payment(.finished, paidByMethod: true), payment(.abandoned, "a2")]
+        try await whileOpen {
+            for _ in 1 ... 3 {
+                resumes.returned()
+                try await expect(1)
+            }
+            XCTAssertEqual(payments.reads, 0, "The payments aren't listed for it either")
+        }
+        // The wallet closed for the background meanwhile.
+        try await whileOpen(asks: 0) {
+            resumes.returned()
+            try await expect(1)
+        }
+        XCTAssertEqual(clock.pauses, [])
+    }
+
+    func testAReturnAsksOnceAfterAPaymentAndNoMoreOnceItIsFinished() async throws {
+        try await whileOpen {
+            resumes.callBegan()
+            payments.entries = [payment(.finished, paidByMethod: true)]
+            resumes.ended(attempt(.paid))
+            resumes.callEnded(.decided)
+            try await expect(1, "Paykit knows how it ended")
+
+            resumes.returned()
+            try await expect(2, "It was told to pay since it asked last")
+            resumes.returned()
+            try await expect(2, "Its payments are finished")
+        }
+    }
+
+    func testAReturnAsksWhileSomethingIsOpenOrUnknown() async throws {
+        for stage in [PaymentStage.recorded, .attempted, .paying, .railPaid, .railFailed, .acceptanceOwed, .other] {
+            resumes.forget()
+            payments.entries = [payment(stage)]
+            try await whileOpen {
+                let before = payments.resumes
+                resumes.returned()
+                try await expect(before + 1, "\(stage)")
+            }
+        }
+    }
+
+    func testAReturnAsksAgainAfterAResumeThatFailed() async throws {
+        payments.error = URLError(.notConnectedToInternet)
+        try await whileOpen {
+            payments.error = nil
+            resumes.returned()
+            try await expect(2)
+            resumes.returned()
+            try await expect(2)
+        }
+    }
+
+    func testAReturnAsksAfterACallThatDidNotEndWithThePaymentsKnown() async throws {
+        try await whileOpen {
+            // It began while Paykit asked, so what Paykit found may be older.
+            payments.hold()
+            resumes.callBegan()
+            resumes.callEnded(.undecided)
+            try await waitUntil { payments.resumes == 2 }
+            resumes.callBegan()
+            payments.release()
+            resumes.callEnded(.decided)
+            try await expect(2)
+
+            resumes.returned()
+            try await expect(3)
+        }
+    }
+
+    func testAReturnAsksForAPaymentCutOffByClosing() async throws {
+        try await whileOpen { resumes.callBegan() }
+        payments.entries = [payment(.paying)]
+        resumes.callEnded(.undecided)
+        resumes.returned()
+
+        try await whileOpen {}
+        XCTAssertEqual(payments.resumes, 2)
+    }
+
+    func testAResumeCutOffByClosingIsMadeUpFor() async throws {
+        payments.hold()
+        payments.error = CancellationError()
+        try await whileOpen {}
+        payments.error = nil
+
+        try await whileOpen { try await expect(2) }
+    }
+
+    func testACallThatNeverReachedPaykitDoesNotCount() async throws {
+        try await whileOpen {
+            resumes.callBegan()
+            resumes.callEnded(.notMade)
+            resumes.returned()
+            try await expect(1)
+            XCTAssertEqual(payments.reads, 0)
+        }
+    }
+
+    /// The next wallet can be another one, this one restored, or have paid on another phone.
+    func testAForgottenWalletAsksAnew() async throws {
+        try await whileOpen {}
+        resumes.forget()
+        try await whileOpen { try await expect(2) }
+    }
+
+    // MARK: How payments end
+
+    func testEachEndThatTheMethodLearnsAsksOnce() async throws {
+        payments.entries = [payment(.paying), payment(.paying, "a2")]
+        try await whileOpen {
+            for (asks, ended) in [attempt(.paid), attempt(.failed, "a2")].enumerated() {
+                payments.onResume = { [payments, ended, finished = payment(.finished, ended.attemptId, paidByMethod: ended.state == .paid)] in
+                    payments.entries = payments.entries.map { $0.attemptId == ended.attemptId ? finished : $0 }
+                }
+                resumes.ended(ended)
+                try await expect(asks + 2)
+            }
+            resumes.returned()
+            try await expect(3, "Nothing is open")
+        }
+    }
+
+    func testASuccessOfAPaymentPaykitHasAsFailedAsksAtOnce() async throws {
+        payments.entries = [payment(.finished), payment(.finished, "a2", paidByMethod: true), payment(.finished, "a3")]
+        try await whileOpen {
+            resumes.ended(attempt(.paid, "a2"))
+            resumes.ended(attempt(.failed, "a3"))
+            try await expect(1, "Paykit knows both")
+
+            resumes.ended(attempt(.paid))
+            try await expect(2)
+        }
+    }
+
+    func testAnEndAsksAlsoWhenThePaymentsCannotBeRead() async throws {
+        payments.entries = [payment(.paying)]
+        try await whileOpen {
+            payments.readError = URLError(.notConnectedToInternet)
+            resumes.ended(attempt(.paid))
+            try await expect(2)
+        }
+    }
+
+    func testAPaymentThatPaykitCannotTellAboutAsksOnce() async throws {
+        try await whileOpen {
+            resumes.callBegan()
+            payments.entries = [payment(.paying)]
+            resumes.callEnded(.undecided)
+            try await expect(2)
+        }
+        XCTAssertEqual(clock.pauses, [.seconds(60)])
+    }
+
+    /// Paykit takes one call after the other, so nothing asks while it is told to pay.
+    func testNothingAsksDuringAPayment() async throws {
+        try await whileOpen {
+            payments.entries = [payment(.paying)]
+            resumes.callBegan()
+            resumes.callBegan()
+            resumes.ended(attempt(.paid))
+            resumes.returned()
+            resumes.callEnded(.decided)
+            try await expect(1)
+
+            resumes.callEnded(.decided)
+            try await expect(2)
+        }
+    }
+
+    func testReasonsDuringACallMakeOneMore() async throws {
+        payments.entries = [payment(.paying), payment(.paying, "a2")]
+        payments.hold()
+        try await whileOpen {
+            resumes.ended(attempt(.paid))
+            resumes.ended(attempt(.paid, "a2"))
+            resumes.returned()
+            try await expect(1, "One at a time")
+
+            payments.release()
+            try await expect(2)
+        }
+    }
+
+    // MARK: While one is open
+
+    func testThePausesGrowAndANewReasonStartsThemAgain() async throws {
+        payments.entries = [payment(.paying)]
+        try await whileOpen {
+            for (index, minutes) in [1, 2, 4, 5, 5].enumerated() {
+                try await waitUntil { clock.pauses.count == index + 1 }
+                XCTAssertEqual(clock.pauses.last, .seconds(60 * minutes))
+                try await expect(index + 1, "Not before the pause is over")
+                clock.endLast()
+            }
+            try await expect(6)
+
+            resumes.returned()
+            try await expect(7)
+            XCTAssertEqual(clock.pauses.last, .seconds(60))
+
+            payments.onResume = { [payments, finished = payment(.finished, paidByMethod: true)] in payments.entries = [finished] }
+            clock.endLast()
+            try await expect(8)
+        }
+        XCTAssertEqual(clock.pauses.count, 7, "None once nothing is open")
+    }
+
+    func testAResumeThatFailedIsRepeatedAfterThePause() async throws {
+        payments.error = URLError(.notConnectedToInternet)
+        try await whileOpen {
+            try await waitUntil { clock.pauses == [.seconds(60)] }
+            clock.endLast()
+            try await waitUntil { clock.pauses == [.seconds(60), .seconds(120)] }
+            payments.error = nil
+            clock.endLast()
+            try await expect(3)
+        }
+        XCTAssertEqual(clock.pauses.count, 2)
+    }
+
+    // MARK: Without the node
+
+    func testNothingIsLookedUpBeforeTheNodeRuns() async throws {
+        payments.hasNode = false
+        payments.entries = [payment(.finished, paidByMethod: true)]
+        try await whileOpen(asks: 0) {
+            resumes.returned()
+            try await expect(0)
+            payments.hasNode = true
+            resumes.nodeStarted()
+            try await expect(1)
+            resumes.nodeStarted()
+            resumes.returned()
+            try await expect(1)
+        }
+    }
+
+    /// Until Paykit asked it refuses to pay an open payment's request again.
+    func testAnOpenPaymentIsLookedUpOnceBeforeTheNodeRuns() async throws {
+        payments.hasNode = false
+        payments.entries = [payment(.paying)]
+        try await whileOpen {
+            resumes.returned()
+            resumes.ended(attempt(.paid))
+            try await expect(1)
+            payments.hasNode = true
+            resumes.nodeStarted()
+            try await expect(2)
+        }
+    }
+
+    func testAResumeDuringWhichTheNodeStoppedIsRepeated() async throws {
+        payments.onResume = { [payments] in payments.hasNode = false }
+        try await whileOpen {
+            resumes.returned()
+            try await expect(1)
+            payments.hasNode = true
+            resumes.nodeStarted()
+            try await expect(2)
+            resumes.returned()
+            try await expect(2)
+        }
+    }
+}
