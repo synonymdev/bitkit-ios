@@ -318,6 +318,14 @@ jobs:
           ./scripts/usdt-fixture down
           ./scripts/usdt-fixture ci-up
 
+      - name: Collect USDT logs after startup failure
+        if: failure() && steps.usdt.outcome == 'failure'
+        continue-on-error: true
+        working-directory: bitkit-e2e-tests
+        run: |
+          mkdir -p artifacts
+          ./scripts/usdt-fixture ci-logs > artifacts/usdt-startup.log 2>&1
+
       - name: Run USDT E2E on the same simulator
         if: ${{ !cancelled() && steps.usdt.outcome == 'success' }}
         working-directory: bitkit-e2e-tests

@@ -435,12 +435,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// When each subscription that runs with this contact ends, whichever side pays it; nil for one without an end.
-    /// Only one the Subscriptions screen shows counts, as the user can end no other.
-    func activeSubscriptionEnds(with publicKey: String) async throws -> [Date?] {
-        let peer = try Self.peer(publicKey)
+    /// When each subscription that runs with this contact, or with anyone when it is nil, ends, whichever side pays it; nil for
+    /// one without an end. Only one the Subscriptions screen shows counts, as the user can end no other.
+    func activeSubscriptionEnds(with publicKey: String? = nil) async throws -> [Date?] {
+        let peer = try publicKey.map(Self.peer)
         let running = try await subscriptions().filter {
-            $0.lifecycleState == .activeRecurring && (try? Self.peer($0.counterparty)) == peer
+            $0.lifecycleState == .activeRecurring && (peer == nil || (try? Self.peer($0.counterparty)) == peer)
         }
         let date = now()
         return running.map(\.recurrence.endDate).filter { $0.map { $0 > date } ?? true }

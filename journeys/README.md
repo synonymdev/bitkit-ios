@@ -255,6 +255,9 @@ Paykit access for that claim.
 
 When you port an Android feature, port its journeys too — see the Journeys section in `AGENTS.md`.
 
+`app-update/critical-update-onboarding.xml` checks the same mandatory update as Android. iOS also
+allows optional updates on the onboarding screen and remembers dismissal for 12 hours.
+
 `boost/rbf-own-send.xml` checks the replacement before checking the activity list on both platforms.
 iOS syncs the wallet and list before showing Boost success and returning Home. Open the row on the
 first actionable Home screen, with no settling delay. Read the payment amount from

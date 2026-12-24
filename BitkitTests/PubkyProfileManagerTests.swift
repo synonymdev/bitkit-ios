@@ -2,6 +2,7 @@
 import enum BitkitCore.PubkyError
 import struct BitkitCore.PubkyGrantSession
 import Combine
+import os
 import enum Paykit.WalletError
 import UIKit
 import XCTest
@@ -809,6 +810,64 @@ final class PubkyProfileManagerTests: XCTestCase {
                 XCTAssertEqual(manager.currentSession, failure == nil ? nil : session)
                 XCTAssertFalse(manager.isDeletingProfile)
             }
+        }
+    }
+
+    @MainActor
+    func testAProfileWithARunningSubscriptionIsNotDeleted() async throws {
+        try await withEmptyIdentityStorage {
+            let end = Date(timeIntervalSince1970: 2_000_000_000)
+            let later = end.addingTimeInterval(60)
+            let cases: [(ends: [Date?], expected: Date?)] = [([nil], nil), ([end, later], later), ([end, nil], nil)]
+            for (ends, expected) in cases {
+                let manager = PubkyProfileManager(
+                    profileDeleter: { _ in XCTFail("A refused deletion must not reach profile storage") },
+                    activeSubscriptionEnds: { ends }
+                )
+                manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+                manager.authState = .authenticated
+                let session = try XCTUnwrap(manager.currentSession)
+
+                do {
+                    try await manager.deleteProfile { XCTFail("A refused deletion keeps the contacts") }
+                    XCTFail("Expected the deletion to be refused")
+                } catch {
+                    XCTAssertEqual(error as? PaykitContactsError, .activeSubscription(endsAt: expected))
+                }
+
+                XCTAssertEqual(manager.currentSession, session)
+                XCTAssertFalse(manager.isDeletingProfile)
+            }
+        }
+    }
+
+    @MainActor
+    func testADeletionWaitsForTheWalletToTellOfARunningSubscription() async throws {
+        let savedOpen = PubkyProfileManager.openPaykitWallet
+        defer { PubkyProfileManager.openPaykitWallet = savedOpen }
+        try await withEmptyIdentityStorage {
+            let isWalletOpen = OSAllocatedUnfairLock(initialState: false)
+            PubkyProfileManager.openPaykitWallet = {
+                XCTAssertFalse(PubkyProfileManager.isProfileDeletionInFlight, "No wallet opens during a deletion")
+                await Task.yield()
+                isWalletOpen.withLock { $0 = true }
+            }
+            let manager = PubkyProfileManager(
+                profileDeleter: { _ in XCTFail("A refused deletion must not reach profile storage") },
+                activeSubscriptionEnds: { isWalletOpen.withLock { $0 } ? [nil] : [] }
+            )
+            manager.publicKey = "pubky" + String(repeating: "y", count: 52)
+            manager.authState = .authenticated
+            let session = try XCTUnwrap(manager.currentSession)
+
+            do {
+                try await manager.performProfileDeletion { try await manager.deleteProfile(expectedSession: session) }
+                XCTFail("Expected the deletion to be refused")
+            } catch {
+                XCTAssertEqual(error as? PaykitContactsError, .activeSubscription(endsAt: nil))
+            }
+
+            XCTAssertEqual(manager.currentSession, session)
         }
     }
 
@@ -2245,6 +2304,34 @@ final class PubkyProfileManagerTests: XCTestCase {
         await waiting.value
         XCTAssertEqual(manager.publicKey, "restored-identity")
         XCTAssertFalse(manager.isRestoringSession)
+    }
+
+    @MainActor
+    func testAContactChangeWithoutASessionSaysWhy() async {
+        let manager = RecoveryProfileManager()
+        let app = AppViewModel()
+        ToastWindowManager.shared.hideToast()
+        defer { ToastWindowManager.shared.hideToast() }
+        var shownToasts: [String] = []
+        let subscription = ToastWindowManager.shared.$currentToast.compactMap { $0 }.sink { shownToasts.append($0.title) }
+        defer { subscription.cancel() }
+
+        XCTAssertNil(app.sessionForContactChange(manager))
+        XCTAssertEqual(shownToasts, [t("pubky_auth__no_identity")])
+
+        let (stream, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        manager.scheduleInitializationAfterRestore {
+            for await _ in stream {}
+            return .restored(publicKey: "restored-identity")
+        }
+        XCTAssertNil(app.sessionForContactChange(manager))
+        XCTAssertEqual(shownToasts.last, t("profile__choice_loading_profile"))
+
+        release.finish()
+        await manager.initialize { .noSession }
+        XCTAssertEqual(app.sessionForContactChange(manager)?.session.publicKey, "restored-identity")
+        XCTAssertEqual(shownToasts.count, 2)
     }
 
     @MainActor
@@ -5413,6 +5500,50 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertNil(store[KeychainEntryType.paykitSession.storageKey])
         XCTAssertNil(store[KeychainEntryType.pubkySecretKey.storageKey])
         XCTAssertTrue(didRemoveSharedRecords)
+    }
+
+    func testRestoreSessionBackupStateFailsWhileCredentialsItReplacesStay() async throws {
+        let cases: [(backup: PubkySessionBackupV1?, failure: String)] = [
+            (nil, "session"), (nil, "secret"), (nil, "shared"),
+            (PubkySessionBackupV1(kind: .localSeed), "secret"), (PubkySessionBackupV1(kind: .localSeed), "session"),
+        ]
+        for (backup, failure) in cases {
+            let store = makeKeychainStore(
+                mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                paykitSession: "stale-session", pubkySecretKey: "stale-secret"
+            )
+            do {
+                try await PubkyProfileManager.restoreSessionBackupState(
+                    backup,
+                    loadKeychainString: { store[$0.storageKey] },
+                    persistKeychainString: { _, _ in
+                        if failure == "secret" {
+                            throw Bitkit.KeychainError.failedToSave
+                        }
+                    },
+                    deleteKeychainValue: { key in
+                        if key.storageKey == KeychainEntryType.paykitSession.storageKey ? failure == "session" : failure == "secret" {
+                            throw Bitkit.KeychainError.failedToDelete
+                        }
+                    },
+                    removeOwnSharedRecords: {
+                        if failure == "shared" {
+                            throw Bitkit.KeychainError.failedToDelete
+                        }
+                    },
+                    forgetSessionAccess: {},
+                    signInWithSecretKey: { _ in
+                        XCTFail("No sign-in beside another profile's credentials")
+                        return "unused-session"
+                    },
+                    activateRestoredIdentity: { _ in XCTFail("The restored identity isn't in place") }
+                )
+                XCTFail("Expected the restore to fail: \(failure)")
+            } catch {
+                XCTAssertTrue(error is Bitkit.KeychainError, "\(error)")
+                XCTAssertTrue(BackupRestoreFailurePolicy.isFatal(.metadata, error: error), "The restore runs again")
+            }
+        }
     }
 
     func testRestoreSessionBackupStateForLegacyExternalSessionClearsCredentials() async throws {

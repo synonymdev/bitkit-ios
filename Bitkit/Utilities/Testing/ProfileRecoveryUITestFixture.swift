@@ -55,6 +55,7 @@
             .environmentObject(contacts)
             .environment(\.copiedPopupDuration, .seconds(120))
             .preferredColorScheme(.dark)
+            .task { await profile.restoreUnderAlert() }
             .onReceive(ToastWindowManager.shared.$currentToast) { toast in
                 guard toast != nil else { return }
                 // Holds each toast until the test drags it away, since one query on CI can outlast its auto-hide.
@@ -91,8 +92,15 @@
             true
         }
 
+        /// Shows the cached name until the session is back, and brings it back while the Disconnect alert is open.
+        private let restoresUnderAlert = ProcessInfo.processInfo.arguments.contains("-profile-restore-under-alert")
+
+        override var cachedProfilePreview: PubkyProfile? {
+            restoresUnderAlert ? Self.savedProfile : nil
+        }
+
         override var profileForDisplay: PubkyProfile? {
-            profile ?? Self.savedProfile
+            profile ?? (restoresUnderAlert ? nil : Self.savedProfile)
         }
 
         override var publicKeyForDisplay: String? {
@@ -105,6 +113,7 @@
         ) async {}
 
         override func loadProfile() async {
+            guard !restoresUnderAlert else { return }
             let operation = beginOperation("load")
             guard hasLoaded else {
                 record("\(operation) skipped initial load")
@@ -137,6 +146,26 @@
             isDisconnectPending = false
             record("\(operation) ended")
             throw PubkyServiceError.sessionNotActive
+        }
+
+        func restoreUnderAlert() async {
+            guard restoresUnderAlert else { return }
+            while !Self.isAlertOpen {
+                guard await (try? Task.sleep(for: .milliseconds(200))) != nil else { return }
+            }
+            guard await (try? Task.sleep(for: .seconds(2))) != nil else { return }
+            restoreSession()
+            profile = Self.savedProfile
+        }
+
+        private static var isAlertOpen: Bool {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).contains { window in
+                var controller = window.rootViewController
+                while let presented = controller?.presentedViewController {
+                    controller = presented
+                }
+                return controller is UIAlertController
+            }
         }
 
         func restoreSession() {

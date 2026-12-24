@@ -8,7 +8,6 @@ struct AppUpdateTimedSheet: TimedSheetItem {
     let sheetItem: any SheetItem = AppUpdateSheetItem()
 
     private let appViewModel: AppViewModel
-    private let appUpdateService = AppUpdateService.shared
 
     /// App update constants
     static let ASK_INTERVAL: TimeInterval = 12 * 60 * 60 // 12 hours - how long this prompt will not show after user dismisses
@@ -20,7 +19,7 @@ struct AppUpdateTimedSheet: TimedSheetItem {
     @MainActor
     func shouldShow() async -> Bool {
         Self.shouldShow(
-            update: appUpdateService.availableUpdate,
+            update: AppUpdateService.shared.availableUpdate,
             ignoreTimestamp: appViewModel.appUpdateIgnoreTimestamp,
             now: Date().timeIntervalSince1970,
             isE2E: Env.isE2E
@@ -28,7 +27,7 @@ struct AppUpdateTimedSheet: TimedSheetItem {
     }
 
     /// Pure eligibility check, extracted so it can be unit-tested without an `AppViewModel` or the shared service.
-    static func shouldShow(update: AppUpdateInfo?, ignoreTimestamp: TimeInterval, now: TimeInterval, isE2E: Bool) -> Bool {
+    static func shouldShow(update: AppUpdate?, ignoreTimestamp: TimeInterval, now: TimeInterval, isE2E: Bool) -> Bool {
         // Don't show in e2e test environment
         guard !isE2E else {
             return false
@@ -39,13 +38,7 @@ struct AppUpdateTimedSheet: TimedSheetItem {
             return false
         }
 
-        // Don't show if no update is available
-        guard let update else {
-            return false
-        }
-
-        // Don't show critical updates through timed sheets; they're handled at the top level in AppScene
-        return !update.critical
+        return update == .optional
     }
 
     func onShown() {

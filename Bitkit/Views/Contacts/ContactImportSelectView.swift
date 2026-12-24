@@ -169,10 +169,11 @@ struct ContactImportSelectView: View {
 
         isImporting = true
         defer { isImporting = false }
+        let token = contactsManager.importGeneration
 
         do {
             try await contactsManager.importContacts(contacts: selected)
-            if contactsManager.completePendingImport() {
+            if contactsManager.completePendingImport(token: token) {
                 navigation.path = [.payContacts]
             }
         } catch is CancellationError {

@@ -402,8 +402,8 @@ enum Env {
     /// Fee rates base; bitkit-core appends `/info`.
     static var blocktankClientServer: String {
         switch network {
-        case .bitcoin: "https://api1.blocktank.to/api"
-        default: "https://bitkit.stag0.blocktank.to/rates"
+        case .bitcoin: "https://rates.bitkit.to/api"
+        default: "https://rates.staging.bitkit.to/api"
         }
     }
 
@@ -427,10 +427,10 @@ enum Env {
 
     static var btcRatesServer: String {
         switch network {
-        case .bitcoin: "https://api1.blocktank.to/api/fx/rates/btc"
-        case .signet: "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
-        case .testnet: "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
-        case .regtest: "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
+        case .bitcoin: "https://rates.bitkit.to/api/fx/rates/btc"
+        case .signet: "https://rates.staging.bitkit.to/api/fx/rates/btc"
+        case .testnet: "https://rates.staging.bitkit.to/api/fx/rates/btc"
+        case .regtest: "https://rates.staging.bitkit.to/api/fx/rates/btc"
         }
     }
 
@@ -568,7 +568,7 @@ enum Env {
     static var updaterUrl: String {
         isE2E
             ? "https://github.com/synonymdev/bitkit-e2e-tests/releases/download/updater/release.json"
-            : "https://github.com/synonymdev/bitkit/releases/download/updater/release.json"
+            : "https://github.com/synonymdev/bitkit/releases/download/updater-v2/release.json"
     }
 
     static let termsOfServiceUrl = "https://www.bitkit.to/terms-of-use"

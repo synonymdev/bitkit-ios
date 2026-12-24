@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-17
+
+### Added
+- You can now add a Blockstream Jade by scanning its QR code, then check addresses and sign payments with it by QR codes, with no Bluetooth or USB link. #1628
+- Bitkit can pay a USDT address from Spending: choose Spending under Pay from when reviewing the payment. #1631
+
+### Changed
+- Paykit Server accounts and other extra wallets sync on their own schedule, so they no longer slow down wallet sync. #1588
+- Display titles now auto-size to preserve explicit line breaks and prevent mid-word wrapping while keeping empty-state multi-word phrases at full size and balance displays fixed. #1623
+
+### Removed
+- Bitkit no longer checks Blocktank for channel orders or backs them up, and the Connection Receipts backup row is gone; past orders still show in connection details. #1605
+
+### Fixed
+- Unnamed contacts now show a shortened public key without the pubky prefix. #912
+- Fixed the Send sheet waiting for the Lightning node before you can pick a recipient, and before you can enter the amount of an invoice your spending balance can pay. #1578
+- Matched the Found hardware wallet step copy to the design. #1590
+- Matched the side padding of the hardware wallet connect sheets to the design. #1591
+- Replaced the Jade artwork with the design's, tilted 45° on every screen that shows it. #1592
+- Showed the design's four-device illustration on the hardware wallet intro. #1593
+- Hardware wallet screens now show the design's angled Trezor. #1595
+- Tags and payment notes added on two devices with the same wallet are now kept in the backup instead of one device overwriting the other. #1596
+- Deleting a contact now shows progress and returns to Contacts once it is done. #1599
+- The hardware wallet Paired step no longer says funds were found when the balance is 0. #1615
+- The hardware wallet sign screen no longer leaves one character of the address on its own line. #1616
+- Addresses no longer show an x between two digits as a multiplication sign. #1618
+- A wallet start interrupted by leaving the app, or failed on a connection error, now recovers without reopening the app, and App Status no longer shows the Bitcoin node as connecting while the Lightning node starts. #1620
+- Retrying a failed Lightning payment now resets the routing scores only once the Lightning node has stopped, and a reset that cannot reach the backup server no longer blocks the wallet from starting. #1621
+- Receiving over Lightning no longer waits for the Lightning node to start when Spark can receive the payment. #1624
+- Fixed payment codes that carry only a Lightning invoice or LNURL, such as Numo's, not opening when scanned or pasted, and payments going through for payment codes with a required parameter Bitkit does not support. #1632
+- While a Jade connects and waits for its PIN, the hardware wallet sheet shows a spinner beside Cancel, matching Android. #1661
+- Resetting the Lightning network graph now also removes the copy kept in the wallet's remote store, and stale routing data is cleared once per wallet. #1663
+- A wallet created or restored right after a wipe, without restarting the app, is no longer pointed at the wiped wallet's backup store by an id or a backup connection left from that wallet. #1664
+- Wallet startup and restore no longer skip an unused Bitcoin receive address when receive refreshes overlap. #1671
+- Tags added on two devices with the same wallet no longer move onto an earlier payment to a reused address. #1678
+- Localized Jade QR mode, Bitcoin account selection, and USDT payments from Spending. #1685
+- Bitkit log files no longer grow without limit. #1687
+- The on-chain send review no longer waits for the wallet to finish syncing before Swipe to Pay is ready. #1692
+- A wallet used on two phones keeps both phones' transfers, Paykit spends and receipts in its backup, instead of the last phone's copy replacing the other. #1699
+
+
+
+
+
+
+
 ## [3.2.0] - 2026-12-04
 
 ### Added
@@ -448,7 +494,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix keyboard and UI issues in the calculator widget #513
 - Preserve msat precision for LNURL pay, withdraw callbacks and bolt11 #512
 
-[Unreleased]: https://github.com/synonymdev/bitkit-ios/compare/v3.2.0-rc4...HEAD
+[Unreleased]: https://github.com/synonymdev/bitkit-ios/compare/v3.2.1...HEAD
+[3.2.1]: https://github.com/synonymdev/bitkit-ios/compare/v3.2.0-rc4...v3.2.1
 [3.2.0]: https://github.com/synonymdev/bitkit-ios/compare/v3.1.1...v3.2.0-rc4
 [3.1.1]: https://github.com/synonymdev/bitkit-ios/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/synonymdev/bitkit-ios/compare/v3.0.1...v3.1.0
