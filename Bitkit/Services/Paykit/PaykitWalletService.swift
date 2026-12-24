@@ -227,10 +227,10 @@ final class PaykitWalletService: Sendable {
     }
 
     /// For a wallet that is enrolled, which opens without the session too. At launch `checkSession` asks once it is restored.
-    static func askForSession(secretKeyHex: String) async throws {
-        try await PubkySessionService.shared.configureClient()
-        guard await !PubkySessionService.shared.isFirstRestoreRunning else { return }
-        _ = try await hasSession { try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }
+    static func askForSession(secretKeyHex: String, _ sessions: PubkySessionService = .shared) async throws {
+        try await sessions.configureClient()
+        guard await !sessions.isFirstRestoreRunning else { return }
+        _ = try await hasSession { try await sessions.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }
     }
 
     /// Whether `ensure` found the session. Throws only an answer that there is none: it is another identity's, was refused or signed
