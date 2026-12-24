@@ -2886,6 +2886,24 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testWhatWasReadDuringAFlushIsReadAnewAfterItAlsoWhenItFails() async throws {
+        for error in [nil, URLError(.timedOut)] {
+            let wallet = FeedWallet(flushError: error)
+            wallet.holdsFlushes = true
+            let requests = requests(of: wallet)
+            try await whileTheFeedRuns(wallet) {
+                try await waitUntil { wallet.flushCount == 1 }
+                _ = try await requests.incomingRequests()
+                let reads = wallet.count(of: "requests")
+
+                wallet.releaseFlushes()
+                try await Task.sleep(for: .milliseconds(100))
+                _ = try await requests.incomingRequests()
+                XCTAssertEqual(wallet.count(of: "requests"), reads + 1, "Fails: \(error != nil)")
+            }
+        }
+    }
+
     /// What Paykit queued in a read, or left over in the last pass, has no other way out.
     func testEachReadSendsWhatWaitsAlsoAfterAPassThatFailed() async throws {
         let wallet = FeedWallet(flushError: URLError(.notConnectedToInternet))
@@ -3658,11 +3676,11 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     override func flush() async throws {
         flushes.withLock { $0 += 1 }
         calls.withLock { $0.append("flush") }
-        if let flushError {
-            throw flushError
-        }
         if holdsFlushes {
             await Task { [flushEnds] in for await _ in flushEnds.stream {} }.value
+        }
+        if let flushError {
+            throw flushError
         }
     }
 

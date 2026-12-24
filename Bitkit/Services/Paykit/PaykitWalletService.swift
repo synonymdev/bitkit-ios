@@ -1040,7 +1040,7 @@ final class PaykitWalletService: Sendable {
         guard !PaykitWalletPause.shared.stands else { return }
         _ = await withDeadline(flushLimit) {
             do {
-                try await wallet.flush()
+                try await PaykitWalletReads.shared.changing { try await wallet.flush() }
             } catch WalletError.Closed {
                 // Closing the wallet ends it, and the next start sends what is left.
             } catch {
