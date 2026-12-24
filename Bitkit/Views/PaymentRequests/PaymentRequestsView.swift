@@ -427,7 +427,8 @@ struct PaymentRequestsView: View {
                     PaymentRequestsLoadingView()
                 }
             } else {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                // Not lazy: with VoiceOver on, a lazy stack can lay itself out without end when a sheet opens over it.
+                VStack(alignment: .leading, spacing: 16) {
                     if !paymentRequests.active.isEmpty {
                         CaptionMText(t("wallet__payment_requests").localizedUppercase, textColor: .white64)
                         ForEach(paymentRequests.active) { request in
