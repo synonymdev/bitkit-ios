@@ -1605,9 +1605,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             },
             acknowledge: { try await wallet.acknowledgePaymentOutcome(outcome: $0) }
         )
+        // Also for those handled before one fails.
+        defer {
+            storeChanged()
+            notifyChanged()
+        }
         try await handler.handle(outcomes)
-        storeChanged()
-        notifyChanged()
     }
 
     /// What this wallet sold. The identity's other apps, such as a shop, sell under a label and credit their own payments;
