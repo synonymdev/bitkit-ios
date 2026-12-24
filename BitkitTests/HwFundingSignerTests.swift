@@ -480,6 +480,27 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(told, [false, false, true], "Only the second one may have reached a server")
     }
 
+    func testAPaymentIsToldWhenTheTransactionBeforeCannotBeRead() async throws {
+        _ = try storeCorruptRetainedSend()
+        let coordinator = makeCoordinator(
+            walletId: "jade:wallet", funding: MockHwFunding(), connecting: MockHwConnecting(), retainedSends: HwRetainedSendService()
+        )
+        coordinator.consentToNewSignature(address: "bc1qtest", sats: 42000)
+        var told: [Bool] = []
+
+        await assertThrowsAsync {
+            _ = try await coordinator.signAndBroadcast(
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                broadcast: { _, wasHandedOver in
+                    told.append(wasHandedOver)
+                    throw MockHwFunding.TestError()
+                }
+            )
+        }
+
+        XCTAssertEqual(told, [true], "It may have been the same one")
+    }
+
     func testCoordinatorRetriesPreparationFailureBeforeBroadcast() async throws {
         let funding = MockHwFunding()
         let manager = HwWalletManager()

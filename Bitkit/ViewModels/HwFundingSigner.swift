@@ -769,7 +769,8 @@ final class HwSendCoordinator {
                     let result: HwFundingBroadcastResult
                     if let broadcast {
                         do { try checkCurrent() } catch { throw PreparedOnchainSendNotSubmitted(underlying: error) }
-                        result = try await broadcast(signed, isRetry)
+                        // A record that couldn't be read may have held these bytes too.
+                        result = try await broadcast(signed, isRetry || retainOutcome == .replacedCorruptEntry)
                     } else {
                         result = try await signer.broadcastSignedFunding(signed) { try checkCurrent() }
                     }
