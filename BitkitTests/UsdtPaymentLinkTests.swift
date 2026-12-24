@@ -9,18 +9,23 @@ final class UsdtPaymentLinkTests: XCTestCase {
         "ethereum:\(usdtToken)@42161/transfer?address=\(recipient)"
     }
 
+    private func assertOpensPayment(_ input: String, amount: String, line: UInt = #line) throws {
+        guard case let .usdtPayment(send)? = try resolveUsdtPaymentRoute(input: input, isEnabled: true) else {
+            return XCTFail("Expected a USDT payment", line: line)
+        }
+        XCTAssertEqual(send.recipient, recipient, line: line)
+        XCTAssertEqual(send.amount, amount, line: line)
+    }
+
     func testPaymentLinkPreservesOptionalAtomicAmount() throws {
-        XCTAssertEqual(try resolveUsdtPaymentRoute(input: uri, isEnabled: true), .usdtPayment(recipient: recipient, amount: ""))
-        XCTAssertEqual(try resolveUsdtPaymentRoute(input: " \(uri)&uint256=10001\n", isEnabled: true),
-                       .usdtPayment(recipient: recipient, amount: "0.010001"))
-        XCTAssertEqual(try resolveUsdtPaymentRoute(input: uri.replacingOccurrences(of: "ethereum:", with: "ETHEREUM:"), isEnabled: true),
-                       .usdtPayment(recipient: recipient, amount: ""))
+        try assertOpensPayment(uri, amount: "")
+        try assertOpensPayment(" \(uri)&uint256=10001\n", amount: "0.010001")
+        try assertOpensPayment(uri.replacingOccurrences(of: "ethereum:", with: "ETHEREUM:"), amount: "")
     }
 
     func testBareEvmAddressOpensUsdtWithoutAnAmount() throws {
         for input in [recipient, recipient.lowercased(), " \(recipient)\n"] {
-            XCTAssertEqual(try resolveUsdtPaymentRoute(input: input, isEnabled: true),
-                           .usdtPayment(recipient: recipient, amount: ""))
+            try assertOpensPayment(input, amount: "")
         }
         for input in ["0x1234", "0x" + String(repeating: "g", count: 40), usdtToken] {
             XCTAssertThrowsError(try resolveUsdtPaymentRoute(input: input, isEnabled: true), input)
@@ -34,8 +39,7 @@ final class UsdtPaymentLinkTests: XCTestCase {
         UserDefaults.standard.set(UsdtPreference.disabled.rawValue, forKey: UsdtPreference.key)
         XCTAssertFalse(UsdtPreference.isEnabled())
         for (input, amount) in [(uri + "&uint256=10001", "0.010001"), (recipient, "")] {
-            XCTAssertEqual(try resolveUsdtPaymentRoute(input: input, isEnabled: true),
-                           .usdtPayment(recipient: recipient, amount: amount))
+            try assertOpensPayment(input, amount: amount)
             for enabled in [false, true] {
                 let clipboardSupported = await ClipboardPromptValidator.isSupportedURI(
                     input, isUsdtEnabled: enabled

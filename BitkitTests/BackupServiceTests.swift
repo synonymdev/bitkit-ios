@@ -1233,26 +1233,15 @@ final class BackupServiceTests: XCTestCase {
     }
 
     func testAutomaticBackupDoesNotRepeatUnrelatedFailures() async throws {
-        let firstAttempts = expectation(description: "Scheduled backups attempted")
-        firstAttempts.expectedFulfillmentCount = 6
-        let repeatedAttempt = expectation(description: "Unrelated failure retried")
-        repeatedAttempt.isInverted = true
-        var services: [(BackupService, BackupCategory)] = []
-        var suites: [(UserDefaults, String)] = []
-        defer { suites.forEach { $0.0.removePersistentDomain(forName: $0.1) } }
         for category in [BackupCategory.wallet, .settings] {
             for failure in 0 ..< 3 {
-                let suite = "BackupServiceTests.\(UUID().uuidString)"
-                let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-                suites.append((defaults, suite))
+                let defaults = try makeIsolatedDefaults()
+                let gate = BackupDelayGate()
+                let waiting = expectation(description: "Scheduled \(category) backup for failure \(failure)")
                 var attempts = 0
-                let service = BackupService(defaults: defaults, backupData: { _ in
+                var uploads = 0
+                let backupData: (BackupCategory) async throws -> Data = { _ in
                     attempts += 1
-                    if attempts == 1 {
-                        firstAttempts.fulfill()
-                    } else {
-                        repeatedAttempt.fulfill()
-                    }
                     if failure == 0 {
                         throw PubkyServiceError.identityChanged
                     }
@@ -1260,19 +1249,42 @@ final class BackupServiceTests: XCTestCase {
                         throw OnchainSendAttemptError.unresolved
                     }
                     return Data("snapshot".utf8)
-                }, uploadBackup: { _, _ in throw URLError(.notConnectedToInternet) })
-                services.append((service, category))
+                }
+                let upload: (String, Data) async throws -> Void = { _, _ in
+                    uploads += 1
+                    throw URLError(.notConnectedToInternet)
+                }
+                let delay: () async throws -> Void = {
+                    guard await gate.isHeld else {
+                        XCTFail("Unrelated failure scheduled another backup")
+                        throw CancellationError()
+                    }
+                    await gate.wait(started: waiting)
+                }
+                let retry: (UInt64) async throws -> Void = { _ in
+                    XCTFail("Unrelated failure scheduled a temporary failure retry")
+                    throw CancellationError()
+                }
+                let service = BackupService(
+                    defaults: defaults, backupData: backupData, uploadBackup: upload,
+                    waitForBackupDelay: delay, waitForTemporaryFailureDelay: retry
+                )
                 service.markBackupRequired(category: category)
-            }
-        }
 
-        await fulfillment(of: [firstAttempts], timeout: 8)
-        await fulfillment(of: [repeatedAttempt], timeout: 6)
-        for (service, category) in services {
-            XCTAssertTrue(service.getBackupStatus(category: category).isRequired)
-            XCTAssertFalse(service.getBackupStatus(category: category).running)
-            service.setWiping(true)
-            await service.stopObservingBackups()
+                await fulfillment(of: [waiting], timeout: 8)
+                let job = await service.scheduledBackupTask(for: category)
+                XCTAssertNotNil(job)
+                await gate.release()
+                await job?.value
+                let followup = await service.scheduledBackupTask(for: category)
+                XCTAssertNil(followup)
+                XCTAssertEqual(attempts, 1)
+                XCTAssertEqual(uploads, failure == 2 ? 1 : 0)
+                XCTAssertTrue(service.getBackupStatus(category: category).isRequired)
+                XCTAssertFalse(service.getBackupStatus(category: category).running)
+                service.setWiping(true)
+                await service.stopObservingBackups()
+            }
         }
     }
 
