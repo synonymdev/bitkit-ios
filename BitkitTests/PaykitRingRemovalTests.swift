@@ -76,6 +76,8 @@ final class PaykitRingRemovalTests: XCTestCase {
         XCTAssertTrue(try PaykitRingRemoval.stands(for: Self.ring.pubky, store: next))
         XCTAssertFalse(try PaykitRingRemoval.stands(for: Self.otherPubky, store: next))
         XCTAssertFalse(try PaykitRingRemoval.stands(for: nil, store: next))
+        XCTAssertNil(next.state?.ringSession)
+        XCTAssertEqual(next.state?.isRingApproved, true)
 
         next.save(marker(appId: 5))
         XCTAssertFalse(try PaykitRingRemoval.stands(for: Self.pubky, store: next), "Ring approved Bitkit again, under a new App ID")
