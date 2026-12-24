@@ -226,6 +226,13 @@ final class PaykitWalletService: Sendable {
         feedReads.sessionMissing()
     }
 
+    /// For a wallet that is enrolled, which opens without the session too. At launch `checkSession` asks once it is restored.
+    static func askForSession(secretKeyHex: String) async throws {
+        try await PubkySessionService.shared.configureClient()
+        guard await !PubkySessionService.shared.isFirstRestoreRunning else { return }
+        _ = try await hasSession { try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }
+    }
+
     /// Whether `ensure` found the session. Throws only an answer that there is none: it is another identity's, was refused or signed
     /// out, or can't do what the Dispatch needs. Anything else, such as no connection, a homeserver in trouble or a locked keychain,
     /// says nothing about it, so the wallet stays open and the next start asks again.
@@ -344,7 +351,7 @@ final class PaykitWalletService: Sendable {
     /// The endpoints of an identity that leaves are withdrawn first, as 3.2.0 did, since payers could otherwise keep paying
     /// them. With no wallet open the one installed for it opens for that and the payment lists alone. That signs with the Pubky
     /// session, so it runs before the session goes, and once no start can open another wallet. It gets the time
-    /// `remoteCleanup` has left; a wipe passes the one its other remote steps share.
+    /// `remoteCleanup` has left; a wipe passes the one its other remote steps share. The session Pubky Ring granted goes after it.
     func shutdown(identityLeaves: Bool, remoteCleanup: RemoteCleanup? = nil) async {
         await shutdown(identityLeaves: identityLeaves, appLeaves: false, remoteCleanup: remoteCleanup)
     }
@@ -390,6 +397,9 @@ final class PaykitWalletService: Sendable {
                 } ?? nil
             }
         }, then: {
+            if identityLeaves {
+                Self.endRingSession()
+            }
             if appLeaves {
                 try Self.removeLeftStore(of: identity)
             }
@@ -397,6 +407,23 @@ final class PaykitWalletService: Sendable {
         let stoodStill = PaykitWalletPause.shared.stands
         await Self.forgetIdentityState()
         return stoodStill
+    }
+
+    /// The session goes from this phone at once, so the wallet's next opening writes through the identity's own one, which needs
+    /// no approval in Ring. The server is told beside it, as nobody waits for that.
+    private static func endRingSession() {
+        do {
+            guard let session = try KeychainPaykitEnrollmentStateStore().endRingSession() else { return }
+            Task.detached {
+                do {
+                    try await PaykitRingWallet.revoke(session)
+                } catch {
+                    Logger.warn("The session Pubky Ring granted not ended: \(describe(error))", context: context)
+                }
+            }
+        } catch {
+            Logger.warn("The session Pubky Ring granted not forgotten: \(describe(error))", context: context)
+        }
     }
 
     /// The identity's reminders and the allowance state kept in memory go with it; the requests screens, the header's
@@ -897,11 +924,7 @@ final class PaykitWalletService: Sendable {
         ))
         try attempt.check()
         if Self.isEnrolled(state, identity: identity, databaseExists: databaseExists) {
-            // At launch `checkSession` asks once the session is restored.
-            try await PubkySessionService.shared.configureClient()
-            if await !PubkySessionService.shared.isFirstRestoreRunning {
-                _ = try await hasSession { try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }
-            }
+            try await askForSession(secretKeyHex: secretKeyHex)
         } else {
             try await PubkySessionService.shared.ensureDispatchSession(secretKeyHex: secretKeyHex)
         }
@@ -1301,6 +1324,7 @@ final class PaykitWalletService: Sendable {
     private static func keepRemoval(of wallet: NativeWallet) async throws -> Bool {
         let appId = try await wallet.appId()
         await shared.ringSignIn.end(appId: appId)
+        PaykitWalletRequests.shared.appWasRemoved(appId)
         if AdoptedPubkyReference.current == nil {
             guard try KeychainPaykitEnrollmentStateStore().enrollAnew(insteadOf: appId) else { return false }
             Logger.warn("This app was removed from its identity, enrolling a new one", context: context)

@@ -679,35 +679,41 @@ class PubkyProfileManager: ObservableObject {
             return
         }
 
-        setProfileSetupPending(false)
-        try await Self.completeIdentityCreation(
-            loadStoredSecretKey: loadStoredSecretKey,
-            signIn: { secretKeyHex in
-                try await Task.detached {
-                    _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex)
-                    return try Self.publicKeyFromSecretKey(secretKeyHex)
-                }.value
-            },
-            signUp: {
-                let (publicKey, secretKeyHex) = try await self.deriveKeys()
-                try await Task.detached { try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: secretKeyHex) }.value
-                return publicKey
-            },
-            createProfile: { publicKey in
-                try await self.createProfile(
-                    publicKey: publicKey,
-                    name: name,
-                    bio: bio,
-                    links: links,
-                    tags: tags,
-                    existingImageUrl: existingImageUrl,
-                    baseRevision: baseRevision,
-                    baseTagsUnread: baseTagsUnread,
-                    avatarImage: avatarImage
-                )
-            },
-            discardSessionAccess: { await self.discardAbandonedSession() }
-        )
+        // The wallet opens as soon as the sign-up is done, and its endpoints wait until the profile is stored.
+        setProfileSetupPending(true)
+        do {
+            try await Self.completeIdentityCreation(
+                loadStoredSecretKey: loadStoredSecretKey,
+                signIn: { secretKeyHex in
+                    try await Task.detached {
+                        _ = try await PubkyService.signIn(secretKeyHex: secretKeyHex)
+                        return try Self.publicKeyFromSecretKey(secretKeyHex)
+                    }.value
+                },
+                signUp: {
+                    let (publicKey, secretKeyHex) = try await self.deriveKeys()
+                    try await Task.detached { try await PubkySignUp.shared.signUpOrSignIn(secretKeyHex: secretKeyHex) }.value
+                    return publicKey
+                },
+                createProfile: { publicKey in
+                    try await self.createProfile(
+                        publicKey: publicKey,
+                        name: name,
+                        bio: bio,
+                        links: links,
+                        tags: tags,
+                        existingImageUrl: existingImageUrl,
+                        baseRevision: baseRevision,
+                        baseTagsUnread: baseTagsUnread,
+                        avatarImage: avatarImage
+                    )
+                },
+                discardSessionAccess: { await self.discardAbandonedSession() }
+            )
+        } catch {
+            setProfileSetupPending(false)
+            throw error
+        }
 
         Self.publishOwnSharedRecord()
     }

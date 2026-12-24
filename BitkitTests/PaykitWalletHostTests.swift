@@ -837,12 +837,19 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(stateStore.state, before)
         XCTAssertEqual(steps.calls, [.restore])
 
+        // Also once a sign-out ended the session Ring granted.
+        XCTAssertEqual(try stateStore.endRingSession(), before?.ringSession)
+        let signedOut = stateStore.state
+        try await flow(steps, stateStore).takeBack(stored)
+        XCTAssertEqual(stateStore.state, signedOut)
+        XCTAssertEqual(steps.calls, [.restore, .restore])
+
         let other = PaykitStoreBackup.Store(appId: Data([0xC2]), cursor: stored.cursor, data: stored.data)
         do {
             try await flow(steps, stateStore).takeBack(other)
             XCTFail("expected no restore of another app")
         } catch is PaykitTakeBack.NoBackup {}
-        XCTAssertEqual(steps.calls, [.restore])
+        XCTAssertEqual(steps.calls, [.restore, .restore])
     }
 
     func testARestoredWalletThatWasNotReadYetIsKeptAndReadAgain() async throws {

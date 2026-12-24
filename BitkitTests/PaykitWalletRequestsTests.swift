@@ -3657,6 +3657,58 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(activity: [[payee(1, hash: order.requestHash, status: status, stoppedBy: stoppedBy)]])
     }
 
+    func testARequestKeepsTheAppThatSentItAndASubscriptionDoesNot() async throws {
+        await wallet.set(sendResult: .success(queued))
+        let host = host()
+
+        _ = try await host.sendRequest(to: key(2).publicKey, sats: 1500, note: "Coffee", expiresAt: nil, endpoints: Self.ownEndpoints)
+        _ = try await host.sendSubscription(proposal(), to: key(2).publicKey)
+
+        XCTAssertEqual(orders.saved.map(\.appId), [Data([7]), nil])
+    }
+
+    func testTheOpenRequestsOfARemovedAppEndWithIt() {
+        func order(_ status: PaykitSentRequest.Status = .requested, app: UInt8? = 4, expiresAt: Date? = nil) -> PaykitSentRequest {
+            var order = sentOrder(status: status, expiresAt: expiresAt)
+            order.appId = app.map { Data([$0]) }
+            return order
+        }
+        var paid = order()
+        paid.paidAtMs = 1
+        var unclear = order(.sending)
+        unclear.requestHash = nil
+        let expired = order(expiresAt: paidAt)
+        let kept = [
+            order(app: 5), order(app: nil), order(.accepted), order(.proofReceived), order(.paid), order(.declined), order(.failed),
+            paid, unclear, expired,
+        ]
+        orders = PaykitMemorySentRequests([order(), order(.sending)] + kept)
+
+        host(now: { [paidAt] in paidAt }).appWasRemoved(Data([4]))
+
+        XCTAssertEqual(orders.saved.prefix(2).map(\.status), [.cancelled, .cancelled])
+        XCTAssertEqual(Array(orders.saved.dropFirst(2)), kept)
+    }
+
+    /// The identity's next app reads the same record, which says requested until the payer's proof is there.
+    func testARequestThatEndedWithItsAppStaysCanceledUntilItWasPaid() async throws {
+        var order = sentOrder()
+        order.appId = Data([4])
+        await start(order, .requested)
+        let host = host()
+
+        host.appWasRemoved(Data([4]))
+        let backup = try XCTUnwrap(PaykitBackedUpRequest(XCTUnwrap(orders.saved.first)))
+        await host.afterReceive(wallet)
+
+        XCTAssertEqual(orders.saved.map(\.status), [.cancelled])
+        XCTAssertEqual(backup.status, .cancelled, "A later approval brings it back from the wallet backup")
+
+        await wallet.set(activity: [[payee(1, hash: order.requestHash, status: .receipted, attemptId: "a")]])
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.map(\.status), [.paid], "Paid before the app was removed")
+    }
+
     func testARequestPaidWithoutAProofShowsPaidAndIsCancelledAtThePayerAnHourLater() async {
         await start(sentOrder(), .requested)
         let clock = TestClock(paidAt.addingTimeInterval(60 * 60 - 1))
