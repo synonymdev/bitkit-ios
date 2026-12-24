@@ -187,7 +187,7 @@ final class PaykitStoreBackupsTests: XCTestCase {
 
     private func report(_ events: WalletEventData...) -> WalletReceiveReport {
         WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil,
+            generation: 1, sequence: 1, stopped: false, more: false, heldCursor: nil, sendersAwaited: 0,
             events: events.map { WalletEvent(id: nil, owners: [], data: $0) }, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,

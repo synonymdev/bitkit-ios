@@ -1483,7 +1483,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     private func report(more: Bool = false, events: [WalletEvent] = []) -> WalletReceiveReport {
         WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, events: events, applied: [],
+            generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, sendersAwaited: 0, events: events, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
             divergent: [], appRecordOwed: nil
@@ -4333,7 +4333,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             scopeKeysAwaited: Bool = false, keyEpochsAwaited: [UInt64] = [], accountGone: Bool = false
         ) -> PaykitFeedReadEnd {
             PaykitFeedReadEnd(WalletReceiveReport(
-                generation: 1, sequence: 1, stopped: stopped, more: more, heldCursor: nil, events: events, applied: [],
+                generation: 1, sequence: 1, stopped: stopped, more: more, heldCursor: nil, sendersAwaited: 0, events: events, applied: [],
                 heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
                 certificateRefused: refused, recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited,
                 keyEpochsAwaited: keyEpochsAwaited, accountGone: accountGone, divergent: [], appRecordOwed: nil

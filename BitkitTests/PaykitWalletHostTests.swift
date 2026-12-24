@@ -4986,7 +4986,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             throw receiveError
         }
         return WalletReceiveReport(
-            generation: 1, sequence: news.withLock { $0 }, stopped: isStopped, more: hasMore, heldCursor: nil, events: feed, applied: [],
+            generation: 1, sequence: news.withLock { $0 }, stopped: isStopped, more: hasMore, heldCursor: nil, sendersAwaited: 0,
+            events: feed, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: recordsUnlisted, scopeKeysAwaited: false, keyEpochsAwaited: [],
             accountGone: false, divergent: [], appRecordOwed: nil

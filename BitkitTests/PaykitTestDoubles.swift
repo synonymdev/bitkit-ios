@@ -184,6 +184,13 @@ final class PaykitFakeRefusal: PaymentRefusal, @unchecked Sendable {
     }
 }
 
+extension EndpointCandidate {
+    /// One from the payee's private list, for a payment without a request.
+    init(id: UInt32, identifier: String, payload: String) {
+        self.init(id: id, identifier: identifier, payload: payload, source: .privatePaymentList, paidFor: .unrequested)
+    }
+}
+
 /// A wallet failure with no Rust object behind it: every method is overridden, so none reaches the FFI.
 final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     private let fakeCode: String
