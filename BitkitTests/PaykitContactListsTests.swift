@@ -2182,6 +2182,32 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(publishedInAll, 1)
     }
 
+    func testWhoEverSentThisAppAListIsRememberedUntilAnotherAppOrIdentityTakesOver() async throws {
+        let (alice, bob, carol) = try (key(1), key(2), key(3))
+        func senders(_ lists: PaykitContactLists) -> [Bool] {
+            [alice, bob, carol].map { lists.hasSentList($0.publicKey) }
+        }
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        XCTAssertEqual(senders(lists), [false, false, false])
+
+        await lists.listsReceived(from: [alice.bytes], wallet)
+        await lists.listsReceived(from: [bob.bytes], wallet)
+        await lists.contactRemoved(bob.publicKey, wallet: wallet)
+        await lists.withdrawAll(wallet)
+        await lists.takenOver()
+        XCTAssertEqual(senders(makeLists()), [true, true, false], "Also once the app starts again")
+
+        let nextApp = try FakeWallet(identity: key(99).bytes, appId: Data([2]), contacts: [alice.bytes])
+        await lists.listsReceived(from: [carol.bytes], nextApp)
+        XCTAssertEqual(senders(lists), [false, false, true])
+
+        let nextIdentity = try FakeWallet(identity: key(98).bytes, appId: Data([2]), contacts: [alice.bytes])
+        await lists.listsReceived(from: [bob.bytes], nextIdentity)
+        XCTAssertEqual(senders(lists), [false, true, false])
+    }
+
     func testAnUnreadableFileCountsAsNoListsAndADeletedStoreForgetsThem() async throws {
         let alice = try key(1)
         try Data("not json".utf8).write(to: file)

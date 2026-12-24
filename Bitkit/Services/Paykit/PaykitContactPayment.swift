@@ -38,6 +38,8 @@ enum PaykitContactPayment: Equatable {
         } catch let error as WalletError where code(error) == "waiting_for_list" {
             refusal = error
         }
+        // A contact who never sent a list may not have added this wallet back. A later tap finds the one Paykit asked for now.
+        guard host.hasSentList(publicKey) else { throw refusal }
         for await _ in arrivals {
             do {
                 return try await ask()

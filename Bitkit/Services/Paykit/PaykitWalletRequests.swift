@@ -821,6 +821,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         try await isSavedContact(publicKey)
     }
 
+    func hasSentList(_ publicKey: String) -> Bool {
+        PaykitContactLists.shared.hasSentList(publicKey)
+    }
+
     /// Whether the contact is paid only at its private list now, as when it was saved since the review.
     private func isPaidPrivately(_ publicKey: String, amount: Amount) async throws -> Bool {
         guard try await isContact(publicKey) else { return false }
@@ -851,8 +855,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Tells whoever waits for a contact's list which ones a read of the feed brought.
     static func noteLists(in events: [WalletEvent]) {
-        for case let .inbox(.messageReceived(_, _, "paykit.private_payment_list", _, sender)) in events.map(\.data) {
+        for sender in listSenders(in: events) {
             NotificationCenter.default.post(name: listArrivedNotification, object: sender)
+        }
+    }
+
+    /// Whose private lists a read of the feed brought.
+    static func listSenders(in events: [WalletEvent]) -> [Data] {
+        events.compactMap {
+            guard case let .inbox(.messageReceived(_, _, "paykit.private_payment_list", _, sender)) = $0.data else { return nil }
+            return sender
         }
     }
 

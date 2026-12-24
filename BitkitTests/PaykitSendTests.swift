@@ -350,7 +350,7 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Paying a contact without a request
 
-    /// Paykit answers the same for a contact that never shared a list and for one whose list is used up or expired.
+    /// Who never sent a list may not have added this wallet back, so it isn't waited for.
     func testASavedContactWithoutAUsableListIsNeverAskedForItsPublicDetails() async throws {
         host.contacts = ["contact"]
         for (code, messageKey) in [
@@ -364,14 +364,28 @@ final class PaykitSendTests: XCTestCase {
             XCTAssertEqual(payment, .failure(messageKey: messageKey), code)
             XCTAssertEqual(host.contactAsks.map(\.isPublic), [false], code)
         }
-        XCTAssertEqual(host.waits, [PaykitContactPayment.listWait, PaykitContactPayment.listWait])
+        XCTAssertFalse(host.hasWaited)
     }
 
-    func testASavedContactOpensOnceItsListArrives() async throws {
+    func testASavedContactWhoseListIsUsedUpOrExpiredIsWaitedForAsOn32() async throws {
+        host.contacts = ["contact"]
+        host.listSenders = ["contact"]
+        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+
+        let payment = try await PaykitContactPayment.resolve("contact", includesUsdt: false, host: host)
+
+        XCTAssertEqual(payment, .failure(messageKey: "contacts__pay_private_link_pending"))
+        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false])
+        XCTAssertEqual(host.waits, [.seconds(12)])
+        XCTAssertTrue(host.hasWaited)
+    }
+
+    func testASavedContactOpensOnceItsNextListArrives() async throws {
         let shown = destinations[0]
         let hasArrived = OSAllocatedUnfairLock(initialState: false)
         let (arrivals, continuation) = AsyncStream<Void>.makeStream()
         host.contacts = ["contact"]
+        host.listSenders = ["contact"]
         host.arrivals = arrivals
         host.contactAnswer = { _, _ in
             guard hasArrived.withLock({ $0 }) else { throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
@@ -395,6 +409,7 @@ final class PaykitSendTests: XCTestCase {
     func testLeavingEndsTheWaitForASavedContactsList() async throws {
         let (arrivals, continuation) = AsyncStream<Void>.makeStream()
         host.contacts = ["contact"]
+        host.listSenders = ["contact"]
         host.arrivals = arrivals
         host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
         let host = host
@@ -753,8 +768,12 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
     var contacts: Set<String> = []
-    var arrivals = AsyncStream<Void> { $0.finish() }
+    var listSenders: Set<String> = []
+    /// What the host yields as the contact's lists arrive; the wait is over at once without it.
+    var arrivals: AsyncStream<Void>?
     private(set) var waits: [Duration] = []
+    /// Whether someone went on to wait for a list, not only noted since when.
+    private(set) var hasWaited = false
 
     struct ContactAsk: Equatable {
         let amount: Amount
@@ -773,7 +792,14 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func listArrivals(from _: String, within wait: Duration) -> AsyncStream<Void> {
         waits.append(wait)
-        return arrivals
+        return arrivals ?? AsyncStream(unfolding: { [weak self] in
+            self?.hasWaited = true
+            return nil
+        })
+    }
+
+    func hasSentList(_ publicKey: String) -> Bool {
+        listSenders.contains(publicKey)
     }
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {

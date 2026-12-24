@@ -70,6 +70,18 @@ struct PaykitContactListRecords: Codable, Equatable {
     var withdrawing: Set<String> = []
     /// By contact, the newest last. A list that was replaced or withdrawn can still be paid until its invoice expires.
     var paymentHashes: [String: [String]] = [:]
+    /// Contacts who ever sent this app a list, also after they were removed.
+    var senders: Set<String>?
+
+    /// Starts anew for another identity, and without the lists of an app of it that was removed since.
+    mutating func begin(for identity: String, appId: Data) {
+        if self.identity != identity {
+            self = PaykitContactListRecords(identity: identity)
+        }
+        if self.appId != appId {
+            (self.appId, lists, withdrawing, senders) = (appId, [:], [], nil)
+        }
+    }
 
     mutating func give(_ list: List, to contact: String) {
         lists[contact] = list
@@ -506,14 +518,7 @@ actor PaykitContactLists {
         let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
         let appId = try await wallet.appId()
         try attempt.check()
-        try file.update {
-            if $0.identity != identity {
-                $0 = PaykitContactListRecords(identity: identity)
-            }
-            if $0.appId != appId {
-                ($0.appId, $0.lists, $0.withdrawing) = (appId, [:], [])
-            }
-        }
+        try file.update { $0.begin(for: identity, appId: appId) }
         try await sendFirstLists(wallet, attempt)
         removed.subtract(endedRemovals)
         endedRemovals = []
@@ -770,6 +775,27 @@ actor PaykitContactLists {
     }
 
     // MARK: - Reads
+
+    /// Remembers who sent this wallet a list: Paykit answers the same for a used-up list as for none at all.
+    nonisolated func listsReceived(from senders: [Data], _ wallet: PaykitListsWallet) async {
+        guard !senders.isEmpty else { return }
+        do {
+            let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
+            let appId = try await wallet.appId()
+            let keys = try senders.map { try Self.key(PaykitWalletContacts.publicKey($0)) }
+            try file.update {
+                $0.begin(for: identity, appId: appId)
+                $0.senders = ($0.senders ?? []).union(keys)
+            }
+        } catch {
+            Logger.warn("Who sent a private payment list not kept: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
+    /// Whether the contact ever sent a list to this app of the identity.
+    nonisolated func hasSentList(_ publicKey: String) -> Bool {
+        (try? file.load())?.senders?.contains(Self.key(publicKey)) ?? false
+    }
 
     /// Whether `wallet` has the contact, by what the lists last read of its contacts.
     func isContact(_ publicKey: String, in wallet: PaykitListsWallet) async throws -> Bool {
