@@ -16,6 +16,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var leave: @Sendable (Wallet) async -> Void = { _ in }
         /// Called before `close` when the wallet's identity leaves this device: at a sign-out, a profile deletion or a wipe.
         var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
+        /// Called at such a close as soon as nobody gets the wallet any more, also when none is open: what the close still does can
+        /// wait for a server.
+        var leaving: @Sendable () -> Void = {}
         /// Whether the open wallet is another identity's than the one signed in now. The next start closes that one first.
         var isOfAnother: @Sendable () -> Bool = { false }
         /// Awaited once that one closed, before the start opens the next.
@@ -278,6 +281,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         case let .open(attempt):
             try await open(attempt)
         case let .close(identityLeaves, appLeaves, teardown, installed, body):
+            if identityLeaves, wallet == nil {
+                operations.leaving()
+            }
             if wallet == nil, let teardown, let opened = await installed() {
                 // Closed again within this step, so the store never has two.
                 await takeBack(from: opened, identityLeaves: identityLeaves, teardown: teardown)
@@ -355,6 +361,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         walletAttempt = nil
         if let wallet {
             self.wallet = nil
+            if identityLeaves {
+                operations.leaving()
+            }
             await takeBack(from: wallet, identityLeaves: identityLeaves, teardown: teardown)
             await appLeaves ? operations.leave(wallet) : operations.close(wallet)
         }

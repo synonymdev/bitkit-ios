@@ -120,7 +120,7 @@ final class PaykitWalletService: Sendable {
     /// Paykit starts no further message after 20 seconds, and no further swap request after another 20, so only a flush that
     /// hangs takes longer.
     private static let flushLimit: Duration = .seconds(300)
-    private static let feedReads = PaykitFeedReads()
+    static let feedReads = PaykitFeedReads()
     static let lastReads = PaykitLastReads<FeedRead>()
 
     /// The identity the open wallet made its last complete feed read under, whatever the screen showed meanwhile; nil
@@ -532,6 +532,12 @@ final class PaykitWalletService: Sendable {
             // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
             openSigningWallet.withLock { $0 }?.close()
             _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
+        },
+        leaving: {
+            // Neither its requests nor its contacts' names show from here on, however long the rest takes.
+            feedReads.closed()
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+            NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
         },
         isOfAnother: { isOfAnother() },
         otherClosed: { await forgetIdentityState() },

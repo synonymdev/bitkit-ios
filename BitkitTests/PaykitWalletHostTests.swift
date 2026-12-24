@@ -1800,7 +1800,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
     }
 
     private func makeLifecycle(
-        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false, holdLeaving: Bool = false
+        _ recorder: Recorder, holdOpen: Bool = false, failRemoval: Bool = false, holdLeaving: Bool = false, tellsLeaving: Bool = false
     ) -> PaykitWalletLifecycle<String> {
         PaykitWalletLifecycle(operations: .init(
             open: { attempt in
@@ -1821,6 +1821,11 @@ final class PaykitWalletLifecycleTests: XCTestCase {
                 recorder.record("identity leaves \($0)")
                 while holdLeaving, !recorder.released {
                     try? await Task.sleep(nanoseconds: 1_000_000)
+                }
+            },
+            leaving: {
+                if tellsLeaving {
+                    recorder.record("leaving")
                 }
             },
             isOfAnother: { recorder.openIdentity != recorder.identity },
@@ -1942,7 +1947,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
     func testTheWalletOfAnotherIdentityClosesForTheOneSignedInMeanwhile() async throws {
         for isStillOpening in [true, false] {
             let recorder = Recorder()
-            let lifecycle = makeLifecycle(recorder, holdOpen: isStillOpening)
+            let lifecycle = makeLifecycle(recorder, holdOpen: isStillOpening, tellsLeaving: true)
             let first = Task { await lifecycle.start() }
             await waitUntil { isStillOpening ? recorder.attempt != nil : recorder.events.contains("opened") }
 
@@ -1960,7 +1965,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             XCTAssertEqual(recorder.openIdentity, "b")
             XCTAssertEqual(
                 recorder.events.filter { !$0.contains("feed") },
-                ["marker wallet1", "opened", "identity leaves wallet1", "close wallet1", "other closed", "marker wallet2", "opened"]
+                ["marker wallet1", "opened", "leaving", "identity leaves wallet1", "close wallet1", "other closed", "marker wallet2", "opened"]
             )
             await lifecycle.start()
             XCTAssertEqual(recorder.events.filter { $0 == "other closed" }.count, 1)
@@ -1978,6 +1983,37 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         for (open, held, isOfAnother) in cases {
             XCTAssertEqual(PaykitWalletService.isOfAnother(open: open, held: held), isOfAnother, "\(String(describing: held))")
         }
+    }
+
+    /// What it takes back can wait for a server that doesn't answer, while the user looks at the lists.
+    func testTheListsLearnOfASignOutBeforeItTakesAnythingBack() async {
+        for isAway in [false, true] {
+            let recorder = Recorder()
+            let lifecycle = makeLifecycle(recorder, holdLeaving: true, tellsLeaving: true)
+            await lifecycle.start()
+            if isAway {
+                await lifecycle.pause()
+            }
+
+            let shutdown = Task {
+                await lifecycle.shutdown(identityLeaves: true, teardown: { _ in }, installed: { isAway ? "installed" : nil })
+            }
+            await waitUntil { recorder.events.contains { $0.hasPrefix("identity leaves") } }
+            let wallet = await lifecycle.openedWallet()
+
+            XCTAssertNil(wallet)
+            XCTAssertEqual(
+                recorder.events.filter { !$0.contains("feed") }.suffix(2),
+                ["leaving", isAway ? "identity leaves installed" : "identity leaves wallet1"]
+            )
+            recorder.release()
+            await shutdown.value
+        }
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder, tellsLeaving: true)
+        await lifecycle.start()
+        await lifecycle.shutdown()
+        XCTAssertFalse(recorder.events.contains("leaving"), "The user stays signed in")
     }
 
     func testOnlyAWalletThisPhoneEnrolledForTheIdentityOpensBeforeItsSession() {
@@ -2956,6 +2992,18 @@ final class PaykitWalletServiceTests: XCTestCase {
         let next = await nextFeed.next()
 
         XCTAssertEqual([first, again, next], [1, 1, 2])
+    }
+
+    func testTheListsEmptyOnceTheIdentityLeaves() async {
+        PaykitWalletService.feedReads.opened(identity: "pubkya")
+        let told = [PaykitWalletRequests.changedNotification, PaykitWalletAllowances.changedNotification].map {
+            expectation(forNotification: $0, object: nil)
+        }
+
+        PaykitWalletService.operations.leaving()
+
+        await fulfillment(of: told, timeout: 5)
+        XCTAssertNil(PaykitWalletService.openWalletIdentity, "The contacts as last seen show for this one")
     }
 
     func testNothingOfAnIdentityStaysForTheOneSignedInMeanwhile() async {
