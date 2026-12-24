@@ -2653,6 +2653,26 @@ final class PaykitWalletServiceTests: XCTestCase {
         await feed.value
     }
 
+    func testAPauseFoundLateCountsOnlyWhileNoOtherWalletOpened() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        for (isTakenBack, stands) in [(false, true), (true, false)] {
+            PaykitWalletPause.shared.set(false)
+            let wallet = FeedWallet()
+            wallet.pause = WalletPause(n: 2, seenAtMs: 1)
+            wallet.holdsPause = true
+
+            // Before a payment, which doesn't wait for the pause.
+            _ = try await wallet.catchUp()
+            if isTakenBack {
+                PaykitWalletPause.shared.set(false)
+            }
+            wallet.release()
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(PaykitWalletPause.shared.stands, stands)
+        }
+    }
+
     /// The feed is all that pays, sends, publishes and backs up by itself.
     func testAWalletThatStandsStillPaysSendsAndBacksUpNothing() async {
         defer { PaykitWalletPause.shared.set(false) }
@@ -3283,6 +3303,8 @@ final class PaykitWalletServiceTests: XCTestCase {
 private final class FeedWallet: NativeWallet, @unchecked Sendable {
     /// Whether another phone took over, and what the read of the feed that finds it out ends with.
     var pause: WalletPause?
+    /// Whether that is told only once released.
+    var holdsPause = false
     var receiveError: Error?
     var events: [WalletEvent] = []
     private(set) var acknowledged: [Data] = []
@@ -3330,7 +3352,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     }
 
     override func paused() async throws -> WalletPause? {
-        pause
+        if holdsPause {
+            await waitForRelease()
+        }
+        return pause
     }
 
     override func acknowledgeEvents(through: Data) async throws {
