@@ -1290,6 +1290,39 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(path, [])
     }
 
+    func testTheHardwareSignScreenKeepsTheSendItOpenedWith() throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let (app, wallet) = (AppViewModel(), WalletViewModel())
+        func open(_ address: String, sats: UInt64) {
+            app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil)
+            wallet.sendAmountSats = sats
+        }
+        open("bcrt1qreviewed", sats: 42000)
+        let screen = HwSendSignView(
+            navigationPath: .constant([]), isSubmittingPayment: .constant(false),
+            hwSend: HwSendCoordinator(walletId: "hw", retainedSends: .inMemory()), send: .init(app: app, wallet: wallet, tags: [])
+        )
+        .environment(HwWalletManager())
+        .environmentObject(app)
+        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        .environmentObject(SettingsViewModel.shared)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: screen)
+        window.makeKeyAndVisible()
+        defer { close(window) }
+        func assertShowsReviewed(line: UInt = #line) throws {
+            let text = try renderedText(window).replacingOccurrences(of: " ", with: "")
+            XCTAssertTrue(text.contains("reviewed"), text, line: line)
+            XCTAssertTrue(text.contains("42000"), text, line: line)
+        }
+        try assertShowsReviewed()
+
+        open("bcrt1qlink", sats: 7)
+
+        try assertShowsReviewed()
+    }
+
     /// A contact who gets the whole balance is asked for a new amount once the fee turned out higher.
     func testAFeeAboveTheReviewedOneLeavesTheAmountOfALinkOpenedMeanwhile() async throws {
         requirePinForPayments()

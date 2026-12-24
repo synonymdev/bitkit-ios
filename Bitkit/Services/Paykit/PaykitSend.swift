@@ -111,10 +111,11 @@ struct PaykitSend {
     }
 
     /// Whether the user reviews the payment again, also after its record kept changing until Paykit gave up. A contact that lists
-    /// no destination any more is asked again too, which says why it can't be paid.
+    /// no destination any more, or whose apps send no private lists any more, is asked again too. That finds its public details,
+    /// or says why it can't be paid.
     private func isDestinationChanged(_ code: String) -> Bool {
         ["destination_changed", "public_endpoint_changed", "conflict"].contains(code)
-            || code == "no_destination" && context.incomingPaymentRequest == nil
+            || ["no_destination", "no_private_lists"].contains(code) && context.incomingPaymentRequest == nil
     }
 
     /// The mining fee the payment takes, when it sent nothing because that is more than the user reviewed.

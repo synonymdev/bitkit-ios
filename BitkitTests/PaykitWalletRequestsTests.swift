@@ -2273,6 +2273,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
 
         func payWithoutRequest(payee: Data, amount: Amount, options: PaymentOptions) async throws -> PaymentResult {
+            if let privateRefusal, !options.publicEndpointsConfirmed {
+                return PaymentResult(decision: .error(error: privateRefusal), publicFailures: [])
+            }
             let isListed = destinations.contains {
                 $0.endpoint == options.endpoint && $0.payloadHash == options.expectedPayloadHash && $0.amount == options.expectedAmount
             }
@@ -2661,48 +2664,91 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(calls, ["receive", "pay"])
     }
 
+    /// The review of 1500 sats to a contact, who listed `address` for this wallet when Send opened.
     @MainActor
-    func testAnAddressReplacedBetweenReviewAndTapIsReviewedAgainBeforeAnythingIsPaid() async throws {
-        let contact = try key(1)
-        func listed(_ address: String, _ sats: UInt64) -> PaykitDestination {
+    private struct ContactReview {
+        let app = AppViewModel()
+        let host: PaykitWalletRequests
+
+        init(of contact: String, at address: String, host: PaykitWalletRequests) {
+            self.host = host
+            app.contactPaymentContext = ContactPaymentContext(publicKey: contact, destinations: [Self.listed(address, 1)])
+            app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil)
+        }
+
+        static func listed(_ address: String, _ sats: UInt64 = 1500) -> PaykitDestination {
             PaykitDestination(
                 appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: address, payloadHash: Data(address.utf8),
                 amount: PaykitBitcoin.amount(sats: sats)
             )
         }
-        let destinations = FakeDestinations([listed("bcrt1qold", 1500)], plans: plans)
-        let host = host(destinations: destinations, canPayWithoutRequest: true)
-        let app = AppViewModel()
-        app.contactPaymentContext = ContactPaymentContext(publicKey: contact.publicKey, destinations: [listed("bcrt1qold", 1)])
-        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qold", amountSatoshis: 0, label: nil, message: nil, params: nil)
-        func preview(again: Bool) async throws {
+
+        func show(again: Bool = false) async throws {
             try await app.previewContactPayment(PaykitAmount(asset: .btc, atomic: 1500), again: again, host: host) {
                 .onChain(invoice: OnChainInvoice(address: $0, amountSatoshis: 0, label: nil, message: nil, params: nil))
             }
         }
+
         func pay() async throws -> PaykitPayment? {
             let send = try PaykitSend(context: XCTUnwrap(app.contactPaymentContext), host: host)
             return try await send.pay(send.plan(rail: .onchain, sats: 1500, destination: app.paykitDestination), isShown: { true })
         }
-        try await preview(again: false)
+    }
 
-        await destinations.set(destinations: [listed("bcrt1qnew", 1500)])
+    @MainActor
+    func testAnAddressReplacedBetweenReviewAndTapIsReviewedAgainBeforeAnythingIsPaid() async throws {
+        let destinations = FakeDestinations([ContactReview.listed("bcrt1qold")], plans: plans)
+        let review = try ContactReview(
+            of: key(1).publicKey, at: "bcrt1qold", host: host(destinations: destinations, canPayWithoutRequest: true)
+        )
+        try await review.show()
+
+        await destinations.set(destinations: [ContactReview.listed("bcrt1qnew")])
         do {
-            _ = try await pay()
+            _ = try await review.pay()
             XCTFail("The review showed another address")
         } catch is PaykitDestinationChanged {}
         var paid = await destinations.paid
         XCTAssertEqual(paid.count, 0)
 
-        try await preview(again: true)
-        XCTAssertEqual(app.scannedOnchainInvoice?.address, "bcrt1qnew")
+        try await review.show(again: true)
+        XCTAssertEqual(review.app.scannedOnchainInvoice?.address, "bcrt1qnew")
         paid = await destinations.paid
         XCTAssertEqual(paid.count, 0, "The new review pays nothing by itself")
 
-        let payment = try await pay()
+        let payment = try await review.pay()
         paid = await destinations.paid
         XCTAssertEqual(payment?.result, .outcome(.pending(attemptId: "a1")))
         XCTAssertEqual(paid.map(\.options.expectedPayloadHash), [Data("bcrt1qnew".utf8)])
+    }
+
+    @MainActor
+    func testAContactWhoseAppsSendNoListsAnyMoreIsReviewedAgainAtItsPublicDetails() async throws {
+        let contact = try key(1).publicKey
+        let destinations = FakeDestinations([ContactReview.listed("bcrt1qown")], plans: plans)
+        let review = ContactReview(
+            of: contact, at: "bcrt1qown", host: host(destinations: destinations, canPayWithoutRequest: true, contacts: [contact])
+        )
+        try await review.show()
+
+        await destinations.set(destinations: [ContactReview.listed("bcrt1qpublic")])
+        await destinations.refusePrivate(.Permanent(failure: PaykitFakeFailure(code: "no_private_lists")))
+        do {
+            let payment = try await review.pay()
+            XCTFail("The review showed its own address: \(String(describing: payment))")
+        } catch is PaykitDestinationChanged {}
+
+        try await review.show(again: true)
+        XCTAssertEqual(review.app.scannedOnchainInvoice?.address, "bcrt1qpublic")
+        XCTAssertEqual(review.app.paykitDestination?.isPublic, true)
+        var paid = await destinations.paid
+        XCTAssertEqual(paid.count, 0, "The new review pays nothing by itself")
+
+        let payment = try await review.pay()
+        paid = await destinations.paid
+        XCTAssertEqual(payment?.result, .outcome(.pending(attemptId: "a1")))
+        XCTAssertEqual(paid.map(\.options.expectedPayloadHash), [Data("bcrt1qpublic".utf8)])
+        XCTAssertEqual(paid.map(\.options.publicEndpointsConfirmed), [true])
     }
 
     func testAContactsLnurlWithoutAnInvoiceIsReviewedAgainOnlyOnceTheContactListsAnotherWay() async throws {
@@ -2723,9 +2769,14 @@ final class PaykitWalletRequestsTests: XCTestCase {
         } catch is Bitkit.AppError {}
 
         await destinations.set(destinations: [destination(PaykitBitcoin.lightningLnurl, payload: "lnurl1new")])
-        let payment = try await host.payContact(contact.publicKey, plan: plan)
+        var payment = try await host.payContact(contact.publicKey, plan: plan)
 
         XCTAssertEqual(payment.result, .refused(code: "destination_changed"), "The review then shows the new one")
+
+        await destinations.refusePrivate(.Permanent(failure: PaykitFakeFailure(code: "no_private_lists")))
+        payment = try await host.payContact(contact.publicKey, plan: plan)
+
+        XCTAssertEqual(payment.result, .refused(code: "destination_changed"), "The review then shows its public details")
         let paid = await destinations.paid
         XCTAssertEqual(paid.count, 0)
     }
@@ -3246,6 +3297,33 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(shown.map(\.status), [.declined, .cancelled])
         let texts = LocalizationHelper.inEnglish { shown.map { t(PaymentRequestDisplay.statusKey($0.status)) } }
         XCTAssertEqual(texts, ["Rejected", "Canceled"])
+    }
+
+    /// Paykit lists it like that until its record names who canceled.
+    func testAnEndNotRecordedYetIsShownAsEnded() async throws {
+        try await wallet.set(requests: [oneTime(payee: key(1).bytes, status: .cancelled)])
+        try await wallet.set(recurring: [recurring(status: .cancelled, payee: key(3).bytes)])
+
+        let shown = try await host().incomingRequests()
+        let subscriptions = try await host().subscriptions()
+
+        XCTAssertEqual(shown.map(\.status), [.cancelled], "No period is offered")
+        XCTAssertEqual(subscriptions.map(\.lifecycleState), [.canceled])
+    }
+
+    func testASubscriptionWhoseRecordKeptChangingIsNotEndedAndSaysToTryAgain() async throws {
+        try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes)])
+        await wallet.set(cancelError: .RetryLater(failure: PaykitFakeFailure(code: "conflict")))
+        let host = host()
+
+        do {
+            try await host.endSubscription(requestId)
+            XCTFail("Nothing was canceled")
+        } catch {
+            XCTAssertEqual(LocalizationHelper.inEnglish { AppViewModel.toastDescription(for: error) }, "Please try again.")
+        }
+        let subscriptions = try await host.subscriptions()
+        XCTAssertEqual(subscriptions.map(\.lifecycleState), [.activeRecurring])
     }
 
     // MARK: Sending requests
@@ -5573,6 +5651,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 XCTAssertEqual(after.map(\.status), [.beingPaid, .payable], "\(error), thrown: \(throwsIt)")
             }
         }
+    }
+
+    /// As after the wallet lost its records: Paykit can't tell whether the period was paid.
+    func testAPeriodThatMayBePaidIsNeverPaidAgain() async throws {
+        let start = Date().paykitMs - dayMs / 2
+        try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: start)])
+        for doubt in [doubt(unknown: 1), nil] {
+            await wallet.set(payResult: refusing(PaykitFakeRefusal(.mayBePaid(doubt: doubt)), code: "may_be_paid"))
+            let host = host()
+            let due = try await host.incomingRequests()
+
+            let result = try await host.pay(XCTUnwrap(due.first), plan: lightningPlan).result
+
+            XCTAssertEqual(result, .mayBePaid)
+        }
+        let calls = await wallet.periodCalls
+        XCTAssertEqual(calls.count, 2, "Each Pay asks Paykit once")
+        XCTAssertTrue(calls.allSatisfy(\.call.options.confirmedRefusals.isEmpty))
     }
 
     func testAPeriodsPaymentThatHadBegunIsKeptAsPendingWhateverTheErrorSays() async throws {

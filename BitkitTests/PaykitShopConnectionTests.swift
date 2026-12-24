@@ -489,7 +489,7 @@ final class PaykitShopConnectionTests: XCTestCase {
     func testNoNameIsKeptOnceThePaykitWalletCloses() async {
         let shop = FakeShopApproval(manager: makeManager())
         shop.records.defaults.removePersistentDomain(forName: FakeShopApproval.recordsSuite)
-        shop.host.onApps = { [host = shop.host] in host.wallet?.close() }
+        shop.host.onReview = { [host = shop.host] in host.wallet?.close() }
 
         await assertThrows(PaykitAppApprovalError.walletUnavailable) { try await shop.connect(shopTestAuthUrl(claim: nil)) }
 
@@ -617,37 +617,27 @@ final class PaykitShopConnectionTests: XCTestCase {
         XCTAssertTrue(manager.accounts.isEmpty)
     }
 
-    // MARK: - Two shops under one label
+    // MARK: - A label another shop has
 
     @MainActor
     func testShopWithTheLabelOfAConnectedOneIsRefusedBeforeAnythingIsShared() async {
         for claim in [PubkyAuthClaim.watchOnlyAccountV1, nil] {
             let manager = makeManager()
             let shop = FakeShopApproval(manager: manager) { _ in XCTFail("Nothing must be sent") }
-            shop.host.apps = [connectedShop(8, label: "shop-1")]
+            let failure = PaykitFakeFailure(code: "label_taken")
+            shop.host.reviewErrors = [WalletError.Permanent(failure: failure)]
 
-            await assertThrows(PaykitAppApprovalError.labelTaken) { try await shop.connect(shopTestAuthUrl(claim: claim)) }
+            do {
+                _ = try await shop.connect(shopTestAuthUrl(claim: claim))
+                XCTFail("Another connected shop has its label")
+            } catch let WalletError.Permanent(refusal) {
+                XCTAssertTrue(refusal === failure)
+            } catch {
+                XCTFail("Unexpected error \(error)")
+            }
 
             XCTAssertTrue(manager.accounts.isEmpty)
             XCTAssertEqual(shop.host.calls, ["review"])
-        }
-    }
-
-    @MainActor
-    func testLabelIsFreeForItsOwnShopAndAfterADisconnect() async throws {
-        let others = [
-            connectedShop(7, label: "shop-1"),
-            connectedShop(8, label: "shop-2"),
-            connectedShop(8, label: "shop-1", .revoking(atDispatch: false)),
-            connectedShop(8, label: "shop-1", .removed),
-        ]
-        for other in others {
-            let shop = FakeShopApproval(manager: makeManager())
-            shop.host.apps = [other]
-
-            let outcome = try await shop.connect(shopTestAuthUrl())
-
-            XCTAssertEqual(outcome, .completed, "\(other.standing)")
         }
     }
 
@@ -674,13 +664,6 @@ final class PaykitShopConnectionTests: XCTestCase {
         try await shop.connect(shopTestAuthUrl())
         XCTAssertEqual(name(), "shop.test")
         XCTAssertEqual(changes(), 1, "An open list shows it")
-    }
-
-    private func connectedShop(_ shop: UInt8, label: String, _ standing: AppStandingView = .listed) -> AppSummaryView {
-        AppSummaryView(
-            appId: Data(repeating: shop, count: 16), standing: standing,
-            scopes: [.requestLabel(label: label), .settlements, .contacts], expiresAtMs: 1, appRecordPath: "/pub/\(shop)"
-        )
     }
 
     // MARK: - Trying again

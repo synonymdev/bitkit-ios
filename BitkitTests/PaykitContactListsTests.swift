@@ -150,6 +150,45 @@ final class PaykitContactListsTests: XCTestCase {
             guard withdrawalFailures.isEmpty else { throw withdrawalFailures.removeFirst() }
         }
 
+        private var flushError: Error?
+        /// How many lists were withdrawn before each flush.
+        private(set) var flushes: [Int] = []
+
+        func failFlushes(with error: Error) {
+            flushError = error
+        }
+
+        private var unreachable: Data?
+        /// Whom a flush sent their withdrawal.
+        private(set) var sent: Set<Data> = []
+
+        /// As Paykit does: the contact is looked up beside the messages to the others, and the flush waits for all.
+        func set(unreachable: Data) {
+            self.unreachable = unreachable
+        }
+
+        /// Whether more is left after each of the next flushes.
+        private var leavesMore: [Bool] = []
+
+        func set(leavesMore: [Bool]) {
+            self.leavesMore = leavesMore
+        }
+
+        func flush() async throws -> Bool {
+            flushes.append(withdrawn.count)
+            if let flushError {
+                throw flushError
+            }
+            if !leavesMore.isEmpty, leavesMore.removeFirst() {
+                return true
+            }
+            sent.formUnion(withdrawn.filter { $0 != unreachable })
+            if let unreachable, withdrawn.contains(unreachable) {
+                try await Task.sleep(for: .seconds(60))
+            }
+            return false
+        }
+
         func listsWaitingForEndpoints() async throws -> [ListWaitingForEndpoints] {
             waitingListReads += 1
             return waiting
@@ -214,6 +253,8 @@ final class PaykitContactListsTests: XCTestCase {
             var failsBackup = false
             var duringBackup: (@Sendable () async -> Void)?
             var taken: Set<String> = []
+            /// How often the feed was asked to send.
+            var sends = 0
         }
 
         private let lock = NSLock()
@@ -287,6 +328,7 @@ final class PaykitContactListsTests: XCTestCase {
                         return !state.failsBackup
                     }
                 },
+                sendQueued: { self.update { $0.sends += 1 } },
                 now: { self.update { $0.now } }
             )
         }
@@ -2255,6 +2297,68 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(republished.map(\.address), ["bcrt1qlist3"], "Signing in again never gives an earlier address")
     }
 
+    /// Paykit only queues a withdrawal, and the feed that has it sent ended.
+    func testLeavingSendsTheWithdrawalsOncePaykitHasThemAll() async throws {
+        for error in [nil, Offline()] {
+            try? FileManager.default.removeItem(at: file)
+            let wallet = try makeWallet([key(1), key(2)])
+            let lists = makeLists()
+            await receive(lists, wallet)
+            if let error {
+                await wallet.failFlushes(with: error)
+            }
+            await wallet.set(leavesMore: [true, false])
+            let expected = error == nil ? [2, 2] : [2]
+
+            await lists.withdrawAll(wallet)
+
+            var flushes = await wallet.flushes
+            XCTAssertEqual(flushes, expected)
+            let kept = try PaykitContactListFile(url: file).load()
+            XCTAssertFalse(try kept.hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])), "Paykit keeps them")
+
+            await lists.withdrawAll(wallet)
+            flushes = await wallet.flushes
+            XCTAssertEqual(flushes, expected, "Nothing to withdraw")
+        }
+    }
+
+    func testAContactWhoCantBeReachedKeepsNoWithdrawalFromTheOthers() async throws {
+        let contacts = try [key(1), key(2), key(3)]
+        for unreachable in contacts {
+            try? FileManager.default.removeItem(at: file)
+            let wallet = try makeWallet(contacts)
+            let lists = makeLists()
+            await receive(lists, wallet)
+            await wallet.set(unreachable: unreachable.bytes)
+            await wallet.set(leavesMore: [true])
+
+            let ended: Void? = await withDeadline(.milliseconds(300)) { await lists.withdrawAll(wallet) }
+
+            XCTAssertNil(ended, "The sign-out goes on without them")
+            let sent = await wallet.sent
+            XCTAssertEqual(sent, Set(contacts.map(\.bytes)).subtracting([unreachable.bytes]))
+        }
+    }
+
+    func testWhatAPassOrARemovalQueuedIsSentOnceEach() async throws {
+        let (alice, bob, carol) = try (key(1), key(2), key(3))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        func sends(_ count: Int, _ name: String, _ change: () async -> Void) async {
+            await change()
+            await lists.passEnded()
+            XCTAssertEqual(source.update { $0.sends }, count, name)
+        }
+
+        await sends(1, "Once for both lists") { await lists.afterReceive(wallet) }
+        await sends(1, "Nothing was queued") { await lists.afterReceive(wallet) }
+        await wallet.set(contacts: [alice.bytes, bob.bytes, carol.bytes])
+        await sends(2, "A new contact's list") { await lists.contactSaved(carol.publicKey, in: wallet) }
+        await sends(3, "A withdrawal") { await lists.contactRemoved(bob.publicKey, wallet: wallet) }
+        await sends(3, "The end of the removal") { await lists.removalEnded(bob.publicKey) }
+    }
+
     func testAWalletAnotherPhoneTookOverTakesNoListBack() async throws {
         defer { PaykitWalletPause.shared.set(false) }
         let wallet = try makeWallet([key(1), key(2)])
@@ -2263,8 +2367,9 @@ final class PaykitContactListsTests: XCTestCase {
         await wallet.standStill()
 
         await lists.withdrawAll(wallet)
-        let asked = await wallet.withdrawn
+        let (asked, flushes) = await (wallet.withdrawn, wallet.flushes)
         XCTAssertEqual(asked.count, 1, "The first refusal ends it")
+        XCTAssertEqual(flushes, [])
     }
 
     func testAWithdrawalThatOutlivesItsWalletPausesNothing() async throws {

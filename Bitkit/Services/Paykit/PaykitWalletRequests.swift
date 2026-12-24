@@ -237,9 +237,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let openIdentity: @Sendable () -> String?
     /// Whether the open wallet's app was just enrolled and hasn't read its feed to the end yet.
     private let awaitsFirstRead: @Sendable () throws -> Bool
-    /// Asks for a backup of Paykit's store, for what this wallet did itself: its feed doesn't always tell.
+    /// Asks for a backup of Paykit's store and for a pass over what waits to be sent, for what this wallet did itself: its feed
+    /// doesn't always tell.
     private let storeChanged: @Sendable () -> Void
-    /// Takes note of a call that failed, which can have left a message all the same. `isRepeated` when the feed makes it again.
+    /// As `storeChanged` when the call can have left a message all the same. `isRepeated` when the feed makes it again.
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     private let locksReaders: @Sendable () -> PaykitLocksReaders
     private let resumes: PaykitPaymentResumes
@@ -335,8 +336,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         awaitsFirstRead: @escaping @Sendable () throws -> Bool = {
             try KeychainPaykitEnrollmentStateStore().load()?.awaitsFirstRead == true
         },
-        storeChanged: @escaping @Sendable () -> Void = { PaykitStoreBackups.shared.changed() },
-        callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callFailed($0, isRepeated: $1) },
+        storeChanged: @escaping @Sendable () -> Void = { PaykitWalletService.callEnded() },
+        callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callEnded($0, isRepeated: $1) },
         locksReaders: @escaping @Sendable () -> PaykitLocksReaders = { .shared },
         resumes: PaykitPaymentResumes = .shared,
         namePayers: @escaping @Sendable () async -> Bool = { await PaykitWalletRequests.nameReceivedPayments() },
@@ -907,6 +908,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return try await !destinations(
                 ofContact: publicKey, amount: destination.amount, isEntered: true, isPublic: destination.isPublic
             ).contains { $0.endpoint == destination.endpoint && $0.payload == destination.payload }
+        } catch let error as WalletError where Self.failure(of: error)?.code() == "no_private_lists" {
+            return true
         } catch {
             Logger.warn("A contact's details not read again: \(PaykitWalletService.describe(error))", context: Self.context)
             return false
@@ -1184,7 +1187,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         Task { await refreshReminders() }
     }
 
-    /// Makes a call that can leave a message for a contact, also when it fails.
+    /// Makes a call that can leave a message for a contact, and has that sent.
     private func sending<T>(isRepeated: Bool = false, _ call: () async throws -> T) async throws -> T {
         do {
             let answer = try await reads.changing(call)

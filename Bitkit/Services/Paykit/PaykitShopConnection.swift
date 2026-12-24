@@ -104,7 +104,7 @@ struct PaykitShopConnection {
         isUsdtEnabled: () -> Bool
     ) async throws -> AppApprovalOutcome? {
         // Before anything is shared, so a link Paykit refuses gets nothing.
-        let approver = try await approver(of: request.rawUrl, shop: shop, seller: seller, signer: signer)
+        let approver = try await approver(of: request.rawUrl, seller: seller, signer: signer)
         let owner = seller.shop(appId: shop.appId)
         let made = answer(for: request, in: signer.wallet)
         guard let choice = choice ?? made.map({ Choice(accountName: "", accountId: $0.accountId) }) else { throw CancellationError() }
@@ -194,16 +194,12 @@ struct PaykitShopConnection {
     }
 
     /// Ring is asked only for a pubky linked from it that Bitkit may not sign for. What it approved isn't reviewed again.
-    private func approver(
-        of link: String, shop: PaykitShopRequest, seller: Seller, signer: PaykitAppSigner
-    ) async throws -> Approver {
+    private func approver(of link: String, seller: Seller, signer: PaykitAppSigner) async throws -> Approver {
         if let outcome = try ring.outcome(of: link, pubky: seller.pubky) {
             return .ring(outcome)
         }
         do {
-            let app = try await approval.review(link: link, signer: signer)
-            try await approval.requireFreeLabel(for: shop, signer: signer)
-            return .bitkit(app)
+            return try await .bitkit(approval.review(link: link, signer: signer))
         } catch WalletError.NotSigner where ring.isLinked(seller.pubky) {
             return .ring(nil)
         }

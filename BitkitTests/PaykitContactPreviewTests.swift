@@ -76,20 +76,34 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(host.contactAsks.map(\.isPublic), [false])
     }
 
-    func testAPaymentToAContactsOwnDetailsNeverTurnsPublic() async throws {
-        open([way(.onchain, address, sats: 1)])
-        host.contactAnswer = { _, _ in throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "waiting_for_list")) }
+    func testAPaymentToAContactsOwnDetailsTurnsPublicOnlyOnceItsAppsSendNoLists() async throws {
+        let listed = way(.onchain, otherAddress, sats: 1500, isPublic: true)
+        for isSaved in [true, false] {
+            for code in ["waiting_for_list", "no_destination", "no_private_lists", nil] {
+                let name = "\(code ?? "an empty answer") saved=\(isSaved)"
+                open([way(.onchain, address, sats: 1)])
+                host.contacts = try isSaved ? [XCTUnwrap(app.contactPaymentContext).publicKey] : []
+                host.contactAsks = []
+                host.contactAnswer = { _, isPublic in
+                    if isPublic {
+                        return [listed]
+                    }
+                    guard let code else { return [] }
+                    throw WalletError.Permanent(failure: PaykitFakeFailure(code: code))
+                }
 
-        do {
-            _ = try await preview(1500)
-            XCTFail("Its details are used up")
-        } catch {
-            XCTAssertEqual(
-                error as? PaykitSendRefused,
-                PaykitSendRefused(reason: "waiting_for_list", message: t("contacts__pay_private_link_pending"))
-            )
+                do {
+                    _ = try await preview(1500, again: true)
+                    XCTAssertTrue(code == nil || code == "no_private_lists", name)
+                } catch let refused as PaykitSendRefused {
+                    XCTAssertEqual(refused.reason, code, name)
+                }
+
+                let isPublic = code == "no_private_lists"
+                XCTAssertEqual(host.contactAsks.map(\.isPublic), isPublic ? [false, true] : [false], name)
+                XCTAssertEqual(app.paykitDestination?.isPublic == true, isPublic, name)
+            }
         }
-        XCTAssertEqual(host.contactAsks.map(\.isPublic), [false])
     }
 
     func testARequestKeepsThePriceItNamed() async throws {

@@ -13,6 +13,8 @@ final class PaykitBackgroundClose {
         var isEnabled: () -> Bool
         /// Returns once nothing runs in the wallet that the close would cut short.
         var workEnded: () async -> Void
+        /// Sends what waits, as a payment or an answer ends before the contact has its message.
+        var sendWaiting: () async -> Void
         /// Whether the open wallet can't use its store anymore, as iOS ended the background time.
         var isStoreLost: () -> Bool
         var close: () async -> Void
@@ -21,6 +23,7 @@ final class PaykitBackgroundClose {
         static let live = Calls(
             isEnabled: { PaykitFeatureFlags.isUIEnabled },
             workEnded: { await PaykitWalletService.shared.workEnded() },
+            sendWaiting: { await PaykitWalletService.shared.sendBeforeClose() },
             isStoreLost: { PaykitWalletService.isStoreLost },
             close: { await PaykitWalletService.shared.closeForBackground() },
             open: { await PaykitWalletService.shared.openAfterBackground() }
@@ -58,7 +61,10 @@ final class PaykitBackgroundClose {
         return Task { [calls, limit] in
             defer { backgroundTime.end() }
             await earlier?.value
-            _ = await withDeadline(limit) { await calls.workEnded() }
+            _ = await withDeadline(limit) {
+                await calls.workEnded()
+                await calls.sendWaiting()
+            }
             // Back in front, the wallet stays open.
             guard !Task.isCancelled else { return }
             await calls.close()

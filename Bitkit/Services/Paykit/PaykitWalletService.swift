@@ -155,6 +155,8 @@ final class PaykitWalletService: Sendable {
     private static let listWithdrawalLimit: Duration = .seconds(3)
     /// How long the app of a deleted profile gets to leave its identity, once those are taken back. Paykit allows no more.
     static let leaveLimit: Duration = .seconds(5)
+    /// What Paykit said as the app was to leave its identity.
+    private static let leaveAnswer = OSAllocatedUnfairLock<LeaveOutcome?>(initialState: nil)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     static let sendPasses = PaykitSendPasses()
     /// Paykit starts no further message after 20 seconds, and no further swap request after another 20, so only a flush that
@@ -324,6 +326,12 @@ final class PaykitWalletService: Sendable {
         await BackupService.shared.backUpChangedPaykitStore()
     }
 
+    /// Sends what waits for contacts while the wallet is still open: a payment or an answer ends before the contact has its message.
+    func sendBeforeClose() async {
+        guard !Task.isCancelled, let wallet = await nativeWallet else { return }
+        await Self.sendWaiting(wallet)
+    }
+
     /// Closes the wallet until `openAfterBackground`. The user stays signed in, and neither a request to Pubky Ring nor what
     /// the screens show ends.
     func closeForBackground() async {
@@ -334,8 +342,14 @@ final class PaykitWalletService: Sendable {
 
     func openAfterBackground() async {
         // Also for a wallet that stayed open.
-        PaykitPaymentResumes.shared.returned()
+        Self.returned()
         await lifecycle.resume()
+    }
+
+    /// The app came back to the front or online, where payments may have ended meanwhile and contacts can be reached again.
+    static func returned() {
+        PaykitPaymentResumes.shared.returned()
+        sendPasses.ask()
     }
 
     /// Whether `failure` kept the wallet closed because another installation signs for the identity, or removed this app. Paykit
@@ -399,11 +413,12 @@ final class PaykitWalletService: Sendable {
         await shutdown(identityLeaves: identityLeaves, appLeaves: false, remoteCleanup: remoteCleanup)
     }
 
-    /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store, its
-    /// enrollment marker and its copy in the wallet backup go, whether or not Paykit could tell the Dispatch. The same pubky
-    /// enrolls a new app when it is used again. The signer ID the wallet backup keeps stays for that.
-    /// One that another phone took over leaves on this phone alone, and what is backed up is the other phone's: the wallet tells
-    /// of it, or a copy further on than this phone got. While neither can be told, the copy stays.
+    /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store and its
+    /// enrollment marker go, whether or not Paykit could tell the Dispatch. The same pubky enrolls a new app when it is used
+    /// again. The signer ID the wallet backup keeps stays for that.
+    /// Its copy in the wallet backup goes only once Paykit says that it left. One that another phone took over leaves on this phone
+    /// alone, and what is backed up is the other phone's: the wallet tells of it, or a copy further on than this phone got. While
+    /// neither can be told, the copy stays.
     /// What another pubky left here at its sign-out stays for its next sign-in: the deleted one's wallet never opened then.
     func deleteApp(removeBackup: (_ appId: Data, _ identity: Data, _ readTo: PaykitStoreBackup.Cursor) -> Void = { appId, identity, cursor in
         // The deletion doesn't wait for the backup server.
@@ -413,13 +428,13 @@ final class PaykitWalletService: Sendable {
         let marker = try? KeychainPaykitEnrollmentStateStore().load()
         // Before the store goes, which has it noted.
         let position = (marker?.appId).flatMap { PaykitStoreBackups.shared.position(of: $0) }
-        let wasTakenOver = await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
-        guard !wasTakenOver, PubkyPublicKeyFormat.matches(marker?.identity, held), let appId = marker?.appId, let position,
+        let hasLeft = await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
+        guard hasLeft, PubkyPublicKeyFormat.matches(marker?.identity, held), let appId = marker?.appId, let position,
               let identity = marker?.identity.flatMap({ try? PaykitWalletContacts.peer($0) }) else { return }
         removeBackup(appId, identity, position)
     }
 
-    /// Whether the wallet stood still.
+    /// Whether the app left the identity for good, as `hasLeftForGood` says.
     @discardableResult
     private func shutdown(identityLeaves: Bool, appLeaves: Bool, remoteCleanup: RemoteCleanup?) async -> Bool {
         // Read before anything waits: another identity can be signed in once a slow stop gets to the wallet.
@@ -451,9 +466,18 @@ final class PaykitWalletService: Sendable {
                 try Self.removeLeftStore(of: identity)
             }
         })
-        let stoodStill = PaykitWalletPause.shared.stands
+        let hasLeft = Self.hasLeftForGood()
         await Self.forgetIdentityState()
-        return stoodStill
+        return hasLeft
+    }
+
+    /// Whether the app that was to leave its identity did, and no other phone goes on with its wallet. Asked once per leave.
+    static func hasLeftForGood() -> Bool {
+        let answer = leaveAnswer.withLock { answer in
+            defer { answer = nil }
+            return answer
+        }
+        return answer == .left && !PaykitWalletPause.shared.stands
     }
 
     /// The open wallet's last changes go into the wallet backup, as before a wipe and within the same limit, since the next
@@ -547,6 +571,10 @@ final class PaykitWalletService: Sendable {
         guard let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
               PubkyPublicKeyFormat.matches(marker.identity, identity)
         else { return }
+        // Before the wallet backup keeps them, which doesn't say which app sent one. The phone that took over goes on with its own.
+        if let appId = marker.appId, !PaykitWalletPause.shared.stands {
+            PaykitWalletRequests.shared.appWasRemoved(appId)
+        }
         keepBackedUpRecords()
         try removeStore()
         try Keychain.delete(key: .paykitEnrollment)
@@ -639,6 +667,7 @@ final class PaykitWalletService: Sendable {
                     PaykitWalletPause.shared.set(true)
                 }
                 let outcome = try await wallet.leaveDispatch(limitMs: UInt64(leaveLimit.components.seconds) * 1000)
+                leaveAnswer.withLock { $0 = outcome }
                 Logger.info("Asked to leave the identity of a deleted profile: \(outcome)", context: PaykitWalletService.context)
             }
         },
@@ -1183,7 +1212,7 @@ final class PaykitWalletService: Sendable {
                 beside.addTask {
                     for await _ in firstRead.stream {}
                     guard !Task.isCancelled else { return }
-                    await followPayments(of: wallet, resumes, isNodeRunning: isNodeRunning)
+                    await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
                 }
                 beside.addTask { await publish(after: publishable, wallet, attempt: attempt) }
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
@@ -1230,11 +1259,13 @@ final class PaykitWalletService: Sendable {
 
     /// Has Paykit learn how the payments ended. That holds the wallet, so the lists show first.
     private static func followPayments(
-        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, isNodeRunning: @Sendable () -> Bool
+        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, _ passes: PaykitSendPasses, isNodeRunning: @Sendable () -> Bool
     ) async {
         let requests = PaykitWalletRequests.shared
         await resumes.run(isNodeRunning: isNodeRunning, payments: { try await requests.payments(of: wallet) }, resume: {
             await PaykitScreenReads.shared.areDone()
+            // It only queues what it has for contacts, also when it fails or has no outcome.
+            defer { passes.ask() }
             return try await requests.resumePayments(wallet)
         })
     }
@@ -1263,7 +1294,7 @@ final class PaykitWalletService: Sendable {
         let version = PaykitWalletPause.shared.version
         _ = await withDeadline(flushLimit) {
             do {
-                try await PaykitWalletReads.shared.changing { try await wallet.flush() }
+                try await PaykitSendPasses.sendAll { try await PaykitWalletReads.shared.changing { try await wallet.flush() } }
             } catch WalletError.Closed {
                 // Closing the wallet ends it, and the next start sends what is left.
             } catch {
@@ -1277,15 +1308,21 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// After a call that failed: it can have left a message for a contact all the same. The next read of the feed finishes that,
-    /// and only then can it go out.
+    /// After each call that can leave a message for a contact, which Paykit only queues: backs up its store and has the message sent.
+    /// One that failed can have left one too. The next read of the feed finishes that before it can go out, and nothing makes the
+    /// call again before.
     ///
     /// `isRepeated` for a call the feed makes again after its next read. That one comes by itself, as a call that keeps failing
     /// would have the feed read without a pause.
-    static func callFailed(_ error: Error, isRepeated: Bool = false) {
-        guard leavesMessage(error) else { return }
-        if !isRepeated {
-            feedWaker.wake()
+    static func callEnded(_ error: Error? = nil, isRepeated: Bool = false) {
+        if let error {
+            guard leavesMessage(error) else { return }
+            sendPasses.askAfterRead()
+            if !isRepeated {
+                feedWaker.wake()
+            }
+        } else {
+            sendPasses.ask()
         }
         PaykitStoreBackups.shared.changed()
     }
@@ -1366,6 +1403,8 @@ final class PaykitWalletService: Sendable {
                     if !hasReconciled {
                         let finish = await finishReconciliation(wallet)
                         guard !Task.isCancelled else { return }
+                        // It only queues what it has for contacts, also when it isn't over yet.
+                        passes.askAfterRead()
                         switch finish {
                         case .done:
                             hasReconciled = true
@@ -1401,7 +1440,8 @@ final class PaykitWalletService: Sendable {
                 // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
                 await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
                 guard !Task.isCancelled else { return }
-                passes.ask()
+                let cursor = PaykitStoreBackup.Cursor(generation: report.generation, sequence: report.sequence)
+                passes.feedWasRead(to: cursor)
                 if step == .readAgain {
                     // A listing that failed reports the same as one with more to read, so it isn't retried at once.
                     if !report.more {
@@ -1415,9 +1455,7 @@ final class PaykitWalletService: Sendable {
                     continue
                 }
                 guard !Task.isCancelled else { return }
-                try await PaykitStoreBackups.shared.received(
-                    wallet, cursor: .init(generation: report.generation, sequence: report.sequence)
-                )
+                try await PaykitStoreBackups.shared.received(wallet, cursor: cursor)
                 switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
                 case nil, .ready, .quiet, .readNow:
                     continue
@@ -1427,6 +1465,7 @@ final class PaykitWalletService: Sendable {
             } catch {
                 guard !Task.isCancelled, !PaykitWalletPause.shared.isTold(by: error) else { return }
                 Logger.warn("Paykit feed failed: \(describe(error))", context: context)
+                passes.askAfterRead()
                 if isRemoved(error), await removalEndsFeed(of: wallet) {
                     return
                 }
