@@ -2035,7 +2035,7 @@
 "subscriptions__allowances_empty_headline" = "Set up\n<accent>allowances</accent>";
 "subscriptions__allowances_paused_description" = "Your allowance records are older than ones this wallet has already used. Requests ask for your approval until you resume.";
 "subscriptions__allowances_paused_ended_description" = "You may have ended some allowances after this backup. Check the list before you resume.";
-"subscriptions__allowances_paused_restore_description" = "This wallet was restored from a backup. Requests ask for your approval until you resume.";
+"subscriptions__allowances_paused_restore_description" = "Requests ask for your approval until you resume.";
 "subscriptions__allowances_paused_resume" = "Resume";
 "subscriptions__allowances_paused_title" = "Automatic payments paused";
 "subscriptions__phone_paused_title" = "Payments paused on this phone";
@@ -2065,6 +2065,7 @@
 "subscriptions__allowance_status_expired" = "Expired";
 "subscriptions__allowance_status_declined" = "Declined";
 "subscriptions__allowance_status_conflicted" = "Needs attention";
+"subscriptions__allowance_needs_new_one" = "Bitkit can no longer pay with this allowance. End it and set up a new one. Until then, every request asks you first.";
 "subscriptions__allowance_status_ended" = "Ended";
 "subscriptions__allowance_paid_automatically" = "{amount} paid automatically";
 "subscriptions__allowance_paid_so_far" = "Paid automatically";

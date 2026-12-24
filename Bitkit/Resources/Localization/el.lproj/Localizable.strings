@@ -1912,7 +1912,7 @@
 "subscriptions__allowances_empty_headline" = "Ρύθμισε\n<accent>προεγκρίσεις</accent>";
 "subscriptions__allowances_paused_description" = "Τα αρχεία των προϋπολογισμών σου είναι παλαιότερα από αρχεία που έχει ήδη χρησιμοποιήσει αυτό το πορτοφόλι. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.";
 "subscriptions__allowances_paused_ended_description" = "Ίσως τερμάτισες κάποιους προϋπολογισμούς μετά από αυτό το αντίγραφο ασφαλείας. Έλεγξε τη λίστα πριν συνεχίσεις.";
-"subscriptions__allowances_paused_restore_description" = "Αυτό το πορτοφόλι επαναφέρθηκε από αντίγραφο ασφαλείας. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.";
+"subscriptions__allowances_paused_restore_description" = "Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.";
 "subscriptions__allowances_paused_resume" = "Συνέχεια";
 "subscriptions__allowances_paused_title" = "Οι αυτόματες πληρωμές έχουν παυθεί";
 "subscriptions__phone_paused_title" = "Οι πληρωμές έχουν παυθεί σε αυτό το τηλέφωνο";
@@ -1942,6 +1942,7 @@
 "subscriptions__allowance_status_expired" = "Έληξε";
 "subscriptions__allowance_status_declined" = "Απορρίφθηκε";
 "subscriptions__allowance_status_conflicted" = "Χρειάζεται προσοχή";
+"subscriptions__allowance_needs_new_one" = "Το Bitkit δεν μπορεί πλέον να πληρώνει με αυτή την προέγκριση. Τερματίστε την και ορίστε μια νέα. Μέχρι τότε, κάθε αίτημα θα ζητά πρώτα την έγκρισή σας.";
 "subscriptions__allowance_status_ended" = "Τερματίστηκε";
 "subscriptions__allowance_paid_automatically" = "{amount} πληρώθηκαν αυτόματα";
 "subscriptions__allowance_paid_so_far" = "Πληρώθηκαν αυτόματα";

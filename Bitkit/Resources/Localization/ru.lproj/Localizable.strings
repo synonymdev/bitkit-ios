@@ -2171,7 +2171,7 @@
 "subscriptions__allowances_empty_headline" = "Настройте\n<accent>лимиты автооплаты</accent>";
 "subscriptions__allowances_paused_description" = "Данные ваших бюджетов старше тех, что этот кошелёк уже использовал. Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.";
 "subscriptions__allowances_paused_ended_description" = "Возможно, вы завершили некоторые бюджеты после создания этой резервной копии. Проверьте список, прежде чем возобновить платежи.";
-"subscriptions__allowances_paused_restore_description" = "Этот кошелёк был восстановлен из резервной копии. Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.";
+"subscriptions__allowances_paused_restore_description" = "Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.";
 "subscriptions__allowances_paused_resume" = "Возобновить";
 "subscriptions__allowances_paused_title" = "Автоматические платежи приостановлены";
 "subscriptions__phone_paused_title" = "Платежи на этом телефоне приостановлены";
@@ -2201,6 +2201,7 @@
 "subscriptions__allowance_status_expired" = "Истёк";
 "subscriptions__allowance_status_declined" = "Отклонён";
 "subscriptions__allowance_status_conflicted" = "Требует внимания";
+"subscriptions__allowance_needs_new_one" = "Bitkit больше не может платить в рамках этого лимита автооплаты. Завершите его и настройте новый. До тех пор каждый запрос сначала потребует вашего подтверждения.";
 "subscriptions__allowance_status_ended" = "Завершён";
 "subscriptions__allowance_paid_automatically" = "{amount} оплачено автоматически";
 "subscriptions__allowance_paid_so_far" = "Оплачено автоматически";

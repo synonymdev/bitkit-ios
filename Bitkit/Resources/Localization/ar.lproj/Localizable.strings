@@ -1857,7 +1857,7 @@
 "subscriptions__allowances_empty_headline" = "أعدّ\n<accent>المخصصات</accent>";
 "subscriptions__allowances_paused_description" = "سجلات الميزانيات لديك أقدم من سجلات استخدمتها هذه المحفظة من قبل. ستطلب الطلبات موافقتك حتى تستأنف.";
 "subscriptions__allowances_paused_ended_description" = "ربما أنهيت بعض الميزانيات بعد هذه النسخة الاحتياطية. تحقق من القائمة قبل أن تستأنف.";
-"subscriptions__allowances_paused_restore_description" = "تمت استعادة هذه المحفظة من نسخة احتياطية. ستطلب الطلبات موافقتك حتى تستأنف.";
+"subscriptions__allowances_paused_restore_description" = "ستطلب الطلبات موافقتك حتى تستأنف.";
 "subscriptions__allowances_paused_resume" = "استئناف";
 "subscriptions__allowances_paused_title" = "تم إيقاف الدفعات التلقائية مؤقتًا";
 "subscriptions__phone_paused_title" = "تم إيقاف الدفعات مؤقتًا على هذا الهاتف";
@@ -1887,6 +1887,7 @@
 "subscriptions__allowance_status_expired" = "منتهي الصلاحية";
 "subscriptions__allowance_status_declined" = "مرفوض";
 "subscriptions__allowance_status_conflicted" = "يحتاج إلى انتباه";
+"subscriptions__allowance_needs_new_one" = "لم يعد بإمكان Bitkit الدفع ضمن هذا المخصص. قم بإنهائه وإعداد مخصص جديد. حتى ذلك الحين، سيتطلب كل طلب موافقتك أولًا.";
 "subscriptions__allowance_status_ended" = "منتهٍ";
 "subscriptions__allowance_paid_automatically" = "تم دفع {amount} تلقائيًا";
 "subscriptions__allowance_paid_so_far" = "مدفوع تلقائيًا";

@@ -2179,7 +2179,7 @@
 "subscriptions__allowances_empty_headline" = "Nastavte\n<accent>povolení plateb</accent>";
 "subscriptions__allowances_paused_description" = "Záznamy vašich rozpočtů jsou starší než ty, které tato peněženka už použila. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.";
 "subscriptions__allowances_paused_ended_description" = "Některé rozpočty jste mohli po této záloze ukončit. Než platby obnovíte, zkontrolujte seznam.";
-"subscriptions__allowances_paused_restore_description" = "Tato peněženka byla obnovena ze zálohy. Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.";
+"subscriptions__allowances_paused_restore_description" = "Požadavky budou čekat na vaše schválení, dokud platby neobnovíte.";
 "subscriptions__allowances_paused_resume" = "Obnovit";
 "subscriptions__allowances_paused_title" = "Automatické platby pozastaveny";
 "subscriptions__phone_paused_title" = "Platby na tomto telefonu pozastaveny";
@@ -2209,6 +2209,7 @@
 "subscriptions__allowance_status_expired" = "Vypršelo";
 "subscriptions__allowance_status_declined" = "Odmítnuto";
 "subscriptions__allowance_status_conflicted" = "Vyžaduje pozornost";
+"subscriptions__allowance_needs_new_one" = "Bitkit už s tímto povolením nemůže platit. Ukončete ho a nastavte nové. Do té doby se vás u každé žádosti nejprve zeptáme.";
 "subscriptions__allowance_status_ended" = "Ukončeno";
 "subscriptions__allowance_paid_automatically" = "{amount} zaplaceno automaticky";
 "subscriptions__allowance_paid_so_far" = "Zaplaceno automaticky";

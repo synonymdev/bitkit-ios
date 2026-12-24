@@ -2189,7 +2189,7 @@
 "subscriptions__allowances_empty_headline" = "Ustaw\n<accent>przydziały</accent>";
 "subscriptions__allowances_paused_description" = "Dane Twoich budżetów są starsze niż te, których ten portfel już użył. Prośby będą czekać na Twoją zgodę, dopóki nie wznowisz.";
 "subscriptions__allowances_paused_ended_description" = "Po utworzeniu tej kopii zapasowej część budżetów mogła zostać zakończona. Sprawdź listę, zanim wznowisz.";
-"subscriptions__allowances_paused_restore_description" = "Ten portfel został przywrócony z kopii zapasowej. Prośby będą czekać na Twoją zgodę, dopóki nie wznowisz.";
+"subscriptions__allowances_paused_restore_description" = "Prośby będą czekać na Twoją zgodę, dopóki nie wznowisz.";
 "subscriptions__allowances_paused_resume" = "Wznów";
 "subscriptions__allowances_paused_title" = "Płatności automatyczne wstrzymane";
 "subscriptions__phone_paused_title" = "Płatności wstrzymane na tym telefonie";
@@ -2219,6 +2219,7 @@
 "subscriptions__allowance_status_expired" = "Wygasł";
 "subscriptions__allowance_status_declined" = "Odrzucony";
 "subscriptions__allowance_status_conflicted" = "Wymaga uwagi";
+"subscriptions__allowance_needs_new_one" = "Bitkit nie może już płacić w ramach tego przydziału. Zakończ go i ustaw nowy. Do tego czasu o każde żądanie zapytamy Cię najpierw.";
 "subscriptions__allowance_status_ended" = "Zakończony";
 "subscriptions__allowance_paid_automatically" = "{amount} opłacono automatycznie";
 "subscriptions__allowance_paid_so_far" = "Opłacono automatycznie";

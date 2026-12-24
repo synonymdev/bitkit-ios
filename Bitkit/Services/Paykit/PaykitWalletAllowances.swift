@@ -44,7 +44,7 @@ struct PaykitAllowance: Identifiable, Hashable {
     /// Accepted, and on hold while Paykit checks its record for a conflict, which may never settle.
     private let isHeldForCheck: Bool
     /// This wallet never pays under it again, as one that was restored: only a new one pays.
-    private let needsNewOne: Bool
+    let needsNewOne: Bool
     let perPaymentMaxSats: UInt64?
     let monthlyLimitSats: UInt64?
     /// The dollar limits the user picked when setting it.

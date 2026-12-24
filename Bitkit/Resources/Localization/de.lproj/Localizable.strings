@@ -2176,7 +2176,7 @@
 "subscriptions__allowances_empty_headline" = "Kontingente\n<accent>einrichten</accent>";
 "subscriptions__allowances_paused_description" = "Deine Budgetdaten sind älter als Daten, die diese Wallet bereits verwendet hat. Anfragen warten auf deine Bestätigung, bis du fortsetzt.";
 "subscriptions__allowances_paused_ended_description" = "Möglicherweise hast du nach diesem Backup einige Budgets beendet. Prüfe die Liste, bevor du fortsetzt.";
-"subscriptions__allowances_paused_restore_description" = "Diese Wallet wurde aus einem Backup wiederhergestellt. Anfragen warten auf deine Bestätigung, bis du fortsetzt.";
+"subscriptions__allowances_paused_restore_description" = "Anfragen warten auf deine Bestätigung, bis du fortsetzt.";
 "subscriptions__allowances_paused_resume" = "Fortsetzen";
 "subscriptions__allowances_paused_title" = "Automatische Zahlungen pausiert";
 "subscriptions__phone_paused_title" = "Zahlungen auf diesem Telefon pausiert";
@@ -2206,6 +2206,7 @@
 "subscriptions__allowance_status_expired" = "Abgelaufen";
 "subscriptions__allowance_status_declined" = "Abgelehnt";
 "subscriptions__allowance_status_conflicted" = "Prüfung nötig";
+"subscriptions__allowance_needs_new_one" = "Bitkit kann mit diesem Kontingent nicht mehr bezahlen. Beende es und richte ein neues ein. Bis dahin musst du jede Anforderung zuerst bestätigen.";
 "subscriptions__allowance_status_ended" = "Beendet";
 "subscriptions__allowance_paid_automatically" = "{amount} automatisch bezahlt";
 "subscriptions__allowance_paid_so_far" = "Automatisch bezahlt";

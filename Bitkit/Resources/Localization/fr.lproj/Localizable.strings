@@ -2190,7 +2190,7 @@
 "subscriptions__allowances_empty_headline" = "Configurez\n<accent>des allocations</accent>";
 "subscriptions__allowances_paused_description" = "Vos données d'allocations sont plus anciennes que celles que ce portefeuille a déjà utilisées. Les demandes attendront votre accord jusqu'à la reprise.";
 "subscriptions__allowances_paused_ended_description" = "Vous avez peut-être mis fin à certaines allocations après cette sauvegarde. Vérifiez la liste avant de reprendre.";
-"subscriptions__allowances_paused_restore_description" = "Ce portefeuille a été restauré à partir d'une sauvegarde. Les demandes attendront votre accord jusqu'à la reprise.";
+"subscriptions__allowances_paused_restore_description" = "Les demandes attendront votre accord jusqu'à la reprise.";
 "subscriptions__allowances_paused_resume" = "Reprendre";
 "subscriptions__allowances_paused_title" = "Paiements automatiques en pause";
 "subscriptions__phone_paused_title" = "Paiements en pause sur ce téléphone";
@@ -2220,6 +2220,7 @@
 "subscriptions__allowance_status_expired" = "Expirée";
 "subscriptions__allowance_status_declined" = "Refusée";
 "subscriptions__allowance_status_conflicted" = "Action requise";
+"subscriptions__allowance_needs_new_one" = "Bitkit ne peut plus payer avec cette allocation. Mettez-y fin et créez-en une nouvelle. D'ici là, chaque demande nécessite d'abord votre accord.";
 "subscriptions__allowance_status_ended" = "Terminée";
 "subscriptions__allowance_paid_automatically" = "{amount} payé automatiquement";
 "subscriptions__allowance_paid_so_far" = "Payé automatiquement";

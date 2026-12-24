@@ -392,6 +392,20 @@ enum AllowanceAmountText {
         case .conflicted: t("subscriptions__allowance_status_conflicted")
         }
     }
+
+    /// What its details say about how it stands.
+    static func explanation(_ entry: PaykitAllowance, at now: Date) -> String {
+        switch entry.status(at: now) {
+        case .active:
+            entry.isAllower ? t("subscriptions__allowance_detail_active_allower") : t("subscriptions__allowance_detail_active_allowee")
+        case .ended:
+            t("subscriptions__allowance_detail_ended")
+        case .conflicted where entry.needsNewOne && entry.canEnd:
+            t("subscriptions__allowance_needs_new_one")
+        default:
+            statusText(entry, at: now)
+        }
+    }
 }
 
 private struct AllowanceLimitsGrid: View {
@@ -933,7 +947,7 @@ struct AllowanceDetailView: View {
                     }
                     .padding(.top, 24)
 
-                    BodyMText(explanation, textColor: .white64)
+                    BodyMText(AllowanceAmountText.explanation(current, at: Date()), textColor: .white64)
                         .padding(.top, 24)
                         .accessibilityIdentifier("AllowanceDetailStatus")
                 }
@@ -979,18 +993,6 @@ struct AllowanceDetailView: View {
                 app.toast(error)
             }
             throw error
-        }
-    }
-
-    private var explanation: String {
-        let now = Date()
-        return switch current.status(at: now) {
-        case .active:
-            current.isAllower ? t("subscriptions__allowance_detail_active_allower") : t("subscriptions__allowance_detail_active_allowee")
-        case .ended:
-            t("subscriptions__allowance_detail_ended")
-        default:
-            AllowanceAmountText.statusText(current, at: now)
         }
     }
 }

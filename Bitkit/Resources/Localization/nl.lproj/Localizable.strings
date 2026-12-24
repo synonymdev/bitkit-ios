@@ -2184,7 +2184,7 @@
 "subscriptions__allowances_empty_headline" = "Stel\n<accent>toelagen</accent> in";
 "subscriptions__allowances_paused_description" = "Je toelagengegevens zijn ouder dan gegevens die deze wallet al heeft gebruikt. Verzoeken vragen om je goedkeuring tot je hervat.";
 "subscriptions__allowances_paused_ended_description" = "Je hebt na deze backup mogelijk toelagen beëindigd. Controleer de lijst voordat je hervat.";
-"subscriptions__allowances_paused_restore_description" = "Deze wallet is hersteld vanuit een backup. Verzoeken vragen om je goedkeuring tot je hervat.";
+"subscriptions__allowances_paused_restore_description" = "Verzoeken vragen om je goedkeuring tot je hervat.";
 "subscriptions__allowances_paused_resume" = "Hervatten";
 "subscriptions__allowances_paused_title" = "Automatische betalingen gepauzeerd";
 "subscriptions__phone_paused_title" = "Betalingen gepauzeerd op deze telefoon";
@@ -2214,6 +2214,7 @@
 "subscriptions__allowance_status_expired" = "Verlopen";
 "subscriptions__allowance_status_declined" = "Geweigerd";
 "subscriptions__allowance_status_conflicted" = "Aandacht nodig";
+"subscriptions__allowance_needs_new_one" = "Bitkit kan niet meer betalen met deze toelage. Beëindig deze en stel een nieuwe in. Tot die tijd wordt u bij elk verzoek eerst om toestemming gevraagd.";
 "subscriptions__allowance_status_ended" = "Beëindigd";
 "subscriptions__allowance_paid_automatically" = "{amount} automatisch betaald";
 "subscriptions__allowance_paid_so_far" = "Automatisch betaald";

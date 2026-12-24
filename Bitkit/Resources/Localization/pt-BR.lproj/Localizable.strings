@@ -2190,7 +2190,7 @@
 "subscriptions__allowances_empty_headline" = "Configure\n<accent>pré-aprovações</accent>";
 "subscriptions__allowances_paused_description" = "Os registros das suas mesadas são mais antigos do que outros que esta carteira já usou. As solicitações vão pedir sua aprovação até você retomar.";
 "subscriptions__allowances_paused_ended_description" = "Você pode ter encerrado algumas mesadas depois deste backup. Confira a lista antes de retomar.";
-"subscriptions__allowances_paused_restore_description" = "Esta carteira foi restaurada a partir de um backup. As solicitações vão pedir sua aprovação até você retomar.";
+"subscriptions__allowances_paused_restore_description" = "As solicitações vão pedir sua aprovação até você retomar.";
 "subscriptions__allowances_paused_resume" = "Retomar";
 "subscriptions__allowances_paused_title" = "Pagamentos automáticos pausados";
 "subscriptions__phone_paused_title" = "Pagamentos pausados neste telefone";
@@ -2220,6 +2220,7 @@
 "subscriptions__allowance_status_expired" = "Expirada";
 "subscriptions__allowance_status_declined" = "Recusada";
 "subscriptions__allowance_status_conflicted" = "Requer atenção";
+"subscriptions__allowance_needs_new_one" = "A Bitkit não pode mais pagar com esta pré-aprovação. Encerre-a e configure uma nova. Até lá, cada solicitação pede sua confirmação antes.";
 "subscriptions__allowance_status_ended" = "Encerrada";
 "subscriptions__allowance_paid_automatically" = "{amount} pago automaticamente";
 "subscriptions__allowance_paid_so_far" = "Pago automaticamente";

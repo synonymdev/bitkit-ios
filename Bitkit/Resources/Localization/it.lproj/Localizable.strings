@@ -2150,7 +2150,7 @@
 "subscriptions__allowances_empty_headline" = "Imposta\n<accent>i plafond</accent>";
 "subscriptions__allowances_paused_description" = "I dati dei tuoi budget sono più vecchi di quelli che questo wallet ha già usato. Le richieste chiederanno la tua approvazione finché non riprendi.";
 "subscriptions__allowances_paused_ended_description" = "Potresti aver terminato alcuni budget dopo questo backup. Controlla l'elenco prima di riprendere.";
-"subscriptions__allowances_paused_restore_description" = "Questo wallet è stato ripristinato da un backup. Le richieste chiederanno la tua approvazione finché non riprendi.";
+"subscriptions__allowances_paused_restore_description" = "Le richieste chiederanno la tua approvazione finché non riprendi.";
 "subscriptions__allowances_paused_resume" = "Riprendi";
 "subscriptions__allowances_paused_title" = "Pagamenti automatici in pausa";
 "subscriptions__phone_paused_title" = "Pagamenti in pausa su questo telefono";
@@ -2180,6 +2180,7 @@
 "subscriptions__allowance_status_expired" = "Scaduto";
 "subscriptions__allowance_status_declined" = "Rifiutato";
 "subscriptions__allowance_status_conflicted" = "Richiede attenzione";
+"subscriptions__allowance_needs_new_one" = "Bitkit non può più pagare con questo plafond. Terminalo e impostane uno nuovo. Fino ad allora, ogni richiesta ti chiederà prima conferma.";
 "subscriptions__allowance_status_ended" = "Terminato";
 "subscriptions__allowance_paid_automatically" = "{amount} pagati automaticamente";
 "subscriptions__allowance_paid_so_far" = "Pagato automaticamente";

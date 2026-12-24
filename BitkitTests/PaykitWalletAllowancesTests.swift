@@ -787,6 +787,12 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         XCTAssertEqual(allowances.map { $0.status(at: Self.now) }, [.active, .conflicted, .active, .ended, .active, .conflicted])
         XCTAssertEqual(allowances.map(\.canEnd), [true, true, true, false, true, true])
+        let needsNewOne = t("subscriptions__allowance_needs_new_one")
+        XCTAssertEqual(
+            allowances.map { AllowanceAmountText.explanation($0, at: Self.now) == needsNewOne }, [false, true, false, false, false, true]
+        )
+        let checked = try XCTUnwrap(PaykitAllowance(view(7, status: .awaitingConflictCheck)))
+        XCTAssertEqual(AllowanceAmountText.explanation(checked, at: Self.now), t("subscriptions__allowance_status_conflicted"), "It may settle")
     }
 
     func testAnExecutorRefusedForGoodIsNotAskedAgain() async throws {
