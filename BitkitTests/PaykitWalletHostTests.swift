@@ -3183,7 +3183,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             let wallet = FeedWallet()
             wallet.paymentEntries = entries
             let resumes = PaykitPaymentResumes()
-            try await whileTheFeedRuns(wallet, resumes: resumes, hasNode: true) {
+            try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { true }) {
                 for read in 1 ... 10 {
                     try await waitUntil { wallet.receives == read && wallet.paymentResumes == 1 }
                     wallet.endWait()
@@ -3200,7 +3200,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testNoPaymentResumesBeforeTheWalletReadItsFeed() async throws {
         let wallet = FeedWallet()
         wallet.receiveError = URLError(.notConnectedToInternet)
-        try await whileTheFeedRuns(wallet, hasNode: true) {
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
             try await waitUntil { wallet.receives > 0 }
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(wallet.paymentResumes, 0)
@@ -3514,6 +3514,26 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// A resume only queues what it has for contacts, and says nothing of it.
+    func testWhatAResumeQueuedGoesOutAlsoWithoutAnOutcomeOrWhenItFails() async throws {
+        for error in [nil, URLError(.timedOut)] {
+            let wallet = FeedWallet()
+            wallet.resumeError = error
+            let hasNode = OSAllocatedUnfairLock(initialState: false)
+            let resumes = PaykitPaymentResumes()
+            try await whileTheFeedRuns(wallet, resumes: resumes, isNodeRunning: { hasNode.withLock { $0 } }) {
+                try await waitUntil { wallet.flushCount == 1 }
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(wallet.paymentResumes, 0)
+                hasNode.withLock { $0 = true }
+                resumes.nodeStarted()
+                try await waitUntil { wallet.flushCount == 2 }
+                XCTAssertEqual(wallet.paymentResumes, 1)
+                XCTAssertEqual(wallet.receives, 1)
+            }
+        }
+    }
+
     /// A restored wallet pays nothing until its reconciliation is over, which needs only more reads. The one after it asks the
     /// contacts to send again what the wallet lacks.
     func testARestoredWalletReadsOnWithoutNewsUntilItIsReconciled() async throws {
@@ -3647,12 +3667,13 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     private func whileTheFeedRuns(
         _ wallet: FeedWallet, passes: PaykitSendPasses = PaykitSendPasses(screenReads: PaykitScreenReads()),
-        resumes: PaykitPaymentResumes = PaykitPaymentResumes(), hasNode: Bool = false, _ check: () async throws -> Void
+        resumes: PaykitPaymentResumes = PaykitPaymentResumes(), isNodeRunning: @escaping @Sendable () -> Bool = { false },
+        _ check: () async throws -> Void
     ) async throws {
         wallet.release()
         let attempt = PaykitOpenAttempt()
         let feed = Task {
-            await PaykitWalletService.runFeed(wallet, attempt: attempt, passes: passes, resumes: resumes, isNodeRunning: { hasNode })
+            await PaykitWalletService.runFeed(wallet, attempt: attempt, passes: passes, resumes: resumes, isNodeRunning: isNodeRunning)
         }
         let result: Result<Void, Error>
         do { result = try await .success(check()) } catch { result = .failure(error) }
@@ -4354,8 +4375,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var paymentEntries: [PaymentEntry] = []
     private(set) var paymentResumes = 0
 
+    var resumeError: Error?
+
     override func resumePayments() async throws -> [PaymentOutcome] {
         paymentResumes += 1
+        if let resumeError {
+            throw resumeError
+        }
         return []
     }
 

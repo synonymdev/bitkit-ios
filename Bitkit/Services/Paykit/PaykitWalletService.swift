@@ -1174,7 +1174,7 @@ final class PaykitWalletService: Sendable {
                 beside.addTask {
                     for await _ in firstRead.stream {}
                     guard !Task.isCancelled else { return }
-                    await followPayments(of: wallet, resumes, isNodeRunning: isNodeRunning)
+                    await followPayments(of: wallet, resumes, passes, isNodeRunning: isNodeRunning)
                 }
                 beside.addTask { await publish(after: publishable, wallet, attempt: attempt) }
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
@@ -1221,11 +1221,13 @@ final class PaykitWalletService: Sendable {
 
     /// Has Paykit learn how the payments ended. That holds the wallet, so the lists show first.
     private static func followPayments(
-        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, isNodeRunning: @Sendable () -> Bool
+        of wallet: NativeWallet, _ resumes: PaykitPaymentResumes, _ passes: PaykitSendPasses, isNodeRunning: @Sendable () -> Bool
     ) async {
         let requests = PaykitWalletRequests.shared
         await resumes.run(isNodeRunning: isNodeRunning, payments: { try await requests.payments(of: wallet) }, resume: {
             await PaykitScreenReads.shared.areDone()
+            // It only queues what it has for contacts, also when it fails or has no outcome.
+            defer { passes.ask() }
             return try await requests.resumePayments(wallet)
         })
     }
