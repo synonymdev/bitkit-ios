@@ -148,7 +148,8 @@ journey environment can't produce it:
   `HardwareSendSign`
 - Toasts, shown when Send is not there to show the end: `PaymentRequestPaidToast`,
   `PaymentRequestFailedToast`, `PaymentRequestNeedsCheckToast`; and `PaymentRequestExpiredToast`,
-  `PaymentRequestUnavailableToast`, `PaymentRequestWaitingForDetailsToast`
+  `PaymentRequestUnavailableToast`, `PaymentRequestWaitingForDetailsToast`, `PaymentRequestContactToast`,
+  `PaymentRequestRefusedToast`
 - Request flow: the amount screen `PaymentRequestAmount`, its field `PaymentRequestAmountField`,
   denomination `PaymentRequestDenominationToggle`, unit `PaymentRequestAmountUnit`, Continue
   `PaymentRequestAmountContinue`; details `PaymentRequestEditAmount`, `PaymentRequestNote`,

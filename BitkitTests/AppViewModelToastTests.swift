@@ -56,7 +56,10 @@ final class AppViewModelToastTests: XCTestCase {
             XCTAssertEqual(AppViewModel.toastDescription(for: error), t("subscriptions__phone_paused_description"))
         }
         XCTAssertFalse(AppViewModel().showWalletPaused(WalletError.Recovery(failure: PaykitFakeFailure(code: "stopped"))))
-        XCTAssertEqual(PaymentRequestDisplay.refusalKey("paused", otherwise: "other"), "subscriptions__phone_paused_description")
+        for isRequest in [true, false] {
+            let key = PaymentRequestDisplay.refusalKey("paused", isRequest: isRequest, otherwise: "other")
+            XCTAssertEqual(key, "subscriptions__phone_paused_description")
+        }
     }
 
     func testOnceTheUserReadsOfAPauseTheOpenWalletIsAskedForIt() async {
