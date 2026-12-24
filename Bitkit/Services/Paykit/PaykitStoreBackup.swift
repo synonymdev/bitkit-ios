@@ -124,7 +124,8 @@ extension NativeWallet: PaykitBackupWallet {
     /// doesn't wait for that, as Paykit refuses it too.
     func readFeed(waitsForPause: Bool = true) async throws -> WalletReceiveReport {
         do {
-            let report = try await receive()
+            // Also a read without events can change what the wallet lists.
+            let report = try await PaykitWalletReads.shared.changing { try await receive() }
             PaykitStoreBackups.shared.read(report)
             let pause = Task {
                 if try await paused() != nil {

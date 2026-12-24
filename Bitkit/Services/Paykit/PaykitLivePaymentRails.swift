@@ -620,6 +620,7 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
         let sends = sends
         swaps.claimInBackground(payment.swapId) { txid in
             sends.update(attemptId) { $0.txid = txid }
+            PaykitAttemptLookups.shared.attemptMayHaveChanged()
         }
         throw PaykitRailInDoubt()
     }
@@ -1190,6 +1191,7 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
     /// Records that the savings send of `requestId` had its `inputs` released back to the wallet, through `releaseTxid` when
     /// one was broadcast.
     func released(requestId: OnchainSendRequestID, releaseTxid: String?, inputs: [OnchainSendInput]?) {
+        defer { PaykitAttemptLookups.shared.attemptMayHaveChanged() }
         lock.withLock {
             guard var sends = try? load(),
                   let attemptId = sends.first(where: {
@@ -1205,6 +1207,7 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
 
     /// Records how Spark closed the open withdrawal `resolution` names, so the outcome survives a restart.
     func settle(_ resolution: SparkContactWithdrawalResolution) {
+        defer { PaykitAttemptLookups.shared.attemptMayHaveChanged() }
         lock.withLock {
             guard var sends = try? load() else { return }
             guard let (attemptId, send) = sends.first(where: { $0.value.txid == nil && $0.value.isSettled(by: resolution) })

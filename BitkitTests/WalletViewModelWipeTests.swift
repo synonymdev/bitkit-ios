@@ -28,6 +28,7 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
     var stopReleasesNode = true
     /// Runs inside `setup`, to hold a start in flight.
     var duringSetup: (() async -> Void)?
+    private(set) var onEvent: (@MainActor (Event) -> Void)?
 
     var events: [String] {
         lock.withLock { _events }
@@ -43,8 +44,9 @@ private final class FakeNodeLifecycle: Bitkit.NodeLifecycleService {
         hasNode = true
     }
 
-    func start(onEvent _: (@MainActor (Event) -> Void)?) async throws {
+    func start(onEvent: (@MainActor (Event) -> Void)?) async throws {
         record("start")
+        self.onEvent = onEvent
         if let startError {
             throw startError
         }
@@ -134,6 +136,18 @@ final class WalletViewModelWipeTests: XCTestCase {
             onchainAttemptService: onchainAttemptService,
             nodeLifecycleWipeTimeout: nodeLifecycleWipeTimeout
         )
+    }
+
+    func testAPaymentThatEndsHasTheOpenPaykitPaymentsLookedUp() async throws {
+        let node = FakeNodeLifecycle()
+        let wallet = makeWallet(node)
+        try await wallet.start()
+        let onEvent = try XCTUnwrap(node.onEvent)
+
+        try await assertLooksUpOpenAttempts("paid") {
+            onEvent(.paymentSuccessful(paymentId: "aa", paymentHash: "aa", paymentPreimage: nil, feePaidMsat: nil))
+        }
+        try await assertLooksUpOpenAttempts("failed") { onEvent(.paymentFailed(paymentId: "aa", paymentHash: "aa", reason: nil)) }
     }
 
     func testWipeStopsANodeLeftBuiltByAFailedStartThenWipesItsStorage() async throws {

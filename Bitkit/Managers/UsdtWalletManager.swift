@@ -199,6 +199,12 @@ final class UsdtWalletManager {
             let wallet = try await wallet()
             let previousTransfers = historyComplete ? transfers : nil
             let epoch = receiptEpoch
+            let sending = Self.pendingSends(transfers)
+            defer {
+                if !sending.isSubset(of: Self.pendingSends(transfers)) {
+                    PaykitAttemptLookups.shared.attemptMayHaveChanged()
+                }
+            }
             transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
             if receiptsSince == nil {
                 receiptsSince = Self.receiptBaseline(now())
@@ -246,6 +252,10 @@ final class UsdtWalletManager {
             errorMessage = Self.message(for: error)
             Logger.warn("Failed to refresh USDT: \(Self.message(for: error))", context: "UsdtWalletManager")
         }
+    }
+
+    private static func pendingSends(_ transfers: [UsdtTransfer]) -> Set<String> {
+        Set(transfers.filter { !$0.isIncoming && $0.status == .pending }.map(\.id))
     }
 
     /// Without `previous` (history not yet complete), only receipts with a block time at or after `since` are new.

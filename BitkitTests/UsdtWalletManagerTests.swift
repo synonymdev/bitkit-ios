@@ -502,6 +502,22 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(wallet.syncCalls, 3)
     }
 
+    func testATransferThatIsNoLongerPendingHasTheOpenPaykitPaymentsLookedUp() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending)]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", now: { clock }, core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+        await manager.refresh()
+
+        try await assertLooksUpOpenAttempts {
+            wallet.transfers = [transfer("sent", incoming: false)]
+            clock.addTimeInterval(20)
+            await manager.refresh()
+        }
+    }
+
     func testReceiptCelebratedBeforeARelaunchDoesNotCelebrateAgain() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
