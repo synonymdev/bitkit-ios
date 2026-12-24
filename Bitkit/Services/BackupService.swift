@@ -2233,7 +2233,7 @@ class BackupService {
             // One of no known identity isn't the wallet's own, or it would be known.
             let ownIdentity = edits[ContactEdits.unknownIdentity] == nil ? nil : try? PubkyProfileManager.walletSeedPublicKey()
             let edited = ContactEdits().merge(edits, deleted: DeletedContacts().all, ownIdentity: ownIdentity)
-            contactPhotos.checkAgain()
+            contactPhotos.checkAgain(after: data)
             let ring = RingContacts().merge(
                 payload.pubkyRingContacts ?? [:], deleted: DeletedContacts().all, deletedThere: payload.pubkyDeletedContacts ?? [:]
             )
@@ -2517,6 +2517,9 @@ class BackupService {
     /// wallet restore kept from an earlier attempt has no known version: its digest alone tells it apart.
     func recordRestoredCopy(_ data: Data, version: Int64?, category: BackupCategory) async throws {
         guard Self.mergedCategories.contains(category) else { return }
+        if category == .metadata {
+            contactPhotos.checkAgain(after: data)
+        }
         try setMergedCopy(.of(data, version: version ?? 0), category: category)
         await vssBackupClient.markSeen(key: category.rawValue, value: data)
     }
