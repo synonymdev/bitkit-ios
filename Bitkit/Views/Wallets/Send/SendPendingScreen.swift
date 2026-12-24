@@ -42,6 +42,8 @@ struct SendPendingScreen: View {
     var sparkWithdrawal: SparkWithdrawalAttempt?
     var proofService: PaykitPaymentProofService = .shared
     var requestPinCheck: () async -> Bool = { false }
+    /// False once another send took over, whose amount this payment must not change.
+    var ownsSend: () -> Bool = { true }
     @Binding var navigationPath: [SendRoute]
 
     @Environment(\.scenePhase) private var scenePhase
@@ -711,7 +713,7 @@ struct SendPendingScreen: View {
         app.consumeSendSheetPendingResolution(paymentHash: paymentHash)
         if resolution.success {
             Task { @MainActor in
-                if retryRoute == .quickpay, let feePaidSats = resolution.feePaidSats, let amountSats = wallet.sendAmountSats {
+                if retryRoute == .quickpay, ownsSend(), let feePaidSats = resolution.feePaidSats, let amountSats = wallet.sendAmountSats {
                     wallet.sendAmountSats = QuickPayLimits.amountWithFeeSats(
                         amountSats: amountSats,
                         feePaidSats: feePaidSats

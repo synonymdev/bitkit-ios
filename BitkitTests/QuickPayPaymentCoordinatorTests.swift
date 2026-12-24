@@ -1,6 +1,7 @@
 @testable import Bitkit
 import BitkitCore
 import LDKNode
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -431,6 +432,59 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
             return XCTFail("Expected success, got \(String(describing: route))")
         }
         XCTAssertEqual(wallet.sendAmountSats, 1012)
+    }
+
+    func testAnEndingPaymentLeavesAnotherSendsAmountAlone() async throws {
+        let invoiceHash = try Self.invoiceHash
+        let (app, wallet) = (appWithInvoice, WalletViewModel())
+        let holder = CoordinatorHolder()
+        let coordinator = QuickPayPaymentCoordinator(
+            store: store,
+            sendBolt11: { _ in
+                app.resetSendState()
+                wallet.sendAmountSats = 7000
+                _ = holder.coordinator?.complete(paymentId: nil, paymentHash: invoiceHash, success: true, feePaidMsat: 12000)
+                return invoiceHash
+            },
+            listRows: { [] }
+        )
+        holder.coordinator = coordinator
+
+        let outcome = await firstOutcome(from: coordinator, app: app, wallet: wallet)
+        guard case .route(.success) = outcome else {
+            return XCTFail("Expected success, got \(String(describing: outcome))")
+        }
+        XCTAssertEqual(wallet.sendAmountSats, 7000)
+    }
+
+    func testAPendingPaymentThatEndsLeavesAnotherSendsAmountAlone() async {
+        for ownsSend in [true, false] {
+            let (app, wallet) = (AppViewModel(), WalletViewModel())
+            app.sendSheetPendingResolution = SendSheetPendingResolution(paymentHash: "abcd", success: true, feePaidSats: 12)
+            wallet.sendAmountSats = 7000
+            var path: [SendRoute] = []
+            let view = SendPendingScreen(
+                paymentHash: "abcd", retryRoute: .quickpay, paymentRequest: nil, paykitPaymentRequestId: nil,
+                routingCacheResetAttempted: false, ownsSend: { ownsSend },
+                navigationPath: Binding(get: { path }, set: { path = $0 })
+            )
+            .environment(PaykitPaymentRequestManager())
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(settings)
+            .environmentObject(ActivityListViewModel())
+            .environmentObject(app)
+            .environmentObject(NavigationViewModel())
+            .environmentObject(PubkyProfileManager())
+            .environmentObject(SheetViewModel())
+            .environmentObject(wallet)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = UIHostingController(rootView: view)
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true; window.rootViewController = nil }
+
+            await eventually("the payment ends") { path == [.success(paymentId: "abcd")] }
+            XCTAssertEqual(wallet.sendAmountSats, ownsSend ? 7012 : 7000)
+        }
     }
 
     func testCompleteFailureAfterSendGoesToFailure() async throws {

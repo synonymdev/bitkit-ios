@@ -2102,6 +2102,7 @@ struct SendSheet: View {
                 paymentRequest: paymentRequest,
                 paykitPaymentRequestId: paykitPaymentRequestId,
                 routingCacheResetAttempted: flow.routingCacheResetAttempted,
+                ownsSend: { ownsSendState },
                 navigationPath: $flow.navigationPath
             )
         case let .sparkWithdrawalPending(attempt):
