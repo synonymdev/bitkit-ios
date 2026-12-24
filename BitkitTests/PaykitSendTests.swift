@@ -306,6 +306,60 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testAnOpeningOfSendPaysUsdtOnceUnlessNothingWasSent() async throws {
+        let contact = ContactPaymentContext(publicKey: "contact", destinations: [usdt])
+        let usdtRequest = ContactPaymentContext(
+            publicKey: request.publicKey, incomingPaymentRequest: request.incomingPaymentRequest, destinations: [usdt]
+        )
+        typealias Case = (context: ContactPaymentContext, answer: Result<PaykitPayment, Error>, paysAgain: Bool)
+        func answered(_ result: PaykitPayResult) -> Result<PaykitPayment, Error> {
+            .success(PaykitPayment(result: result, attempt: nil))
+        }
+        var cases: [Case] = [
+            (contact, answered(.outcome(.paid(attemptId: "a1", proofMessageId: nil))), false),
+            (contact, answered(.outcome(.pending(attemptId: "a1"))), false),
+            (contact, answered(.unknown), false),
+            (contact, answered(.refused(code: "blocked")), true),
+            (contact, answered(.outcome(.failed(attemptId: "a1", reason: "no balance"))), true),
+            (contact, answered(.refused(code: "destination_changed")), true),
+            (contact, .failure(PaykitRequestsError.walletUnavailable), true),
+        ]
+        cases += paidBefore.map { (usdtRequest, answered($0.result), false) }
+        for (context, answer, paysAgain) in cases {
+            for isShown in [true, false] {
+                let session = UsdtSendSession()
+                host.answer = answer
+                let paid = host.paid.count
+                _ = try? await send(context).pay(usdt: usdtQuote, for: session, isShown: { isShown }, onOpen: { _ in })
+                do {
+                    _ = try await send(context).pay(usdt: usdtQuote, for: session, isShown: { isShown }, onOpen: { _ in })
+                } catch UsdtError.PendingTransfer {
+                    XCTAssertFalse(paysAgain, "\(answer)")
+                } catch {
+                    XCTAssertTrue(paysAgain, "\(answer): \(error)")
+                }
+                XCTAssertEqual(host.paid.count - paid, paysAgain ? 2 : 1, "\(answer), shown: \(isShown)")
+            }
+        }
+    }
+
+    /// The next review would show the payment to the details before.
+    func testAUsdtPaymentWhoseDetailsChangedIsNotKeptForTheNextReview() async throws {
+        let send = send(ContactPaymentContext(publicKey: "contact", destinations: [usdt]))
+        for (code, isKept) in [("destination_changed", false), ("blocked", true)] {
+            let session = UsdtSendSession()
+            session.payment = UsdtSendPayment()
+            host.answer = .success(PaykitPayment(result: .refused(code: code), attempt: nil))
+            do {
+                _ = try await send.pay(usdt: usdtQuote, for: session, isShown: { true }, onOpen: { _ in })
+                XCTFail("Expected \(code) to be refused")
+            } catch {
+                XCTAssertEqual(error is PaykitDestinationChanged, !isKept)
+            }
+            XCTAssertEqual(session.payment != nil, isKept, code)
+        }
+    }
+
     /// No screen of Send says it.
     func testAPaymentThatMayBePaidAlreadyIsToldAlsoWhileSendIsOpen() async throws {
         host.answer = .success(PaykitPayment(result: .outcome(.uncertain(attemptId: "a1")), attempt: nil))
@@ -1007,6 +1061,7 @@ final class PaykitSendTests: XCTestCase {
     func testThePayeeIsOnAPaymentThatPaidBeforeSentOpens() async throws {
         for (outcome, payees) in [
             (PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil), ["contact"]), (.uncertain(attemptId: "a1"), []),
+            (.failed(attemptId: "a1", reason: "no balance"), []),
         ] {
             let linked = OSAllocatedUnfairLock(initialState: [String]())
             var send = send(contact)
