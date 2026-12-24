@@ -2439,6 +2439,31 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
+    /// As when Paykit was turned off meanwhile.
+    func testAFailedStartIsNotMadeAgainByItselfOnceALaterStartFoundNothingToOpen() async throws {
+        let openings = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                let name = openings.opening(attempt)
+                openings.record(name)
+                guard name != "wallet1" else { throw PubkyError.Transport(reason: "offline") }
+                return name == "wallet2" ? nil : name
+            },
+            close: { _ in },
+            feed: { _, _ in },
+            removeStore: {}
+        ))
+        await lifecycle.start()
+        await lifecycle.start()
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(openings.events, ["wallet1", "wallet2"])
+
+        await lifecycle.start()
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet3", "The next start still opens it")
+        await lifecycle.shutdown()
+    }
+
     func testAFailedStartIsNotMadeAgainByItselfOffScreenOrAfterASignOut() async throws {
         let offline = PubkyError.Transport(reason: "offline")
         let starts = await startsThatFail([offline, offline])

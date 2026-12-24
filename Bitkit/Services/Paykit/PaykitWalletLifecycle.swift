@@ -324,6 +324,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             guard let opened = try await operations.open(attempt) else {
                 if attempt.isCurrent {
                     staysClosed()
+                    // A start that failed before isn't made again by itself either.
+                    comesBack(false)
                 }
                 await operations.nothingToOpen()
                 return
