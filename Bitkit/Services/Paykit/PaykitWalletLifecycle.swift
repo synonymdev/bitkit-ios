@@ -16,6 +16,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         var leave: @Sendable (Wallet) async -> Void = { _ in }
         /// Called before `close` when the wallet's identity leaves this device: at a sign-out, a profile deletion or a wipe.
         var identityLeaves: @Sendable (Wallet) async -> Void = { _ in }
+        /// Whether the open wallet is another identity's than the one signed in now. The next start closes that one first.
+        var isOfAnother: @Sendable () -> Bool = { false }
         /// Runs while the wallet is open; the attempt it opened in ends once a shutdown or wipe begins.
         var feed: @Sendable (Wallet, PaykitOpenAttempt) async -> Void
         var removeStore: @Sendable () throws -> Void
@@ -287,7 +289,15 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     }
 
     private func open(_ attempt: PaykitOpenAttempt) async throws {
-        guard attempt.isCurrent, wallet == nil else { return }
+        guard attempt.isCurrent else { return }
+        guard wallet == nil else {
+            if operations.isOfAnother() {
+                // The starts that wait in this attempt go on with the next one, a sign-in of its own.
+                self.attempt = attempt.replaced()
+                await close(identityLeaves: true, appLeaves: false, teardown: nil)
+            }
+            return
+        }
         isOpening = true
         defer {
             isOpening = false
@@ -361,7 +371,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 struct PaykitSignerRestoreUsed: Error {}
 
 /// One generation of starts. Shutdown and wipe end it; from then on its writes are refused, and `end` waits for a write
-/// in progress, so none lands after. The background ends it too, and then the next one goes on in its place.
+/// in progress, so none lands after. The background ends it too, as does the sign-in of another identity, and then the next one goes on in
+/// its place.
 final class PaykitOpenAttempt: @unchecked Sendable {
     private let lock = NSLock()
     private var ended = false
@@ -379,7 +390,7 @@ final class PaykitOpenAttempt: @unchecked Sendable {
         mayRestoreSigner = interrupted.mayRestoreSigner
     }
 
-    /// The attempt that goes on after the background interrupted this one; nil when nothing did.
+    /// The attempt that goes on after the background interrupted this one or another identity signed in; nil when neither did.
     var next: PaykitOpenAttempt? {
         lock.withLock { following }
     }
@@ -387,6 +398,16 @@ final class PaykitOpenAttempt: @unchecked Sendable {
     /// Ends it for the background and answers the one that goes on in its place.
     func interrupted() -> PaykitOpenAttempt {
         let next = PaykitOpenAttempt(after: self)
+        lock.withLock {
+            ended = true
+            following = next
+        }
+        return next
+    }
+
+    /// Ends it as its wallet was another identity's, and answers the one that goes on for the identity signed in now.
+    func replaced() -> PaykitOpenAttempt {
+        let next = PaykitOpenAttempt()
         lock.withLock {
             ended = true
             following = next

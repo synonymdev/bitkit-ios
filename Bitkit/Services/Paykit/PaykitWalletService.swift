@@ -168,7 +168,6 @@ final class PaykitWalletService: Sendable {
     @discardableResult
     func start() async -> Error? {
         await PaykitWalletStarts.shared.begin()
-        await Self.closeOther(in: lifecycle)
         let failure = await lifecycle.start()
         PaykitWalletStarts.end()
         if let failure {
@@ -177,21 +176,20 @@ final class PaykitWalletService: Sendable {
         return await checkSession()
     }
 
-    /// Closes the open wallet of another identity than `held`: one that opened before its session, which was never restored, while
-    /// the user signed in with another pubky.
-    static func closeOther(
-        in lifecycle: PaykitWalletLifecycle<some Sendable>, open: String? = openWalletIdentity, held: String? = heldIdentity()
-    ) async {
-        guard let open, let held, open != held else { return }
-        await lifecycle.shutdown(identityLeaves: true)
+    /// Whether the open wallet is another identity's than the one signed in now: one that opened before its session, which was
+    /// never restored, while the user signed in with another pubky.
+    static func isOfAnother(open: String? = openWalletIdentity, held: String? = heldIdentity()) -> Bool {
+        guard let open, let held else { return false }
+        return !PubkyPublicKeyFormat.matches(open, held)
     }
 
     /// Closes the open wallet once its session answers that there is none for it, and answers with that.
     @discardableResult
     private func checkSession() async -> Error? {
         await lifecycle.check {
-            // Pubky Ring granted the session of the others, which open with that one.
-            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), state.ringSession == nil,
+            // Pubky Ring granted the session of the others, which open with that one. The session of an identity signed in since
+            // says nothing about this wallet, which that one's start closes.
+            guard let state = try? KeychainPaykitEnrollmentStateStore().load(), state.ringSession == nil, !Self.isOfAnother(),
                   let secretKeyHex = Self.heldSecretKeyHex(),
                   try await Self.hasSession({ try await PubkySessionService.shared.ensureSessionOfOpenWallet(secretKeyHex: secretKeyHex) }),
                   Self.feedReads.takeMissingSession()
@@ -535,6 +533,7 @@ final class PaykitWalletService: Sendable {
             openSigningWallet.withLock { $0 }?.close()
             _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
         },
+        isOfAnother: { isOfAnother() },
         feed: { wallet, attempt in
             let finishRestore = unfinishedRestore.withLock { finish in
                 defer { finish = nil }
