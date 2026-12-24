@@ -257,6 +257,76 @@ final class PaykitWalletStoreTests: XCTestCase {
         XCTAssertEqual(left, [Data([0x00, 0x01]), Data([0x02])])
     }
 
+    func testScansAndPrefixDeletesFindTheKeysAFilterOverAllKeysFinds() throws {
+        // Every key of up to three of these bytes, the empty one too.
+        let bytes: [UInt8] = [0x00, 0x7F, 0x80, 0xFE, 0xFF]
+        let short = (0 ..< 2).reduce([[Data()]]) { lists, _ in lists + [lists.last!.flatMap { key in bytes.map { key + [$0] } }] }.flatMap(\.self)
+        let keys = (short + short.filter { $0.count == 2 }.flatMap { key in bytes.map { key + [$0] } })
+            .sorted { $0.lexicographicallyPrecedes($1) }
+        let store = try PaykitWalletStore(directory: directory)
+        let owner = Data([1])
+        for namespace in ["ns", "ns2"] {
+            XCTAssertTrue(try store.acquire(namespace: namespace, owner: owner))
+        }
+        func value(_ namespace: String, _ key: Data) -> Data {
+            Data(namespace.utf8) + key
+        }
+        func putAll(_ namespace: String) throws {
+            XCTAssertTrue(try store.commitIf(
+                namespace: namespace, owner: owner, writes: keys.shuffled().map { .put(key: $0, value: value(namespace, $0)) }
+            ))
+        }
+        try putAll("ns")
+        try putAll("ns2")
+
+        for prefix in short + [Data([0xFF, 0xFF, 0xFF]), Data([0x01])] {
+            for after in [nil] + short.map(Optional.some) + [Data([0x7F, 0xFF, 0xFF]), Data([0x01])] {
+                let expected = keys.filter { key in key.starts(with: prefix) && after.map { $0.lexicographicallyPrecedes(key) } ?? true }
+                let found = try store.scan(namespace: "ns", prefix: prefix, after: after, limit: 1000)
+                XCTAssertEqual(found.map(\.key), expected, "\([UInt8](prefix)) after \(after.map { [UInt8]($0) } ?? [])")
+                XCTAssertEqual(found.map(\.value), expected.map { value("ns", $0) })
+            }
+
+            var paged: [Data] = []
+            while case let page = try store.scan(namespace: "ns", prefix: prefix, after: paged.last, limit: 2).map(\.key), !page.isEmpty {
+                paged += page
+            }
+            XCTAssertEqual(paged, keys.filter { $0.starts(with: prefix) }, "\([UInt8](prefix)) in pages")
+
+            XCTAssertTrue(try store.commitIf(namespace: "ns", owner: owner, writes: [.deletePrefix(prefix: prefix)]))
+            let left = try store.scan(namespace: "ns", prefix: Data(), after: nil, limit: 1000).map(\.key)
+            XCTAssertEqual(left, keys.filter { !$0.starts(with: prefix) }, "\([UInt8](prefix)) deleted")
+            try putAll("ns")
+        }
+        XCTAssertEqual(try store.scan(namespace: "ns2", prefix: Data(), after: nil, limit: 1000).map(\.value), keys.map { value("ns2", $0) })
+    }
+
+    /// A search that reads every key gets slower with each payment.
+    func testScansAndPrefixDeletesLookTheirKeysUpInThePrimaryKey() throws {
+        _ = try PaykitWalletStore(directory: directory)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(PaykitWalletStore.databaseUrl(in: directory).path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        // What each step of the search looks up, without how this SQLite words the rest.
+        func lookups(_ sql: String) -> [String] {
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN \(sql)", -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            var steps: [String] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                steps.append(String(String(cString: sqlite3_column_text(stmt, 3)).drop { $0 != "(" }))
+            }
+            return steps
+        }
+        let prefix = Data([0x01, 0x02])
+        let range = ["(ns=? AND k>? AND k<?)"]
+
+        for after in [nil, Data([0x01]), Data([0x01, 0x02, 0x03])] {
+            XCTAssertEqual(lookups(PaykitWalletStore.scanSql(.init(prefix: prefix, after: after))), range)
+        }
+        XCTAssertEqual(lookups(PaykitWalletStore.deletePrefixSql(.init(prefix: prefix))), range)
+    }
+
     func testCommittedDataSurvivesReopening() throws {
         let owner = Data([1])
         do {
