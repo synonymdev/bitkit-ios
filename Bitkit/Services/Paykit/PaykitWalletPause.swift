@@ -41,6 +41,9 @@ final class PaykitWalletPause: Sendable {
 
     /// Whether `error` is the refusal of a wallet that stood still. Also one that ends only after the wallet was taken back.
     static func isRefusal(_ error: Error) -> Bool {
+        if case PaykitRequestsError.walletPaused = error {
+            return true
+        }
         guard case let WalletError.Recovery(failure) = error else { return false }
         return failure.code() == "paused"
     }

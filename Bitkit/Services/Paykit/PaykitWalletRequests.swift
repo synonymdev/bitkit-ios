@@ -135,6 +135,8 @@ enum PaykitRequestsError: LocalizedError {
     case contactCantReceive
     case noteTooLong
     case subscriptionTooLong
+    /// Another phone goes on with the wallet.
+    case walletPaused
 
     var errorDescription: String? {
         switch self {
@@ -145,6 +147,7 @@ enum PaykitRequestsError: LocalizedError {
         case .contactCantReceive: t("wallet__payment_request_recipient_unavailable")
         case .noteTooLong: t("wallet__payment_request_note_too_long")
         case .subscriptionTooLong: t("subscriptions__content_too_long")
+        case .walletPaused: t("subscriptions__phone_paused_description")
         }
     }
 }
@@ -1077,6 +1080,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let wallet = try await openWallet()
         var metadata = try draft.metadataJson(iconURI: draft.iconData == nil ? nil : PaykitSubscriptionDraft.reservedIconURI)
         if let icon = draft.iconData {
+            // The wallet itself refuses only the proposal, when the icon is public already.
+            guard !PaykitWalletPause.shared.stands else { throw PaykitRequestsError.walletPaused }
             let identity = try await PaykitWalletContacts.publicKey(wallet.identity())
             metadata = try await draft.metadataJson(iconURI: uploadIcon(icon, identity))
             guard draft.expiresAt > now() else { throw PaykitRequestsError.requestExpired }
