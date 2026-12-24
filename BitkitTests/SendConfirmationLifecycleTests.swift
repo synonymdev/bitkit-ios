@@ -1368,6 +1368,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         settings.requirePinForPayments = true
         settings.useBiometrics = false
         settings.coinSelectionMethod = .autopilot
+        // A link's payment gets a review only without it.
+        settings.storeQuickpaySettings(enabled: false)
     }
 
     /// Confirm of a contact's request for 2,500 sats that Savings pays.
