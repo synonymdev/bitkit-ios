@@ -473,6 +473,12 @@ final class PaykitWalletStoreTests: XCTestCase {
 
         XCTAssertEqual(first.appId, again.appId)
         XCTAssertEqual(first.capabilities, again.capabilities)
+        let held = PubkySessionService.dispatchCapabilities.split(separator: ",").map { $0.dropLast(":rw".count) }
+        for path in first.capabilities.split(separator: ",").map({ $0.dropLast(":rw".count) }) {
+            XCTAssertTrue(
+                held.contains { $0.hasSuffix("/") ? path.hasPrefix($0) : path == $0 }, "The identity's own session doesn't reach \(path)"
+            )
+        }
         let request = try await enrollment.prepareEnrollment(
             reference: reference, clientId: "bitkit.to", clientKey: Data(repeating: 1, count: 32),
             capabilities: first.capabilities, authSecret: Data(repeating: 2, count: 32), scopes: PaykitSdkEnrollmentSteps.scopes
