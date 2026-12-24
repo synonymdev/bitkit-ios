@@ -279,12 +279,12 @@ class ScannerManager: ObservableObject {
         playScanSuccess()
 
         do {
-            if scope != .onchainPayments, case let .usdtPayment(recipient, amount)? = try resolveUsdtPaymentRoute(input: uri) {
+            if scope != .onchainPayments, let link = try resolveUsdtPaymentRoute(input: uri)?.usdtSend {
                 guard app.contactPaymentContext == nil, wallet?.usdtWallet.isSendPresented == false else {
                     completion(nil)
                     return
                 }
-                completion(.usdtAddress(recipient: recipient, amount: amount))
+                completion(.usdtAddress(recipient: link.recipient, amount: link.amount))
                 return
             }
             if handlePubkyRouteIfNeeded(uri, hiding: .send, reason: "Send scanner routed pubky key") {

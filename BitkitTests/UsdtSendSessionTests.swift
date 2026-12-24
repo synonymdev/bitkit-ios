@@ -160,36 +160,33 @@ final class UsdtSendSessionTests: XCTestCase {
 
     func testTheWalletScreenOpensTheSheetAgainOnlyForAnOpenLinkOrPayment() throws {
         let navigation = NavigationViewModel()
-        let link = Route.usdtPayment(recipient: Self.recipient, amount: "1")
-        navigation.navigate(link)
-        let send = navigation.usdtSend(for: link)
+        try navigation.navigate(link())
+        let send = try XCTUnwrap(navigation.currentRoute?.usdtSend)
         XCTAssertEqual(send.recipient, Self.recipient)
-        XCTAssertEqual(send.amount, "1")
         XCTAssertTrue(send.opensWithScreen)
 
         let paid = send.session.id
         let payment = try startedPayment(paysFromSpending: false)
         send.session.payment = payment
-        navigation.navigate(link)
-        XCTAssertEqual(navigation.path, [link], "A link must not replace the sheet of a payment")
-        XCTAssertTrue(navigation.usdtSend(for: link) === send)
+        try navigation.navigate(link())
+        XCTAssertEqual(navigation.path, [.usdtPayment(send)], "A link must not replace the sheet of a payment")
 
         payment.isSubmitted = true
         payment.isBusy = false
         send.close()
-        XCTAssertFalse(navigation.usdtSend(for: link).opensWithScreen, "A link that was paid must not offer its payment again")
+        XCTAssertFalse(send.opensWithScreen, "A link that was paid must not offer its payment again")
         XCTAssertNotEqual(send.session.id, paid)
+    }
 
-        navigation.navigate(link)
-        XCTAssertTrue(navigation.usdtSend(for: link).opensWithScreen, "A link opened again is a new payment")
+    func testALinkOpenedAgainOpensOnlyItsOwnSheetAfterTheAppLock() throws {
+        let navigation = NavigationViewModel()
+        try navigation.navigate(link())
+        navigation.currentRoute?.usdtSend?.close()
 
-        navigation.reset()
-        navigation.navigate(.usdtWallet)
-        XCTAssertFalse(navigation.usdtSend(for: .usdtWallet).opensWithScreen)
-        let left = navigation.usdtSend(for: .usdtWallet)
-        navigation.navigateBack()
-        navigation.navigate(.usdtWallet)
-        XCTAssertFalse(navigation.usdtSend(for: .usdtWallet) === left)
+        try navigation.navigate(link())
+
+        let opens = navigation.path.map { $0.usdtSend?.opensWithScreen }
+        XCTAssertEqual(opens, [false, true], "The screen below would ask for the same payment again")
     }
 
     func testAPaymentThatIsBeingSentStaysWhenItsSheetIsTakenAway() throws {
@@ -218,8 +215,8 @@ final class UsdtSendSessionTests: XCTestCase {
 
     func testTheWalletScreenShowsAPaymentAgainAfterTheAppLock() async throws {
         let navigation = NavigationViewModel()
-        navigation.path = [.usdtWallet]
-        let send = navigation.usdtSend(for: .usdtWallet)
+        let send = UsdtWalletSend()
+        navigation.path = [.usdtWallet(send)]
         let session = send.session
         let payment = try startedPayment(paysFromSpending: false, initialRecipient: "")
         session.payment = payment
@@ -239,6 +236,10 @@ final class UsdtSendSessionTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func link() throws -> Route {
+        try XCTUnwrap(resolveUsdtPaymentRoute(input: Self.recipient, isEnabled: true))
+    }
 
     private func quote(_ id: String) -> UsdtQuote {
         UsdtQuote(bridgeProvider: nil, id: id, recipient: Self.recipient, destination: .arbitrum, amount: 12_500_000,

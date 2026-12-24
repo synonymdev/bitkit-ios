@@ -1,8 +1,9 @@
 import BitkitCore
 import SwiftUI
 
-/// A USDT wallet screen's send sheet, kept with the screen's route, since the app lock rebuilds the screen.
-final class UsdtWalletSend {
+/// A USDT wallet screen's send sheet, kept in the screen's route, since the app lock rebuilds the screen. Equal only to
+/// itself, so screens opened by the same link never share one.
+final class UsdtWalletSend: Hashable {
     /// What the payment link that opened the screen asks for, until its sheet closes; empty for a send the user starts.
     private(set) var recipient: String
     private(set) var amount: String
@@ -25,6 +26,14 @@ final class UsdtWalletSend {
         recipient = ""
         amount = ""
         session = UsdtSendSession()
+    }
+
+    static func == (lhs: UsdtWalletSend, rhs: UsdtWalletSend) -> Bool {
+        lhs === rhs
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(self))
     }
 }
 
@@ -95,9 +104,8 @@ struct UsdtWalletScreen: View {
         .padding(.horizontal, 16)
         .navigationBarHidden(true)
         .sheet(isPresented: $showSend, onDismiss: {
-            let link = Route.usdtPayment(recipient: send.recipient, amount: send.amount)
             send.close()
-            if !settings.isUsdtEnabled, navigation.currentRoute == link {
+            if !settings.isUsdtEnabled, navigation.currentRoute == .usdtPayment(send) {
                 navigation.navigateBack()
             }
         }) {

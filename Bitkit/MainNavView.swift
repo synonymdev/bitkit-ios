@@ -526,7 +526,7 @@ struct MainNavView: View {
                 case .savingsWallet: SavingsWalletScreen()
                 case .spendingWallet: SpendingWalletScreen()
                 case let .hardwareWallet(walletId): HardwareWalletScreen(walletId: walletId)
-                case .usdtWallet, .usdtPayment: UsdtWalletScreen(send: navigation.usdtSend(for: screenValue))
+                case let .usdtWallet(send), let .usdtPayment(send): UsdtWalletScreen(send: send)
                 case let .usdtActivity(transferId): UsdtActivityDetail(transferId: transferId)
                 case .usdtDepositHistory: UsdtDepositHistoryView()
                 case .scanner: ScannerScreen()
