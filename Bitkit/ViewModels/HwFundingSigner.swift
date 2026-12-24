@@ -772,7 +772,12 @@ final class HwSendCoordinator {
                         // A record that couldn't be read may have held these bytes too.
                         result = try await broadcast(signed, isRetry || retainOutcome == .replacedCorruptEntry)
                     } else {
-                        result = try await signer.broadcastSignedFunding(signed) { try checkCurrent() }
+                        /// `beforeBroadcastAttempt` may answer otherwise by the time Core's queue gets to the broadcast.
+                        @MainActor func checkAgain() async throws {
+                            try await beforeBroadcastAttempt()
+                            try checkCurrent()
+                        }
+                        result = try await signer.broadcastSignedFunding(signed) { try await checkAgain() }
                     }
                     await releaseRetainedSend(walletId: walletId)
                     await afterBroadcast(result)
