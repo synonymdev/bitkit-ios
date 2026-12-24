@@ -518,6 +518,17 @@ final class UsdtWalletManagerTests: XCTestCase {
         }
     }
 
+    func testATransferThatWasPendingBeforeTheAppStartedHasTheOpenPaykitPaymentsLookedUp() async throws {
+        try XCTSkipUnless(Env.isUsdtEnabled)
+        let wallet = SyncingUsdtWallet(noPointer: .init())
+        wallet.transfers = [transfer("sent", incoming: false, status: .pending)]
+        wallet.refreshedTransfers = [transfer("sent", incoming: false)]
+        let manager = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: wallet,
+                                        loadCredentials: { throw UsdtError.InvalidCredentials })
+
+        try await assertLooksUpOpenAttempts { await manager.refresh() }
+    }
+
     func testReceiptCelebratedBeforeARelaunchDoesNotCelebrateAgain() async throws {
         try XCTSkipUnless(Env.isUsdtEnabled)
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
@@ -885,6 +896,8 @@ private final class UnavailableUsdtBackup: UsdtBackup {
 
 private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     var transfers: [UsdtTransfer] = []
+    /// What the network answers, unless it is what is stored.
+    var refreshedTransfers: [UsdtTransfer]?
     var syncResults: [Bool] = []
     var syncCalls = 0
 
@@ -897,7 +910,7 @@ private final class SyncingUsdtWallet: UsdtWallet, @unchecked Sendable {
     }
 
     override func refreshTransfers() async throws -> [UsdtTransfer] {
-        transfers
+        refreshedTransfers ?? transfers
     }
 
     override func syncHistory() async throws -> Bool {

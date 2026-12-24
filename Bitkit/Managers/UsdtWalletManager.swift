@@ -199,13 +199,15 @@ final class UsdtWalletManager {
             let wallet = try await wallet()
             let previousTransfers = historyComplete ? transfers : nil
             let epoch = receiptEpoch
-            let sending = Self.pendingSends(transfers)
+            var sending = Self.pendingSends(transfers)
             defer {
                 if !sending.isSubset(of: Self.pendingSends(transfers)) {
                     PaykitAttemptLookups.shared.attemptMayHaveChanged()
                 }
             }
             transfers = try await ServiceQueue.background(.core, wrapErrors: false) { try wallet.history() }
+            // Also those of before the app started.
+            sending.formUnion(Self.pendingSends(transfers))
             if receiptsSince == nil {
                 receiptsSince = Self.receiptBaseline(now())
                 announcedReceiptIds.formUnion(Self.receiptIds(transfers))
