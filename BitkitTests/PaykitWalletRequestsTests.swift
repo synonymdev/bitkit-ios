@@ -3977,6 +3977,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(orders.saved.map(\.status), [.paid], "Paid before the app was removed")
     }
 
+    /// Its removal can fail to end them, and leaves one that is still being sent.
+    func testTheNextAppEndsTheRequestsARemovedOneLeftOpen() async {
+        // The app that sent it, its record's status and what it shows. The open wallet's app is 7.
+        let cases: [(app: UInt8?, record: PayeeStatus, shown: PaykitSentRequest.Status)] = [
+            (4, .requested, .cancelled), (4, .receipted, .paid), (7, .requested, .requested), (nil, .requested, .requested),
+        ]
+        for (app, status, shown) in cases {
+            var order = sentOrder()
+            order.appId = app.map { Data([$0]) }
+            await start(order, status)
+
+            await host().afterReceive(wallet)
+
+            XCTAssertEqual(orders.saved.map(\.status), [shown], "app \(app.map(String.init) ?? "unknown"), \(status)")
+        }
+    }
+
     func testARequestPaidWithoutAProofShowsPaidAndIsCancelledAtThePayerAnHourLater() async {
         await start(sentOrder(), .requested)
         let clock = TestClock(paidAt.addingTimeInterval(60 * 60 - 1))

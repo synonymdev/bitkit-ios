@@ -1894,8 +1894,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Decides the requests whose send ended without an answer, also when the app was closed during it: one with a record
-    /// was sent, and one without never was. The feed is read after those sends ended, so none is judged by an older read. One
-    /// sent by an app the identity had before this one ended with that app.
+    /// was sent, and one without never was. The feed is read after those sends ended, so none is judged by an older read.
     /// Returns those left sending because the wallet holds records it can't open.
     @discardableResult
     private func decideUnclearSends(_ wallet: PaykitRequestsWallet) async throws -> Set<UUID> {
@@ -1903,7 +1902,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             try orders.load().filter { $0.isSendUnclear && !sendsInFlight.contains($0.id) }.map(\.id)
         }
         guard !unclear.isEmpty, let activity = try await activityOfWholeFeed(wallet) else { return [] }
-        let (appId, date) = try await (wallet.appId(), now())
         var undecided: Set<UUID> = []
         try mutateOrders { orders in
             for index in orders.indices where unclear.contains(orders[index].id) && orders[index].isSendUnclear {
@@ -1912,9 +1910,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 guard !isTwinInFlight else { continue }
                 if let record = Self.record(of: orders[index], in: activity.records, orders: orders) {
                     orders[index].link(record)
-                    if let sender = orders[index].appId, sender != appId {
-                        orders[index].endWithItsApp(at: date)
-                    }
                 } else if activity.isWhole {
                     orders[index].status = .failed
                 } else {
@@ -1963,6 +1958,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
         }
         let verified = lock.withLock { verifiedPayments }
+        let (appId, date) = try await (wallet.appId(), now())
         try mutateOrders { orders in
             orders += Self.unlistedSubscriptions(in: current, orders: orders)
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
@@ -1980,6 +1976,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 // The payee's own record reads requested before the payer's inbox has the request: only its delivery says.
                 if wasSending, [.sending, .requested].contains(orders[index].status), let msgId = orders[index].msgId {
                     orders[index].status = deliveries[msgId].map(Self.status(sending:)) ?? .sending
+                }
+                // One of an app the identity had before ended with that app, also when its removal couldn't end it.
+                if let sender = orders[index].appId, sender != appId, !orders[index].isSendUnclear {
+                    orders[index].endWithItsApp(at: date)
                 }
             }
         }
