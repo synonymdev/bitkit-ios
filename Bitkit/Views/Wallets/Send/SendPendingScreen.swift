@@ -213,8 +213,12 @@ struct SendPendingScreen: View {
         } message: {
             Text(t(Self.abandonNoteKey(abandonableAttempt)))
         }
+        .onAppear { app.attemptOnScreen = hardware?.attemptId }
         .onDisappear {
             finishRetryApproval(false)
+            if app.attemptOnScreen == hardware?.attemptId {
+                app.attemptOnScreen = nil
+            }
         }
         .navigationBarHidden(true)
         .allowSwipeBack(false)
@@ -308,7 +312,8 @@ struct SendPendingScreen: View {
 
     private func applyHardwareOutcome(of payment: HardwarePayment) {
         guard let route = Self.hardwareRoute(
-            for: try? PaykitMethodJournal.live.attempt(payment.attemptId), payment: payment, context: app.contactPaymentContext
+            for: try? PaykitMethodJournal.live.attempt(payment.attemptId), payment: payment,
+            context: app.followedContext(ofAttempt: payment.attemptId)
         ) else { return }
         ordinarySendResolved = true
         showEnd(route)

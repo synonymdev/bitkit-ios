@@ -375,6 +375,11 @@ class AppViewModel: ObservableObject {
     private var pendingPaymentHashes: Set<String> = []
     /// The Paykit payments `followPendingPayment` follows, by attempt.
     private var followedPayments: [String: FollowedPayment] = [:]
+    /// The followed attempt that the open pending screen names. It shows how that one ends also once a link emptied Send.
+    var attemptOnScreen: String? {
+        didSet { tellUnshownEnds() }
+    }
+
     /// The app that follows Paykit payments, which Paykit's own notices ask before they tell how one ended.
     private(set) weak static var followingPayments: AppViewModel?
     private(set) var isQuickPayActive = false
@@ -954,10 +959,20 @@ extension AppViewModel {
         Self.followingPayments = self
     }
 
+    /// What a followed attempt pays, also once a link emptied Send.
+    func followedContext(ofAttempt attemptId: String) -> ContactPaymentContext? {
+        followedPayments[attemptId]?.context
+    }
+
+    /// Whether Send is still on a followed attempt and shows how it ends: only the one its screen names, if it names one.
+    private func isOnScreen(_ attemptId: String, _ context: ContactPaymentContext) -> Bool {
+        attemptOnScreen.map { $0 == attemptId } ?? ownsContactPaymentContext(context)
+    }
+
     /// Send showed how the payment it is on ended, so nothing tells it again once Send closes.
     func showedPaymentEnd(isPaid: Bool) {
         for (attemptId, followed) in followedPayments
-            where followed.paymentHash == nil && followed.isPaid == nil && ownsContactPaymentContext(followed.context)
+            where followed.paymentHash == nil && followed.isPaid == nil && isOnScreen(attemptId, followed.context)
         {
             followedPayments[attemptId]?.isPaid = isPaid
         }
@@ -969,7 +984,7 @@ extension AppViewModel {
         if followed.isPaid == nil {
             if let paymentHash = followed.paymentHash {
                 endPendingPayment(SendSheetPendingResolution(paymentHash: paymentHash, success: isPaid))
-            } else if ownsContactPaymentContext(followed.context) {
+            } else if isOnScreen(attemptId, followed.context) {
                 // Its screen shows the same while Send is still on it.
                 followedPayments[attemptId]?.unshownEnd = isPaid
                 return true
@@ -982,7 +997,7 @@ extension AppViewModel {
 
     /// Tells the ends left to a screen of Send that is gone without having shown them.
     private func tellUnshownEnds() {
-        for (attemptId, followed) in followedPayments where !ownsContactPaymentContext(followed.context) {
+        for (attemptId, followed) in followedPayments where !isOnScreen(attemptId, followed.context) {
             guard let isPaid = followed.unshownEnd else { continue }
             followedPayments[attemptId]?.unshownEnd = nil
             if followed.paymentHash != nil {

@@ -679,7 +679,10 @@ final class PaykitWalletService: Sendable {
         identityLeaves: { wallet in
             // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
             openSigningWallet.withLock { $0 }?.close()
-            _ = await withDeadline(listWithdrawalLimit) { await PaykitContactLists.shared.withdrawAll(wallet) }
+            _ = await withDeadline(listWithdrawalLimit) {
+                await PaykitContactLists.shared.withdrawAll(wallet)
+                await PaykitWalletRequests.shared.followDeliveries(wallet)
+            }
         },
         leaving: {
             // Neither its requests nor its contacts' names show from here on, however long the rest takes.

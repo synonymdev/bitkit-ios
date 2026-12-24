@@ -59,15 +59,19 @@ final class FeeEstimatesManagerTests: XCTestCase {
         XCTAssertEqual(fetches, [true, true])
     }
 
-    func testPreparedRatesThatFailedCountAsOneFailedRefresh() async {
+    /// The phone can be back online by the time a payment opens.
+    func testPreparedRatesThatFailedAreAskedForOnceMore() async {
         failures = 1
         manager.prepareRefresh()
 
-        let failed = await manager.getEstimates(refresh: true)
-        XCTAssertNil(failed, "The kept rates are read then, as when the payment had asked itself")
-        XCTAssertEqual(fetches, [true])
+        let rates = await manager.getEstimates(refresh: true)
+        XCTAssertEqual(rates?.mid, 2)
+        XCTAssertEqual(fetches, [true, true])
 
-        let retried = await manager.getEstimates(refresh: true)
-        XCTAssertEqual(retried?.mid, 2)
+        failures = 2
+        manager.prepareRefresh()
+        let failed = await manager.getEstimates(refresh: true)
+        XCTAssertNil(failed, "The kept rates are read then")
+        XCTAssertEqual(fetches, [true, true, true, true])
     }
 }

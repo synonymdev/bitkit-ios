@@ -2252,6 +2252,13 @@ struct SendSheet: View {
             await retryIncomingPaymentRequest(request.id)
             return
         }
+        guard isCurrentPresentation else { return }
+        guard app.ownsContactPaymentContext(context) else {
+            // A link that couldn't be read emptied Send while the hardware wallet signed, so no review is left to show again.
+            app.toast(type: .error, title: t("slashtags__error_pay_title"), description: t("wallet__contact_pay_refused"))
+            sheets.hideSheetIfActive(.send, reason: "The payment a hardware wallet signed can't be reviewed again")
+            return
+        }
         let amount = app.paykitUsesUsdt ? app.paykitReviewedAmount : wallet.sendAmountSats.map { PaykitAmount(asset: .btc, atomic: $0) }
         guard let amount else { return }
         let method = app.paykitPaymentMethod

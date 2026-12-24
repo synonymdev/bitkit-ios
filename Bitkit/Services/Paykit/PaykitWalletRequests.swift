@@ -1985,15 +1985,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         do {
-            let ended = try await keptDeliveries(wallet).mapValues(Self.status(sending:)).filter { $0.value != .sending }
-            if !ended.isEmpty {
+            // The close of the wallet cancels the pass, but waits for this.
+            try await orderWork {
+                let ended = try await keptDeliveries(wallet).mapValues(Self.status(sending:)).filter { $0.value != .sending }
                 try mutateOrders { orders in
                     for index in orders.indices where orders[index].status == .sending {
                         orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
                     }
                 }
+                try await followReceipts(wallet)
             }
-            try await followReceipts(wallet)
         } catch {
             Logger.warn("Paykit messages just sent not refreshed: \(PaykitWalletService.describe(error))", context: Self.context)
         }
@@ -2181,9 +2182,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 if state != receipt.state {
                     states[receipt.msgId] = state
                 }
+            } catch WalletError.Closed {
+                return
             } catch {
                 Logger.warn("A receipt's delivery not read: \(PaykitWalletService.describe(error))", context: Self.context)
             }
+            guard !Task.isCancelled else { return }
         }
         guard !states.isEmpty else { return }
         func followed(_ receipt: PaykitSentReceipt) -> PaykitSentReceipt {
@@ -2286,13 +2290,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         return wallet
     }
 
+    /// Saves only what `change` changes.
     private func mutateOrders(_ change: (inout [PaykitSentRequest]) -> Void) throws {
         let isBackupChanged = try lock.withLock {
             let saved = try orders.load()
             var current = saved
             change(&current)
+            guard current != saved else { return false }
             try orders.save(current)
-            areOrdersUntold = areOrdersUntold || current != saved
+            areOrdersUntold = true
             return PaykitBackedUpRecords.isChanged(from: saved, to: current)
         }
         if isBackupChanged {

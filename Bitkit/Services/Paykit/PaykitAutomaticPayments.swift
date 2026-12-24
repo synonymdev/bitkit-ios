@@ -303,7 +303,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             requests = try await wallet.requests()
             paying = try await payingAllowances(wallet)
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         // An Allowance whose answer still waits may cover them.
         if !lock.withLock({ isAnswerDeferred }) {
             try noteStarts(paying, requests: requests)
@@ -402,6 +402,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let (request, sats) = (candidate.request, candidate.sats)
         for allowance in candidate.usable {
             guard !Task.isCancelled else { return .notPaid }
+            let pauseVersion = PaykitWalletPause.shared.version
             do {
                 // A task of its own, as a payment is never cut short by a pass that was stopped, nor by the user leaving the app.
                 let payment = Task {
@@ -434,7 +435,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     break
                 }
             } catch {
-                guard !isStoppedBeforeItBegan(request.id, isPaused: PaykitWalletPause.isRefusal(error)) else { return .notPaid }
+                let isPaused = PaykitWalletPause.shared.isTold(by: error, at: pauseVersion)
+                guard !isStoppedBeforeItBegan(request.id, isPaused: isPaused) else { return .notPaid }
                 Logger.warn("A covered request stays the user's to pay: \(PaykitWalletService.describe(error))", context: Self.context)
                 handBack(candidate, forGood: false)
             }

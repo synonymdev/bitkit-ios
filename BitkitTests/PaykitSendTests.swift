@@ -3,6 +3,7 @@ import BitkitCore
 import LDKNode
 import os
 import Paykit
+import SwiftUI
 import XCTest
 
 /// What Send does with a payment of a request or to a contact: what it asks Paykit to pay, and where it goes with the answer.
@@ -490,6 +491,104 @@ final class PaykitSendTests: XCTestCase {
             return XCTFail("A payment that never went out can be tried again")
         }
         XCTAssertEqual(failure.incomingPaymentRequestId, request.incomingPaymentRequest?.id)
+    }
+
+    /// A link that can't be read empties Send, while the screens of the hardware wallet stay on their payment.
+    func testTheEndOfASignedPaymentIsToldOnceAlsoWhenALinkEmptiedSend() async throws {
+        try isolatePaykitStorage()
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let cases: [(name: String, linkCameWhileSigning: Bool, isShownFirst: Bool)] = [
+            ("a link while signing, shown first", true, true), ("a link while signing, told first", true, false),
+            ("a link while pending, shown first", false, true), ("a link while pending, told first", false, false),
+        ]
+        for (name, linkCameWhileSigning, isShownFirst) in cases {
+            ToastWindowManager.shared.hideToast()
+            notices.withLock { $0 = [] }
+            let app = AppViewModel()
+            if !linkCameWhileSigning {
+                app.contactPaymentContext = request
+            }
+            let effects = send(request).effects
+            func tell() async throws {
+                try await effects.apply(.paid(attemptId: "a1", proofMessageId: nil), payment: nil, attempt: nil, isShown: false)
+            }
+
+            try await whilePending(app) { path in
+                app.resetSendState()
+                if !isShownFirst {
+                    try await tell()
+                }
+                try keepAttempt(.paid)
+                await eventually("Sent opens after \(name)") { !path().isEmpty }
+                XCTAssertEqual(path(), [.recoveredSuccess(paymentId: txid, walletId: "trezor:1")], name)
+                if isShownFirst {
+                    try await tell()
+                }
+            }
+
+            XCTAssertEqual(notices.withLock { $0 }, [], name)
+            XCTAssertNil(ToastWindowManager.shared.currentToast, name)
+        }
+    }
+
+    func testTheEndOfASignedPaymentIsToldOnceItsScreenIsGoneWithoutHavingShownIt() async throws {
+        try isolatePaykitStorage()
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        ToastWindowManager.shared.hideToast()
+        let effects = send(request).effects
+
+        try await whilePending(AppViewModel()) { _ in
+            try await effects.apply(.paid(attemptId: "a1", proofMessageId: nil), payment: nil, attempt: nil, isShown: false)
+            XCTAssertEqual(notices.withLock { $0 }, [], "Its screen is there to show it")
+            XCTAssertNil(ToastWindowManager.shared.currentToast)
+        }
+
+        await eventually("the end is told") { ToastWindowManager.shared.currentToast?.accessibilityIdentifier == "PaymentRequestPaidToast" }
+    }
+
+    func testASignedPaymentThatFailedIsTriedAgainAsItsRequestAlsoWhenALinkEmptiedSend() async throws {
+        try isolatePaykitStorage()
+
+        try await whilePending(AppViewModel()) { path in
+            try keepAttempt(.failed)
+            await eventually("the failure opens") { !path().isEmpty }
+            guard case let .failure(failure) = path().last else { return XCTFail("\(path())") }
+            XCTAssertEqual(failure.incomingPaymentRequestId, request.incomingPaymentRequest?.id)
+        }
+    }
+
+    /// Runs `body` while Send shows the pending screen of the signed payment `a1`. `path` is where Send went from there.
+    private func whilePending(_ app: AppViewModel, _ body: (_ path: () -> [SendRoute]) async throws -> Void) async throws {
+        try keepAttempt(.submitting)
+        app.followPayment(attemptId: "a1", context: request)
+        var path: [SendRoute] = []
+        let screen = SendPendingScreen(
+            paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, routingCacheResetAttempted: false,
+            hardware: .init(attemptId: "a1", walletId: "trezor:1", transactionId: txid),
+            navigationPath: Binding(get: { path }, set: { path = $0 })
+        )
+        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        .environmentObject(SettingsViewModel.shared)
+        .environmentObject(ActivityListViewModel())
+        .environmentObject(app)
+        .environmentObject(NavigationViewModel())
+        .environmentObject(SheetViewModel())
+        .environmentObject(WalletViewModel())
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = UIHostingController(rootView: screen)
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        await eventually("the pending screen is there") { app.attemptOnScreen == "a1" }
+        try await body { path }
+    }
+
+    private func keepAttempt(_ state: PaykitMethodAttempt.State) throws {
+        var attempt = attempt(.onchain)
+        attempt.state = state
+        try PaykitMethodJournalFile.live.save([attempt])
     }
 
     // MARK: What a refusal says

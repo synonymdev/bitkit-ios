@@ -80,7 +80,12 @@ final class PaymentRequestsModel {
     private(set) var expired: [PaykitIncomingRequest.ID] = []
     private(set) var expirations = 0
     /// The request the user asked to pay, which the scene opens in Send, until its review shows or it couldn't open.
-    private(set) var opening: Opening?
+    private(set) var opening: Opening? {
+        didSet {
+            // Nothing waits for the ways to pay any more: a review that opened has them.
+            oldValue?.destinations.cancel()
+        }
+    }
 
     struct Opening: Identifiable {
         let id = UUID()
