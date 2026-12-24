@@ -330,6 +330,25 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertFalse(HwSendSignView.isHeldByPaykit(signed, sends: sends), "It provably never went out")
     }
 
+    func testAnEarlierSignedPaymentIsNotBroadcastAgainWhileAnotherPhoneHasTheWallet() throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let transaction = PaykitSignedTransaction.paying([(address, 1500)])
+        let signed = HwFundingSignedTx(serializedTx: transaction.bytes, miningFeeSats: 200, feeRate: 2, totalSpent: 1700)
+        PaykitWalletPause.shared.set(true)
+        XCTAssertNoThrow(try HwSendSignView.checkBroadcastAgain(nil, sends: sends))
+        XCTAssertNoThrow(try HwSendSignView.checkBroadcastAgain(signed, sends: sends), "No payment of Paykit's")
+
+        try sends.save("a1", PaykitRailOnchainSend(
+            route: .signed, address: address, sats: 1500, startedAt: 1, candidateTxid: transaction.txid
+        ))
+        XCTAssertThrowsError(try HwSendSignView.checkBroadcastAgain(signed, sends: sends)) {
+            XCTAssertTrue(PaykitWalletPause.isRefusal($0), "The user reads that another phone goes on with the wallet: \($0)")
+        }
+
+        PaykitWalletPause.shared.set(false)
+        XCTAssertNoThrow(try HwSendSignView.checkBroadcastAgain(signed, sends: sends))
+    }
+
     func testTheScreenOfASignedPaymentLeavesOnlyOnceThePaymentEnded() {
         let payment = SendPendingScreen.HardwarePayment(attemptId: "a1", walletId: "trezor:1", transactionId: txid)
         var attempt = attempt(.onchain)

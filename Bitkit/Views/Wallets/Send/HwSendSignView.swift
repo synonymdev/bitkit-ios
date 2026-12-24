@@ -153,6 +153,7 @@ struct HwSendSignView: View {
                         address: invoice.address,
                         sats: amount,
                         satsPerVByte: UInt64(feeRate),
+                        beforeBroadcastAttempt: { try Self.checkBroadcastAgain(retainedSignedTx) },
                         broadcast: paykit.map { context in
                             { signed in
                                 try await Self.pay(
@@ -196,6 +197,11 @@ struct HwSendSignView: View {
     static func isHeldByPaykit(_ signed: HwFundingSignedTx?, sends: PaykitRailOnchainSends = .shared) -> Bool {
         guard let signed, let txid = try? SignedTransactionId.fromHex(signed.serializedTx) else { return false }
         return sends.holds(signedTxid: txid)
+    }
+
+    /// Paykit isn't asked when such a transaction goes out again, and would refuse it once another phone took over.
+    static func checkBroadcastAgain(_ signed: HwFundingSignedTx?, sends: PaykitRailOnchainSends = .shared) throws {
+        guard !PaykitWalletPause.shared.stands || !isHeldByPaykit(signed, sends: sends) else { throw PaykitRequestsError.walletPaused }
     }
 
     /// Hands the signed transaction to Paykit, which broadcasts it as the payment's only one. Throws
