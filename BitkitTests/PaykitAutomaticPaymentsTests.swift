@@ -12,6 +12,18 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         private var views: [AllowanceView] = []
         private var listed: [OneTimeRequest] = []
         private var deleted: Set<Data> = []
+        private var blocked: Set<Data> = []
+
+        /// As in Paykit, their open requests read as blocked until they are unblocked.
+        func block(peer: Data) {
+            blocked.insert(peer)
+            PaykitWalletReads.shared.expire()
+        }
+
+        func unblock(peer: Data) {
+            blocked.remove(peer)
+            PaykitWalletReads.shared.expire()
+        }
 
         func delete(peer: Data) {
             deleted.insert(peer)
@@ -29,7 +41,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
 
         func admits(peer: Data) async throws -> Bool {
-            !deleted.contains(peer)
+            !deleted.contains(peer) && !blocked.contains(peer)
         }
 
         func set(allowances: [AllowanceView]) {
@@ -81,7 +93,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 delete(peer: deletedNext)
                 self.deletedNext = nil
             }
-            return OneTimeRequestList(entries: listed, leftOut: leftOut.requests)
+            let entries = listed.map { request in
+                var request = request
+                if request.status == .open, blocked.contains(request.id.payee) {
+                    request.status = .blocked
+                }
+                return request
+            }
+            return OneTimeRequestList(entries: entries, leftOut: leftOut.requests)
         }
 
         private var arrivals: (lists: Int, allowances: [AllowanceView], requests: [OneTimeRequest])?
@@ -354,7 +373,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
     /// Reads `request`, which Paykit refuses as the month is used up, and has `change` happen before that.
     private func useUpMonth(_ request: OneTimeRequest, by service: PaykitAutomaticPayments, _ change: () async -> Void) async {
-        payer.answer(.success(.refused(code: "allowance_limit")))
+        await tryPayment(of: request, by: service, endsIn: .refused(code: "allowance_limit"), change)
+    }
+
+    /// Reads `request`, whose payment `endsIn` that, and has `change` happen before.
+    private func tryPayment(
+        of request: OneTimeRequest, by service: PaykitAutomaticPayments, endsIn result: PaykitPayResult, _ change: () async -> Void
+    ) async {
+        payer.answer(.success(result))
         payer.holdNext()
         await wallet.set(requests: [request])
         let pass = service.afterReceive(wallet, isReconciled: true)
@@ -922,6 +948,36 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
             XCTAssertEqual(payer.payments.dropFirst(paidBefore).map(\.request), [later.id], "\(name): only what was asked for since")
             XCTAssertEqual(told.withLock { $0 }, [], name)
+        }
+    }
+
+    /// A block doesn't start a pass. The contact's requests are open again once they are unblocked, and Paykit goes on with the
+    /// Allowances by itself.
+    func testTheAllowancesOfAContactBlockedDuringAPaymentStartAnewOnceTheyAreUnblocked() async throws {
+        let contact = try peer().bytes
+        let ends: [PaykitPayResult] = [
+            .refused(code: "allowance_limit"), .refused(code: "counterparty_blocked"), .refused(code: "blocked"),
+            .refused(code: "held_from_automatic"), .refused(code: "destination_changed"), .refused(code: "read_again"),
+            .outcome(.paid(attemptId: "a1", proofMessageId: nil)), .mayBePaid, .unknown,
+        ]
+        for end in ends {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            let service = try await service(paying: [allowance()])
+            let (request, older) = try (request(), request(2))
+
+            await tryPayment(of: request, by: service, endsIn: end) { await wallet.block(peer: contact) }
+            XCTAssertEqual(payer.payments.map(\.request), [request.id], "\(end)")
+            XCTAssertEqual(told.withLock { $0 }, [], "\(end): nothing is told of a contact who is blocked")
+
+            await wallet.unblock(peer: contact)
+            pass(minutes: 1)
+            await read([request, older], by: service)
+            let later = try self.request(3)
+            await read([request, older, later], by: service)
+
+            XCTAssertEqual(payer.payments.dropFirst().map(\.request), [later.id], "\(end): only what was asked for since")
+            XCTAssertEqual(told.withLock { $0 }, [], "\(end)")
         }
     }
 

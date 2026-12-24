@@ -354,6 +354,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             if beganToWait {
                 notifyAfterHiddenWait()
             }
+            // However it ended, as a payment can take long enough for the contact to be gone and back before the next pass.
+            await noteRemoval(of: candidate.request.id.payee)
         }
         return hasBegun
     }
@@ -431,9 +433,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     handBack(candidate, forGood: true)
                 case .refused:
                     handBack(candidate, forGood: false)
-                case nil:
-                    await noteRemoval(of: request.id.payee)
-                case .mayBePaid:
+                case nil, .mayBePaid:
                     break
                 }
             } catch {
