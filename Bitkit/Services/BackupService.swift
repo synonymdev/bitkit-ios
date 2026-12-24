@@ -910,8 +910,8 @@ class BackupService {
         }
     }
 
-    /// The VSS requests a backup upload sends: the plain store, read and list calls.
-    private static let vssBackupRequestPaths = ["/putObjects", "/getObject", "/listKeyVersions"]
+    /// The VSS requests a backup upload sends: the plain store, read, list and delete calls.
+    private static let vssBackupRequestPaths = ["/putObjects", "/getObject", "/listKeyVersions", "/deleteObject"]
 
     private static func isVssRequestSendFailure(_ details: String, pathSuffixes: [String]? = nil) -> Bool {
         let prefix = "error sending request for url ("
