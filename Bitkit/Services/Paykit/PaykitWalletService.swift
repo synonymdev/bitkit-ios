@@ -167,13 +167,18 @@ final class PaykitWalletService: Sendable {
     /// Answers with what kept the wallet closed, if anything did.
     @discardableResult
     func start() async -> Error? {
-        await PaykitWalletStarts.shared.begin()
-        let failure = await lifecycle.start()
-        PaykitWalletStarts.end()
-        if let failure {
+        if let failure = await open() {
             return failure
         }
         return await checkSession()
+    }
+
+    /// Opens the wallet without waiting for its session.
+    @discardableResult
+    private func open() async -> Error? {
+        await PaykitWalletStarts.shared.begin()
+        defer { PaykitWalletStarts.end() }
+        return await lifecycle.start()
     }
 
     /// Whether the open wallet is another identity's than the one signed in now: one that opened before its session, which was
@@ -297,9 +302,10 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Opens the wallet if the sign-in didn't, and has what follows a read of the feed go by the last one again: only while the node
-    /// runs can the payment method tell which payments arrived or are still open.
-    func nodeStarted() async {
-        await start()
+    /// runs can the payment method tell which payments arrived or are still open. None of that waits for the session.
+    func nodeStarted(checkSession: @escaping @Sendable () async -> Void = { await shared.checkSession() }) async {
+        await open()
+        Task { await checkSession() }
         Self.lastReads.followAgain()
         PaykitPaymentResumes.shared.nodeStarted()
         PaykitAttemptLookups.shared.attemptMayHaveChanged()

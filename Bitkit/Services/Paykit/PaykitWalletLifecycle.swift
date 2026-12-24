@@ -78,6 +78,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private var reopening: Task<Void, Never>?
     private var isOpening = false
     private var waitingForOpening: [CheckedContinuation<Void, Never>] = []
+    /// The check of the wallet that `attempt` opened, while it runs.
+    private var checking: (attempt: PaykitOpenAttempt, task: Task<Error?, Never>)?
 
     init(operations: Operations) {
         self.operations = operations
@@ -138,9 +140,25 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         try await run(.close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, installed, then: body))
     }
 
-    /// Runs `check` beside the open wallet, and shuts it down with what that throws, unless it was closed meanwhile.
-    func check(_ check: @Sendable () async throws -> Void) async -> Error? {
+    /// Runs `check` beside the open wallet, and shuts it down with what that throws, unless it was closed meanwhile. Whoever asks
+    /// while one runs for that wallet gets its answer.
+    func check(_ check: @escaping @Sendable () async throws -> Void) async -> Error? {
         guard wallet != nil, let opened = walletAttempt else { return nil }
+        if let checking, checking.attempt === opened {
+            return await checking.task.value
+        }
+        let task = Task {
+            let failure = await failure(of: check, in: opened)
+            if checking?.attempt === opened {
+                checking = nil
+            }
+            return failure
+        }
+        checking = (opened, task)
+        return await task.value
+    }
+
+    private func failure(of check: @Sendable () async throws -> Void, in opened: PaykitOpenAttempt) async -> Error? {
         do {
             try await check()
             return nil

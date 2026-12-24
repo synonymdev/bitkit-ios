@@ -2016,6 +2016,36 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertFalse(recorder.events.contains("leaving"), "The user stays signed in")
     }
 
+    /// Whoever asks while a check runs gets its answer, but not that of an earlier wallet's.
+    func testTheSessionOfTheOpenWalletIsCheckedOnceAtATime() async throws {
+        let recorder = Recorder()
+        let lifecycle = makeLifecycle(recorder)
+        await lifecycle.start()
+        let check: @Sendable () async throws -> Void = {
+            recorder.record("check")
+            while !recorder.released {
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+        var checks = (1 ... 3).map { _ in Task { await lifecycle.check(check) } }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(recorder.events.filter { $0 == "check" }.count, 1)
+
+        await lifecycle.shutdown()
+        await lifecycle.start()
+        checks.append(Task { await lifecycle.check(check) })
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(recorder.events.filter { $0 == "check" }.count, 2)
+
+        recorder.release()
+        for check in checks {
+            _ = await check.value
+        }
+        _ = await lifecycle.check(check)
+        XCTAssertEqual(recorder.events.filter { $0 == "check" }.count, 3, "The next one asks again")
+        await lifecycle.shutdown()
+    }
+
     func testOnlyAWalletThisPhoneEnrolledForTheIdentityOpensBeforeItsSession() {
         let scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
         var enrolled = PaykitEnrollmentState(reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]))
@@ -2992,6 +3022,25 @@ final class PaykitWalletServiceTests: XCTestCase {
         let next = await nextFeed.next()
 
         XCTAssertEqual([first, again, next], [1, 1, 2])
+    }
+
+    /// The homeserver can take a while to say whether the session still holds.
+    func testAStartedNodeDoesntWaitForTheSessionToFollowTheLastRead() async throws {
+        let wallet = FeedWallet()
+        let answers = AsyncStream<Void>.makeStream()
+        var starts: Task<Void, Never>?
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.allowanceReads > 0 }
+            try await Task.sleep(for: .milliseconds(200))
+            let reads = wallet.allowanceReads
+
+            starts = Task { await PaykitWalletService.shared.nodeStarted(checkSession: { for await _ in answers.stream {} }) }
+
+            try await waitUntil { wallet.allowanceReads > reads }
+            XCTAssertEqual(wallet.receives, 1)
+        }
+        answers.continuation.finish()
+        await starts?.value
     }
 
     func testTheListsEmptyOnceTheIdentityLeaves() async {
