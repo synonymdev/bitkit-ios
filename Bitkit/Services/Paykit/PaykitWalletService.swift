@@ -151,7 +151,8 @@ final class PaykitWalletService: Sendable {
     static let feedReadPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: feedReadNotification)
         .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
-    /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back.
+    /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back, and for what else
+    /// waits for contacts to be sent.
     private static let listWithdrawalLimit: Duration = .seconds(3)
     /// How long the app of a deleted profile gets to leave its identity, once those are taken back. Paykit allows no more.
     static let leaveLimit: Duration = .seconds(5)
@@ -573,7 +574,7 @@ final class PaykitWalletService: Sendable {
         else { return }
         // Before the wallet backup keeps them, which doesn't say which app sent one. The phone that took over goes on with its own.
         if let appId = marker.appId, !PaykitWalletPause.shared.stands {
-            PaykitWalletRequests.shared.appWasRemoved(appId)
+            PaykitWalletRequests.shared.appWasRemoved(appId, endsUnknown: true)
         }
         keepBackedUpRecords()
         try removeStore()
@@ -668,6 +669,10 @@ final class PaykitWalletService: Sendable {
                 }
                 let outcome = try await wallet.leaveDispatch(limitMs: UInt64(leaveLimit.components.seconds) * 1000)
                 leaveAnswer.withLock { $0 = outcome }
+                if outcome == .takenOver {
+                    // Nothing told this phone before.
+                    PaykitWalletPause.shared.set(true)
+                }
                 Logger.info("Asked to leave the identity of a deleted profile: \(outcome)", context: PaykitWalletService.context)
             }
         },
@@ -1294,7 +1299,11 @@ final class PaykitWalletService: Sendable {
         let version = PaykitWalletPause.shared.version
         _ = await withDeadline(flushLimit) {
             do {
-                try await PaykitSendPasses.sendAll { try await PaykitWalletReads.shared.changing { try await wallet.flush() } }
+                try await PaykitSendPasses.sendAll {
+                    let isMoreLeft = try await PaykitWalletReads.shared.changing { try await wallet.flush() }
+                    await PaykitWalletRequests.shared.followDeliveries(wallet)
+                    return isMoreLeft
+                }
             } catch WalletError.Closed {
                 // Closing the wallet ends it, and the next start sends what is left.
             } catch {
