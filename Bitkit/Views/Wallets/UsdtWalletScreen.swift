@@ -19,6 +19,12 @@ final class UsdtWalletSend: Hashable {
         !recipient.isEmpty || session.payment != nil
     }
 
+    /// Asks for what `link` does, in place of the link before, which wasn't paid.
+    func open(_ link: UsdtWalletSend) {
+        recipient = link.recipient
+        amount = link.amount
+    }
+
     /// Ends this opening once its sheet closed. The user can't close the sheet of a payment that is still being sent, but the
     /// app lock may take it away, so such a payment stays.
     func close() {

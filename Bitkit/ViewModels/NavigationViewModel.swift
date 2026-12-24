@@ -234,9 +234,14 @@ class NavigationViewModel: ObservableObject {
     }
 
     func navigate(_ route: Route) {
-        // As while a send sheet shows, a link is ignored when the app lock covers the sheet of a payment that was swiped.
-        if case .usdtPayment = route, currentRoute?.usdtSend?.session.payment != nil {
-            return
+        if case let .usdtPayment(link) = route, let shown = currentRoute?.usdtSend {
+            // As while a send sheet shows, a link is ignored when the app lock covers the sheet of a payment that was swiped.
+            guard shown.session.payment == nil else { return }
+            // The screen of a link still to pay opens its sheet by itself. With another one on top, both would ask for a payment.
+            if shown.opensWithScreen {
+                shown.open(link)
+                return
+            }
         }
         path.append(route)
     }

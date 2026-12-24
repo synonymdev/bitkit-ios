@@ -189,6 +189,45 @@ final class UsdtSendSessionTests: XCTestCase {
         XCTAssertEqual(opens, [false, true], "The screen below would ask for the same payment again")
     }
 
+    /// The link comes back before the unlocked screen shows the sheet of the first one, or just after its screen is there.
+    func testALinkOpenedAgainAsTheLockOpensIsOfferedOnce() async throws {
+        for opensAfterTheScreen in [false, true] {
+            let navigation = NavigationViewModel()
+            try navigation.navigate(link())
+            let first = try XCTUnwrap(navigation.currentRoute?.usdtSend)
+            let lock = AppLock()
+            lock.isLocked = true
+            let window = try host(lock: lock, navigation: navigation, inStack: false) { LinkScreens(navigation: navigation) }
+            defer { window.isHidden = true; window.rootViewController = nil }
+            let sheet = { window.rootViewController?.presentedViewController }
+
+            if opensAfterTheScreen {
+                lock.isLocked = false
+                await Task.yield()
+            }
+            try navigation.navigate(link())
+            lock.isLocked = false
+            XCTAssertEqual(navigation.path, [.usdtPayment(first)], "Another screen would ask for the same payment again")
+
+            await eventually("the link's sheet shows") { sheet()?.isBeingPresented == false }
+            sheet()?.dismiss(animated: false)
+            await eventually("closing the sheet ends the link") { !first.opensWithScreen && sheet() == nil }
+        }
+    }
+
+    func testAnotherLinkOpenedDuringTheAppLockTakesThePlaceOfOneStillToPay() throws {
+        let navigation = NavigationViewModel()
+        try navigation.navigate(link())
+        let send = try XCTUnwrap(navigation.currentRoute?.usdtSend)
+        let other = "0x2222222222222222222222222222222222222222"
+
+        navigation.navigate(.usdtPayment(UsdtWalletSend(recipient: other, amount: "3")))
+
+        XCTAssertEqual(navigation.path, [.usdtPayment(send)])
+        XCTAssertEqual([send.recipient, send.amount], [other, "3"])
+        XCTAssertTrue(send.opensWithScreen)
+    }
+
     func testAPaymentThatIsBeingSentStaysWhenItsSheetIsTakenAway() throws {
         for paysFromSpending in [false, true] {
             let send = UsdtWalletSend(recipient: Self.recipient, amount: "12.5")
@@ -286,7 +325,8 @@ final class UsdtSendSessionTests: XCTestCase {
     }
 
     private func host(
-        lock: AppLock = AppLock(), navigation: NavigationViewModel? = nil, @ViewBuilder _ view: @escaping () -> some View
+        lock: AppLock = AppLock(), navigation: NavigationViewModel? = nil, inStack: Bool = true,
+        @ViewBuilder _ view: @escaping () -> some View
     ) throws -> UIWindow {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -303,7 +343,16 @@ final class UsdtSendSessionTests: XCTestCase {
         }
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        window.rootViewController = UIHostingController(rootView: AppLockContent(lock: lock) { NavigationStack { view() } }
+        let content = {
+            Group {
+                if inStack {
+                    NavigationStack { view() }
+                } else {
+                    view()
+                }
+            }
+        }
+        window.rootViewController = UIHostingController(rootView: AppLockContent(lock: lock, content: content)
             .environment(UsdtWalletManager(rpcUrl: nil, bundlerUrl: nil, loadCredentials: { throw UsdtError.InvalidCredentials }))
             .environment(PaykitPaymentRequestManager())
             .environmentObject(AppViewModel())
@@ -317,6 +366,20 @@ final class UsdtSendSessionTests: XCTestCase {
         window.makeKeyAndVisible()
         window.rootViewController?.view.layoutIfNeeded()
         return window
+    }
+}
+
+private struct LinkScreens: View {
+    @ObservedObject var navigation: NavigationViewModel
+
+    var body: some View {
+        NavigationStack(path: $navigation.path) {
+            Color.clear.navigationDestination(for: Route.self) { route in
+                if case let .usdtPayment(send) = route {
+                    UsdtWalletScreen(send: send)
+                }
+            }
+        }
     }
 }
 
