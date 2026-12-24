@@ -1,5 +1,6 @@
 @testable import Bitkit
 import BitkitCore
+import LDKNode
 import XCTest
 
 final class ActivityListSyncTests: XCTestCase {
@@ -53,6 +54,53 @@ final class ActivityListSyncTests: XCTestCase {
 
         guard case let .onchain(payment) = try await activity.getActivity(id: "payment") else { return XCTFail("No payment") }
         XCTAssertEqual(payment.contact, later)
+    }
+
+    @MainActor
+    func testWipeDrainsPaymentEnumerationBeforeClearingTheOriginalWallet() async throws {
+        let admission = WalletOperationAdmission()
+        let activity = Bitkit.ActivityService(coreService: .shared)
+        activity.setPrivatePaykitContactResolvers(invoice: nil, onchainAddresses: nil,
+                                                  receiptOperation: { try await admission.withReceiptAttribution($0) })
+        let originalActivity = Bitkit.CoreService.shared.activity
+        Bitkit.CoreService.shared.activity = activity
+        defer { Bitkit.CoreService.shared.activity = originalActivity }
+        let entered = expectation(description: "Payment enumeration suspended")
+        var continuation: CheckedContinuation<Void, Never>?
+        let hash = String(repeating: "a", count: 64)
+        let payment = LDKNode.PaymentDetails(
+            id: hash, kind: .bolt11(hash: hash, preimage: nil, secret: nil, description: nil, bolt11: nil),
+            amountMsat: 5_000_000, feePaidMsat: 0, direction: .inbound, status: .succeeded,
+            latestUpdateTimestamp: UInt64(Date().timeIntervalSince1970)
+        )
+        let model = Bitkit.ActivityListViewModel(transferService: Bitkit.TransferService(
+            lightningService: .shared
+        ), listPayments: {
+            await withCheckedContinuation {
+                continuation = $0
+                entered.fulfill()
+            }
+            return [payment]
+        })
+        let syncing = Task { try await model.syncLdkNodePayments() }
+        await fulfillment(of: [entered], timeout: 3)
+        admission.beginWipe()
+        let wiping = Task {
+            await admission.drain()
+            try await activity.removeAll()
+        }
+        continuation?.resume()
+        do {
+            try await syncing.value
+            XCTFail("Old payment enumeration entered storage after the wipe began")
+        } catch is WalletOperationAdmission.WalletWipingError {}
+        try await wiping.value
+        admission.endWipe()
+        let rows = try await activity.get(walletId: WalletScope.default)
+        XCTAssertTrue(rows.isEmpty)
+        try await activity.syncLdkNodePayments([payment])
+        let replacementRows = try await activity.get(walletId: WalletScope.default)
+        XCTAssertEqual(replacementRows.count, 1, "Fresh replacement sync must be admitted after wipe releases")
     }
 
     @MainActor

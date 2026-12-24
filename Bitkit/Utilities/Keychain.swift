@@ -311,37 +311,44 @@ class Keychain {
 
     /// Throws rather than returning an empty list when the keychain cannot be read (before first unlock, for one), so a
     /// wipe never mistakes an unreadable keychain for an empty one.
-    private class func storedAccounts() throws -> [String] {
+    class func getAllKeyChainStorageKeys(
+        copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching
+    ) throws -> [String] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecReturnAttributes as String: kCFBooleanTrue!,
             kSecMatchLimit as String: kSecMatchLimitAll,
             kSecAttrAccessGroup as String: Env.keychainGroup,
         ]
-
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-
+        var result: CFTypeRef?
+        let status = copyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound {
             return []
         }
-
-        guard status == noErr, let items = result as? [[String: Any]] else {
-            Logger.error("Failed to list keychain entries. \(status.description)", context: "Keychain")
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else {
+            Logger.error("Failed to enumerate keychain accounts: \(status)", context: "Keychain")
             throw KeychainError.failedToLoad
         }
-
-        return items.compactMap { $0[kSecAttrAccount as String] as? String }
+        return try items.map { item in
+            guard let account = item[kSecAttrAccount as String] as? String else {
+                throw KeychainError.failedToLoad
+            }
+            return account
+        }
     }
 
     /// Deletes every entry in the access group except `retained`. One that cannot be deleted does not stop the others of its
     /// stage: it throws once all of them have been tried.
-    class func wipeEntireKeychain(retaining retained: [KeychainEntryType] = []) throws {
+    class func wipeEntireKeychain(
+        retaining retained: [KeychainEntryType] = [],
+        copyMatching: (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus = SecItemCopyMatching,
+        delete: (CFDictionary) -> OSStatus = SecItemDelete
+    ) throws {
         try wipe(
-            accounts: storedAccounts(),
+            accounts: getAllKeyChainStorageKeys(copyMatching: copyMatching),
             retaining: Set(retained.map(account(for:))),
-            delete: deleteItem(account:),
-            remainingAccounts: storedAccounts
+            delete: { delete(itemQuery(account: $0)) },
+            remainingAccounts: { try getAllKeyChainStorageKeys(copyMatching: copyMatching) }
         )
     }
 
@@ -387,12 +394,16 @@ class Keychain {
     }
 
     private class func deleteItem(account: String) -> OSStatus {
+        SecItemDelete(itemQuery(account: account))
+    }
+
+    private class func itemQuery(account: String) -> CFDictionary {
         let query = [
             kSecClass as String: kSecClassGenericPassword as String,
             kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: Env.keychainGroup,
         ] as [String: Any]
-        return SecItemDelete(query as CFDictionary)
+        return query as CFDictionary
     }
 }
 

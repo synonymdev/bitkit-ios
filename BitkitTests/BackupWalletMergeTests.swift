@@ -537,6 +537,44 @@ final class BackupWalletMergeTests: XCTestCase {
         XCTAssertEqual(ceilings, ["nativeSegwit": 7], "A failed activity merge hid the index the other phone reserved")
     }
 
+    func testAStartupWalletMergeWaitsForAWalletUploadInFlight() async throws {
+        let local = try wallet(transfer: "a", sdkState: "sdk-mine")
+        let stored = try wallet(transfer: "b", sdkState: "sdk-theirs")
+        let events = WriteEvents()
+        let uploading = expectation(description: "Wallet upload started")
+        let (uploadGate, releaseUpload) = AsyncStream<Void>.makeStream()
+        defer { releaseUpload.finish() }
+        let service = try BackupService(
+            defaults: makeIsolatedDefaults(),
+            backupData: { _ in local },
+            putMerged: { _, _, _, build in
+                await events.record("upload")
+                uploading.fulfill()
+                for await _ in uploadGate {}
+                await events.record("upload done")
+                return try await Bitkit.MergedCopy.of(build(), version: 1)
+            },
+            applyWalletAdditions: { _ in },
+            fetchBackup: { key in
+                if key == BackupCategory.wallet.rawValue {
+                    await events.record("startup read")
+                }
+                return key == BackupCategory.wallet.rawValue ? stored : nil
+            }
+        )
+
+        let upload = Task { await service.triggerBackup(category: .wallet) }
+        await fulfillment(of: [uploading], timeout: 2)
+        let startup = Task { await service.mergeStoredCopies(generation: 0) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        releaseUpload.finish()
+        _ = await upload.value
+        _ = await startup.value
+
+        let recorded = await events.names
+        XCTAssertEqual(recorded, ["upload", "upload done", "startup read"])
+    }
+
     private func makeStartupService(
         defaults: UserDefaults, local: Data, stored: Data, reservations: ReceiveAddressReservationStore, writes: WrittenCopies,
         restoreGate: WalletBackupRestoreGate = WalletBackupRestoreGate(load: { nil }, store: { _ in }, clear: {}),
@@ -1017,5 +1055,13 @@ private actor WrittenCopies {
     func add(_ data: Data) -> Bitkit.MergedCopy {
         copies.append(data)
         return Bitkit.MergedCopy.of(data, version: Int64(copies.count))
+    }
+}
+
+private actor WriteEvents {
+    var names: [String] = []
+
+    func record(_ name: String) {
+        names.append(name)
     }
 }

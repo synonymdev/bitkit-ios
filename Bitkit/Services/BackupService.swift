@@ -9,8 +9,20 @@ import VssRustClientFfi
 // MARK: - BackupService
 
 enum BackupRestoreFailurePolicy {
-    static func isFatal(_ category: BackupCategory) -> Bool {
-        category == .wallet
+    static func isFatal(_ category: BackupCategory, error: Error? = nil) -> Bool {
+        if category == .wallet {
+            return true
+        }
+        var current = error
+        for _ in 0 ..< 8 {
+            // A read a client reset retired is cut off like a cancelled one: the restore runs again rather than skip it.
+            if current is CancellationError || current is VssSetupSupersededError {
+                return true
+            }
+            guard let wrapped = current as? AppError else { break }
+            current = wrapped.underlyingError
+        }
+        return false
     }
 }
 
@@ -190,6 +202,7 @@ class BackupService {
     private var backupFailureNotificationGate = BackupFailureNotificationGate()
 
     private let defaults: UserDefaults
+    private let walletAdmission: WalletOperationAdmission
     private let fetchBackup: (String) async throws -> Data?
     /// Set while the Spark exit data restore hasn't succeeded or found no older backup, kept across launches, so a fresh
     /// export never replaces the remote backup it couldn't read yet.
@@ -270,6 +283,7 @@ class BackupService {
         applyWalletAdditions: @escaping (BackupMerge.WalletAdditions) async throws -> Void = {
             try await BackupService.applyMergedWallet($0)
         },
+        walletAdmission: WalletOperationAdmission = .shared,
         walletRestoreGate: WalletBackupRestoreGate = .keychain,
         waitForBackupDelay: @escaping () async throws -> Void = {
             try await Task.sleep(nanoseconds: 5_000_000_000)
@@ -308,6 +322,7 @@ class BackupService {
         self.putMerged = putMerged
         self.mergeStoredCopy = mergeStoredCopy
         self.applyWalletAdditions = applyWalletAdditions
+        self.walletAdmission = walletAdmission
         self.walletRestoreGate = walletRestoreGate
         self.fetchBackup = fetchBackup
         self.connectionRecovery = connectionRecovery
@@ -1162,7 +1177,9 @@ class BackupService {
     /// Performs full restore from latest backup
     func performFullRestoreFromLatestBackup() async throws {
         try await connectionRecoveryService.perform {
-            try await self.restoreLatestWalletBackup()
+            try await self.walletAdmission.withWalletRestore {
+                try await self.restoreLatestWalletBackup()
+            }
         }
     }
 
@@ -1225,7 +1242,9 @@ class BackupService {
 
     func restoreUsdtRecoveryAfterLegacyMigration() async throws {
         try await connectionRecoveryService.perform {
-            try await self.restoreLegacyUsdtRecovery()
+            try await self.walletAdmission.withWalletRestore {
+                try await self.restoreLegacyUsdtRecovery()
+            }
         }
     }
 
@@ -1368,7 +1387,7 @@ class BackupService {
 
                 do {
                     try await PubkyProfileManager.restoreSessionBackupState(payload.pubkySession)
-                } catch {
+                } catch let error where !BackupRestoreFailurePolicy.isFatal(.metadata, error: error) {
                     Logger.warn("Failed to restore pubky session backup state: \(error)", context: "BackupService")
                 }
                 ContactEdits().merge(Self.contactEdits(of: payload))
@@ -2166,7 +2185,15 @@ class BackupService {
     /// Applies what the stored WALLET copy adds to this device's state, as a write's merge does, without recording the
     /// copy as seen: the next write still merges it, so its upload carries the keys this device doesn't apply. Applying
     /// again adds nothing.
+    /// Runs in the wallet writer's queue, as an upload's merge does, so the two never save the other device's payment
+    /// history at once and an older copy's history cannot land after a newer one.
     private func mergeStoredWallet(generation: UInt64, wipeGeneration: UInt64) async throws {
+        try await walletBackupWriter.write { [self] in
+            try await mergeStoredWalletInQueue(generation: generation, wipeGeneration: wipeGeneration)
+        }
+    }
+
+    private func mergeStoredWalletInQueue(generation: UInt64, wipeGeneration: UInt64) async throws {
         let isCurrent = { [self] in
             !Task.isCancelled && !shouldSkipBackup(category: .wallet) && !hasPendingWalletRestore()
                 && stateQueue.sync { schedulingGeneration == generation && !isWiping && self.wipeGeneration == wipeGeneration }
@@ -2536,7 +2563,7 @@ class BackupService {
             // Only a total VSS failure surfaces otherwise, so without the error every category
             // fails silently. The benign "nothing backed up yet" case takes the branch above.
             Logger.warn("Restore error for: '\(category.rawValue)': \(error)", context: "BackupService")
-            if BackupRestoreFailurePolicy.isFatal(category) {
+            if BackupRestoreFailurePolicy.isFatal(category, error: error) {
                 throw error
             }
         }

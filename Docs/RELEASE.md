@@ -168,7 +168,7 @@ Apple emails when the review is approved (usually less than a day).
 
 1. **Merge the release branch** into `master` via the open PR (includes all patches and version bumps)
 2. After the approved builds are live on all public stores in scope, follow the [promotion procedure](../.agents/commands/release.md#8-promote-the-candidate-and-publish-after-store-rollout) to recover the draft if needed and read back its approved changelog and English Store Release Notes. **Publish** only after that live readback passes.
-3. **Update the in-app updater**: [bitkit/releases/tag/updater](https://github.com/synonymdev/bitkit/releases/tag/updater)
+3. **Update the shared v2 manifest** using the [Bitkit updater workflow](https://github.com/synonymdev/bitkit/blob/master/.claude/commands/updater.md). For 3.3.0, publish v2 before rollout and freeze the legacy feeds only after both stores are live.
 
 ---
 

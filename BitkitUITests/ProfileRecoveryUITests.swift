@@ -76,6 +76,27 @@ final class ProfileRecoveryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["ProfileFixtureEditing"].waitForExistence(timeout: uiTimeout))
     }
 
+    func testDisconnectAlertStaysWhenTheProfileComesBackBehindIt() {
+        app.terminate()
+        app.launchArguments.append("-profile-restore-under-alert")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["ProfileCachedName"].waitForExistence(timeout: uiTimeout))
+        app.buttons["ProfileSignOut"].tap()
+        let confirm = app.alerts.buttons["Disconnect"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(app.staticTexts["ProfileViewName"].waitForExistence(timeout: uiTimeout))
+        XCTAssertTrue(confirm.exists, "The alert stays open when the profile comes back behind it")
+
+        confirm.tap()
+        waitForStatus("Disconnecting")
+        let edit = app.buttons["ProfileEdit"]
+        XCTAssertFalse(edit.isEnabled, "A profile being disconnected can't be edited")
+        app.buttons["ProfileFixtureFail"].tap()
+        waitForStatus("Idle")
+        waitForErrorToast("Disconnect Profile")
+        XCTAssertTrue(edit.isEnabled)
+    }
+
     private func assertReadOnlyControls() {
         scrollToTop()
         let edit = app.buttons["ProfileEdit"]

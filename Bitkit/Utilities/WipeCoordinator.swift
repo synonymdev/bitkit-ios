@@ -38,10 +38,10 @@ enum WipeStep: String, CaseIterable {
     case stopNode
     case removeRemoteEndpoints
     case resetLocalServices
+    case wipeKeychain
     case wipeLightningStorage
     case wipeDatabases
     case clearPubkyState
-    case wipeKeychain
     case resetSettings
     case deletePin
     case deleteInstallationMarker

@@ -65,6 +65,39 @@ struct ProfileView: View {
     }
 
     var body: some View {
+        // A restore swaps the content under an open Disconnect alert, so the alert hangs on a container that stays.
+        ZStack {
+            content
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if let copiedPublicKey {
+                ClipboardCopyPopup(title: t("profile__pubky_copied"), value: copiedPublicKey)
+                    .accessibilityIdentifier("ProfilePubkyCopiedToast")
+                    .onTapGesture { hideCopiedPopup() }
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: copiedPublicKey)
+        .bottomSafeAreaPadding()
+        .background(Color.customBlack)
+        .navigationBarHidden(true)
+        .alert(
+            t("profile__sign_out_title"),
+            isPresented: $showSignOutConfirmation
+        ) {
+            Button(t("profile__sign_out"), role: .destructive) {
+                guard !isSigningOut else { return }
+                isSigningOut = true
+                Task { await performSignOut() }
+            }
+            Button(t("common__dialog_cancel"), role: .cancel) {}
+        } message: {
+            Text(t("profile__sign_out_description"))
+        }
+    }
+
+    private var content: some View {
         Group {
             if let profile = pubkyProfile.profileForDisplay {
                 profileContent(profile)
@@ -82,19 +115,6 @@ struct ProfileView: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay {
-            if let copiedPublicKey {
-                ClipboardCopyPopup(title: t("profile__pubky_copied"), value: copiedPublicKey)
-                    .accessibilityIdentifier("ProfilePubkyCopiedToast")
-                    .onTapGesture { hideCopiedPopup() }
-                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: copiedPublicKey)
-        .bottomSafeAreaPadding()
-        .background(Color.customBlack)
-        .navigationBarHidden(true)
         .onAppear {
             hasPaykitKey = PaykitWalletService.heldSecretKeyHex() != nil
             visit = PaykitOpenAttempt()
@@ -110,17 +130,6 @@ struct ProfileView: View {
         }
         .task {
             await refreshProfile()
-        }
-        .alert(
-            t("profile__sign_out_title"),
-            isPresented: $showSignOutConfirmation
-        ) {
-            Button(t("profile__sign_out"), role: .destructive) {
-                Task { await performSignOut() }
-            }
-            Button(t("common__dialog_cancel"), role: .cancel) {}
-        } message: {
-            Text(t("profile__sign_out_description"))
         }
     }
 
@@ -194,7 +203,7 @@ struct ProfileView: View {
                 navigation.navigate(.editProfile)
             }
             .accessibilityIdentifier("ProfileEdit")
-            .disabled(!canEditProfile)
+            .disabled(!canEditProfile || isSigningOut)
 
             GradientCircleButton(icon: "copy-simple", accessibilityLabel: t("common__copy")) {
                 if let pk = pubkyProfile.publicKeyForDisplay {
@@ -310,7 +319,7 @@ struct ProfileView: View {
                 showAddTagSheet = true
             }
         }
-        .disabled(isUpdatingTags || !canEditProfile)
+        .disabled(isUpdatingTags || !canEditProfile || isSigningOut)
     }
 
     private func addTag(_ tag: String, to profile: PubkyProfile) {
@@ -470,13 +479,12 @@ struct ProfileView: View {
     }
 
     private func performSignOut() async {
-        isSigningOut = true
+        defer { isSigningOut = false }
         do {
             try await pubkyProfile.signOut()
         } catch {
             app.toast(type: .error, title: t("profile__sign_out_title"), description: AppViewModel.toastDescription(for: error))
         }
-        isSigningOut = false
     }
 
     private func shareProfile() {
