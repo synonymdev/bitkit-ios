@@ -91,7 +91,12 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
         let wallet = try await openWallet(while: isStillCurrent)
         return try await turns.run {
             guard !isDeleted(), try await !wallet.allowList().deny.contains(peer) else { return false }
-            try await wallet.keepPeer(peer: peer)
+            do {
+                try await wallet.keepPeer(peer: peer)
+            } catch {
+                await lists.contactNotSaved(publicKey)
+                throw error
+            }
             await lists.contactSaved(publicKey, in: wallet)
             return true
         }
@@ -115,7 +120,14 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                 await lists.contactRemoved(publicKey, wallet: wallet)
             }
             defer { denyListChanged() }
-            try await wallet.block(peer: peer)
+            do {
+                try await wallet.block(peer: peer)
+            } catch {
+                if isSaved {
+                    await lists.removalFailed(publicKey)
+                }
+                throw error
+            }
             if isSaved {
                 await lists.removalEnded(publicKey)
             }

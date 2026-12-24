@@ -321,10 +321,11 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     ) async throws -> Bool {
         guard try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner) else { return false }
         let resumed = try await steps.runSigner(identitySecret: identitySecret)
-        try signerIds.save(resumed.signerId)
+        // Another phone may be the signer by now, whose ID the backup may hold already.
         if let error = resumed.periodicWorkError {
             throw error
         }
+        try signerIds.save(resumed.signerId)
         return try await steps.readFeed(wallet) == .ended
     }
 
