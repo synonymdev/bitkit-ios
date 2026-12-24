@@ -27,9 +27,18 @@ struct PaykitEnrollmentState: Codable, Equatable {
     var awaitsFirstRead: Bool?
     /// Set by an enrollment until Paykit compared the new app once with what the identity's other apps did.
     var awaitsReconciliation: Bool?
+    /// The app whose store can't be read any more, until another store has a wallet of the identity (`PaykitUnreadableStore`).
+    var replaced: ReplacedApp?
+    /// Set with `replaced`, and until that other store opened once more.
+    var isReplacement: Bool?
     /// Set once a sign-out, or the app's removal, ended `ringSession`. The app stays the one Ring approved, and writes through the
     /// identity's own session.
     var ringSessionEnded: Bool?
+
+    struct ReplacedApp: Codable, Equatable {
+        let reference: Data
+        let appId: Data
+    }
 
     /// Whether Pubky Ring approved the app, so Ring signs for its identity.
     var isRingApproved: Bool {
@@ -78,6 +87,17 @@ extension PaykitEnrollmentStateStore {
         guard let state = try load(), state.appId == appId, let identity = state.identity, let scopes = state.scopes else { return false }
         // Its reference would open the removed app again.
         try save(.fresh(identity: identity, scopes: scopes))
+        return true
+    }
+
+    /// Pubky Ring signs for the identity, so without a backup nothing but its approval brings the app that is to come in the place of
+    /// one whose store can't be read. Until then the marker is that of an app Ring removed. False when no app is to be replaced.
+    func waitForRing() throws -> Bool {
+        guard var state = try load(), let replaced = state.replaced else { return false }
+        state.appId = replaced.appId
+        state.removedAppId = replaced.appId
+        state.replaced = nil
+        try save(state)
         return true
     }
 

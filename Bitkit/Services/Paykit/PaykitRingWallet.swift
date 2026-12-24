@@ -46,10 +46,16 @@ enum PaykitRingWallet {
             homeserver = .app(of: attempt)
         }
         try attempt.check()
-        let store = try PaykitWalletStore(directory: Env.paykitStorage)
+        let store = try PaykitUnreadableStore.store(in: Env.paykitStorage)
         let method = PaykitWalletService.paymentMethod { attempt.isCurrent }
         let host = try PaykitWalletService.walletHost(store: store, homeserver: homeserver, method: method)
-        return try await (store, method, host, host.load(appId: enrollment.appId))
+        do {
+            return try await (store, method, host, PaykitUnreadableStore.opening { try await host.load(appId: enrollment.appId) })
+        } catch let unreadable as PaykitUnreadableStore.Unreadable {
+            // So the next try gets the store at once.
+            store.revoke()
+            throw unreadable
+        }
     }
 
     /// Writes with the session Ring granted, and only for its own pubky.

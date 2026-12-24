@@ -837,11 +837,17 @@ class BackupService {
     /// can't be reached, which says nothing about what it holds.
     func storedPaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
         do {
-            return try await storedPaykitStores().store(of: identity)
+            return try await readablePaykitStore(of: identity)
         } catch let refusal as PaykitStoreBackup.Refusal {
             Logger.warn("Paykit's store not read from the backup: \(refusal)", context: "BackupService")
             return nil
         }
+    }
+
+    /// As `storedPaykitStore`, but also throws for a backup that a later version of the app wrote, which this one can only read once
+    /// it is updated.
+    func readablePaykitStore(of identity: Data) async throws -> PaykitStoreBackup.Store? {
+        try await storedPaykitStores().store(of: identity)
     }
 
     /// Adds what another phone keeps for Paykit in the wallet backup, such as the signer ID it carries on with.

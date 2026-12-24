@@ -1805,6 +1805,61 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await waitUntil { model.incoming.first?.status == .paid }
     }
 
+    /// The next app's Paykit knows nothing of the payments the old store had, and lists their requests as open.
+    @MainActor
+    func testAPaymentThatWasUnclearInAStoreThatCantBeReadIsStillRefusedInTheNextApp() async throws {
+        let payee = try key(3)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("paykit-unreadable-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let storage = root.appendingPathComponent("paykit")
+        func request(_ hash: UInt8) -> OneTimeRequest {
+            var request = oneTime(payee: payee.bytes)
+            request.id = RequestId(payee: payee.bytes, requestHash: Data(repeating: hash, count: 32))
+            return request
+        }
+        let (sending, checked, failed, untouched) = (request(1), request(2), request(3), request(4))
+        let (unreported, reported) = (request(5), request(6))
+        let period = recurring(status: .subscribed, payee: payee.bytes, startsAt: Date().paykitMs - dayMs / 2)
+        func attempt(_ id: String, for request: PaykitIncomingRequest.ID, state: PaykitMethodAttempt.State) -> PaykitMethodAttempt {
+            var attempt = PaykitMethodAttempt(
+                attemptId: id, endpoint: "btc-regtest-p2wpkh", payload: "bcrt1q", amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
+                state: state
+            )
+            attempt.paysFor = request.journalKey
+            return attempt
+        }
+        let checks = PaykitPaymentChecks(url: storage.appendingPathComponent(PaykitPaymentChecks.live.url.lastPathComponent))
+        try checks.save(PaykitPaymentCheck(attemptId: "checked", requestHash: checked.id.requestHash, activity: nil))
+        try PaykitMethodJournalFile(url: storage.appendingPathComponent(PaykitMethodJournalFile.live.url.lastPathComponent)).save([
+            attempt("sending", for: .init(request: sending.id), state: .submitting),
+            attempt("failed", for: .init(request: failed.id), state: .failed),
+            // Paid, but the app was closed before Paykit heard of it.
+            attempt("unreported", for: .init(request: unreported.id), state: .paid),
+            attempt("reported", for: .init(request: reported.id), state: .paid),
+            attempt("period", for: .init(request: period.id, periodStart: Date().paykitMs - dayMs / 2), state: .submitting),
+        ])
+        try PaykitOutcomeLedgerFile(url: storage.appendingPathComponent(PaykitOutcomeLedgerFile.live.url.lastPathComponent))
+            .save(["reported": .paid])
+        let marker = PaykitEnrollmentState(
+            reference: Data([7]), clientKey: Data(), authSecret: Data(), identity: payee.publicKey, scopes: "pay",
+            replaced: .init(reference: Data([1]), appId: Data([4])), isReplacement: true
+        )
+
+        try PaykitUnreadableStore.setAside(for: marker, storage: storage, ended: root.appendingPathComponent("ended"))
+
+        await wallet.set(requests: [sending, checked, failed, untouched, unreported])
+        let model = PaymentRequestsModel(host: host(), checks: checks)
+        await model.load()
+        for (request, obstacle) in [
+            (sending, .mayBePaid), (checked, .mayBePaid), (unreported, .mayBePaid), (failed, nil), (untouched, nil),
+        ] as [(OneTimeRequest, PaymentRequestObstacle?)] {
+            XCTAssertEqual(model.obstacle(toPaying: .init(request: request.id)), obstacle, request.id.requestHash.hex)
+        }
+        XCTAssertEqual(checks.all().first { $0.attemptId == "period" }?.requestHash, period.id.requestHash)
+        XCTAssertNotNil(checks.all().first { $0.attemptId == "period" }?.periodStart)
+        XCTAssertNil(checks.all().first { $0.attemptId == "reported" }, "The user knows that one")
+    }
+
     func testARequestCanBePaidAgainOnlyOnceItsPaymentFailed() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])

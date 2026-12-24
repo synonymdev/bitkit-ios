@@ -155,8 +155,13 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     func open(
         identitySecret: Data, dispatchOrigin: String, restoringSigner: (() async throws -> Data) async throws -> Data
     ) async throws -> Steps.Wallet {
-        if let appId = try savedState()?.appId {
-            return try await steps.load(appId: appId)
+        if var state = try savedState(), let appId = state.appId {
+            let wallet = try await PaykitUnreadableStore.opening { try await steps.load(appId: appId) }
+            if state.isReplacement == true {
+                state.isReplacement = nil
+                try await save(state, opened: wallet)
+            }
+            return wallet
         }
         return try await enroll(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
     }
@@ -214,6 +219,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         let wallet = try await steps.complete(reference: state.reference)
         var state = state
         state.appId = appId
+        state.replaced = nil
         state.awaitsFirstRead = true
         state.awaitsReconciliation = true
         do {
@@ -280,6 +286,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         state.appId = backup.appId.hexaData
         state.isRestoring = true
         state.restoredSignerId = try signerIds.load()
+        state.isReplacement = try savedState()?.isReplacement
         let wallet: Steps.Wallet
         do {
             wallet = try await steps.restore(appId: backup.appId.hexaData, bytes: backup.data)
@@ -409,6 +416,9 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             // The app was closed in the middle of a profile deletion, before the store was deleted.
             try removeStore(flow.stateStore.load()?.appId)
             return try await enroll(restoringSigner)
+        } catch where !signsItself && PaykitWalletService.isManagedElsewhere(error) {
+            guard try flow.stateStore.waitForRing() else { throw error }
+            throw PaykitRingRemoval.RemovedByRing()
         }
         do {
             guard try restored != nil || flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
