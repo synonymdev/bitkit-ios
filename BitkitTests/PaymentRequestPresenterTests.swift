@@ -73,7 +73,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
             unpayable = ids
         }
 
-        func destinations(of id: RequestId, held _: PaymentRefusal?) async throws -> [PaykitDestination] {
+        func destinations(of id: RequestId, held _: PaymentRefusal?, hasRates _: Bool) async throws -> [PaykitDestination] {
             guard !unpayable.contains(id) else { throw PaykitRequestsError.walletUnavailable }
             return [PaykitDestination(
                 appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1q", payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 1500)
@@ -81,7 +81,7 @@ final class PaymentRequestPresenterTests: XCTestCase {
         }
 
         func periodDestinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination] {
-            try await destinations(of: request.requestId, held: nil)
+            try await destinations(of: request.requestId, held: nil, hasRates: request.hasRates)
         }
 
         func pay(_: RequestId, plan _: PaykitPaymentPlan) async throws -> PaykitPayment {

@@ -550,7 +550,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
               let period = try? billingPeriodAt(recurrence: proposal.recurrence, atMs: nowMs)
         else { return nil }
         do {
-            return try await PaykitApprovedPeriod(period: period, destinations: destinations(of: period, request: proposal.id, held: held))
+            return try await PaykitApprovedPeriod(
+                period: period,
+                destinations: destinations(of: period, request: proposal.id, held: held, hasRates: proposal.conversion != nil)
+            )
         } catch {
             Logger.info("No first payment with the subscription: \(PaykitWalletService.describe(error))", context: Self.context)
             return nil
@@ -616,29 +619,27 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { paidRequests.union(paymentsInFlight.keys) }
     }
 
-    func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination] {
+    func destinations(of id: RequestId, held: PaymentRefusal?, hasRates: Bool) async throws -> [PaykitDestination] {
         let payer = try await openDestinations()
-        // Its terms never change, so any answer that has it tells them.
-        let request = try await reads.requests(of: openWallet()).entries.first { $0.id == id }
         let paysFor = PaykitIncomingRequest.ID(request: id).journalKey
-        return try await destinations(PaykitPreview(hasRates: request?.conversion != nil, paysFor: paysFor), held: held) {
+        return try await destinations(PaykitPreview(hasRates: hasRates, paysFor: paysFor), held: held) {
             try await payer.requestDestinationPreview(id: id, options: $0)
         }
     }
 
     func periodDestinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination] {
         guard let period = request.period else { throw PaykitRequestsError.unknownRequest }
-        return try await destinations(of: period, request: request.requestId, held: request.held)
+        return try await destinations(of: period, request: request.requestId, held: request.held, hasRates: request.hasRates)
     }
 
     /// The feed is read first: Paykit judges the period's start and deadline, and its payment details, by the last read.
-    private func destinations(of period: BillingPeriod, request id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination] {
+    private func destinations(
+        of period: BillingPeriod, request id: RequestId, held: PaymentRefusal?, hasRates: Bool
+    ) async throws -> [PaykitDestination] {
         let payer = try await openDestinations()
-        let wallet = try await openWallet()
-        await readFeedUnlessFresh(wallet)
-        let recurring = try await reads.recurringRequests(of: wallet).entries.first { $0.id == id }
+        try await readFeedUnlessFresh(openWallet())
         let paysFor = PaykitIncomingRequest.ID(request: id, periodStart: period.startsAt).journalKey
-        return try await destinations(PaykitPreview(hasRates: recurring?.conversion != nil, paysFor: paysFor), held: held) {
+        return try await destinations(PaykitPreview(hasRates: hasRates, paysFor: paysFor), held: held) {
             try await payer.periodDestinationPreview(id: id, period: period, options: $0)
         }
     }
@@ -675,7 +676,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         guard isFree else { return nil }
         do {
-            return try await following(id) { try await payNow(id, allowance: record, sats: sats, isDue: isDue) }.result
+            return try await following(id) {
+                try await payNow(id, hasRates: request.conversion != nil, allowance: record, sats: sats, isDue: isDue)
+            }.result
         } catch NotStarted.notDue {
             return nil
         }
@@ -749,12 +752,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Nobody looks at this payment first, so it goes to the first Lightning destination its preview names, or nowhere: a
     /// mining fee is no part of an Allowance's limits.
     private func payNow(
-        _ id: PaykitIncomingRequest.ID, allowance record: Data, sats: UInt64, isDue: () async -> Bool
+        _ id: PaykitIncomingRequest.ID, hasRates: Bool, allowance record: Data, sats: UInt64, isDue: () async -> Bool
     ) async throws -> PaykitPayment {
         let wallet = try await openWallet()
         let ways: [PaykitDestination]
         do {
-            ways = try await destinations(of: id.request, held: nil)
+            ways = try await destinations(of: id.request, held: nil, hasRates: hasRates)
         } catch let error as WalletError {
             guard let failure = Self.failure(of: error) else { throw error }
             return PaykitPayment(result: .refused(code: failure.code()), attempt: nil)

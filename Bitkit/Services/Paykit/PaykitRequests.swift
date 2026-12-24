@@ -363,8 +363,8 @@ protocol PaykitRequestsHost: Sendable {
     /// it ended.
     var requestsBeingPaid: Set<PaykitIncomingRequest.ID> { get }
     /// The ways the request can be paid now, the wallet's first choice first. `held` is the request's own, which the review
-    /// tells the user about.
-    func destinations(of id: RequestId, held: PaymentRefusal?) async throws -> [PaykitDestination]
+    /// tells the user about, and `hasRates` whether it agreed rates.
+    func destinations(of id: RequestId, held: PaymentRefusal?, hasRates: Bool) async throws -> [PaykitDestination]
     /// The ways `request`'s Billing Period can be paid now.
     func periodDestinations(of request: PaykitIncomingRequest) async throws -> [PaykitDestination]
     /// Pays the request exactly as the user approved it.
@@ -436,7 +436,7 @@ extension PaykitRequestsHost {
         if request.period != nil {
             try await periodDestinations(of: request)
         } else {
-            try await destinations(of: request.requestId, held: request.held)
+            try await destinations(of: request.requestId, held: request.held, hasRates: request.hasRates)
         }
     }
 
@@ -490,7 +490,7 @@ extension PaykitRequestsHost {
         []
     }
 
-    func destinations(of _: RequestId, held _: PaymentRefusal?) async throws -> [PaykitDestination] {
+    func destinations(of _: RequestId, held _: PaymentRefusal?, hasRates _: Bool) async throws -> [PaykitDestination] {
         throw PaykitRequestsError.walletUnavailable
     }
 

@@ -74,6 +74,8 @@ struct PaykitIncomingRequest: Identifiable {
 
     /// What a restore left open about the request. The Pay screen says so, and Paykit gets it back when the user pays.
     let held: PaymentRefusal?
+    /// Whether it agreed rates, by which Paykit works out what another asset's endpoint gets.
+    let hasRates: Bool
 
     var id: ID {
         ID(request: requestId, periodStart: period?.startsAt)
@@ -164,6 +166,7 @@ struct PaykitIncomingRequest: Identifiable {
         createdAt = Date(paykitMs: request.createdAtMs)
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
+        hasRates = request.conversion != nil
         isAutoPaid = request.allowance != nil
         status = Self.status(of: request)
     }
@@ -183,6 +186,7 @@ struct PaykitIncomingRequest: Identifiable {
         createdAt = period.startDate
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
+        hasRates = request.conversion != nil
         isAutoPaid = request.periods.first { $0.billingPeriod == period }?.allowance != nil
         self.status = status
     }

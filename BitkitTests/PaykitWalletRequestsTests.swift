@@ -2309,7 +2309,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let requests = try await host.incomingRequests()
         let request = try XCTUnwrap(requests.first)
 
-        let offered = try await host.destinations(of: request.requestId, held: request.held)
+        let offered = try await host.destinations(of: request)
         let reviewed = try XCTUnwrap(offered.first)
         _ = try await host.pay(
             request.requestId, plan: PaykitPaymentPlan(rail: .onchain, amountSats: 1500, destination: reviewed, savingsFeeCapSats: 700)
@@ -2333,23 +2333,57 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testOnlyAPreviewOfARequestWithRatesSaysThatItHasThem() async throws {
         let contact = try key(1)
+        let rates = RequestConversion.fixed(rates: [ConversionRate(asset: "usdt", value: "100000")])
         let plain = oneTime(payee: contact.bytes)
-        var rated = oneTime(payee: contact.bytes)
-        rated.conversion = .fixed(rates: [ConversionRate(asset: "usdt", value: "100000")])
+        var rated = plain
+        rated.conversion = rates
+        let subscribed = recurring(status: .subscribed, payee: contact.bytes, startsAt: Date().paykitMs - dayMs / 2)
+        var ratedSubscription = subscribed
+        ratedSubscription.conversion = rates
         let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
         let host = host(destinations: destinations, canPayWithoutRequest: true)
+        var expected: [PaykitPreview] = []
 
-        for request in [plain, rated] {
-            await wallet.set(requests: [request])
-            _ = try await host.destinations(of: request.id, held: nil)
+        for (oneTime, recurring) in [(plain, subscribed), (rated, ratedSubscription)] {
+            await wallet.set(requests: [oneTime])
+            await wallet.set(recurring: [recurring])
+            let requests = try await host.incomingRequests()
+            XCTAssertEqual(requests.count, 2)
+            for request in requests {
+                _ = try await host.destinations(of: request)
+                expected.append(PaykitPreview(hasRates: oneTime.conversion != nil, paysFor: request.id.journalKey))
+            }
         }
         _ = try await host.destinations(
             ofContact: contact.publicKey, amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: false
         )
 
         let previews = await destinations.previews
-        let paysFor = PaykitIncomingRequest.ID(request: plain.id).journalKey
-        XCTAssertEqual(previews, [PaykitPreview(paysFor: paysFor), PaykitPreview(hasRates: true, paysFor: paysFor), PaykitPreview()])
+        XCTAssertEqual(previews, expected + [PaykitPreview()])
+    }
+
+    func testARequestTheListShowedIsPreviewedWithoutReadingTheRequestsAgain() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try key(1)
+        await wallet.set(requests: [oneTime(payee: contact.bytes)])
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: contact.bytes, startsAt: Date().paykitMs - dayMs / 2)])
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        let host = host(destinations: destinations)
+        let requests = try await host.incomingRequests()
+        XCTAssertEqual(requests.count, 2)
+        // Paykit judges a period by the last read of the feed, which its first preview makes.
+        for request in requests {
+            _ = try await host.destinations(of: request)
+        }
+
+        for request in requests {
+            PaykitWalletReads.shared.expire()
+            let before = await (wallet.requestReads, wallet.recurringReads)
+            let offered = try await host.destinations(of: request)
+            let after = await (wallet.requestReads, wallet.recurringReads)
+            XCTAssertEqual(offered.map(\.endpoint), ["btc-regtest-p2wpkh"])
+            XCTAssertTrue(before == after, "\(request.id.journalKey) waited for the wallet to list all it has: \(before) \(after)")
+        }
     }
 
     func testOnePreviewListsEveryWayToPayWithWhatTheReviewShows() async throws {
@@ -2367,7 +2401,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         for held in [nil, held] {
             let destinations = FakeDestinations(shown, plans: plans)
 
-            let offered = try await host(destinations: destinations).destinations(of: requestId, held: held)
+            let offered = try await host(destinations: destinations).destinations(of: requestId, held: held, hasRates: false)
 
             XCTAssertEqual(offered, shown)
             let kept = held.map { [$0] } ?? []
@@ -2386,7 +2420,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             [destination(PaykitBitcoin.lightningBolt11, confirmations: [price]), destination("btc-regtest-p2wpkh")], plans: plans
         )
         let host = host(destinations: destinations)
-        let offered = try await host.destinations(of: requestId, held: nil)
+        let offered = try await host.destinations(of: requestId, held: nil, hasRates: false)
 
         for (rail, way) in zip([.lightning, .onchain] as [PaykitMethodAttempt.Rail], offered) {
             _ = try await host.pay(requestId, plan: PaykitPaymentPlan(rail: rail, amountSats: 1500, destination: way))
@@ -2406,7 +2440,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
         let host = host(destinations: destinations, canPayWithoutRequest: true)
         let previews: [() async throws -> [PaykitDestination]] = [
-            { try await host.destinations(of: self.requestId, held: nil) },
+            { try await host.destinations(of: self.requestId, held: nil, hasRates: false) },
             {
                 try await host.destinations(
                     ofContact: contact.publicKey, amount: PaykitBitcoin.amount(sats: 1500), isEntered: true, isPublic: false
@@ -2432,11 +2466,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let savings = destination("btc-regtest-p2wpkh", confirmations: [price(sats: 1500)])
 
         let offered = try await host(destinations: FakeDestinations([lightning, savings], plans: plans))
-            .destinations(of: requestId, held: nil)
+            .destinations(of: requestId, held: nil, hasRates: false)
 
         XCTAssertEqual(offered.map(\.endpoint), ["btc-regtest-p2wpkh"])
         do {
-            _ = try await host(destinations: FakeDestinations([lightning], plans: plans)).destinations(of: requestId, held: nil)
+            _ = try await host(destinations: FakeDestinations([lightning], plans: plans)).destinations(of: requestId, held: nil, hasRates: false)
             XCTFail("What the user didn't see is never confirmed")
         } catch {
             XCTAssertEqual(error as? PaykitSendRefused, PaykitSendRefused(reason: "blocked", message: t("wallet__contact_pay_refused")))
@@ -2463,8 +2497,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let both = host(destinations: FakeDestinations([lnurl, onchain], plans: plans), lnurl: pay)
             let alone = host(destinations: FakeDestinations([lnurl], plans: plans), lnurl: pay)
 
-            let offered = try await both.destinations(of: requestId, held: nil)
-            let only = try await alone.destinations(of: requestId, held: nil)
+            let offered = try await both.destinations(of: requestId, held: nil, hasRates: false)
+            let only = try await alone.destinations(of: requestId, held: nil, hasRates: false)
 
             XCTAssertEqual(offered, isLeftOut ? [onchain] : [lnurl, onchain], "\(String(describing: limits))")
             XCTAssertEqual(only, [lnurl], "Without another way its own screen says why")
@@ -2825,7 +2859,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
     func testARequestCantBeReviewedWithoutAnOpenWallet() async throws {
         do {
-            _ = try await host().destinations(of: requestId, held: nil)
+            _ = try await host().destinations(of: requestId, held: nil, hasRates: false)
             XCTFail("Nothing says where it goes")
         } catch {
             XCTAssertEqual(error as? PaykitRequestsError, .walletUnavailable)
@@ -2902,7 +2936,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let destinations = FakeDestinations([destination(PaykitBitcoin.lightningBolt11, confirmations: [old])], plans: plans)
         let host = host(destinations: destinations)
         func pay(_ sats: UInt64) async throws -> PaykitPayment? {
-            let offered = try await host.destinations(of: request.id, held: nil)
+            let offered = try await host.destinations(of: request.id, held: nil, hasRates: false)
             let context = ContactPaymentContext(publicKey: shown.payee, incomingPaymentRequest: shown, destinations: offered)
             let send = PaykitSend(context: context, host: host)
             return try await send.pay(send.plan(rail: .lightning, sats: sats, destination: offered.first), isShown: { true })
