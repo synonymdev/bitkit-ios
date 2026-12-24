@@ -62,6 +62,18 @@ final class SheetViewModelTests: XCTestCase {
         }
     }
 
+    func testLateLnurlWithdrawBindingDismissalPreservesPaymentReceipt() {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.lnurlWithdraw)
+        sheets.hideSheet(reason: "LNURL withdraw completed")
+        sheets.showSheet(.receivedTx)
+
+        sheets.lnurlWithdrawSheetItem = nil
+        sheets.hideSheetIfActive(.lnurlWithdraw, reason: "LNURL withdraw sheet dismissed")
+
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .receivedTx)
+    }
+
     func testLateDismissOfPreviousSheetKeepsNextSheetOpen() {
         let sheets = SheetViewModel()
 

@@ -389,7 +389,7 @@ class SheetViewModel: ObservableObject {
             return LnurlWithdrawSheetItem(initialRoute: initialRoute)
         }
         set {
-            if newValue == nil {
+            if newValue == nil, activeSheetConfiguration?.id == .lnurlWithdraw {
                 activeSheetConfiguration = nil
             }
         }
