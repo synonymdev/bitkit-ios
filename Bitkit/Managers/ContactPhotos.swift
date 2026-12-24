@@ -11,6 +11,8 @@ struct ContactPhotos {
     private static let side: CGFloat = 256
     private static let prefix = "contact-photo:"
     private static let backedUpKey = "contactPhotosInBackup"
+    /// Equals no edits' photos, so the next backup looks at the stored ones.
+    private static let unknown = [""]
     private static let lock = NSLock()
 
     var directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -80,6 +82,9 @@ struct ContactPhotos {
         }
         guard used != Set(backedUp) else { return }
 
+        // A backup that fails after this may have stored a photo already.
+        try check()
+        defaults.set(Self.unknown, forKey: Self.backedUpKey)
         let stored = try await Set(keys().filter { $0.hasPrefix(Self.prefix) })
         for reference in used.subtracting(stored) {
             guard let photo = file(reference) else { continue }
@@ -97,11 +102,12 @@ struct ContactPhotos {
         defaults.set(Array(used), forKey: Self.backedUpKey)
     }
 
-    /// Has the next backup look at the stored photos again, once another phone's edits were merged: before it saw a later edit
-    /// here, that phone may have deleted the photo the edit uses.
-    func checkAgain() {
-        if !backedUp.isEmpty {
-            defaults.set([""], forKey: Self.backedUpKey)
+    /// Has the next backup look at the stored photos again, once the edits of the `stored` copy were restored or merged: a photo
+    /// of theirs may be unused here by then, and before it saw a later edit here, the other phone may have deleted the photo the
+    /// edit uses. Without a photo there and here, there is nothing to look for.
+    func checkAgain(after stored: Data) {
+        if !backedUp.isEmpty || !Self.references(in: stored).isEmpty {
+            defaults.set(Self.unknown, forKey: Self.backedUpKey)
         }
     }
 

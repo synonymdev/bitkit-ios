@@ -679,11 +679,8 @@ final class BackupMergeCoreTests: XCTestCase {
     }
 
     func testAContactsPhotoFollowsItsEditIntoTheBackupAndTheLaterEditOfTwoPhonesDecidesWhichOneStays() async throws {
-        let keys = [
-            ContactEdits.key, ContactEdits.olderKey, RingContacts.key, DeletedContacts.key, "pubky_profile_identity", "contactPhotosInBackup",
-        ]
-        snapshotAppDefaults(keys)
-        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        snapshotAppDefaults(contactPhotoKeys)
+        contactPhotoKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         UserDefaults.standard.set("pubkyme", forKey: "pubky_profile_identity")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -724,6 +721,46 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
         service.setWiping(true)
         await service.stopObservingBackups()
+    }
+
+    func testAPhotoOfARestoredOrMergedCopyGoesFromTheBackupWhenNoEditUsesItAnyMore() async throws {
+        snapshotAppDefaults(contactPhotoKeys)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let photo = ContactPhotos.reference(to: Data("photo".utf8))
+        let edits = ["pubkyme": ["pubkyalice": PubkyContactEdit(
+            profile: PubkyProfileData(name: "Alice", bio: "", image: photo, links: [], tags: []), updatedAt: 5
+        )]]
+        let copy = try metadataCopy([], createdAt: 5, edits: edits)
+
+        for isRestored in [true, false] {
+            contactPhotoKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+            UserDefaults.standard.set("pubkyme", forKey: "pubky_profile_identity")
+            let server = DigestStore()
+            await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: copy)
+            let photoServer = PhotoServer()
+            photoServer.metadata = { await server.value(BackupCategory.metadata.rawValue) }
+            photoServer.entries = [photo: Data("photo".utf8)]
+            let service = try digestService(
+                defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true,
+                contactPhotos: photoServer.photos(directory: directory, defaults: .standard)
+            )
+            if isRestored {
+                ContactEdits().merge(edits)
+                try await service.recordRestoredCopy(copy, version: 1, category: .metadata)
+                ContactEdits().remove(["pubkyalice"], of: "pubkyme")
+            } else {
+                // The later edit, which has no photo, stays.
+                ContactEdits().save(PubkyProfileData(name: "Al", bio: "", image: nil, links: [], tags: []), of: "pubkyalice", by: "pubkyme")
+            }
+
+            let outcome = await service.triggerBackup(category: .metadata)
+
+            XCTAssertEqual(outcome, .completed)
+            XCTAssertEqual(ContactEdits().all["pubkyme"]?["pubkyalice"]?.profile.name, isRestored ? nil : "Al")
+            XCTAssertEqual(photoServer.entries, [:], isRestored ? "restored" : "merged")
+            service.setWiping(true)
+            await service.stopObservingBackups()
+        }
     }
 
     func testTheContactsOfBothPhonesHardwarePaymentsStayInTheBackup() async throws {
@@ -1147,6 +1184,9 @@ final class BackupMergeCoreTests: XCTestCase {
         ))
     }
 
+    private let contactPhotoKeys = [
+        ContactEdits.key, ContactEdits.olderKey, RingContacts.key, DeletedContacts.key, "pubky_profile_identity", "contactPhotosInBackup",
+    ]
     private let hardwareWallet = "jade:wallet"
     private let hwContactKeys = ["hwActivityContacts", "activityDetachedContacts"]
     private let knownDevicesKey = "trezor.knownDevices"
