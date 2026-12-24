@@ -241,12 +241,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// A new one on the same files is the app after a restart.
     private func service(
         canPay ready: (@Sendable (UInt64) async -> Bool)? = nil,
-        sleep: @escaping @Sendable (Duration) async -> Void = { _ in }
+        sleep: @escaping @Sendable (Duration) async -> Void = { _ in },
+        whileAskingForWallet: @escaping @Sendable () -> Void = {}
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
         let (isSignedIn, isStoreLost) = (isSignedIn, isStoreLost)
         return PaykitAutomaticPayments(
-            wallet: { wallet },
+            wallet: {
+                whileAskingForWallet()
+                return wallet
+            },
             file: file,
             journal: PaykitMethodJournal(store: store),
             isEnabled: { isEnabled.withLock { $0 } },
@@ -919,6 +923,93 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         PaykitWalletPause.shared.set(false)
         try await read([request()], by: service)
         XCTAssertEqual(payer.payments.count, 1, "The user took it back")
+    }
+
+    func testAPauseFoundWhileTheWalletIsAskedForStartsNoPayment() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let isFound = OSAllocatedUnfairLock(initialState: false)
+        let service = service(whileAskingForWallet: {
+            if isFound.withLock({ $0 }) {
+                PaykitWalletPause.shared.set(true)
+            }
+        })
+        try await wallet.set(allowances: [allowance()])
+        await read([], by: service)
+        try await wallet.set(requests: [request()])
+
+        isFound.withLock { $0 = true }
+        let pass = await service.payWaiting()
+        await pass?.value
+
+        XCTAssertNil(pass)
+        XCTAssertEqual(payer.payments, [])
+    }
+
+    func testAPauseFoundDuringAPaymentStartsNoFurtherOneUntilTheTakeBack() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let service = try await service(paying: [allowance()])
+        payer.holdNext()
+        let requests = try [request(1), request(2)]
+        await wallet.set(requests: requests)
+        let pass = service.afterReceive(wallet, isReconciled: true)
+        await payer.waitUntilHeld()
+
+        PaykitWalletPause.shared.set(true)
+        await payer.release()
+        await pass.value
+        XCTAssertEqual(payer.payments.map(\.request), [requests[0].id])
+
+        PaykitWalletPause.shared.set(false)
+        await read(requests, by: service)
+        XCTAssertEqual(payer.payments.map(\.request), requests.map(\.id))
+    }
+
+    /// Paykit's refusal can also come only after the user took the wallet back.
+    func testAPaymentRefusedForAPauseIsMadeAfterTheTakeBackUnlessItsAllowanceWaitsForTheResume() async throws {
+        let answers: [Result<PaykitPayResult?, Error>] = [
+            .success(.refused(code: "paused")), .failure(WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))),
+            .failure(PaykitRequestsError.walletPaused),
+        ]
+        for (answer, waitsForResume) in answers.flatMap({ [($0, false), ($0, true)] }) {
+            let name = "\(answer), waits for the Resume \(waitsForResume)"
+            startAfresh()
+            payer.answer(answer)
+            let service = try await service(paying: [allowance()])
+            let request = try request()
+            await read([request], by: service)
+            XCTAssertEqual(payer.payments.count, 1, name)
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered, .init(waiting: [request.id]), "\(name): it doesn't open for the user")
+
+            try await wallet.set(allowances: [allowance(confirmationNeeded: waitsForResume)])
+            await read([request], by: service)
+            XCTAssertEqual(payer.payments.count, waitsForResume ? 1 : 2, name)
+
+            try await service.leaveOpenRequests(resuming: Data([1]))
+            try await wallet.set(allowances: [allowance()])
+            await read([request], by: service)
+            XCTAssertEqual(payer.payments.count, waitsForResume ? 1 : 2, "\(name): what is open at the Resume stays the user's")
+            XCTAssertEqual(told.withLock { $0 }, [], name)
+        }
+    }
+
+    func testAPaymentRefusedForAPauseAfterItBeganIsNeverMadeAgain() async throws {
+        payer.answer(.success(.refused(code: "paused")))
+        payer.holdNext()
+        let service = try await service(paying: [allowance()])
+        let request = try request()
+        await wallet.set(requests: [request])
+        let pass = service.afterReceive(wallet, isReconciled: true)
+        await payer.waitUntilHeld()
+        try store.save([Self.attempt("a1", for: request.id, state: .failed)])
+
+        await payer.release()
+        await pass.value
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.count, 1)
+        let covered = await service.covered(among: [request])
+        XCTAssertEqual(covered, .init(), "It opens for the user")
     }
 
     // MARK: App in the background

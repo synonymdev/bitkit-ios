@@ -212,7 +212,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// paid without waiting for the feed's next read. A wallet whose first read isn't done yet pays after it.
     @discardableResult
     func payWaiting() async -> Task<Void, Never>? {
-        guard !PaykitWalletPause.shared.stands, let wallet = await wallet() else { return nil }
+        guard let wallet = await wallet(), !PaykitWalletPause.shared.stands else { return nil }
         return lock.withLock { reconciled === wallet as AnyObject ? startPass(wallet) : nil }
     }
 
@@ -339,8 +339,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         startPaying(payable)
         defer { stopPaying() }
         for candidate in payable {
-            // A payment can take a while, and Allowances can be turned off or the app left meanwhile.
-            guard !Task.isCancelled, isEnabled(), await isUserHere() else { break }
+            // A payment can take a while, and Allowances can be turned off, the app left or the wallet restored on another phone
+            // meanwhile.
+            guard !Task.isCancelled, isEnabled(), await isUserHere(), !PaykitWalletPause.shared.stands else { break }
             let key = candidate.request.id.key
             let end = await payCandidate(candidate)
             hasBegun = hasBegun || end == .begun
@@ -411,7 +412,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     }
                 }
                 switch try await payment.value {
-                case let .refused(code) where !Self.waitingCodes.contains(code) && isStoppedBeforeItBegan(request.id):
+                case let .refused(code)
+                    where !Self.waitingCodes.contains(code) && isStoppedBeforeItBegan(request.id, isPaused: code == "paused"):
                     return .notPaid
                 case .refused(code: "allowance_limit"):
                     continue
@@ -432,7 +434,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                     break
                 }
             } catch {
-                guard !isStoppedBeforeItBegan(request.id) else { return .notPaid }
+                guard !isStoppedBeforeItBegan(request.id, isPaused: PaykitWalletPause.isRefusal(error)) else { return .notPaid }
                 Logger.warn("A covered request stays the user's to pay: \(PaykitWalletService.describe(error))", context: Self.context)
                 handBack(candidate, forGood: false)
             }
@@ -445,11 +447,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         return .notPaid
     }
 
-    /// Whether the wallet closes, or iOS took its store, with no payment of the request begun, so its answer comes from that
-    /// alone. The next open wallet goes on with the request then. Once one was begun it never does: the user may have paid
-    /// that invoice or address from elsewhere, and a second payment can get another one.
-    private func isStoppedBeforeItBegan(_ id: RequestId) -> Bool {
-        guard Task.isCancelled || isStoreLost() else { return false }
+    /// Whether the wallet closes, iOS took its store or Paykit refused for a pause, with no payment of the request begun, so its
+    /// answer comes from that alone. The next open wallet goes on with the request then. Once one was begun it never does: the
+    /// user may have paid that invoice or address from elsewhere, and a second payment can get another one.
+    private func isStoppedBeforeItBegan(_ id: RequestId, isPaused: Bool) -> Bool {
+        guard isPaused || Task.isCancelled || isStoreLost() else { return false }
         return (try? attempted().contains(PaykitIncomingRequest.ID(request: id).journalKey)) == false
     }
 
