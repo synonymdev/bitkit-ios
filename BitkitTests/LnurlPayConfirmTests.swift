@@ -136,6 +136,14 @@ final class LnurlPayConfirmTests: XCTestCase {
     }
 
     func testALinkOpenedDuringThePinWaitsForItsOwnSwipe() async {
+        await assertALinkWaitsForItsOwnSwipe(isOpenedDuringThePin: true)
+    }
+
+    func testALinkOpenedWhileTheRequestIsPreparedWaitsForItsOwnSwipe() async {
+        await assertALinkWaitsForItsOwnSwipe(isOpenedDuringThePin: false)
+    }
+
+    private func assertALinkWaitsForItsOwnSwipe(isOpenedDuringThePin: Bool) async {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let settings = SettingsViewModel.shared
@@ -169,19 +177,24 @@ final class LnurlPayConfirmTests: XCTestCase {
         app.lnurlPayData = data("https://example.com/pay")
         app.selectedWalletToPayFrom = .lightning
         let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
-        var paid: [String?] = []
+        var prepared: [String?] = []
         var hasEnded = false
         let generation = app.sendStateGeneration
+        let openLink = {
+            do { try await app.handleDeepLinkData("https://example.com/link") } catch { XCTFail("\(error)") }
+        }
         let view = LnurlPayConfirm(
             navigationPath: Binding(get: { flow.navigationPath }, set: { flow.navigationPath = $0 }),
             isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
             requestPinCheck: {
-                do { try await app.handleDeepLinkData("https://example.com/link") } catch { XCTFail("\(error)") }
+                if isOpenedDuringThePin {
+                    await openLink()
+                }
                 return true
             },
             prepareIncomingPaymentRequest: {
-                paid.append(app.lnurlPayData?.uri)
-                throw CancellationError()
+                prepared.append(app.lnurlPayData?.uri)
+                await openLink()
             },
             routingCacheResetAttempted: false,
             onRunChange: { hasEnded = !$0 },
@@ -201,7 +214,7 @@ final class LnurlPayConfirmTests: XCTestCase {
 
         await eventually("the payment ends") { hasEnded }
         XCTAssertEqual(flow.navigationPath, [], "The link's review opens, not a failure")
-        XCTAssertEqual(paid, [], "Only a swipe on the link's own review pays it")
+        XCTAssertEqual(prepared, isOpenedDuringThePin ? [] : ["https://example.com/pay"], "Only a swipe on the link's own review pays it")
         XCTAssertEqual(app.lnurlPayData?.uri, "https://example.com/link", "It is still there to review")
     }
 

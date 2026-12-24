@@ -352,6 +352,8 @@ struct LnurlPayConfirm: View {
                 shouldCancelPaymentProof = true
             }
             try await prepareIncomingPaymentRequest()
+            // As on Confirm, a link opened meanwhile isn't a failure of this payment.
+            try app.ensurePaysReviewed(of: generation)
             try validateIncomingPaymentRequest(contactPaymentContext, amountMsats: amountMsats)
 
             // Fetch the Lightning invoice from LNURL
