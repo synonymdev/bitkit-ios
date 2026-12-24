@@ -159,6 +159,8 @@ final class PaykitWalletService: Sendable {
     /// What Paykit said as the app was to leave its identity.
     private static let leaveAnswer = OSAllocatedUnfairLock<LeaveOutcome?>(initialState: nil)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
+    /// Ends the pause after a read of the feed that stopped or failed, once the account started again.
+    private static let retryWaker = PaykitFeedWaker<Void>()
     static let sendPasses = PaykitSendPasses()
     /// Paykit starts no further message after 20 seconds, and no further swap request after another 20, so only a flush that
     /// hangs takes longer.
@@ -522,6 +524,7 @@ final class PaykitWalletService: Sendable {
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
         PaykitWalletPause.shared.set(false)
+        PaykitAccountLoss.shared.reset()
         NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
     }
 
@@ -650,6 +653,27 @@ final class PaykitWalletService: Sendable {
             },
             openWallet: { [self] in await start() }
         ).run()
+    }
+
+    /// Starts the account again at its server, which lost it. Only the user's tap calls it. Paykit goes on with a start that had
+    /// begun when it is asked for the same loss again. False without one to begin, as while another one runs.
+    @discardableResult
+    static func startAccountAgain(
+        _ lost: PaykitAccountLoss = .shared,
+        start: (AccountLoss?) async throws -> Void = { try await PaykitAppApproval().startAccountAgain($0) }
+    ) async throws -> Bool {
+        guard let begun = lost.begin() else { return false }
+        // Either way the next read tells how the account stands, also after a start whose answer was lost.
+        defer { retryWaker.wake() }
+        do {
+            try await start(begun.loss)
+        } catch {
+            Logger.warn("The Paykit account not started again: \(describe(error))", context: context)
+            lost.ended(isManagedElsewhere(error) ? .inRing(begun.loss) : .lost(begun.loss), at: begun.version)
+            throw error
+        }
+        lost.ended(.none, at: begun.version)
+        return true
     }
 
     /// Whether the wallet may still be restored as `enrollment` of `identity`: while the backup was read, the user may have
@@ -1242,6 +1266,7 @@ final class PaykitWalletService: Sendable {
                 beside.cancelAll()
                 // The next feed doesn't join a wait on this one.
                 feedWaker.reset()
+                retryWaker.reset()
             }
         }
         // Only now, as a Paykit call goes on when its task is cancelled, and what follows it could remind and pay again.
@@ -1369,6 +1394,8 @@ final class PaykitWalletService: Sendable {
     /// holds stays readable.
     private static func standStill(_ wallet: NativeWallet) async {
         Logger.warn("Another phone took over the Paykit wallet, paused here", context: context)
+        // That one starts the account again where it has to.
+        PaykitAccountLoss.shared.found(.none, at: PaykitAccountLoss.shared.version)
         PaykitAutomaticPayments.shared.stop()
         PaykitStoreBackups.shared.closed()
         await PaykitContactLists.shared.takenOver()
@@ -1398,13 +1425,21 @@ final class PaykitWalletService: Sendable {
         await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
         // The lists show what the wallet has before a read of the feed holds it, for longer without a good connection.
         await passes.screenReads.areDone()
-        var hasReconciled = false
+        // The account's generation it is over for. An account that started again reconciles anew.
+        var reconciledGeneration: UInt64?
         var reconciliationPauses = ReadPauses()
         var listingPauses = ReadPauses()
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
+            let lossVersion = PaykitAccountLoss.shared.version
             do {
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
                 guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
+                if report.stopped {
+                    await lookForLoss(of: wallet, at: lossVersion)
+                    guard !Task.isCancelled else { return }
+                } else {
+                    PaykitAccountLoss.shared.found(.none, at: lossVersion)
+                }
                 let end = PaykitFeedReadEnd(report)
                 if report.recordsUnlisted == nil {
                     listingPauses.reset()
@@ -1421,14 +1456,14 @@ final class PaykitWalletService: Sendable {
                 var earlyRead: Task<Void, Error>?
                 defer { earlyRead?.cancel() }
                 if step != .readAgain {
-                    if !hasReconciled {
+                    if reconciledGeneration != report.generation {
                         let finish = await finishReconciliation(wallet)
                         guard !Task.isCancelled else { return }
                         // It only queues what it has for contacts, also when it isn't over yet.
                         passes.askAfterRead()
                         switch finish {
                         case .done:
-                            hasReconciled = true
+                            reconciledGeneration = report.generation
                         case .later:
                             // Only the wallet's next reads are missing, and it pays nothing until then.
                             earlyRead = Task { [pause = reconciliationPauses.next()] in
@@ -1450,7 +1485,8 @@ final class PaykitWalletService: Sendable {
                     guard !Task.isCancelled else { return }
                     feedReads.read()
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
-                    wasRead(FeedRead(end: end, isReconciled: hasReconciled, isWhole: step == .waitForMore))
+                    let isReconciled = reconciledGeneration == report.generation
+                    wasRead(FeedRead(end: end, isReconciled: isReconciled, isWhole: step == .waitForMore))
                 } else {
                     wasRead(nil)
                 }
@@ -1472,7 +1508,7 @@ final class PaykitWalletService: Sendable {
                 }
                 if step == .backOff {
                     Logger.warn("Paykit feed stopped at an event it needs handled", context: context)
-                    try await Task.sleep(for: retryDelay)
+                    try await pauseBeforeRetry()
                     continue
                 }
                 guard !Task.isCancelled else { return }
@@ -1490,9 +1526,40 @@ final class PaykitWalletService: Sendable {
                 if isRemoved(error), await removalEndsFeed(of: wallet) {
                     return
                 }
-                try? await Task.sleep(for: retryDelay)
+                await lookForLoss(of: wallet, after: error, at: lossVersion)
+                try? await pauseBeforeRetry()
             }
         }
+    }
+
+    private static func pauseBeforeRetry() async throws {
+        _ = try await retryWaker.wait { try await Task.sleep(for: retryDelay) }
+    }
+
+    /// Notes whether a read of the feed that stopped, or failed with `error`, did so as the server lost the account. The wallet
+    /// tells that from what it keeps, without asking anybody.
+    private static func lookForLoss(of wallet: NativeWallet, after error: Error? = nil, at version: Int) async {
+        let state: (AccountLoss?) -> PaykitAccountLoss.State = { AdoptedPubkyReference.current == nil ? .lost($0) : .inRing($0) }
+        do {
+            if let loss = try await wallet.accountLoss() {
+                PaykitAccountLoss.shared.found(state(loss), at: version)
+            } else if let error {
+                // Any other failure, as without a connection, tells nothing of the account.
+                if isAccountUnknown(error) {
+                    PaykitAccountLoss.shared.found(state(nil), at: version)
+                }
+            } else {
+                PaykitAccountLoss.shared.found(.none, at: version)
+            }
+        } catch {
+            Logger.warn("Not read whether the Paykit account is lost: \(describe(error))", context: context)
+        }
+    }
+
+    /// Whether the server answered that it doesn't know the account.
+    private static func isAccountUnknown(_ error: Error) -> Bool {
+        guard case let WalletError.Permanent(failure) = error else { return false }
+        return failure.code() == "dispatch_not_found"
     }
 
     /// Ends what a restore from a backup leaves open, until when Paykit pays nothing. There is nothing to end otherwise. Nil when it

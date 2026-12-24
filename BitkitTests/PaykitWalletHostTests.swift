@@ -3939,6 +3939,124 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    // MARK: Lost account
+
+    private static let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
+
+    func testAReadThatStoppedAsTheServerLostTheAccountTellsSo() async throws {
+        defer { PaykitAccountLoss.shared.reset() }
+        for reason in [AccountLossReason.dataLost, .dataContradicts] {
+            PaykitAccountLoss.shared.reset()
+            let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: reason)
+            let wallet = FeedWallet(isStopped: true)
+            wallet.loss = loss
+
+            try await whileTheFeedRuns(wallet) {
+                try await waitUntil { PaykitAccountLoss.shared.state == .lost(loss) }
+            }
+        }
+    }
+
+    func testAServerThatDoesntKnowTheAccountAnyMoreTellsOfALossToo() async throws {
+        defer { PaykitAccountLoss.shared.reset() }
+        PaykitAccountLoss.shared.reset()
+        let wallet = FeedWallet()
+        wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { PaykitAccountLoss.shared.state == .lost(nil) }
+        }
+    }
+
+    func testNeitherAHealthyAccountNorAnOutageNorAPauseTellsOfALoss() async throws {
+        defer {
+            PaykitAccountLoss.shared.reset()
+            PaykitWalletPause.shared.set(false)
+        }
+        let offline = WalletError.RetryLater(failure: PaykitFakeFailure(code: "unreachable"))
+        let paused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+        // A read that stops at a pause ends the feed before it would ask, as one another phone took over has nothing to start.
+        let cases: [(name: String, isStopped: Bool, pause: WalletPause?, error: Error?, asks: Int)] = [
+            ("healthy", false, nil, nil, 0), ("stopped at an event", true, nil, nil, 1), ("outage", false, nil, offline, 1),
+            ("paused", true, WalletPause(n: 2, seenAtMs: 1), nil, 0), ("refused as paused", false, nil, paused, 0),
+        ]
+        for (name, isStopped, pause, error, asks) in cases {
+            PaykitAccountLoss.shared.reset()
+            PaykitWalletPause.shared.set(false)
+            let wallet = FeedWallet(isStopped: isStopped)
+            wallet.pause = pause
+            wallet.receiveError = error
+
+            try await whileTheFeedRuns(wallet) {
+                try await waitUntil(name) { wallet.receives == 1 }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+
+            XCTAssertEqual(PaykitAccountLoss.shared.state, .none, name)
+            XCTAssertEqual(wallet.count(of: "account loss"), asks, name)
+        }
+    }
+
+    func testALossShowsUntilAReadWorksAgain() async throws {
+        defer { PaykitAccountLoss.shared.reset() }
+        PaykitAccountLoss.shared.reset()
+        PaykitAccountLoss.shared.found(.lost(Self.loss), at: PaykitAccountLoss.shared.version)
+        let offline = FeedWallet()
+        offline.receiveError = URLError(.notConnectedToInternet)
+        try await whileTheFeedRuns(offline) {
+            try await waitUntil { offline.count(of: "account loss") == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(PaykitAccountLoss.shared.state, .lost(Self.loss))
+
+        // As after Pubky Ring started it again.
+        try await whileTheFeedRuns(FeedWallet()) {
+            try await waitUntil { PaykitAccountLoss.shared.state == .none }
+        }
+    }
+
+    /// Until then no payment is made by itself, and what was on its way when the loss came is settled, never sent again.
+    func testAnAccountThatStartedAgainIsReadAtOnceAndReconcilesAnew() async throws {
+        defer { PaykitAccountLoss.shared.reset() }
+        PaykitAccountLoss.shared.reset()
+        let wallet = FeedWallet()
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.count(of: "finish reconciliation") == 1 }
+            wallet.isStopped = true
+            wallet.loss = Self.loss
+            wallet.endWait()
+            try await waitUntil { PaykitAccountLoss.shared.state == .lost(Self.loss) }
+            XCTAssertEqual(wallet.count(of: "finish reconciliation"), 1, "The generation is still the same")
+
+            // From here on they come to this test.
+            let reads = PaykitWalletService.lastReads.start()
+            let isReconciled = Task {
+                var seen: [Bool] = []
+                for await read in reads {
+                    seen.append(read.isReconciled)
+                    if read.isReconciled {
+                        break
+                    }
+                }
+                return seen
+            }
+            let receives = wallet.receives
+            try await PaykitWalletService.startAccountAgain { loss in
+                XCTAssertEqual(loss, Self.loss)
+                wallet.isStopped = false
+                wallet.loss = nil
+                wallet.generation = 2
+                wallet.reconciliations = [.later, .done(report: nil)]
+            }
+
+            try await waitUntil { wallet.receives > receives }
+            try await waitUntil { wallet.count(of: "finish reconciliation") == 3 }
+            let seen = await isReconciled.value
+            XCTAssertEqual(seen, [false, true])
+            XCTAssertEqual(PaykitAccountLoss.shared.state, .none)
+        }
+    }
+
     /// The first read of the feed holds the wallet for seconds, and what the wallet has needs none.
     func testTheListsShowWhatTheWalletHasBeforeTheFirstReadOfTheFeed() async throws {
         let wallet = FeedWallet()
@@ -4727,7 +4845,10 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     /// After how many more flushes nothing is left to send.
     let leftToSend = OSAllocatedUnfairLock(initialState: 0)
     private let listings = OSAllocatedUnfairLock(initialState: 0)
-    private let isStopped: Bool
+    var isStopped: Bool
+    var generation: UInt64 = 1
+    /// What the wallet knows of an account its server lost.
+    var loss: AccountLoss?
     private let hasMore: Bool
     private let flushError: Error?
     private let allowance: AllowanceView?
@@ -4778,7 +4899,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
             throw receiveError
         }
         return WalletReceiveReport(
-            generation: 1, sequence: news.withLock { $0 }, stopped: isStopped, more: hasMore, heldCursor: nil, events: feed, applied: [],
+            generation: generation, sequence: news.withLock { $0 }, stopped: isStopped, more: hasMore, heldCursor: nil, events: feed, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: recordsUnlisted, scopeKeysAwaited: false, keyEpochsAwaited: [],
             accountGone: false, divergent: [], appRecordOwed: nil
@@ -4863,7 +4984,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var reconciliations: [ReconciliationFinish] = []
     var reconciliationError: Error?
 
+    override func accountLoss() async throws -> AccountLoss? {
+        calls.withLock { $0.append("account loss") }
+        return loss
+    }
+
     override func finishReconciliation() async throws -> ReconciliationFinish {
+        calls.withLock { $0.append("finish reconciliation") }
         if let reconciliationError {
             throw reconciliationError
         }
