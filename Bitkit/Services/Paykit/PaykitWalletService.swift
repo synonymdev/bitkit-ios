@@ -122,6 +122,8 @@ final class PaykitWalletService: Sendable {
     private static let flushLimit: Duration = .seconds(300)
     static let feedReads = PaykitFeedReads()
     static let lastReads = PaykitLastReads<FeedRead>()
+    /// Whether each read left no more to read at once, which the public endpoints go by.
+    private static let publications = PaykitLastReads<Bool>()
 
     /// The identity the open wallet made its last complete feed read under, whatever the screen showed meanwhile; nil
     /// from a feed's start until its first, and while the wallet stands still, so nothing opens by itself to be paid here.
@@ -302,11 +304,13 @@ final class PaykitWalletService: Sendable {
     }
 
     /// Opens the wallet if the sign-in didn't, and has what follows a read of the feed go by the last one again: only while the node
-    /// runs can the payment method tell which payments arrived or are still open. None of that waits for the session.
+    /// runs can the payment method tell which payments arrived or are still open, and whether the public invoice was paid. None of
+    /// that waits for the session.
     func nodeStarted(checkSession: @escaping @Sendable () async -> Void = { await shared.checkSession() }) async {
         await open()
         Task { await checkSession() }
         Self.lastReads.followAgain()
+        Self.publications.followAgain()
         PaykitPaymentResumes.shared.nodeStarted()
         PaykitAttemptLookups.shared.attemptMayHaveChanged()
     }
@@ -1049,7 +1053,7 @@ final class PaykitWalletService: Sendable {
         await withTaskGroup(of: Void.self) { beside in
             if !PaykitWalletPause.shared.stands {
                 let reads = lastReads.start()
-                let publications = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()
                 let asks = passes.start()
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
@@ -1060,13 +1064,13 @@ final class PaykitWalletService: Sendable {
                     guard !Task.isCancelled else { return }
                     await followPayments(of: wallet, resumes, isNodeRunning: isNodeRunning)
                 }
-                beside.addTask { await publish(after: publications.stream, wallet, attempt: attempt) }
+                beside.addTask { await publish(after: publishable, wallet, attempt: attempt) }
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
                     if let read {
                         lastReads.ended(read)
                         firstRead.continuation.finish()
                     }
-                    publications.continuation.yield(read != nil)
+                    publications.ended(read != nil)
                 }
                 beside.cancelAll()
                 // The next feed doesn't join a wait on this one.

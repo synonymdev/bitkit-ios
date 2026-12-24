@@ -3024,6 +3024,20 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual([first, again, next], [1, 1, 2])
     }
 
+    /// A stopped node can't say whether the public invoice was paid, so that is asked for once it runs.
+    func testAStartedNodeBringsThePublicEndpointsUpToDateWithoutAReadOfTheFeed() async throws {
+        let wallet = FeedWallet()
+        try await whileTheFeedRuns(wallet) {
+            // Each time the endpoints ask for them, and then the log.
+            try await waitUntil { wallet.count(of: "notices") == 2 }
+
+            await PaykitWalletService.shared.nodeStarted(checkSession: {})
+
+            try await waitUntil { wallet.count(of: "notices") == 4 }
+            XCTAssertEqual(wallet.receives, 1)
+        }
+    }
+
     /// The homeserver can take a while to say whether the session still holds.
     func testAStartedNodeDoesntWaitForTheSessionToFollowTheLastRead() async throws {
         let wallet = FeedWallet()
@@ -3948,6 +3962,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func notices() async throws -> [WalletNotice] {
         noticesRead.fulfill()
+        calls.withLock { $0.append("notices") }
         await waitForRelease()
         return []
     }
