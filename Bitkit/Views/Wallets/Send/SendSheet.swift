@@ -2234,7 +2234,7 @@ struct SendSheet: View {
         defer { flow.isSubmittingPayment = false }
         let isShown = { app.ownsContactPaymentContext(context) }
         do {
-            let payment = try await PaykitSend(context: context).pay(usdt: quote, isShown: isShown)
+            let payment = try await PaykitSend(context: context).pay(usdt: quote, isShown: isShown, onOpen: { flow.navigationPath.append($0) })
             if isShown(), let attempt = payment.attempt {
                 app.followPayment(attemptId: attempt.attemptId, context: context)
             }

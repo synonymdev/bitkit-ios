@@ -245,14 +245,6 @@ final class PaykitSendTests: XCTestCase {
 
     /// USDT's review shows itself how its payment goes on, also after a link took Send over.
     func testAUsdtPaymentThatSentNothingIsNeverTakenForASentOne() async throws {
-        let usdt = PaykitDestination(
-            appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: "0x1111111111111111111111111111111111111111", payloadHash: Data([6]),
-            amount: PaykitUsdt.amount(units: 1_000_000)
-        )
-        let quote = UsdtQuote(
-            bridgeProvider: nil, id: "quote", recipient: usdt.payload, destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000,
-            maximumFee: 20, expiresAt: .max
-        )
         let send = send(ContactPaymentContext(publicKey: "contact", destinations: [usdt]))
 
         let unsent: [PaykitPayResult] = [.refused(code: "blocked"), .outcome(.failed(attemptId: "a1", reason: "no balance"))]
@@ -260,7 +252,7 @@ final class PaykitSendTests: XCTestCase {
             host.answer = .success(PaykitPayment(result: result, attempt: nil))
             for isShown in [true, false] {
                 do {
-                    _ = try await send.pay(usdt: quote, isShown: { isShown })
+                    _ = try await send.pay(usdt: usdtQuote, isShown: { isShown }, onOpen: { XCTFail("\(result) opened \($0)") })
                     XCTFail("\(result) counts as sent, shown: \(isShown)")
                 } catch {
                     XCTAssertEqual(error is CancellationError, !isShown, "\(result) says why only where Send still has the payment")
@@ -269,13 +261,37 @@ final class PaykitSendTests: XCTestCase {
         }
 
         let sent: [PaykitPayResult] = [
-            .outcome(.paid(attemptId: "a1", proofMessageId: nil)), .outcome(.pending(attemptId: "a1")), .unknown, .mayBePaid,
+            .outcome(.paid(attemptId: "a1", proofMessageId: nil)), .outcome(.pending(attemptId: "a1")), .unknown,
         ]
         for result in sent {
             host.answer = .success(PaykitPayment(result: result, attempt: nil))
             for isShown in [true, false] {
-                let payment = try await send.pay(usdt: quote, isShown: { isShown })
+                let payment = try await send.pay(usdt: usdtQuote, isShown: { isShown }, onOpen: { XCTFail("\(result) opened \($0)") })
                 XCTAssertEqual(payment.result, result, "It is never offered for another swipe, shown: \(isShown)")
+            }
+        }
+    }
+
+    /// As when another wallet of this identity paid it. The review would call it submitted, or offer it for another swipe.
+    func testAUsdtPaymentRefusedAsPaidBeforeLeavesItsReview() async throws {
+        let send = send(ContactPaymentContext(
+            publicKey: request.publicKey, incomingPaymentRequest: request.incomingPaymentRequest, destinations: [usdt]
+        ))
+
+        for (result, messageKey) in paidBefore {
+            host.answer = .success(PaykitPayment(result: result, attempt: nil))
+            for isShown in [true, false] {
+                var opened: [SendRoute] = []
+                do {
+                    _ = try await send.pay(usdt: usdtQuote, isShown: { isShown }, onOpen: { opened.append($0) })
+                    XCTFail("\(result) counts as sent, shown: \(isShown)")
+                } catch {
+                    XCTAssertTrue(error is CancellationError, "\(result), shown: \(isShown): \(error)")
+                }
+                XCTAssertEqual(opened.count, isShown ? 1 : 0, "\(result)")
+                if let route = opened.first {
+                    checkEnd(route, of: result, messageKey: messageKey)
+                }
             }
         }
     }
@@ -989,6 +1005,32 @@ final class PaykitSendTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// What Paykit answers for a request that was paid before or may have been, and the text its failure screen has for it.
+    private let paidBefore: [(result: PaykitPayResult, messageKey: String?)] = [
+        (.refused(code: "already_paid"), "subscriptions__allowance_request_already_paid"),
+        (.refused(code: "being_handled_by_other_wallet"), "wallet__payment_request_needs_check"),
+        (.mayBePaid, nil),
+    ]
+
+    private func checkEnd(_ route: SendRoute, of result: PaykitPayResult, messageKey: String?) {
+        guard let messageKey else { return XCTAssertEqual(route, .unclearPending, "\(result)") }
+        guard case let .failure(failure) = route else { return XCTFail("\(result) opened \(route)") }
+        XCTAssertEqual(failure.message, t(messageKey), "\(result)")
+        XCTAssertEqual(failure.incomingPaymentRequestId, request.incomingPaymentRequest?.id, "Trying again asks first whether it can be paid")
+    }
+
+    private let usdt = PaykitDestination(
+        appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: "0x1111111111111111111111111111111111111111", payloadHash: Data([6]),
+        amount: PaykitUsdt.amount(units: 1_000_000)
+    )
+
+    private var usdtQuote: UsdtQuote {
+        UsdtQuote(
+            bridgeProvider: nil, id: "quote", recipient: usdt.payload, destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000,
+            maximumFee: 20, expiresAt: .max
+        )
+    }
 
     private func send(_ context: ContactPaymentContext) -> PaykitSend {
         PaykitSend(
