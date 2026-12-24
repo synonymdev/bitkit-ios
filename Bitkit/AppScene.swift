@@ -1852,7 +1852,7 @@ struct AppScene: View {
         )
 
         if isConnected {
-            PaykitPaymentResumes.shared.returned()
+            PaykitWalletService.returned()
             guard wallet.walletExists == true, !wipeCoordinator.isGateUp else { return }
             // A background launch restores and starts nothing until the app is opened.
             guard deferredWalletStart != .launch else { return }

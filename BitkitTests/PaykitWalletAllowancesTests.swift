@@ -731,7 +731,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testAfterReceiveResumesFreshExecutorsUntilConsentIsHeldAndStopsOnNotResumed() async throws {
-        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed"))
+        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed_after_restore"))
         let later = WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))
         try await wallet.set(
             views: [
@@ -778,7 +778,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         paidByThem.executorAppId = Data([8])
         try await wallet.set(
             views: [view(1), other, paused, ended, paidByThem, view(6)],
-            resumeErrors: [Data([6]): WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed"))]
+            resumeErrors: [Data([6]): WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed_after_restore"))]
         )
         let host = host()
         await host.afterReceive(wallet)
@@ -1220,7 +1220,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let before = await automaticPayments.covered(among: requests)
         XCTAssertEqual(before, .init(waiting: Set(requests.map(\.id))), "It waits for the Allowance's first grant")
 
-        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed"))
+        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed_after_restore"))
         try await wallet.set(views: [view(1)], resumeErrors: [Data([1]): notResumed])
         await host.afterReceive(wallet)
 
@@ -1447,7 +1447,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testAnExecutorRefusedForGoodStaysRefusedUntilTheResumeIsTaken() async throws {
-        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed"))
+        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed_after_restore"))
         try await wallet.set(views: [view(1)], resumeErrors: [Data([1]): notResumed])
         let host = host()
         await host.afterReceive(wallet)
@@ -1550,7 +1550,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     func testAResetLetsTheExecutorResumeAgain() async throws {
-        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed"))
+        let notResumed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "allowance_not_resumed_after_restore"))
         try await wallet.set(views: [view(1)], resumeErrors: [Data([1]): notResumed])
         let host = host()
         await host.afterReceive(wallet)

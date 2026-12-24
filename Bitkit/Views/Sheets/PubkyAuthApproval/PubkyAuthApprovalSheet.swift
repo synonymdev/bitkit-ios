@@ -54,6 +54,9 @@ extension PubkyAuthRequest {
     }
 }
 
+/// Paykit approves no shop under the label of another connected app.
+private let labelTakenCode = "label_taken"
+
 /// A homeserver that refuses the signup code and a failed connection get their own messages, since retrying is safe for both.
 func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
     switch error {
@@ -72,7 +75,9 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
         t("pubky_auth__service_sign_in_again")
     case PaykitAppApprovalError.unconfirmed:
         t("pubky_auth__service_unconfirmed")
-    case PaykitAppApprovalError.labelTaken, PaykitRingShopApproval.Ending.labelTaken:
+    case PaykitRingShopApproval.Ending.labelTaken:
+        t("pubky_auth__service_label_taken")
+    case let WalletError.Permanent(failure) where failure.code() == labelTakenCode:
         t("pubky_auth__service_label_taken")
     case WalletError.NotSigner:
         t("pubky_auth__service_other_signer")
@@ -90,9 +95,10 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
 /// Whether a shop's link is used up, so there is nothing left to authorize with it.
 func pubkyAuthEndsShopLink(_ error: Error) -> Bool {
     switch error {
-    case PaykitAppApprovalError.dropped, PaykitAppApprovalError.unconfirmed, PaykitAppApprovalError.labelTaken,
+    case PaykitAppApprovalError.dropped, PaykitAppApprovalError.unconfirmed,
          WalletError.ApprovalRefused, PaykitRingShopApproval.Ending.refused, PaykitRingShopApproval.Ending.timedOut,
          PaykitRingShopApproval.Ending.labelTaken, PaykitRingShopApproval.Ending.unusable: true
+    case let WalletError.Permanent(failure) where failure.code() == labelTakenCode: true
     default: pubkyAuthIsUnusableShopLink(error) || PaykitShopConnection.isBeforeSending(error)
     }
 }

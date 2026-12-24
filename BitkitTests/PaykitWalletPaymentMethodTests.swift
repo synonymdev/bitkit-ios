@@ -1593,6 +1593,28 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(lookup, .failed)
     }
 
+    func testAnInvoiceIsOfferedAndPaidAgainAfterAnAttemptThatFailed() async throws {
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.balances = (1_000_000, 0)
+        rails.plan = PaykitPaymentPlan(rail: .lightning, amountSats: 1500)
+        rails.lightningSendError = PaykitRailError.notSent("no route")
+        let first = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"))
+        XCTAssertEqual(first, .failed)
+        rails.lightningSendError = nil
+        rails.lightningGate = { [rails = rails!, paid = lightningPaid()] in rails.lightningPaymentStatus = paid }
+
+        let offered = try method().selectEndpoints(
+            candidates: [EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")],
+            requestedAmount: PaykitBitcoin.amount(sats: 1500)
+        )
+        let second = try await method().pay(payment: payment(PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", attemptId: "attempt-2"))
+
+        XCTAssertEqual(offered.payable, [1])
+        XCTAssertEqual(second, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
+        let earlier = try await method().payment(attemptId: "attempt-1")
+        XCTAssertEqual(earlier, .failed, "It stays failed")
+    }
+
     func testALightningPaymentCancelledBeforeItsSendFailsTheAttemptWithAMethodError() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         // The paying task is cancelled while it reads Spark's attempts, before anything is sent.

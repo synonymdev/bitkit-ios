@@ -317,6 +317,29 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(model.pending.map(\.id), [.incoming(periods[1].id)])
     }
 
+    /// Its attempt stays open once the payment method can't say whether it paid, so Paykit still calls the period being paid.
+    func testAPeriodStillBeingPaidNeedsCheckingOnceItsPaymentEndedUnclear() async throws {
+        var request = recurring(1)
+        let due = payments(1)[0]
+        request.periods = try [PeriodView(
+            record: Data([9]), billingPeriod: XCTUnwrap(due.period), details: [], paid: false, mayBePaid: true, beingPaidHere: true,
+            credited: false, receipt: nil, allowance: nil
+        )]
+        let periods = PaykitIncomingRequest.requests(request, payee: payee, payments: [], now: Date(paykitMs: startMs + 90_000_000))
+        let model = requests(FakeHost(incoming: periods))
+
+        await model.load()
+        XCTAssertEqual(model.obstacle(toPaying: due.id), .beingPaid)
+        XCTAssertEqual(model.entry(.incoming(due.id))?.statusText, t("wallet__payment_request_status_pending"))
+
+        try checks.save(PaykitPaymentCheck(
+            attemptId: "a1", requestHash: due.requestId.requestHash, periodStart: due.id.periodStart, activity: nil
+        ))
+        await model.load()
+        XCTAssertEqual(model.obstacle(toPaying: due.id), .mayBePaid)
+        XCTAssertEqual(model.entry(.incoming(due.id))?.statusText, t("wallet__payment_request_needs_check"))
+    }
+
     func testDismissingAPeriodLeavesItsSubscriptionRunning() async throws {
         let due = payments(1)[0]
         let host = FakeHost()

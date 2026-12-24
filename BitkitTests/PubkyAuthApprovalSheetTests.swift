@@ -1086,9 +1086,10 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
     }
 
     func testShopApprovalFailuresSayWhatToDo() {
-        XCTAssertTrue(pubkyAuthEndsShopLink(PaykitAppApprovalError.labelTaken))
+        let labelTaken = WalletError.Permanent(failure: PaykitFakeFailure(code: "label_taken"))
+        XCTAssertTrue(pubkyAuthEndsShopLink(labelTaken))
         XCTAssertEqual(
-            pubkyAuthApprovalFailureDescription(PaykitAppApprovalError.labelTaken),
+            pubkyAuthApprovalFailureDescription(labelTaken),
             "A different app is already connected under this name. Disconnect it in Authorized Apps, then sign in from the service again."
         )
         XCTAssertTrue(pubkyAuthEndsShopLink(WalletError.ApprovalRefused))

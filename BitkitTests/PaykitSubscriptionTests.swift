@@ -51,10 +51,10 @@ final class PaykitSubscriptionTests: XCTestCase {
         )
     }
 
-    private func record(_ period: BillingPeriod, paid: Bool, mayBePaid: Bool = false) -> PeriodView {
+    private func record(_ period: BillingPeriod, paid: Bool, mayBePaid: Bool = false, beingPaidHere: Bool = false) -> PeriodView {
         PeriodView(
-            record: Data([9]), billingPeriod: period, details: [], paid: paid, mayBePaid: mayBePaid, credited: false, receipt: nil,
-            allowance: nil
+            record: Data([9]), billingPeriod: period, details: [], paid: paid, mayBePaid: mayBePaid, beingPaidHere: beingPaidHere,
+            credited: false, receipt: nil, allowance: nil
         )
     }
 
@@ -223,6 +223,35 @@ final class PaykitSubscriptionTests: XCTestCase {
             request, acceptedAt: january, attempts: [attempt(first, stage: .finished, paidByMethod: true)], now: "2027-01-15T08:00:00Z"
         )
         XCTAssertEqual(paid.map(\.status), [.paid])
+    }
+
+    /// Paykit says of a period this wallet is paying that it may be paid too.
+    func testAPeriodThisWalletIsPayingIsInNoDoubt() throws {
+        let first = try period(january, february)
+        let cases: [(name: String, record: PeriodView, attempts: [PaymentEntry], status: PaykitIncomingRequest.Status)] = [
+            ("running", record(first, paid: false, mayBePaid: true, beingPaidHere: true), [attempt(first, stage: .paying)], .beingPaid),
+            (
+                "running after a restart", record(first, paid: false, mayBePaid: true, beingPaidHere: true),
+                [attempt(first, stage: .attempted)], .beingPaid
+            ),
+            ("before its attempt is listed", record(first, paid: false, mayBePaid: true, beingPaidHere: true), [], .beingPaid),
+            (
+                "paid with its record missing", record(first, paid: false, mayBePaid: true, beingPaidHere: true),
+                [attempt(first, stage: .railPaid, paidByMethod: true)], .beingPaid
+            ),
+            (
+                "paid before a restore, with its record missing", record(first, paid: false, mayBePaid: true),
+                [attempt(first, stage: .finished, paidByMethod: true)], .paid
+            ),
+            ("restored", record(first, paid: false, mayBePaid: true), [attempt(first, stage: .attempted)], .mayBePaid),
+            ("failed after it had shown as running", record(first, paid: false, mayBePaid: true), [attempt(first, stage: .finished)], .mayBePaid),
+            ("paid", record(first, paid: true), [attempt(first, stage: .finished, paidByMethod: true)], .paid),
+        ]
+        for (name, record, attempts, status) in cases {
+            let request = try recurringRequest(.subscribed, unpaid: [record])
+            let shown = try payments(request, acceptedAt: january, attempts: attempts, now: "2027-01-15T08:00:00Z")
+            XCTAssertEqual(shown.map(\.status), [status], name)
+        }
     }
 
     func testAPeriodCannotBePaidAfterItsDeadline() throws {

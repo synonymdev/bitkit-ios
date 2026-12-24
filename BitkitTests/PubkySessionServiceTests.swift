@@ -1379,17 +1379,29 @@ final class PubkySessionServiceTests: XCTestCase {
         }
 
         try Keychain.upsert(key: .pubkySecretKey, data: Data(keyA.utf8))
-        await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
+        let removed = RemovedBackup(appId: Data([4]), readTo: .init(generation: 1, sequence: 7))
+        // The copy stays when the wallet never opened, so Paykit didn't say that the app left, and when nothing here tells how
+        // far this phone got: it can be of another phone that took over.
+        let deletions: [(name: String, hasLeft: Bool, isPositionKnown: Bool, removed: [RemovedBackup])] = [
+            ("never opened", false, true, []), ("left", true, true, [removed]), ("left at an unknown position", true, false, []),
+        ]
+        for (name, hasLeft, isPositionKnown, removed) in deletions {
+            backupsRemoved = []
+            try marker.save(kept)
+            if isPositionKnown {
+                try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+                try backedUp(appId: Data([4]), sequence: 7)
+            }
+            if hasLeft {
+                await PaykitWalletService.operations.leave(PaykitWalletPauseTests.LeavingWallet(pause: .success(nil)))
+            }
 
-        XCTAssertNil(try marker.load())
-        XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path))
-        XCTAssertEqual(backupsRemoved, [.init(appId: Data([4]), readTo: .init(generation: 1, sequence: 7))])
+            await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
 
-        // Nothing here tells how far this phone got, so the copy can be of another one that took over.
-        try marker.save(kept)
-        await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
-        XCTAssertNil(try marker.load())
-        XCTAssertEqual(backupsRemoved.count, 1)
+            XCTAssertNil(try marker.load(), name)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path), name)
+            XCTAssertEqual(backupsRemoved, removed, name)
+        }
     }
 
     /// The same pubky can make a profile again, whose wallet backup brings its requests back without the app that sent them.
