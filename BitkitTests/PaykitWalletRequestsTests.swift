@@ -1457,6 +1457,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let wallet = try XCTUnwrap(wallet)
         let seller = try key(5)
         let open = request(from: seller.bytes)
+        var divergent = open
+        divergent.divergent = true
         let receipt = Receipt(
             record: Data([1]), payee: seller.bytes, requestHash: nil, period: nil, attemptId: "a1", messageId: "m1", acceptedAtMs: nil,
             paymentReference: nil, metadataJson: nil
@@ -1481,6 +1483,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             ("declined here", { host in try await host.decline(open.id) }),
             ("blocked", { host in
                 await wallet.set(blocked: [seller.bytes])
+                await host.afterReceive(wallet)
+            }),
+            ("divergent", { [divergent] host in
+                await wallet.set(requests: [divergent])
                 await host.afterReceive(wallet)
             }),
         ]

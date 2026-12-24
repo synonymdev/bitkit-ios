@@ -1029,9 +1029,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let beingPrepared = lock.withLock { reviewedRequests.compactMapValues { $0() } }
         guard !beingPrepared.isEmpty else { return }
         let blocked = try await wallet.blockedCounterparties()
-        // A payment under way here shows as being paid until it ended, so a paid request was paid another way.
+        // A payment under way here shows as being paid until it ended, so a paid request was paid another way. One whose record
+        // contradicts itself may have been canceled.
         let ended = try await wallet.requests().entries
-            .filter { [.cancelled, .rejected, .paid].contains($0.status) || $0.receipt != nil }
+            .filter { [.cancelled, .rejected, .paid].contains($0.status) || $0.divergent || $0.receipt != nil }
             .map { PaykitIncomingRequest.ID(request: $0.id) }
         let recurring = try await wallet.recurringRequests().entries
         let stopped = Set(recurring.filter { [.cancelled, .rejected].contains($0.status) || $0.isUnavailable }.map(\.id))

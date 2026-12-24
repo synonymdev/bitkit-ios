@@ -106,8 +106,8 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         try lock.withLock {
             let stmt = try prepare("SELECT v FROM entries WHERE ns = ?1 AND k = ?2")
             defer { sqlite3_finalize(stmt) }
-            bind(stmt, 1, namespace)
-            bind(stmt, 2, key)
+            try bind(stmt, 1, namespace)
+            try bind(stmt, 2, key)
             switch sqlite3_step(stmt) {
             case SQLITE_ROW: return column(stmt, 0)
             case SQLITE_DONE: return nil
@@ -121,8 +121,8 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
             let range = KeyRange(prefix: prefix, after: after)
             let stmt = try prepare(Self.scanSql(range))
             defer { sqlite3_finalize(stmt) }
-            bind(stmt, namespace, range)
-            sqlite3_bind_int64(stmt, 4, Int64(limit))
+            try bind(stmt, namespace, range)
+            try check(sqlite3_bind_int64(stmt, 4, Int64(limit)))
             var entries: [StoreEntry] = []
             while true {
                 switch sqlite3_step(stmt) {
@@ -224,23 +224,28 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
     }
 
     private func apply(_ write: StoreWrite, namespace: String) throws {
-        let stmt: OpaquePointer?
         switch write {
         case let .put(key, value):
-            stmt = try prepare("INSERT OR REPLACE INTO entries (ns, k, v) VALUES (?1, ?2, ?3)")
-            bind(stmt, 1, namespace)
-            bind(stmt, 2, key)
-            bind(stmt, 3, value)
+            try run("INSERT OR REPLACE INTO entries (ns, k, v) VALUES (?1, ?2, ?3)") { stmt in
+                try bind(stmt, 1, namespace)
+                try bind(stmt, 2, key)
+                try bind(stmt, 3, value)
+            }
         case let .delete(key):
-            stmt = try prepare("DELETE FROM entries WHERE ns = ?1 AND k = ?2")
-            bind(stmt, 1, namespace)
-            bind(stmt, 2, key)
+            try run("DELETE FROM entries WHERE ns = ?1 AND k = ?2") { stmt in
+                try bind(stmt, 1, namespace)
+                try bind(stmt, 2, key)
+            }
         case let .deletePrefix(prefix):
             let range = KeyRange(prefix: prefix)
-            stmt = try prepare(Self.deletePrefixSql(range))
-            bind(stmt, namespace, range)
+            try run(Self.deletePrefixSql(range)) { try bind($0, namespace, range) }
         }
+    }
+
+    private func run(_ sql: String, bindValues: (OpaquePointer?) throws -> Void) throws {
+        let stmt = try prepare(sql)
         defer { sqlite3_finalize(stmt) }
+        try bindValues(stmt)
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw StorageError.Unavailable }
     }
 
@@ -256,22 +261,27 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
 
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    private func bind(_ stmt: OpaquePointer?, _ index: Int32, _ text: String) {
-        sqlite3_bind_text(stmt, index, text, -1, Self.transient)
+    /// A value SQLite didn't take stays NULL, which matches no key: the statement would find or delete nothing without an error.
+    private func check(_ bindResult: Int32) throws {
+        guard bindResult == SQLITE_OK else { throw StorageError.Unavailable }
     }
 
-    private func bind(_ stmt: OpaquePointer?, _ index: Int32, _ data: Data) {
-        data.withUnsafeBytes { raw in
+    private func bind(_ stmt: OpaquePointer?, _ index: Int32, _ text: String) throws {
+        try check(sqlite3_bind_text(stmt, index, text, -1, Self.transient))
+    }
+
+    private func bind(_ stmt: OpaquePointer?, _ index: Int32, _ data: Data) throws {
+        try check(data.withUnsafeBytes { raw in
             // A zero-length blob still binds as a blob, never NULL.
-            _ = sqlite3_bind_blob(stmt, index, raw.baseAddress ?? UnsafeRawPointer(bitPattern: 1), Int32(data.count), Self.transient)
-        }
+            sqlite3_bind_blob(stmt, index, raw.baseAddress ?? UnsafeRawPointer(bitPattern: 1), Int32(data.count), Self.transient)
+        })
     }
 
-    private func bind(_ stmt: OpaquePointer?, _ namespace: String, _ range: KeyRange) {
-        bind(stmt, 1, namespace)
-        bind(stmt, 2, range.lower)
+    private func bind(_ stmt: OpaquePointer?, _ namespace: String, _ range: KeyRange) throws {
+        try bind(stmt, 1, namespace)
+        try bind(stmt, 2, range.lower)
         if let upper = range.upper {
-            bind(stmt, 3, upper)
+            try bind(stmt, 3, upper)
         }
     }
 

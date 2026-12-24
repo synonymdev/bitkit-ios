@@ -325,6 +325,46 @@ final class PaykitWalletStoreTests: XCTestCase {
             XCTAssertEqual(lookups(PaykitWalletStore.scanSql(.init(prefix: prefix, after: after))), range)
         }
         XCTAssertEqual(lookups(PaykitWalletStore.deletePrefixSql(.init(prefix: prefix))), range)
+
+        // No key ends these: every key starts with the first, and nothing comes after the keys of the second.
+        for open in [Data(), Data([0xFF, 0xFF])] {
+            for after in [nil, open + [0x01]] {
+                XCTAssertEqual(lookups(PaykitWalletStore.scanSql(.init(prefix: open, after: after))), ["(ns=? AND k>?)"])
+            }
+            XCTAssertEqual(lookups(PaykitWalletStore.deletePrefixSql(.init(prefix: open))), ["(ns=? AND k>?)"])
+        }
+    }
+
+    /// SQLite looks up only one of two lower bounds, so each page could start at the prefix again.
+    func testASearchHasOneLowerBound() {
+        for prefix in [Data(), Data([0x01, 0x02]), Data([0xFF, 0xFF])] {
+            for after in [nil, Data([0x01]), prefix, prefix + [0x01]] {
+                let sql = PaykitWalletStore.scanSql(.init(prefix: prefix, after: after))
+                XCTAssertEqual(sql.components(separatedBy: "k >").count, 2, sql)
+            }
+        }
+    }
+
+    func testAScanOfNoEntriesFindsNone() throws {
+        let store = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try store.acquire(namespace: "ns", owner: Data([1])))
+        XCTAssertTrue(try store.commitIf(namespace: "ns", owner: Data([1]), writes: [.put(key: Data([1]), value: Data([1]))]))
+
+        XCTAssertEqual(try store.scan(namespace: "ns", prefix: Data(), after: nil, limit: 0).map(\.key), [])
+        XCTAssertEqual(try store.scan(namespace: "ns", prefix: Data(), after: nil, limit: 1).map(\.key), [Data([1])])
+    }
+
+    func testAKeySQLiteRefusesFailsTheCall() throws {
+        let store = try PaykitWalletStore(directory: directory)
+        XCTAssertTrue(try store.acquire(namespace: "ns", owner: Data([1])))
+        XCTAssertTrue(try store.commitIf(namespace: "ns", owner: Data([1]), writes: [.put(key: Data([1]), value: Data([1]))]))
+        // One byte more than SQLite takes. Nobody writes to the memory, so it takes none.
+        let refused = Data(count: 2_147_483_646)
+
+        XCTAssertThrowsError(try store.get(namespace: "ns", key: refused))
+        XCTAssertThrowsError(try store.scan(namespace: "ns", prefix: Data(), after: refused, limit: 1))
+        XCTAssertThrowsError(try store.commitIf(namespace: "ns", owner: Data([1]), writes: [.delete(key: Data([1])), .delete(key: refused)]))
+        XCTAssertEqual(try store.get(namespace: "ns", key: Data([1])), Data([1]), "A batch commits as a whole or not at all")
     }
 
     func testCommittedDataSurvivesReopening() throws {

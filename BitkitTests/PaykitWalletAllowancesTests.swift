@@ -3,6 +3,8 @@ import BitkitCore
 import Foundation
 import os
 import Paykit
+import SwiftUI
+import Vision
 import XCTest
 
 final class PaykitWalletAllowancesTests: XCTestCase {
@@ -476,6 +478,103 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertTrue(model.hasLoaded)
         starts.begin()
         XCTAssertFalse(model.hasLoaded, "The wallet is still to open")
+    }
+
+    @MainActor
+    func testAProposalThatIsGoneCanOnlyBeClosed() async throws {
+        snapshotAppDefaultsDomain()
+        for (name, isShownBefore, views) in try [
+            ("withdrawn during the review", true, [view(1, status: .ended, proposedHere: false)]),
+            ("accepted in another app during the review", true, [view(1, proposedHere: false)]),
+            ("gone before the review opened", false, []),
+        ] {
+            let (window, model) = try await reviewProposal(goneBefore: !isShownBefore)
+            defer { close(window) }
+            if isShownBefore {
+                try await assertReview(window, shows: ["accept", "decline"], hides: ["not available"], name)
+            }
+
+            await wallet.set(views: views)
+            await model.load()
+
+            try await assertReview(window, shows: ["not available right now", "close"], hides: ["accept", "decline"], name)
+        }
+    }
+
+    @MainActor
+    func testAProposalStaysToBeAnsweredWhileTheAllowancesCantBeRead() async throws {
+        snapshotAppDefaultsDomain()
+        for error in [WalletError.Closed, .RetryLater(failure: PaykitFakeFailure(code: "busy"))] {
+            let (window, model) = try await reviewProposal()
+            defer { close(window) }
+            await model.load()
+            await wallet.failReads(after: 0, with: error)
+            await model.load()
+
+            try await assertReview(window, shows: ["accept", "decline"], hides: ["not available"], "\(error)")
+        }
+    }
+
+    /// Shows the review of a proposal this wallet would pay under, which is not listed any more when `goneBefore`.
+    @MainActor
+    private func reviewProposal(goneBefore: Bool = false) async throws -> (UIWindow, PaykitAllowancesModel) {
+        wallet = FakeWallet()
+        try await wallet.set(views: [view(1, status: .proposed, proposedHere: false)])
+        let proposals = try await host().allowances()
+        let proposal = try XCTUnwrap(proposals.first)
+        if goneBefore {
+            await wallet.set(views: [])
+        }
+        let model = PaykitAllowancesModel(host: host())
+        let review = AllowanceReviewView(model: model, entry: proposal) {}
+            .environmentObject(AppViewModel())
+            .environmentObject(ContactsManager())
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .preferredColorScheme(.dark)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: review)
+        window.makeKeyAndVisible()
+        window.rootViewController?.view.layoutIfNeeded()
+        return (window, model)
+    }
+
+    /// Fails unless the screen shows `shown` and none of `hidden` within the deadline.
+    @MainActor
+    private func assertReview(
+        _ window: UIWindow, shows shown: [String], hides hidden: [String], _ name: String, line: UInt = #line
+    ) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while true {
+            let (image, text) = try rendered(window)
+            if shown.allSatisfy(text.contains), !hidden.contains(where: text.contains) {
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "\(name): \(shown[0])"
+                attachment.lifetime = .keepAlways
+                return add(attachment)
+            }
+            guard ContinuousClock.now < deadline else { return XCTFail("\(name): \(text)", line: line) }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    @MainActor
+    private func rendered(_ window: UIWindow) throws -> (UIImage, text: String) {
+        let view = try XCTUnwrap(window.rootViewController?.view)
+        let image = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
+        }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }
+        return (image, lines.joined(separator: " "))
+    }
+
+    @MainActor
+    private func close(_ window: UIWindow) {
+        window.isHidden = true
+        window.rootViewController = nil
     }
 
     @MainActor

@@ -79,7 +79,9 @@ actor ReceiveAddressReservationStore {
     private var ledger: Ledger
     /// Moves on at each clear or restore, so a public address resolved across one is not saved over it.
     private var generation = 0
-    /// By address, the latest backup made for one of a request that wasn't sent yet: true once it holds the address.
+    private var requestAddressPreparations: [RequestAddressKey: Task<String, Error>] = [:]
+    /// By address, the backup made for one of a request that wasn't sent yet: true once it holds the address. One that failed
+    /// is not kept.
     private var requestAddressBackups: [String: Task<Bool, Never>] = [:]
 
     init(defaults: UserDefaults = .standard, operations: AddressOperations = .live) {
@@ -127,6 +129,7 @@ actor ReceiveAddressReservationStore {
         legacyPublicAddresses: [String]? = nil
     ) {
         generation += 1
+        endRequestAddressWork()
         let legacyAddresses = Set(legacyPublicAddressesSnapshot() ?? []).union(legacyPublicAddresses ?? [])
         defaults.set(legacyAddresses.sorted(), forKey: Self.legacyPublicAddressesKey)
         var ceilings = self.highestReservedReceiveIndexByAddressType()
@@ -160,7 +163,7 @@ actor ReceiveAddressReservationStore {
     ) {
         let (known, unsent) = (ledger.contactAssignmentHistory, ledger.unsentAddresses)
         giveUpUnsentAddresses(
-            reservedIn: Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses), orPublished: legacyPublicAddresses
+            reservedIn: Self.ceilings(highestReservedReceiveIndexByAddressType, reaching: givenAddresses), orAmong: legacyPublicAddresses
         )
         ledger.contactAssignmentHistory = Self.joined(ledger.contactAssignmentHistory, givenAddresses)
         let isRecordChanged = ledger.contactAssignmentHistory != known || ledger.unsentAddresses != unsent
@@ -191,16 +194,17 @@ actor ReceiveAddressReservationStore {
     }
 
     /// Whose such an address is only the other device's record says from then on, as no contact here ever learns of it.
-    private func giveUpUnsentAddresses(reservedIn ceilings: [String: UInt32], orPublished published: [String]) {
+    private func giveUpUnsentAddresses(reservedIn ceilings: [String: UInt32], orAmong addresses: [String]) {
         guard let unsent = ledger.unsentAddresses, !unsent.isEmpty else { return }
         let isGivenUp = { (entry: PaykitGivenAddress) in
             guard let address = entry.address, unsent.contains(address) else { return false }
-            return published.contains(address) || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
+            return addresses.contains(address) || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
         }
         let history = ledger.contactAssignmentHistory
         let givenUp = history.values.joined().filter(isGivenUp).compactMap(\.address)
         ledger.unsentAddresses = unsent.subtracting(givenUp)
         ledger.unsentRequestAddresses?.subtract(givenUp)
+        givenUp.forEach { requestAddressBackups.removeValue(forKey: $0)?.cancel() }
         ledger.contactAssignmentHistory = history.mapValues { $0.filter { !isGivenUp($0) } }.filter { !$0.value.isEmpty }
     }
 
@@ -251,7 +255,7 @@ actor ReceiveAddressReservationStore {
     func clear() {
         walletEpoch.withLock { $0 += 1 }
         generation += 1
-        requestAddressBackups = [:]
+        endRequestAddressWork()
         defaults.removeObject(forKey: Self.legacyPublicAddressesKey)
         ledger = .empty
         defaults.removeObject(forKey: Self.defaultsKey)
@@ -428,9 +432,10 @@ actor ReceiveAddressReservationStore {
         for contact: String, isCurrent: @escaping @Sendable () -> Bool = { true },
         backUp: @escaping () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending(within: .seconds(30)) }
     ) async {
+        let started = generation
         do {
             let address = try await unsentRequestAddress(for: contact, isCurrent: isCurrent)
-            backUpRequestAddress(address, by: backUp)
+            backUpRequestAddress(address, started: started, by: backUp)
         } catch {
             Logger.debug("No address ahead of a payment request: \(error)", context: "ReceiveAddressReservationStore")
         }
@@ -443,17 +448,23 @@ actor ReceiveAddressReservationStore {
         for contact: String, within timeout: Duration = .seconds(3),
         backUp: @escaping () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending() }
     ) async throws -> String {
-        let started = walletEpoch.withLock { $0 }
-        let isCurrent: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == started }
+        let epoch = walletEpoch.withLock { $0 }
+        let isCurrent: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == epoch }
         while true {
+            let started = generation
             let address = try await unsentRequestAddress(for: contact, isCurrent: isCurrent)
-            let backup = backUpRequestAddress(address, by: backUp)
-            _ = await withDeadline(timeout) { await backup.value }
+            let madeAhead = requestAddressBackups[address]
+            _ = await withDeadline(timeout) {
+                if await madeAhead?.value != true, !Task.isCancelled {
+                    _ = await self.backUpRequestAddress(address, started: started, by: backUp)?.value
+                }
+            }
             try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            requestAddressBackups.removeValue(forKey: address)?.cancel()
             // Meanwhile another request can have taken it, or the backup found that another phone has it too.
             if ledger.unsentRequestAddresses?.remove(address) != nil {
                 ledger.unsentAddresses?.remove(address)
-                requestAddressBackups[address] = nil
                 persist()
                 return address
             }
@@ -461,36 +472,79 @@ actor ReceiveAddressReservationStore {
     }
 
     /// The address made for a request to `contact` that wasn't sent, of the type selected now and not paid, else a new one.
+    /// Calls at the same time wait for one address, and make their own only when that fails.
     private func unsentRequestAddress(for contact: String, isCurrent: @escaping @Sendable () -> Bool) async throws -> String {
         let started = generation
         try check(started, isCurrent)
         let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
-        let unsent = ledger.unsentRequestAddresses ?? []
+        let key = RequestAddressKey(contact: PubkyPublicKeyFormat.normalized(contact) ?? contact, addressType: addressType.stringValue)
+        while true {
+            let underWay = requestAddressPreparations[key]
+            let preparation = underWay ?? Task {
+                defer {
+                    if generation == started {
+                        requestAddressPreparations[key] = nil
+                    }
+                }
+                return try await makeRequestAddress(for: contact, addressType: addressType, started: started, isCurrent: isCurrent)
+            }
+            requestAddressPreparations[key] = preparation
+            let result = await preparation.result
+            try check(started, isCurrent)
+            switch result {
+            case let .success(address) where ledger.unsentRequestAddresses?.contains(address) == true: return address
+            case let .failure(error) where underWay == nil: throw error
+            default: continue
+            }
+        }
+    }
+
+    private func makeRequestAddress(
+        for contact: String, addressType: LDKNode.AddressType, started: Int, isCurrent: @escaping @Sendable () -> Bool
+    ) async throws -> String {
+        try check(started, isCurrent)
         let given = PubkyPublicKeyFormat.normalized(contact).flatMap { ledger.contactAssignmentHistory[$0] } ?? []
         for entry in given where entry.addressType == addressType.stringValue {
-            guard let address = entry.address, unsent.contains(address) else { continue }
-            // Another phone on this wallet can have given it out before the two joined their records.
+            guard let address = entry.address, ledger.unsentRequestAddresses?.contains(address) == true else { continue }
             let isUsed = try await operations.isUsed(address)
             try check(started, isCurrent)
-            if !isUsed {
-                return address
-            }
+            // Meanwhile a request can have taken it, or a merge have given it up.
+            guard ledger.unsentRequestAddresses?.contains(address) == true else { continue }
+            guard isUsed else { return address }
+            // Another phone on this wallet gave it out before the two joined their records.
+            giveUpUnsentAddresses(reservedIn: [:], orAmong: [address])
+            persist()
+            Self.walletBackupDataChangedSubject.send()
         }
         return try await newAddress(for: contact, addressType: addressType, isForRequest: true, isCurrent: isCurrent)
     }
 
-    /// Joins the backup under way for `address`, and makes one unless that holds it.
+    /// Joins the backup under way or made for `address`, else starts one. None once the address was sent or given up, or the
+    /// wallet or its record replaced since `started`.
     @discardableResult
-    private func backUpRequestAddress(_ address: String, by backUp: @escaping () async -> Bool) -> Task<Bool, Never> {
-        let earlier = requestAddressBackups[address]
+    private func backUpRequestAddress(_ address: String, started: Int, by backUp: @escaping () async -> Bool) -> Task<Bool, Never>? {
+        guard generation == started, ledger.unsentRequestAddresses?.contains(address) == true else { return nil }
+        if let backup = requestAddressBackups[address] {
+            return backup
+        }
         let backup = Task {
-            if await earlier?.value == true {
-                return true
+            let isBackedUp = await backUp()
+            // A backup dropped before is cancelled, and the entry may be another one's by now.
+            if !isBackedUp, !Task.isCancelled {
+                requestAddressBackups[address] = nil
             }
-            return await backUp()
+            return isBackedUp
         }
         requestAddressBackups[address] = backup
         return backup
+    }
+
+    /// Ends what is under way for addresses of requests that weren't sent, as the wallet or its record is replaced.
+    private func endRequestAddressWork() {
+        requestAddressPreparations.values.forEach { $0.cancel() }
+        requestAddressPreparations = [:]
+        requestAddressBackups.values.forEach { $0.cancel() }
+        requestAddressBackups = [:]
     }
 
     /// Whether no other phone on this wallet may have given out `address`, which `contact` was given here. Every address given
@@ -764,6 +818,11 @@ actor ReceiveAddressReservationStore {
             ledger.contactAssignments = [:]
             return ledger
         }
+    }
+
+    private struct RequestAddressKey: Hashable {
+        let contact: String
+        let addressType: String
     }
 
     private struct StoredAssignment: Codable {

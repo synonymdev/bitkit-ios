@@ -15,6 +15,8 @@ final class PaykitAllowancesModel {
     }
 
     private var listRead = PaykitListRead.unread
+    /// Whether `entries` are the wallet's, as last read. Without it nothing says that an Allowance is gone.
+    private var hasEntries = false
 
     private let host: PaykitWalletAllowances
     private let walletStarts: PaykitWalletStarts
@@ -37,6 +39,7 @@ final class PaykitAllowancesModel {
             guard load == loads else { return }
             self.entries = entries
             self.paused = paused
+            hasEntries = true
         } catch PaykitRequestsError.walletUnavailable where host.isWalletAway, WalletError.Closed where host.isWalletAway {
             // The app was in the background: what was read last stays until the wallet is open again, which loads anew.
             return
@@ -44,6 +47,7 @@ final class PaykitAllowancesModel {
             guard load == loads else { return }
             entries = []
             paused = nil
+            hasEntries = false
             listRead = .noWallet
         } catch {
             // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
@@ -57,6 +61,11 @@ final class PaykitAllowancesModel {
 
     func entry(id: Data) -> PaykitAllowance? {
         entries.first { $0.id == id }
+    }
+
+    /// Whether `proposal` was withdrawn or answered elsewhere, which leaves nothing to answer.
+    func isGone(_ proposal: PaykitAllowance) -> Bool {
+        hasEntries && entry(id: proposal.id)?.isAnswerable != true
     }
 
     func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
@@ -742,12 +751,13 @@ struct AllowanceReviewView: View {
 
     let model: PaykitAllowancesModel
     let entry: PaykitAllowance
-    let onAnswered: () -> Void
+    let onClose: () -> Void
 
     private enum Answer {
         case accept, decline
     }
 
+    /// Kept once it was given, while the sheet closes.
     @State private var answering: Answer?
     @State private var isShown = false
 
@@ -759,6 +769,40 @@ struct AllowanceReviewView: View {
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(title: t("subscriptions__allowance_title"))
 
+            // The user's own answer is no reason to say that the proposal is gone.
+            if answering == nil, model.isGone(entry) {
+                unavailable
+            } else {
+                proposal
+            }
+        }
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("AllowanceReview")
+        .paymentAuthorization(authorization)
+        .onAppear { isShown = true }
+        .onDisappear { isShown = false }
+        .task { await model.load() }
+        .task {
+            // Another sheet's dismissal can close this one right after it opens; only a sheet the user saw counts.
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            model.markProposalPresented(entry)
+        }
+    }
+
+    private var unavailable: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer()
+            BodyMText(t("subscriptions__allowance_error_unavailable"), textColor: .white64)
+            Spacer()
+            CustomButton(title: t("common__close"), action: onClose)
+                .padding(.vertical, 16)
+        }
+    }
+
+    private var proposal: some View {
+        VStack(alignment: .leading, spacing: 0) {
             // Scrolls on small screens and large text, with the buttons kept at the bottom.
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -806,18 +850,6 @@ struct AllowanceReviewView: View {
             }
             .padding(.vertical, 16)
         }
-        .padding(.horizontal, 16)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("AllowanceReview")
-        .paymentAuthorization(authorization)
-        .onAppear { isShown = true }
-        .onDisappear { isShown = false }
-        .task {
-            // Another sheet's dismissal can close this one right after it opens; only a sheet the user saw counts.
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled else { return }
-            model.markProposalPresented(entry)
-        }
     }
 
     private var explanation: String {
@@ -829,7 +861,12 @@ struct AllowanceReviewView: View {
     private func respond(_ answer: Answer) async {
         guard answering == nil else { return }
         answering = answer
-        defer { answering = nil }
+        var isAnswered = false
+        defer {
+            if !isAnswered {
+                answering = nil
+            }
+        }
         // Accepting as the payer grants spending power, like a payment.
         if answer == .accept, entry.isAllower {
             let identity = PaykitWalletService.openWalletIdentity
@@ -845,7 +882,8 @@ struct AllowanceReviewView: View {
             case .decline:
                 try await model.reject(entry)
             }
-            onAnswered()
+            isAnswered = true
+            onClose()
         } catch {
             // A wipe or sign-out ended it: nothing to report.
             guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
