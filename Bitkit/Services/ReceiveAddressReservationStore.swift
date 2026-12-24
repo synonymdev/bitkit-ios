@@ -204,7 +204,7 @@ actor ReceiveAddressReservationStore {
         let givenUp = history.values.joined().filter(isGivenUp).compactMap(\.address)
         ledger.unsentAddresses = unsent.subtracting(givenUp)
         ledger.unsentRequestAddresses?.subtract(givenUp)
-        givenUp.forEach { requestAddressBackups[$0] = nil }
+        givenUp.forEach { requestAddressBackups.removeValue(forKey: $0)?.cancel() }
         ledger.contactAssignmentHistory = history.mapValues { $0.filter { !isGivenUp($0) } }.filter { !$0.value.isEmpty }
     }
 
@@ -432,9 +432,10 @@ actor ReceiveAddressReservationStore {
         for contact: String, isCurrent: @escaping @Sendable () -> Bool = { true },
         backUp: @escaping () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending(within: .seconds(30)) }
     ) async {
+        let started = generation
         do {
             let address = try await unsentRequestAddress(for: contact, isCurrent: isCurrent)
-            backUpRequestAddress(address, by: backUp)
+            backUpRequestAddress(address, started: started, by: backUp)
         } catch {
             Logger.debug("No address ahead of a payment request: \(error)", context: "ReceiveAddressReservationStore")
         }
@@ -447,19 +448,20 @@ actor ReceiveAddressReservationStore {
         for contact: String, within timeout: Duration = .seconds(3),
         backUp: @escaping () async -> Bool = { await BackupService.shared.backUpWalletBeforeSending() }
     ) async throws -> String {
-        let started = walletEpoch.withLock { $0 }
-        let isCurrent: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == started }
+        let epoch = walletEpoch.withLock { $0 }
+        let isCurrent: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == epoch }
         while true {
+            let started = generation
             let address = try await unsentRequestAddress(for: contact, isCurrent: isCurrent)
             let madeAhead = requestAddressBackups[address]
             _ = await withDeadline(timeout) {
-                if await madeAhead?.value != true, !Task.isCancelled, isCurrent() {
-                    _ = await self.backUpRequestAddress(address, by: backUp).value
+                if await madeAhead?.value != true, !Task.isCancelled {
+                    _ = await self.backUpRequestAddress(address, started: started, by: backUp)?.value
                 }
             }
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
-            requestAddressBackups[address] = nil
+            requestAddressBackups.removeValue(forKey: address)?.cancel()
             // Meanwhile another request can have taken it, or the backup found that another phone has it too.
             if ledger.unsentRequestAddresses?.remove(address) != nil {
                 ledger.unsentAddresses?.remove(address)
@@ -517,14 +519,17 @@ actor ReceiveAddressReservationStore {
         return try await newAddress(for: contact, addressType: addressType, isForRequest: true, isCurrent: isCurrent)
     }
 
-    /// Joins the backup under way or made for `address`, else starts one.
+    /// Joins the backup under way or made for `address`, else starts one. None once the address was sent or given up, or the
+    /// wallet or its record replaced since `started`.
     @discardableResult
-    private func backUpRequestAddress(_ address: String, by backUp: @escaping () async -> Bool) -> Task<Bool, Never> {
+    private func backUpRequestAddress(_ address: String, started: Int, by backUp: @escaping () async -> Bool) -> Task<Bool, Never>? {
+        guard generation == started, ledger.unsentRequestAddresses?.contains(address) == true else { return nil }
         if let backup = requestAddressBackups[address] {
             return backup
         }
         let backup = Task {
             let isBackedUp = await backUp()
+            // A backup dropped before is cancelled, and the entry may be another one's by now.
             if !isBackedUp, !Task.isCancelled {
                 requestAddressBackups[address] = nil
             }

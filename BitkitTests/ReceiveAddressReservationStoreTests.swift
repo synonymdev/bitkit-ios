@@ -401,6 +401,33 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         await eventually("the upload ended") { isEnded.withLock { $0 } }
     }
 
+    func testAWipedWalletsFailedUploadLeavesTheNextOnesAlone() async throws {
+        var operations = AddressWallet().operations
+        operations.derive = { _, _ in .init(address: AddressWallet.address(0), index: 0) }
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: operations)
+        let (gate, gateContinuation) = AsyncStream<Void>.makeStream()
+        let isEnded = OSAllocatedUnfairLock(initialState: false)
+        await store.prepareRequestAddress(for: bob, backUp: {
+            for await _ in gate {}
+            isEnded.withLock { $0 = true }
+            return false
+        })
+        // Another phone reserved the address too, so it is given up here before the wipe.
+        await store.mergeBackup(["nativeSegwit": 0], legacyPublicAddresses: [])
+        await store.clear()
+        // The same wallet restored, which makes the same address.
+        await store.prepareRequestAddress(for: bob, backUp: { true })
+        gateContinuation.finish()
+        await eventually("the wiped wallet's upload ended") { isEnded.withLock { $0 } }
+
+        let atSend = Uploads()
+        let sent = try await store.newRequestAddress(for: bob) { await atSend.upload() }
+
+        XCTAssertEqual(sent, AddressWallet.address(0))
+        let uploadsAtSend = await atSend.count
+        XCTAssertEqual(uploadsAtSend, 0, "Its own backup was made ahead")
+    }
+
     func testASendEndedDuringTheUploadLeavesTheAddressForTheNextRequest() async throws {
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
         let (gate, gateContinuation) = AsyncStream<Void>.makeStream()
