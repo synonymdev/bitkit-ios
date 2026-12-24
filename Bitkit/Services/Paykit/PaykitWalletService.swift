@@ -1045,7 +1045,13 @@ final class PaykitWalletService: Sendable {
                 try attempt.check()
                 return backup
             },
-            removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true)) }
+            removeStore: { endedApp in
+                // Before the wallet backup keeps them, which doesn't say which app sent one.
+                if let endedApp {
+                    PaykitWalletRequests.shared.appWasRemoved(endedApp)
+                }
+                try clear(StoreReset(removeStore: true, dropMarker: true))
+            }
         )
         let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
             try await opening.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
