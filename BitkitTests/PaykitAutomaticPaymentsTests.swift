@@ -909,9 +909,11 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     func testAWalletThatStandsStillLooksForNothingToPay() async throws {
         defer { PaykitWalletPause.shared.set(false) }
         let service = try await service(paying: [allowance()])
+        await read([], by: service)
 
         PaykitWalletPause.shared.set(true)
         try await read([request()], by: service)
+        await service.payWaiting()?.value
         XCTAssertEqual(payer.payments, [])
 
         PaykitWalletPause.shared.set(false)
