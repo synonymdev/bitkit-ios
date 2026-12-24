@@ -3664,6 +3664,23 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// The last backup, made after it, has the request as sent.
+    func testASignOutKeepsThatItDeliveredARequest() async throws {
+        try isolatePaykitStorage()
+        let orders = PaykitSentRequestFile.live
+        try orders.save([PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1]), msgId: "m1"
+        )])
+        let wallet = FeedWallet()
+        wallet.delivery.withLock { $0 = .accepted(acceptedAtMs: 1) }
+
+        await PaykitWalletService.operations.identityLeaves(wallet)
+
+        XCTAssertEqual(wallet.flushCount, 1)
+        XCTAssertEqual(try orders.load().map(\.status), [.requested])
+    }
+
     func testAReceiptAPassDeliversNoLongerShowsAsBeingSent() async throws {
         try isolatePaykitStorage()
         let orders = PaykitSentRequestFile.live
