@@ -824,15 +824,22 @@ final class PaykitWalletService: Sendable {
             // Not once a sign-out or wipe ended the attempt: the entry goes with the identity.
             try? attempt.write {
                 if let signerId = try signerIds.load() {
-                    SharedSignerId.share(signerId, for: adopted.pubky)
+                    SharedRingEntry.signerId.share(signerId.hex, for: adopted.pubky)
                 }
             }
             return wallet
         } catch WalletError.NotSigner {
             // As above: the entry of a sign-in made since stays.
-            try? attempt.write { SharedSignerId.remove(for: adopted.pubky) }
+            try? attempt.write { SharedRingEntry.signerId.remove(for: adopted.pubky) }
             throw WalletError.NotSigner
         }
+    }
+
+    /// Shares the app of a pubky linked from Pubky Ring with Ring, whoever manages the pubky. A pubky made in Bitkit shares none.
+    static func shareApp(_ appId: Data, attempt: PaykitOpenAttempt, adopted: (sourceApp: String, pubky: String)?) {
+        guard let adopted, adopted.sourceApp == SharedPubkyKeychain.ringSourceApp else { return }
+        // Not once a sign-out or wipe ended the attempt: the entry goes with the identity.
+        try? attempt.write { SharedRingEntry.app.share("\(appId.hex):\(PubkySessionService.clientID)", for: adopted.pubky) }
     }
 
     /// The host of the app's wallet, which pays with `method`.
@@ -883,7 +890,7 @@ final class PaykitWalletService: Sendable {
                 signingWallet(opened.wallet, host: opened.host, publicKey: identity, store: opened.store), store: opened.store,
                 method: opened.method
             )
-            await noteOpened(opened.wallet, identity: identity)
+            await noteOpened(opened.wallet, identity: identity, adopted: adopted, attempt: attempt)
             return opened.wallet
         }
         guard let secretKeyHex = heldSecretKeyHex(adopted: adopted) else { return nil }
@@ -970,7 +977,7 @@ final class PaykitWalletService: Sendable {
                 unfinishedRestore.withLock { $0 = finishing(unfinished, attempt: attempt, signingWallet: signingWallet) }
             }
         }
-        await noteOpened(opened.wallet, identity: identity)
+        await noteOpened(opened.wallet, identity: identity, adopted: adopted, attempt: attempt)
         return opened.wallet
     }
 
@@ -986,8 +993,15 @@ final class PaykitWalletService: Sendable {
         )
     }
 
-    private static func noteOpened(_ wallet: NativeWallet, identity: String) async {
+    private static func noteOpened(
+        _ wallet: NativeWallet, identity: String, adopted: (sourceApp: String, pubky: String)?, attempt: PaykitOpenAttempt
+    ) async {
         feedReads.opened(identity: identity)
+        do {
+            try await shareApp(wallet.appId(), attempt: attempt, adopted: adopted)
+        } catch {
+            Logger.warn("Bitkit's app not shared with Pubky Ring: \(describe(error))", context: context)
+        }
         do {
             // Known from the store alone, so also without a connection.
             try await PaykitWalletPause.shared.set(wallet.paused() != nil)
