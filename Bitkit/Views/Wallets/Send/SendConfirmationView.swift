@@ -1230,6 +1230,8 @@ struct SendConfirmationView: View {
                 if plan.sendMax {
                     sats = await (try? wallet.calculateMaxSendableAmount(address: address, satsPerVByte: feeRate)) ?? sats
                 }
+                // A link opened meanwhile keeps its own amount.
+                guard app.sendStateGeneration == generation else { throw CancellationError() }
                 reviewIncreasedFee(FeeReapproval(
                     miningFeeSats: feeSats, address: address, amountSats: sats, isMaxAmount: plan.sendMax, feeRate: feeRate,
                     utxos: wallet.selectedUtxos
