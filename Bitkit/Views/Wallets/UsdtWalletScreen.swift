@@ -1,20 +1,60 @@
 import BitkitCore
 import SwiftUI
 
+/// A USDT wallet screen's send sheet, kept in the screen's route, since the app lock rebuilds the screen. Equal only to
+/// itself, so screens opened by the same link never share one.
+final class UsdtWalletSend: Hashable {
+    /// What the payment link that opened the screen asks for, until its sheet closes; empty for a send the user starts.
+    private(set) var recipient: String
+    private(set) var amount: String
+    private(set) var session = UsdtSendSession()
+
+    init(recipient: String = "", amount: String = "") {
+        self.recipient = recipient
+        self.amount = amount
+    }
+
+    /// Whether the screen shows the sheet at once: for a link still to pay, or a payment the lock covered.
+    var opensWithScreen: Bool {
+        !recipient.isEmpty || session.payment != nil
+    }
+
+    /// Asks for what `link` does, in place of the link before, which wasn't paid.
+    func open(_ link: UsdtWalletSend) {
+        recipient = link.recipient
+        amount = link.amount
+    }
+
+    /// Ends this opening once its sheet closed. The user can't close the sheet of a payment that is still being sent, but the
+    /// app lock may take it away, so such a payment stays.
+    func close() {
+        guard session.payment?.isBusy != true else { return }
+        recipient = ""
+        amount = ""
+        session = UsdtSendSession()
+    }
+
+    static func == (lhs: UsdtWalletSend, rhs: UsdtWalletSend) -> Bool {
+        lhs === rhs
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(self))
+    }
+}
+
 struct UsdtWalletScreen: View {
+    let send: UsdtWalletSend
     @Environment(UsdtWalletManager.self) private var usdt
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var navigation: NavigationViewModel
     @EnvironmentObject private var sheets: SheetViewModel
-    @State private var showSend = false
+    @State private var showSend: Bool
     @State private var selectedTransferId: String?
-    @State private var sendRecipient: String
-    @State private var sendAmount: String
 
-    init(initialRecipient: String = "", initialAmount: String = "") {
-        _sendRecipient = State(initialValue: initialRecipient)
-        _sendAmount = State(initialValue: initialAmount)
-        _showSend = State(initialValue: !initialRecipient.isEmpty)
+    init(send: UsdtWalletSend) {
+        self.send = send
+        _showSend = State(initialValue: send.opensWithScreen)
     }
 
     var body: some View {
@@ -54,8 +94,6 @@ struct UsdtWalletScreen: View {
                 Spacer()
                 HStack(spacing: 0) {
                     TabBarButton(title: t("wallet__send"), icon: "arrow-up", variant: .left) {
-                        sendRecipient = ""
-                        sendAmount = ""
                         showSend = true
                     }
                     .accessibilityIdentifier("UsdtSend")
@@ -72,17 +110,16 @@ struct UsdtWalletScreen: View {
         .padding(.horizontal, 16)
         .navigationBarHidden(true)
         .sheet(isPresented: $showSend, onDismiss: {
-            if !settings.isUsdtEnabled, !sendRecipient.isEmpty,
-               navigation.currentRoute == .usdtPayment(recipient: sendRecipient, amount: sendAmount)
-            {
+            send.close()
+            if !settings.isUsdtEnabled, navigation.currentRoute == .usdtPayment(send) {
                 navigation.navigateBack()
             }
         }) {
             Sheet(id: .send, data: SendSheetItem()) {
-                UsdtSendView(onDetails: { id in
+                UsdtSendView(session: send.session, onDetails: { id in
                     showSend = false
                     selectedTransferId = id
-                }, initialRecipient: sendRecipient, initialAmount: sendAmount)
+                }, initialRecipient: send.recipient, initialAmount: send.amount)
             }
         }
         .navigationDestination(isPresented: Binding(

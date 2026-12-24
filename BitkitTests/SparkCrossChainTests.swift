@@ -902,12 +902,13 @@ final class SparkCrossChainTests: XCTestCase {
         )
     }
 
-    private static func prepared(
+    static func prepared(
         amountIn: UInt64,
         estimatedOut: UInt64,
         fee: UInt64,
         transferFeeSats: UInt64,
-        feeMode: CrossChainFeeMode = .feesExcluded
+        feeMode: CrossChainFeeMode = .feesExcluded,
+        expiresAt: String = "2027-01-15T08:00:00Z"
     ) -> PrepareSendPaymentResponse {
         PrepareSendPaymentResponse(
             paymentMethod: .crossChainAddress(
@@ -922,7 +923,7 @@ final class SparkCrossChainTests: XCTestCase {
                 serviceFeeAssetDecimals: nil,
                 sourceTransferFeeSats: transferFeeSats,
                 feeMode: feeMode,
-                expiresAt: "2027-01-15T08:00:00Z",
+                expiresAt: expiresAt,
                 providerContext: .orchestra(quoteId: "quote-1", depositAddress: "spark1deposit", depositAmount: BInt(Int(amountIn)))
             ),
             amount: BInt(Int(amountIn)),
@@ -932,7 +933,7 @@ final class SparkCrossChainTests: XCTestCase {
         )
     }
 
-    private static func payment(
+    static func payment(
         id: String = "spark-payment",
         status: BreezSdkSpark.PaymentStatus,
         recipient: String = recipient,

@@ -139,6 +139,8 @@ final class SparkManager: ChannelFreeLightningRail {
     /// The connected wallet's Spark identity public key (hex), read once for cross-chain records.
     @ObservationIgnored private var identityPubkey: String?
     @ObservationIgnored private var crossChainSends = SparkCrossChainSendGuard()
+    /// The sheet opening of the journaled cross-chain send, let go once the send settles as unpaid.
+    @ObservationIgnored private var crossChainSendID: UUID?
 
     private init() {
         // A deposit the transfer flow sent before a relaunch shows at once, so the transfer banner opens its claim.
@@ -1773,8 +1775,9 @@ final class SparkManager: ChannelFreeLightningRail {
 
     /// Sends a cross-chain quote once. The attempt is journaled before `sendPayment` with the send's idempotency key, which
     /// Spark makes the deposit's payment id, and a send that throws is looked up in Spark's payments by it before it
-    /// counts as failed, so a deposit is found even when Orchestra's order was never saved on it.
-    func sendCrossChain(_ quote: SparkCrossChainQuote) async throws -> BreezSdkSpark.Payment {
+    /// counts as failed, so a deposit is found even when Orchestra's order was never saved on it. Another send for the
+    /// sheet opening `sendID` is refused, unless the first one surely paid nothing (see `UsdtSendAttempts`).
+    func sendCrossChain(_ quote: SparkCrossChainQuote, sendID: UUID? = nil) async throws -> BreezSdkSpark.Payment {
         guard !isExiting, !isWiping else { throw ChannelFreeRailSendRefused(reason: t("wallet__payment_failed_description")) }
         // A wipe while this send runs moves on to another wallet: its journal, guard and activity are left alone, and
         // the send ends as cancelled.
@@ -1795,6 +1798,12 @@ final class SparkManager: ChannelFreeLightningRail {
         defer {
             if isCurrent() {
                 crossChainSends.release(quoteId: quote.quoteId, mayHaveSent: mayHaveSent)
+            }
+        }
+        guard UsdtSendAttempts.shared.start(sendID) else { throw SparkCrossChainError.sentEarlier }
+        defer {
+            if !mayHaveSent {
+                UsdtSendAttempts.shared.release(sendID)
             }
         }
         let sdk = try await requireSdk()
@@ -1819,6 +1828,7 @@ final class SparkManager: ChannelFreeLightningRail {
             invoice: SparkCrossChain.paymentURI(recipient: quote.recipient, destination: quote.destination)
         )
         try Self.writePendingCrossChainSend(attempt)
+        crossChainSendID = sendID
         mayHaveSent = true
         let payment = try await Self.sendLookingUpOnFailure(
             send: {
@@ -2006,6 +2016,9 @@ final class SparkManager: ChannelFreeLightningRail {
                   generation == connectGeneration, !isWiping, let current = Self.pendingCrossChainSend,
                   current.paymentId == attempt.paymentId, current.quoteId == attempt.quoteId
             else { return }
+            if !SparkCrossChain.mayHaveDelivered(payment) {
+                UsdtSendAttempts.shared.release(crossChainSendID)
+            }
             // Its outcome was unknown when it was sent, so the next payment to its recipient is held once, unless it failed.
             if current.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
                 var hold = Self.settledUnseenHold ?? SparkCrossChainSettledHold()
@@ -2022,6 +2035,7 @@ final class SparkManager: ChannelFreeLightningRail {
         case .closeUnsent:
             Logger.info("Closed a cross-chain send Spark never listed", context: "SparkManager")
             Self.pendingCrossChainSend = nil
+            UsdtSendAttempts.shared.release(crossChainSendID)
         case .wait:
             break
         }

@@ -891,6 +891,33 @@ final class SendSheetLifecycleTests: XCTestCase {
         )])
     }
 
+    func testTheSheetCantBeDraggedAwayWhileAUsdtPaymentIsBeingSent() async throws {
+        let settings = SettingsViewModel.shared
+        let preference = settings.usdtPreference
+        addTeardownBlock { @MainActor in settings.usdtPreference = preference }
+        let (_, sheets, _, window, _) = makeHost()
+        settings.usdtPreference = .enabled
+        defer { sheets.hideSheet(reason: "Test cleanup"); window.isHidden = true; window.rootViewController = nil }
+        let recipient = "0x1111111111111111111111111111111111111111"
+        sheets.showSheet(.send, data: SendConfig(view: .usdtAddress(recipient: recipient, amount: "")))
+        let payment = UsdtSendPayment()
+        payment.entry = UsdtSendPayment.Entry(
+            initialRecipient: recipient, initialAmount: "", recipient: recipient, amount: "5", destination: .arbitrum,
+            fundingSource: .usdt, isSourcePicked: false, isMaximumAmount: false, fixedAmountRecipient: nil
+        )
+        payment.quote = UsdtQuote(bridgeProvider: nil, id: "sending", recipient: recipient, destination: .arbitrum, amount: 5_000_000,
+                                  receivedAmount: 5_000_000, maximumFee: 20, expiresAt: .max)
+        payment.isBusy = true
+        try XCTUnwrap(sheets.sendSheetItem).state.usdtSend.payment = payment
+
+        let sheet = { window.rootViewController?.presentedViewController }
+        await eventually("the sheet stays while the payment is being sent") { sheet()?.isModalInPresentation == true }
+
+        payment.isSubmitted = true
+        payment.isBusy = false
+        await eventually("the result can be dragged away") { sheet()?.isModalInPresentation == false }
+    }
+
     private func makeLnurlData() -> LnurlPayData {
         LnurlPayData(uri: "https://example.com/current", callback: "https://example.com/callback",
                      minSendable: 222_222, maxSendable: 222_222, metadataStr: "[]",

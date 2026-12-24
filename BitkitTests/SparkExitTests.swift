@@ -763,7 +763,7 @@ final class SparkExitDriverTests: XCTestCase {
         var record = SparkExitFixtures.record(phase: .running)
         record.funding[0] = .init(index: 0, address: "bcrt1qfunding", pubkey: "02ab", txid: "f0", vout: 1, valueSats: 20000)
         let old = SparkExitFixtures.recovery([SparkExitFixtures.tx("old")])
-        record.adopt(old)
+        record.adopt(old, at: .distantPast)
         record.broadcastLog = [.init(
             generation: 1,
             txid: "old",
@@ -787,7 +787,7 @@ final class SparkExitDriverTests: XCTestCase {
 
     func testRebuildThatNeedsMoreFeesAsksForFunding() async throws {
         var record = SparkExitFixtures.record(phase: .running)
-        record.adopt(SparkExitFixtures.recovery([SparkExitFixtures.tx("old")]))
+        record.adopt(SparkExitFixtures.recovery([SparkExitFixtures.tx("old")]), at: .distantPast)
         sdk.checks = [CheckRecoverFundsResponse(recovery: SparkExitFixtures.recovery([]), verdict: .redo(reason: .onChainStateDiverged))]
         sdk.recoverError = SdkError.InsufficientCpfpFunds(requiredSats: 3000, docsUrl: "")
 
@@ -851,7 +851,7 @@ final class SparkExitDriverTests: XCTestCase {
         var record = SparkExitFixtures.record(phase: .running)
         record.funding[0] = .init(index: 0, address: "bcrt1qfunding", pubkey: "02ab", txid: "f0", vout: 1, valueSats: 20000)
         let old = SparkExitFixtures.recovery([SparkExitFixtures.tx("n1", cpfp: SparkExitFixtures.parentHex)])
-        record.adopt(old)
+        record.adopt(old, at: .distantPast)
         chain.utxosByAddress["bcrt1qfunding"] = [SparkExitFixtures.utxo(SparkExitFixtures.parentTxid, value: 13000)]
         sdk.checks = [CheckRecoverFundsResponse(recovery: old, verdict: .redo(reason: .onChainStateDiverged))]
         sdk.recoverError = SdkError.InsufficientCpfpFunds(requiredSats: 15000, docsUrl: "")
@@ -866,9 +866,9 @@ final class SparkExitDriverTests: XCTestCase {
     func testChangeOfAnEarlierGenerationIsNotNewFunding() async throws {
         var record = SparkExitFixtures.record(phase: .running)
         record.funding[0] = .init(index: 0, address: "bcrt1qfunding", pubkey: "02ab", txid: "f0", vout: 1, valueSats: 20000)
-        record.adopt(SparkExitFixtures.recovery([SparkExitFixtures.tx("n1", cpfp: SparkExitFixtures.parentHex)]))
+        record.adopt(SparkExitFixtures.recovery([SparkExitFixtures.tx("n1", cpfp: SparkExitFixtures.parentHex)]), at: .distantPast)
         let second = SparkExitFixtures.recovery([SparkExitFixtures.tx("n2")])
-        record.adopt(second)
+        record.adopt(second, at: .distantPast)
         chain.utxosByAddress["bcrt1qfunding"] = [SparkExitFixtures.utxo(SparkExitFixtures.parentTxid, value: 13000)]
         sdk.checks = [CheckRecoverFundsResponse(recovery: second, verdict: .redo(reason: .onChainStateDiverged))]
         sdk.recoverError = SdkError.InsufficientCpfpFunds(requiredSats: 15000, docsUrl: "")

@@ -98,6 +98,7 @@ final class SendPresentationState {
 
     var quickPaySession = 0
     let quickPayPresentationID = UUID()
+    let usdtSend = UsdtSendSession()
     var hasValidatedAfterSync = false
     /// The node started or Savings synced while a recipient step showed, so the target that step goes on to may have
     /// been decided before it, and is validated when it opens.
@@ -120,6 +121,11 @@ final class SendPresentationState {
     var confirmSwipeHolds = 0
     var isConfirmLocked: Bool {
         confirmSwipeHolds > 0
+    }
+
+    /// The sheet can't be dragged away while a swipe runs, nor while a USDT payment is sent, until its result shows.
+    var holdsDrag: Bool {
+        isConfirmLocked || usdtSend.payment?.isBusy == true
     }
 
     /// Swipes still running, Confirm shown or not: the sync overlay can replace Confirm while a swipe's authentication
@@ -989,7 +995,7 @@ struct SendSheet: View {
                 }
         }
         .animation(.easeInOut(duration: 0.3), value: shouldShowSyncOverlay)
-        .interactiveDismissDisabled(!hwSend.canLeave || flow.isConfirmLocked)
+        .interactiveDismissDisabled(!hwSend.canLeave || flow.holdsDrag)
         .onChange(of: flow.swipeHoldsSource) { _, holds in
             // A swipe that ended under the overlay without paying hands its pending recheck back to Confirm
             if !holds {
@@ -2066,7 +2072,7 @@ struct SendSheet: View {
             )
             .id(app.sendStateGeneration)
         case let .usdt(recipient, amount):
-            UsdtSendView(onDetails: { id in
+            UsdtSendView(session: flow.usdtSend, onDetails: { id in
                 flow.usdtDetails = id
             }, onSubmitted: {
                 flow.isUsdtSubmitted = true
@@ -2081,7 +2087,7 @@ struct SendSheet: View {
             }, onClose: { sheets.hideSheet() })
                 .id(recipient)
         case let .usdtAddress(recipient, amount):
-            UsdtSendView(onDetails: { id in
+            UsdtSendView(session: flow.usdtSend, onDetails: { id in
                 flow.usdtDetails = id
             }, onSubmitted: {
                 flow.isUsdtSubmitted = true
@@ -2234,7 +2240,9 @@ struct SendSheet: View {
         defer { flow.isSubmittingPayment = false }
         let isShown = { app.ownsContactPaymentContext(context) }
         do {
-            let payment = try await PaykitSend(context: context).pay(usdt: quote, isShown: isShown, onOpen: { flow.navigationPath.append($0) })
+            let payment = try await PaykitSend(context: context).pay(
+                usdt: quote, for: flow.usdtSend, isShown: isShown, onOpen: { flow.navigationPath.append($0) }
+            )
             if isShown(), let attempt = payment.attempt {
                 app.followPayment(attemptId: attempt.attemptId, context: context)
             }

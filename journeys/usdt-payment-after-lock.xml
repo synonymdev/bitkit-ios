@@ -1,0 +1,21 @@
+<journey name="usdt payment after lock">
+  <description>
+    Verifies that a USDT payment is made once when the app locks while it is being sent or after it was submitted: after
+    the PIN the send sheet shows where that payment stands instead of a new review.
+
+    Precondition: an onboarded wallet with the app PIN enabled (Settings > Security) and a known PIN, biometrics off, USDT
+    enabled and an owned test recipient. Every step needs the local USDT fixture with owned test funds, a bundler that can
+    hold its answer to a submission, and its count of submitted operations; the standard journey environment does not
+    supply it, so report the steps as blocked without it. Never use real funds.
+  </description>
+  <actions>
+    <action>Let the bundler hold its answers. Open USDT, tap Send (id "UsdtSend"), enter the owned recipient and a small amount, continue and swipe to pay (id "GRAB" inside id "UsdtConfirm"). While the payment is being sent, send the app to the background, return and enter the PIN (id "PinPad")</action>
+    <action>Verify the review of that payment is still being sent and cannot be swiped again or left with a swipe back, and that the bundler has received one operation (the wallet may submit that same signed operation again)</action>
+    <action>Let the bundler answer. Verify the sheet shows "Payment submitted" and the bundler still has one operation. Close the sheet</action>
+    <action>Repeat with a new payment, but let the bundler answer while the PIN pad is showing. Enter the PIN and verify the sheet shows "Payment submitted" for that payment, not an amount or a review. Close the sheet and verify a new Send starts with an empty recipient</action>
+    <action>Once that payment is no longer pending, pay the same recipient the same amount from a new Send and verify it is accepted as another payment</action>
+    <action>Let the fixture refuse a payment before it is signed, and lock the app while it is being checked. Enter the PIN and verify the amount is still entered with the error, and that the payment goes out after another review and swipe</action>
+    <action>Repeat the first four steps from the Send sheet on Home with an address, with a contact and with a payment request, each paid from USDT and, where it is offered, from Spending</action>
+    <action>Open an amount-bearing USDT payment link, close its send sheet without paying, lock and unlock the app, and verify the sheet does not open again by itself. Open the link again and verify it does</action>
+  </actions>
+</journey>

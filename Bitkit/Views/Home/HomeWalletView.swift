@@ -92,7 +92,7 @@ struct HomeWalletView: View {
                 HardwareWalletsGrid(wallets: hwWalletManager.wallets, showAdditionalWallet: showsUsdt) { hwWallet in
                     navigation.navigate(.hardwareWallet(walletId: hwWallet.id))
                 } additionalWallet: {
-                    Button { navigation.navigate(.usdtWallet) } label: {
+                    Button { navigation.navigate(.usdtWallet(UsdtWalletSend())) } label: {
                         WalletBalanceContent {
                             CaptionMText("USDT", kerning: 1)
                         } icon: {
