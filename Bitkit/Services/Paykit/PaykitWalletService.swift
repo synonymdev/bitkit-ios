@@ -151,7 +151,8 @@ final class PaykitWalletService: Sendable {
     static let feedReadPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: feedReadNotification)
         .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
-    /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back.
+    /// How long a sign-out, a profile deletion or a wipe waits for the contacts' payment lists to be taken back, and for what else
+    /// waits for contacts to be sent.
     private static let listWithdrawalLimit: Duration = .seconds(3)
     /// How long the app of a deleted profile gets to leave its identity, once those are taken back. Paykit allows no more.
     static let leaveLimit: Duration = .seconds(5)
