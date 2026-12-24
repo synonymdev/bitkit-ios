@@ -27,7 +27,7 @@ final class FeeEstimatesManager: ObservableObject {
         self.now = now
     }
 
-    /// Asks for fresh rates ahead, for a payment that is about to open: the next refresh takes the answer.
+    /// Asks for fresh rates ahead, for a payment that is about to open: the next refresh takes the answer, if there is one.
     func prepareRefresh() {
         prepared = (now(), Task { await load(refresh: true) })
     }
@@ -39,8 +39,8 @@ final class FeeEstimatesManager: ObservableObject {
     func getEstimates(refresh: Bool = false) async -> FeeRates? {
         if refresh, let prepared {
             self.prepared = nil
-            if now().timeIntervalSince(prepared.at) < Self.preparedLifetime {
-                return await prepared.rates.value
+            if now().timeIntervalSince(prepared.at) < Self.preparedLifetime, let rates = await prepared.rates.value {
+                return rates
             }
         }
         return await load(refresh: refresh)
