@@ -2623,7 +2623,7 @@ final class PaykitWalletLifecycleTests: XCTestCase {
 final class PaykitWalletServiceTests: XCTestCase {
     /// A start is busy: the scene redraws many times between the wallet's news and the main thread's next turn.
     @MainActor
-    func testAViewThatRedrawsMeanwhileStillLearnsOfTheOpenedWalletItsFeedReadAndItsNewReaders() async {
+    func testAViewThatRedrawsMeanwhileStillLearnsWhatTheWalletTells() async {
         final class Model: ObservableObject {
             @Published var redraws = 0
             var received: [String] = []
@@ -2636,6 +2636,7 @@ final class PaykitWalletServiceTests: XCTestCase {
                     .onReceive(PaykitWalletService.walletOpenedPublisher) { model.received.append("opened") }
                     .onReceive(PaykitWalletService.feedReadPublisher) { model.received.append("read") }
                     .onReceive(PaykitLocksReaders.savedPublisher) { model.received.append("saved") }
+                    .onReceive(PaykitRingRemoval.removedPublisher) { model.received.append("removed") }
             }
         }
         let model = Model()
@@ -2645,7 +2646,10 @@ final class PaykitWalletServiceTests: XCTestCase {
         window.layoutIfNeeded()
         defer { window.isHidden = true }
 
-        let names = [PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification, PaykitLocksReaders.savedNotification]
+        let names = [
+            PaykitWalletService.walletOpenedNotification, PaykitWalletService.feedReadNotification, PaykitLocksReaders.savedNotification,
+            PaykitRingRemoval.removedNotification,
+        ]
         for name in names {
             NotificationCenter.default.post(name: name, object: nil)
         }
@@ -2657,7 +2661,7 @@ final class PaykitWalletServiceTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(20))
         }
 
-        XCTAssertEqual(model.received.sorted(), ["opened", "read", "saved"])
+        XCTAssertEqual(model.received.sorted(), ["opened", "read", "removed", "saved"])
     }
 
     func testAFeedReadShowsItsRequestsWhileThePublicEndpointsStillWaitForTheHomeserver() async {

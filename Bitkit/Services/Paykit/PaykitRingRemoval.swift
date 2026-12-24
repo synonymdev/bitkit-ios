@@ -10,9 +10,9 @@ enum PaykitRingRemoval {
     /// Posted when a removal is kept, and when a start finds the wallet closed by one.
     static let removedNotification = Notification.Name("PaykitRemovedByRing")
 
-    static var removedPublisher: AnyPublisher<Void, Never> {
-        NotificationCenter.default.publisher(for: removedNotification).map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
-    }
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let removedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: removedNotification)
+        .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
 
     /// Whether Ring removed this app from `pubky` and hasn't approved it again.
     static func stands(for pubky: String?, store: PaykitEnrollmentStateStore = KeychainPaykitEnrollmentStateStore()) throws -> Bool {

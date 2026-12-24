@@ -201,6 +201,16 @@ class PubkyProfileManager: ObservableObject {
         sessionSettledSubject.eraseToAnyPublisher()
     }
 
+    /// Returns once no session change is in flight.
+    private static func sessionSettled() async {
+        guard sessionMutationCount != 0 else { return }
+        var settled: AnyCancellable?
+        await withCheckedContinuation { continuation in
+            settled = sessionSettledPublisher.first().sink { _ in continuation.resume() }
+        }
+        settled?.cancel()
+    }
+
     init(
         remoteProfileResolver: @escaping RemoteProfileResolver = { try await PubkyAppProfileStore.shared.load(publicKey: $0) },
         profilePublisher: @escaping ProfilePublisher = {
@@ -510,13 +520,12 @@ class PubkyProfileManager: ObservableObject {
         isRemoved: (String) -> Bool = { (try? PaykitRingRemoval.stands(for: $0)) == true },
         endSession: @escaping @Sendable () async throws -> Void = { try await PubkyService.signOut() }
     ) async {
-        // A restore under way may still sign the pubky in.
-        while let initializationTask {
-            await initializationTask.value
+        // A restore or a session change under way may still sign the pubky in, or out.
+        while initializationTask != nil || Self.sessionMutationCount != 0 {
+            await initializationTask?.value
+            await Self.sessionSettled()
         }
-        guard isRingAdoptedIdentity, let publicKey, isRemoved(publicKey), Self.sessionMutationCount == 0,
-              (try? Self.beginSessionMutation()) != nil
-        else { return }
+        guard isRingAdoptedIdentity, let publicKey, isRemoved(publicKey), (try? Self.beginSessionMutation()) != nil else { return }
         defer { Self.endSessionMutation() }
         showRemovedByRing()
         sessionRestorationFailed = true

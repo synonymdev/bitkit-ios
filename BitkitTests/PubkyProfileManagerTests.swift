@@ -1144,6 +1144,45 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testARemovalFoundDuringASessionChangeDisconnectsAndTellsOnceItEnds() async throws {
+        try await withRingIdentity { manager, publicKey in
+            let calls = TeardownEvents()
+            let (begun, begin) = AsyncStream<Void>.makeStream()
+            let (held, end) = AsyncStream<Void>.makeStream()
+            let change = Task {
+                try await manager.adoptRingIdentity(
+                    pubky: publicKey, loadSecret: { _, _ in String(repeating: "01", count: 32) },
+                    signIn: { _ in
+                        begin.finish()
+                        for await _ in held {}
+                        throw URLError(.notConnectedToInternet)
+                    }
+                )
+            }
+            for await _ in begun {}
+            // Found by the feed, and once more by a start.
+            let disconnects = (0 ..< 2).map { _ in
+                Task { await manager.disconnectRemovedIdentity(isRemoved: { _ in true }, endSession: { calls.record("session ended") }) }
+            }
+            for _ in 0 ..< 10 {
+                await Task.yield()
+            }
+            XCTAssertEqual(manager.publicKey, publicKey, "The change goes on")
+
+            end.finish()
+            _ = await change.result
+            for disconnect in disconnects {
+                await disconnect.value
+            }
+
+            XCTAssertNil(manager.publicKey)
+            XCTAssertTrue(manager.isRemovedByRing)
+            XCTAssertTrue(manager.sessionRestorationFailed)
+            XCTAssertEqual(calls.take(), ["session ended"], "Told once")
+        }
+    }
+
+    @MainActor
     func testARestartAfterARemovalStaysDisconnectedWithoutAnotherToast() async throws {
         try await withRingIdentity { _, _ in
             let manager = PubkyProfileManager()
