@@ -243,6 +243,8 @@ actor PaykitContactLists {
     private var contacts: (keys: [String], readAt: UInt64)?
     /// Moves on when a contact is saved or removed here, so a read that began before counts for nothing.
     private(set) var contactChanges = 0
+    /// Contacts being saved here, by whether the save ended, until a pass sent their list. It needn't read the contacts for that.
+    private var added: [String: Bool] = [:]
     /// Contacts being removed from this wallet, until the first pass after that reads the contacts anew.
     private var removed: Set<String> = []
     /// Those of them whose removal ended. A pass under way may still go by contacts read before it.
@@ -301,7 +303,31 @@ actor PaykitContactLists {
         }
     }
 
-    func contactSaved(_ publicKey: String) {
+    /// The user saves a contact in `wallet`: their list is made and backed up beside the save, and goes out once that ended.
+    func contactSaving(_ publicKey: String, in wallet: PaykitContactsWallet) {
+        guard isOpen(wallet) else { return }
+        added[Self.key(publicKey)] = false
+        startPass()
+    }
+
+    /// A list made for them stays for the next save.
+    func contactNotSaved(_ publicKey: String) {
+        added[Self.key(publicKey)] = nil
+    }
+
+    func contactSaved(_ publicKey: String, in wallet: PaykitContactsWallet) {
+        if isOpen(wallet) {
+            added[Self.key(publicKey)] = true
+        }
+        contactAppeared(publicKey)
+    }
+
+    /// They may still be a contact, which only a new read of the contacts tells, and get a new list then.
+    func removalFailed(_ publicKey: String) {
+        contactAppeared(publicKey)
+    }
+
+    private func contactAppeared(_ publicKey: String) {
         removed.remove(Self.key(publicKey))
         retries[Self.key(publicKey)] = nil
         contactsChanged()
@@ -325,6 +351,7 @@ actor PaykitContactLists {
         let contact = Self.key(publicKey)
         removed.insert(contact)
         endedRemovals.remove(contact)
+        added[contact] = nil
         contactsChanged()
         if let send = sending[contact] {
             let attempt = attempt
@@ -352,6 +379,7 @@ actor PaykitContactLists {
         attempt.end()
         wallet = nil
         isPassOwed = false
+        added = [:]
         removed = []
         endedRemovals = []
         retries = [:]
@@ -445,6 +473,7 @@ actor PaykitContactLists {
         if try file.load().identity != identity {
             try file.update { $0 = PaykitContactListRecords(identity: identity) }
         }
+        try await sendFirstLists(wallet, attempt)
         removed.subtract(endedRemovals)
         endedRemovals = []
         let contacts = try await readContacts(wallet)
@@ -455,6 +484,21 @@ actor PaykitContactLists {
         try await backUpLists(of: ready, attempt)
         try await sendLists(to: ready, wallet, attempt)
         try await repeatWithdrawals(except: contacts, wallet, attempt)
+    }
+
+    /// Gives the contacts just added here their list before anything else is read. One whose save hasn't ended by the time the
+    /// list is backed up gets it in the pass that follows the save.
+    private func sendFirstLists(_ wallet: PaykitListsWallet, _ attempt: PaykitOpenAttempt) async throws {
+        let contacts = added.keys.sorted()
+        guard !contacts.isEmpty else { return }
+        let outdated = try await renewLists(contacts, waiting: [], wallet, attempt)
+        let ready = contacts.filter { !outdated.contains($0) }
+        try await backUpLists(of: ready, attempt)
+        let saved = contacts.filter { added[$0] == true }
+        for contact in saved {
+            added[contact] = nil
+        }
+        try await sendLists(to: ready.filter(saved.contains), wallet, attempt)
     }
 
     /// Gives a new list to each contact who needs one and keeps it before it is sent, so one that a crash cuts off goes out
