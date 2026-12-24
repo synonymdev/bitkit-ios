@@ -345,14 +345,24 @@ final class UsdtWalletManager {
         return endpoint
     }
 
-    func send(_ quote: UsdtQuote, submissionDeadline: PaykitPreciseInstant? = nil,
+    /// Pays `quote` once for the sheet opening `sendID` (see `UsdtSendAttempts`): another send for it is refused as
+    /// pending, unless the first one surely left no transfer.
+    func send(_ quote: UsdtQuote, sendID: UUID? = nil, submissionDeadline: PaykitPreciseInstant? = nil,
               beforeSubmission: @escaping @MainActor () async throws -> Void = {}) async throws
     {
         try beginOperation()
         defer { finishOperation() }
+        guard UsdtSendAttempts.shared.start(sendID) else { throw UsdtError.PendingTransfer }
+        var mayHaveSent = false
+        defer {
+            if !mayHaveSent {
+                UsdtSendAttempts.shared.release(sendID)
+            }
+        }
         return try await withRateLimit {
             let wallet = try await wallet()
             let credentials = try await loadCredentials()
+            mayHaveSent = true
             do {
                 let transfer = try await ServiceQueue.background(.core, wrapErrors: false) {
                     try await beforeSubmission()
@@ -366,6 +376,8 @@ final class UsdtWalletManager {
             } catch {
                 if let saved = try? await ServiceQueue.background(.core, wrapErrors: false, { try wallet.history() }) {
                     transfers = saved
+                    // Core stores a transfer before it submits it.
+                    mayHaveSent = saved.contains { $0.id == quote.id }
                 }
                 throw error
             }

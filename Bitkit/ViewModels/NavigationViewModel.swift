@@ -210,9 +210,13 @@ class NavigationViewModel: ObservableObject {
         didSet {
             if path != oldValue {
                 pathGeneration += 1
+                usdtSends = usdtSends.filter { path.contains($0.key) }
             }
         }
     }
+
+    /// The send sheets of the USDT wallet screens in `path`.
+    private var usdtSends: [Route: UsdtWalletSend] = [:]
 
     /// Changes with every change to `path`, so leaving a screen and coming back is not the same visit.
     private(set) var pathGeneration = 0
@@ -226,7 +230,27 @@ class NavigationViewModel: ObservableObject {
     }
 
     func navigate(_ route: Route) {
+        if case .usdtPayment = route {
+            // As while a send sheet shows, a link is ignored when the app lock covers the sheet of a payment that was swiped.
+            guard currentRoute.flatMap({ usdtSends[$0] })?.session.payment == nil else { return }
+            // A link opened again is a new payment.
+            usdtSends[route] = nil
+        }
         path.append(route)
+    }
+
+    /// The send sheet of the USDT wallet screen at `route`, the same one until the screen leaves `path`.
+    func usdtSend(for route: Route) -> UsdtWalletSend {
+        if let send = usdtSends[route] {
+            return send
+        }
+        let send = if case let .usdtPayment(recipient, amount) = route {
+            UsdtWalletSend(recipient: recipient, amount: amount)
+        } else {
+            UsdtWalletSend()
+        }
+        usdtSends[route] = send
+        return send
     }
 
     /// Pushes `route` only while the stack is still `expectedPath`, so a screen that awaited something before

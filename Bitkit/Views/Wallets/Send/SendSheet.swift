@@ -94,6 +94,7 @@ final class SendPresentationState {
     var rootOverride: SendRoute?
     var quickPaySession = 0
     let quickPayPresentationID = UUID()
+    let usdtSend = UsdtSendSession()
     var hasValidatedAfterSync = false
     /// The node started or Savings synced while a recipient step showed, so the target that step goes on to may have
     /// been decided before it, and is validated when it opens.
@@ -1980,7 +1981,7 @@ struct SendSheet: View {
             )
             .id(app.sendStateGeneration)
         case let .usdt(recipient, amount):
-            UsdtSendView(onDetails: { id in
+            UsdtSendView(session: flow.usdtSend, onDetails: { id in
                 flow.usdtDetails = id
             }, initialRecipient: recipient, initialAmount: amount, embedded: true, paymentContext: app.contactPaymentContext,
             sendPayment: { quote in
@@ -1991,7 +1992,9 @@ struct SendSheet: View {
                 guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
                 try await prepareIncomingPaymentRequest()
                 guard app.ownsContactPaymentContext(context) else { throw PaykitPaymentRequestError.requestUnavailable }
-                try await PaykitUsdtPaymentService.shared.send(quote, context: context, paymentTerms: paymentTerms, wallet: wallet.usdtWallet) {
+                try await PaykitUsdtPaymentService.shared.send(quote, sendID: flow.usdtSend.id, context: context, paymentTerms: paymentTerms,
+                                                               wallet: wallet.usdtWallet)
+                {
                     if let request = context.incomingPaymentRequest {
                         try await paykitPaymentRequestManager.ensurePaymentAllowed(request)
                     }
@@ -2005,7 +2008,7 @@ struct SendSheet: View {
                 }
             }, onClose: { sheets.hideSheet() })
         case let .usdtAddress(recipient, amount):
-            UsdtSendView(onDetails: { id in
+            UsdtSendView(session: flow.usdtSend, onDetails: { id in
                 flow.usdtDetails = id
             }, initialRecipient: recipient, initialAmount: amount, hosted: true,
             onReviewChange: { flow.isReviewingUsdtPayment = $0 },
