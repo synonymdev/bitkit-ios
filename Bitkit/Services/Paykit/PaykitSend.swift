@@ -100,11 +100,14 @@ struct PaykitSend {
             // Before Sent opens, whose details show it. The outcome's own handling, which does the same, can still be waiting.
             await effects.link(payment.attempt, to: context.publicKey)
         }
-        guard !isShown() else { return payment }
-        if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt) {
+        let isOpen = isShown()
+        // Send shows how a payment ended, but not that it may have been paid already.
+        if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt),
+           !isOpen || notice == .needsCheck
+        {
             await effects.notify(notice)
         }
-        return nil
+        return isOpen ? payment : nil
     }
 
     /// Whether the user reviews the payment again, also after its record kept changing until Paykit gave up. A contact that lists

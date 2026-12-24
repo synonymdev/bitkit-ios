@@ -237,6 +237,20 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.paid.map(\.recipient), ["request", "request"])
     }
 
+    /// No screen of Send says it.
+    func testAPaymentThatMayBePaidAlreadyIsToldAlsoWhileSendIsOpen() async throws {
+        host.answer = .success(PaykitPayment(result: .outcome(.uncertain(attemptId: "a1")), attempt: nil))
+        let plan = try send(request).plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain))
+
+        for isShown in [true, false] {
+            notices.withLock { $0 = [] }
+            let payment = try await send(request).pay(plan, isShown: { isShown })
+
+            XCTAssertEqual(payment != nil, isShown)
+            XCTAssertEqual(notices.withLock { $0 }, [.needsCheck], "open: \(isShown)")
+        }
+    }
+
     func testAPaymentThatEndsOnItsPendingScreenIsToldOnlyWithoutThatScreen() async throws {
         let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
         let spark = SendRoute.sparkWithdrawalPending(SparkWithdrawalAttempt(address: address, amountSats: 1500))
@@ -266,6 +280,41 @@ final class PaykitSendTests: XCTestCase {
 
                 XCTAssertEqual(notices.withLock { $0 }, told, "\(name): \(route)")
             }
+        }
+    }
+
+    /// Paykit can tell the end before the pending screen finds out, and the user close Send in between.
+    func testAnEndItsPendingScreenDidNotShowIsToldOnceSendCloses() async throws {
+        addTeardownBlock { @MainActor in ToastWindowManager.shared.hideToast() }
+        let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
+        let paid = PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil)
+        let failed = PaymentOutcome.failed(attemptId: "a1", reason: "refused")
+        let cases: [(outcome: PaymentOutcome, shown: Bool?, toast: String?)] = [
+            (paid, nil, "PaymentRequestPaidToast"), (failed, nil, "PaymentRequestFailedToast"),
+            (paid, true, nil), (failed, false, nil), (paid, false, "PaymentRequestPaidToast"),
+        ]
+
+        for (outcome, shown, toast) in cases {
+            let name = "\(outcome), shown as paid: \(String(describing: shown))"
+            ToastWindowManager.shared.hideToast()
+            notices.withLock { $0 = [] }
+            let app = AppViewModel()
+            app.contactPaymentContext = request
+            let send = send(request)
+            await send.follow(PaykitPayment(result: .outcome(.pending(attemptId: "a1")), attempt: nil), to: onchain, in: app)
+            try await send.effects.apply(outcome, payment: nil, attempt: nil, isShown: false)
+            if let shown {
+                app.showedPaymentEnd(isPaid: shown)
+            }
+            XCTAssertNil(ToastWindowManager.shared.currentToast, name)
+
+            app.resetSendState()
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, toast, name)
+            XCTAssertEqual(notices.withLock { $0 }, [], name)
+
+            ToastWindowManager.shared.hideToast()
+            app.resetSendState()
+            XCTAssertNil(ToastWindowManager.shared.currentToast, "\(name): told once")
         }
     }
 

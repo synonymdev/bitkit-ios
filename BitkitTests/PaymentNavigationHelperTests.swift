@@ -305,6 +305,12 @@ final class PaymentNavigationHelperTests: XCTestCase {
         XCTAssertNil(try openRequest(in: app).obstacle, "It opens once Send is free")
     }
 
+    func testARequestWithNoWayToPayItLeftIsCalledGone() throws {
+        let app = contactPayApp(sheets: SheetViewModel()) { _ in self.contactPayInvoice }
+        XCTAssertEqual(try openRequest(in: app, destinations: []).obstacle, .unavailable)
+        XCTAssertNil(app.contactPaymentContext, "Send stays free")
+    }
+
     /// The server of an LNURL may never answer, and nothing ends its read.
     func testARequestClosedWhileItIsReadOpensAgain() async throws {
         let decode = ContactPaymentGate()
@@ -328,9 +334,9 @@ final class PaymentNavigationHelperTests: XCTestCase {
     }
 
     private func openRequest(
-        in app: AppViewModel
+        in app: AppViewModel, destinations: [PaykitDestination]? = nil
     ) throws -> (context: ContactPaymentContext, preparation: PaymentRequestPreparation, obstacle: PaymentRequestObstacle?) {
-        let context = requestContext([destination(onchainEndpoint, contactPayAddress)])
+        let context = requestContext(destinations ?? [destination(onchainEndpoint, contactPayAddress)])
         let preparation = try PaymentRequestPreparation(request: XCTUnwrap(context.incomingPaymentRequest), identity: nil)
         return (context, preparation, preparation.claimSend(for: context, app: app))
     }

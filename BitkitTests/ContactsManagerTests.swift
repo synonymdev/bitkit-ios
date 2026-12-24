@@ -127,7 +127,19 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertTrue(other.contacts.isEmpty, "Never another identity's contacts")
     }
 
+    func testAPausedWalletThatReadsNoContactsTellsOfThePauseAtOnce() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        PaykitWalletPause.shared.set(false)
+        let host = FakeContactsHost(saved: [aliceKey])
+        await host.failReads(with: WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")))
+
+        try await makeManager(host: host, lookups: HeldProfileLookups(profiles: [:])).loadContacts(for: ownerKey)
+
+        XCTAssertTrue(PaykitWalletPause.shared.stands)
+    }
+
     func testAPausedWalletKeepsTheContactsLastListedAndIsNoError() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
         let paused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
         let host = FakeContactsHost(saved: [aliceKey, bobKey])
         let first = makeManager(host: host, lookups: HeldProfileLookups(profiles: [aliceKey: "Alice", bobKey: "Bob"]))

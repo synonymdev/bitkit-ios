@@ -408,6 +408,30 @@ final class HwFundingSignerTests: XCTestCase {
         }
     }
 
+    /// The answer can change while the payment waits for its turn on Core's queue.
+    func testAnAttemptIsCheckedAgainRightBeforeItsBroadcast() async {
+        let funding = MockHwFunding()
+        let coordinator = makeCoordinator(walletId: "trezor:wallet", funding: funding, connecting: MockHwConnecting())
+        var checks = 0
+
+        await assertThrowsAsync {
+            _ = try await coordinator.signAndBroadcast(
+                manager: HwWalletManager(), address: "bc1qtest", sats: 42000, satsPerVByte: 2,
+                beforeBroadcastAttempt: {
+                    checks += 1
+                    if checks == 2 {
+                        throw PaykitRequestsError.walletPaused
+                    }
+                }
+            )
+        } _: { error in
+            XCTAssertEqual(error as? PaykitRequestsError, .walletPaused)
+        }
+
+        XCTAssertEqual(funding.broadcastCalls, 0)
+        XCTAssertFalse(coordinator.isBroadcastUnresolved)
+    }
+
     func testHardwareSubmissionRechecksCancellationAfterAwaitedPreparation() async {
         var prepared = false
         var nativeCalls = 0
@@ -578,7 +602,7 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertEqual(funding.broadcastCalls, 2)
         XCTAssertEqual(funding.broadcastTransactions, [funding.signedTx.serializedTx, funding.signedTx.serializedTx])
         XCTAssertEqual(preparationCalls, 1)
-        XCTAssertEqual(authorizationCalls, 2)
+        XCTAssertEqual(authorizationCalls, 4, "Each attempt is checked before it is kept and right before its broadcast")
         XCTAssertEqual(completedTransactionIds, [funding.broadcastTxId])
     }
 

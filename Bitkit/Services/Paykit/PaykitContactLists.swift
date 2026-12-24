@@ -850,7 +850,10 @@ actor PaykitContactLists {
 
     /// Whether the contact ever sent a list to this app of the identity.
     nonisolated func hasSentList(_ publicKey: String) -> Bool {
-        (try? file.load())?.senders?.contains(Self.key(publicKey)) ?? false
+        guard let enrollment = try? sources.enrollment(), let records = try? file.load(), let appId = enrollment.appId,
+              records.appId == appId, PubkyPublicKeyFormat.matches(records.identity, enrollment.identity)
+        else { return false }
+        return records.senders?.contains(Self.key(publicKey)) ?? false
     }
 
     /// Whether `wallet` has the contact, by what the lists last read of its contacts.
