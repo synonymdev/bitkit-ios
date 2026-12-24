@@ -1187,8 +1187,6 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             true
         }
 
-        func flush() async throws {}
-
         func requests() async throws -> OneTimeRequestList {
             if failsReads.withLock({ $0 }) {
                 throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "not_now"))

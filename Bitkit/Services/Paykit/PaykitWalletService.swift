@@ -105,6 +105,10 @@ final class PaykitWalletService: Sendable {
     /// How long the app of a deleted profile gets to leave its identity, once those are taken back. Paykit allows no more.
     static let leaveLimit: Duration = .seconds(5)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
+    static let sendPasses = PaykitSendPasses()
+    /// Paykit starts no further message after 20 seconds, and no further swap request after another 20, so only a flush that
+    /// hangs takes longer.
+    private static let flushLimit: Duration = .seconds(300)
     private static let feedReads = PaykitFeedReads()
 
     /// The identity the open wallet made its last complete feed read under, whatever the screen showed meanwhile; nil
@@ -903,13 +907,95 @@ final class PaykitWalletService: Sendable {
     }
 
     static func runFeed(
-        _ wallet: NativeWallet, attempt: PaykitOpenAttempt, isNodeRunning: @Sendable () -> Bool = { LightningService.shared.isRunning }
+        _ wallet: NativeWallet, attempt: PaykitOpenAttempt, passes: PaykitSendPasses = sendPasses,
+        isNodeRunning: @escaping @Sendable () -> Bool = { LightningService.shared.isRunning }
     ) async {
-        if !PaykitWalletPause.shared.stands {
-            await followFeed(wallet, attempt: attempt, isNodeRunning: isNodeRunning)
+        await withTaskGroup(of: Void.self) { beside in
+            if !PaykitWalletPause.shared.stands {
+                let reads = AsyncStream<FeedRead>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let publications = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let asks = passes.start()
+                beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
+                beside.addTask { await followReads(reads.stream, of: wallet, isNodeRunning: isNodeRunning) }
+                beside.addTask { await publish(after: publications.stream, wallet, attempt: attempt) }
+                await followFeed(wallet, attempt: attempt, passes: passes) { read in
+                    if let read {
+                        reads.continuation.yield(read)
+                    }
+                    publications.continuation.yield(read != nil)
+                }
+                beside.cancelAll()
+                // The next feed doesn't join a wait on this one.
+                feedWaker.reset()
+            }
+            if PaykitWalletPause.shared.stands, !Task.isCancelled {
+                await standStill(wallet)
+            }
         }
-        if PaykitWalletPause.shared.stands, !Task.isCancelled {
-            await standStill(wallet)
+    }
+
+    /// A read of the feed that what follows it goes by.
+    private struct FeedRead {
+        let end: PaykitFeedReadEnd
+        let isReconciled: Bool
+        /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
+        let isWhole: Bool
+    }
+
+    /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought
+    /// nor the next read waits for it, and goes by the last read when several came meanwhile.
+    private static func followReads(_ reads: AsyncStream<FeedRead>, of wallet: NativeWallet, isNodeRunning: @Sendable () -> Bool) async {
+        // Once while the node runs, as a payment can't be looked up without it. Its start has the feed read again.
+        var isResumeOwed = true
+        for await read in reads {
+            let hasNode = isNodeRunning()
+            let hasResumed = await PaykitWalletRequests.shared.afterReceive(wallet, isResumeOwed: isResumeOwed && hasNode)
+            isResumeOwed = isResumeOwed && !(hasResumed && hasNode)
+            guard !Task.isCancelled else { return }
+            await PaykitWalletAllowances.shared.afterReceive(wallet)
+            guard !Task.isCancelled else { return }
+            if read.isWhole {
+                PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: read.isReconciled, isDeferred: read.end == .deferred)
+            }
+            await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
+            guard !Task.isCancelled else { return }
+        }
+    }
+
+    /// `reads` says of each read whether no more is left to read at once. Only then are the public endpoints brought up to date.
+    private static func publish(after reads: AsyncStream<Bool>, _ wallet: NativeWallet, attempt: PaykitOpenAttempt) async {
+        for await isAtEnd in reads {
+            if isAtEnd {
+                await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
+                guard !Task.isCancelled else { return }
+            }
+            do {
+                for notice in try await wallet.notices() {
+                    Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
+                }
+            } catch {
+                Logger.warn("Paykit notices not read: \(describe(error))", context: context)
+            }
+        }
+    }
+
+    /// One pass over what waits to be sent. A Paykit call goes on when its task is cancelled, so the close of the wallet, which
+    /// cancels this one, doesn't wait for it here. What it didn't send stays queued.
+    private static func sendWaiting(_ wallet: NativeWallet) async {
+        guard !PaykitWalletPause.shared.stands else { return }
+        _ = await withDeadline(flushLimit) {
+            do {
+                try await wallet.flush()
+            } catch WalletError.Closed {
+                // Closing the wallet ends it, and the next start sends what is left.
+            } catch {
+                guard !Task.isCancelled else { return }
+                Logger.warn("What waits for contacts not sent: \(describe(error))", context: context)
+                if PaykitWalletPause.shared.isTold(by: error) || isRemoved(error) {
+                    // Its next read ends the feed.
+                    feedWaker.wake()
+                }
+            }
         }
     }
 
@@ -930,8 +1016,11 @@ final class PaykitWalletService: Sendable {
         NotificationCenter.default.post(name: PaykitWalletAllowances.changedNotification, object: nil)
     }
 
-    /// Reads the feed until the wallet closes or stands still.
-    private static func followFeed(_ wallet: NativeWallet, attempt: PaykitOpenAttempt, isNodeRunning: @Sendable () -> Bool) async {
+    /// Reads the feed until the wallet closes or stands still. Only what the requests need to show right comes before they show.
+    /// `wasRead` gets nil after a read that left more to read at once.
+    private static func followFeed(
+        _ wallet: NativeWallet, attempt: PaykitOpenAttempt, passes: PaykitSendPasses, wasRead: (FeedRead?) -> Void
+    ) async {
         do {
             try PaykitBackedUpRecords().restore()
         } catch {
@@ -941,8 +1030,6 @@ final class PaykitWalletService: Sendable {
         guard !Task.isCancelled else { return }
         await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
         var hasReconciled = false
-        // Once while the node runs, as a payment can't be looked up without it. Its start has the feed read again.
-        var isResumeOwed = true
         var listingPauses = ListingPauses()
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             do {
@@ -974,21 +1061,13 @@ final class PaykitWalletService: Sendable {
                             Logger.warn("The first read of a Paykit feed not kept: \(describe(error))", context: context)
                         }
                     }
-                    let hasNode = isNodeRunning()
-                    let hasResumed = await PaykitWalletRequests.shared.afterReceive(wallet, isResumeOwed: isResumeOwed && hasNode)
-                    isResumeOwed = isResumeOwed && !(hasResumed && hasNode)
+                    await PaykitWalletRequests.shared.showRead(of: wallet)
                     guard !Task.isCancelled else { return }
-                    // Before the steps that can wait for the network, so the requests this read brought show at once.
                     feedReads.read()
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
-                    await PaykitWalletAllowances.shared.afterReceive(wallet)
-                    guard !Task.isCancelled else { return }
-                    // Not while more waits behind an event the feed stopped at: it could cancel a request.
-                    if step == .waitForMore {
-                        PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: hasReconciled, isDeferred: end == .deferred)
-                    }
-                    await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
-                    guard !Task.isCancelled else { return }
+                    wasRead(FeedRead(end: end, isReconciled: hasReconciled, isWhole: step == .waitForMore))
+                } else {
+                    wasRead(nil)
                 }
                 if [.complete, .deferred].contains(end) {
                     await PaykitContactLists.shared.afterReceive(wallet)
@@ -997,22 +1076,7 @@ final class PaykitWalletService: Sendable {
                 // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
                 await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
                 guard !Task.isCancelled else { return }
-                var flushError: Error?
-                do { try await wallet.flush() } catch { flushError = error }
-                guard !Task.isCancelled else { return }
-                if step != .readAgain {
-                    // Last, but also after a flush that failed: a withdrawal may be owed.
-                    await PaykitPublicEndpoints.shared.afterReceive(wallet, in: attempt)
-                    guard !Task.isCancelled else { return }
-                }
-                if let flushError {
-                    throw flushError
-                }
-                let notices = try await wallet.notices()
-                guard !Task.isCancelled else { return }
-                for notice in notices {
-                    Logger.info("Paykit notice \(noticeName(notice.kind)) subject=\(subjectName(notice.settlement))", context: context)
-                }
+                passes.ask()
                 if step == .readAgain {
                     // A listing that failed reports the same as one with more to read, so it isn't retried at once.
                     if !report.more {
