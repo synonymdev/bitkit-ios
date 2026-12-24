@@ -1416,17 +1416,25 @@ final class PubkySessionServiceTests: XCTestCase {
             var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
             state.appId = Data([4])
             try KeychainPaykitEnrollmentStateStore().save(state)
-            let request = PaykitSentRequest(
-                id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
-                status: .requested, appId: Data([4])
-            )
-            try PaykitSentRequestFile.live.save([request])
+            // The app of one that came back from the wallet backup isn't known.
+            let requests = [Data([4]), nil].map { appId in
+                PaykitSentRequest(
+                    id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+                    status: .requested, appId: appId
+                )
+            }
+            try PaykitSentRequestFile.live.save(requests)
             PaykitWalletPause.shared.set(isTakenOver)
 
             await PaykitWalletService.shared.deleteApp { _, _, _ in }
 
             let kept = try PaykitWalletBackupStore.keychain.current().sentRequests(of: PaykitWalletContacts.peer(identity))
-            XCTAssertEqual(kept[request.id.uuidString.lowercased()]?.object?["status"], .string(expected.rawValue), "taken over: \(isTakenOver)")
+            for request in requests {
+                XCTAssertEqual(
+                    kept[request.id.uuidString.lowercased()]?.object?["status"], .string(expected.rawValue),
+                    "taken over: \(isTakenOver), app known: \(request.appId != nil)"
+                )
+            }
             XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
         }
     }

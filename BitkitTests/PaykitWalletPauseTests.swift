@@ -84,23 +84,25 @@ final class PaykitWalletPauseTests: XCTestCase {
     }
 
     /// The leave ends the same for it, and what is backed up is the other phone's then.
-    func testAPauseOnlyTheStoreKnowsOfIsFoundBeforeTheAppLeaves() async {
+    func testAPauseNobodyToldOfYetIsFoundAsTheAppLeaves() async {
         defer {
             PaykitWalletPause.shared.set(false)
             PaykitPaymentWaits.setClosing(false)
         }
-        let answers: [(pause: Result<WalletPause?, Error>, stands: Bool)] = [
-            (.success(nil), false),
-            (.success(WalletPause(n: 2, seenAtMs: 1)), true),
-            (.failure(WalletError.Closed), true),
+        let answers: [(pause: Result<WalletPause?, Error>, outcome: LeaveOutcome, stands: Bool)] = [
+            (.success(nil), .left, false),
+            (.success(WalletPause(n: 2, seenAtMs: 1)), .left, true),
+            (.failure(WalletError.Closed), .left, true),
+            // Only the leave finds it out.
+            (.success(nil), .takenOver, true),
         ]
-        for (pause, stands) in answers {
+        for (pause, outcome, stands) in answers {
             PaykitWalletPause.shared.set(false)
-            let wallet = LeavingWallet(pause: pause)
+            let wallet = LeavingWallet(pause: pause, outcome: .success(outcome))
 
             await PaykitWalletService.operations.leave(wallet)
 
-            XCTAssertEqual(PaykitWalletPause.shared.stands, stands, "\(pause)")
+            XCTAssertEqual(PaykitWalletPause.shared.stands, stands, "\(pause), \(outcome)")
             XCTAssertEqual(wallet.calls.withLock { $0 }, ["paused", "leaveDispatch"])
         }
     }

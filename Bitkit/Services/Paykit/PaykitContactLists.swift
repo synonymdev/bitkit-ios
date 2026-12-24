@@ -439,7 +439,7 @@ actor PaykitContactLists {
     }
 
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires. The feed
-    /// that has them sent ended, so that is done here.
+    /// that has them sent ended, so that is done here, with what a payment, a request or a removed contact left to send.
     func withdrawAll(_ wallet: PaykitListsWallet) async {
         walletClosed()
         let enrollment = try? sources.enrollment()
@@ -458,12 +458,12 @@ actor PaykitContactLists {
         for contact in contacts where !Task.isCancelled && !PaykitWalletPause.shared.stands {
             await withdrawList(of: contact, wallet)
         }
-        guard hasQueued, !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
+        guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         hasQueued = false
         do {
             try await PaykitSendPasses.sendAll { try await wallet.flush() }
         } catch {
-            Logger.warn("Withdrawn payment lists not sent: \(PaykitWalletService.describe(error))", context: Self.context)
+            Logger.warn("What waits for contacts not sent before the wallet closes: \(PaykitWalletService.describe(error))", context: Self.context)
         }
     }
 
