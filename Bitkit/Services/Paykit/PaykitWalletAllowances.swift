@@ -639,7 +639,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         case .Permanent:
             true
         case let .NeedsUser(failure), let .RetryLater(failure), let .NotSent(failure):
-            ["allowance_not_resumed", "allowance_not_resumed_after_restore"].contains(failure.code())
+            failure.code() == "allowance_not_resumed_after_restore"
         default:
             false
         }
