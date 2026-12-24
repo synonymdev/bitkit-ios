@@ -391,6 +391,43 @@ final class PaykitContactPreviewTests: XCTestCase {
         XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
     }
 
+    /// The review before the link slides out first, over the link's address and its own amount.
+    func testAReviewThatSlidesOutForALinkTakesNoSwipe() async throws {
+        let stores = PaykitStoreBackups(directory: FileManager.default.temporaryDirectory)
+        let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: stores)
+        let wallet = WalletViewModel()
+        let link = OnChainInvoice(address: otherAddress, amountSatoshis: 5000, label: nil, message: nil, params: nil)
+        let app = AppViewModel(
+            sheetViewModel: sheets,
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: true, spendableOnchainBalanceSats: 1_000_000, totalLightningBalanceSats: 0,
+                        hasChannels: false, hasUsableChannels: false
+                    )
+                },
+                canSendLightning: { _ in false },
+                decodeInvoice: { _ in .onChain(invoice: link) }
+            )
+        )
+        app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 2000, label: nil, message: nil, params: nil)
+        wallet.sendAmountSats = 2000
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+
+        try await app.handleDeepLinkData("bitcoin:\(otherAddress)?amount=0.00005")
+        PaymentNavigationHelper.openPaymentSheet(
+            app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()), settings: .shared, sheetViewModel: sheets
+        )
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, otherAddress)
+        XCTAssertEqual(wallet.sendAmountSats, 2000)
+        XCTAssertNil(app.reviewedSendGeneration, "It would pay the link's address with the 2,000 sats of the review before")
+
+        await eventually("the link's review opens") { sheets.activeSheetConfiguration != nil }
+        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+    }
+
     func testAHardwareWalletIsNoLongerTheSourceOnceTheContactTakesOnlyLightning() async throws {
         let hwSend = HwSendCoordinator(walletId: "hw", retainedSends: .inMemory())
         open([way(.onchain, address, sats: 1)])

@@ -3411,7 +3411,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host()
         let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
         let sending = Task { try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: endpoints) }
-        try await Task.sleep(for: .milliseconds(20))
+        await eventually("the request goes out") { await wallet.drafts.count == 1 }
 
         try await host.followOrders(wallet)
         let order = try await sending.value
@@ -3457,7 +3457,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host()
         let endpoints = [ListEndpoint(identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
         let sending = Task { try await host.sendRequest(to: payer.publicKey, sats: 1500, note: "", expiresAt: nil, endpoints: endpoints) }
-        try await Task.sleep(for: .milliseconds(20))
+        await eventually("the request goes out") { await wallet.drafts.count == 1 }
 
         await host.ordersSettled()
 
@@ -3472,7 +3472,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await wallet.set(sendDelay: .milliseconds(100))
         let host = host()
         let paying = Task { try await host.pay(requestId, plan: lightningPlan) }
-        try await Task.sleep(for: .milliseconds(20))
+        await eventually("the payment goes out") { await wallet.calls.contains("pay") }
 
         await host.walletClosed()
 
@@ -6711,7 +6711,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
     /// The sheets with the payment sheet of `request` open, as the scene opens it.
     @MainActor
     private func sheets(showing request: OneTimeRequest, for automatic: PaykitAutomaticPayments) throws -> SheetViewModel {
-        let sheets = SheetViewModel(allowsWalletWork: { true }, automaticPayments: automatic)
+        let stores = PaykitStoreBackups(directory: FileManager.default.temporaryDirectory)
+        let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: stores, automaticPayments: automatic)
         let request = try PaykitIncomingRequest(request, payee: PaykitWalletContacts.publicKey(request.id.payee))
         sheets.showSheet(.send, data: SendConfig(view: .confirm, preparation: PaymentRequestPreparation(request: request, identity: nil)))
         return sheets

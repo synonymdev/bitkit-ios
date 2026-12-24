@@ -534,7 +534,7 @@ class AppViewModel: ObservableObject {
 
     private let lightningService: LightningService
     private let coreService: CoreService
-    private let sheetViewModel: SheetViewModel
+    let sheetViewModel: SheetViewModel
     private let navigationViewModel: NavigationViewModel
     private let scanPaymentOperations: ScanPaymentOperations
     private let usdtBalance: () -> UInt64?
