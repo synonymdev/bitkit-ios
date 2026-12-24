@@ -184,6 +184,29 @@ final class PaykitRingWalletTests: XCTestCase {
         }
     }
 
+    func testNothingInMemoryOutlivesARemovedApprovalsStore() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent("paykit-ring-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: root) }
+        let (pending, storage) = (root.appendingPathComponent("pending"), root.appendingPathComponent("paykit"))
+        for directory in [pending, storage] {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let removed = PaykitEnrollmentState(
+            reference: Data([4]), clientKey: Data(), authSecret: Data(), appId: Data([4]), identity: Self.pubky,
+            scopes: PaykitSdkEnrollmentSteps.scopes.recordKey, ringSession: "session", removedAppId: Data([4])
+        )
+        // As the marker's save does right before.
+        try PaykitRingRemoval.setStoreAside(of: removed, storage: storage, ended: root.appendingPathComponent("ended"))
+        XCTAssertFalse(fileManager.fileExists(atPath: storage.path))
+        let lists = PaykitContactListFile(url: root.appendingPathComponent("contact-lists.json"))
+        var removals = 0
+
+        try PaykitRingWallet.adoptStore(from: pending, to: storage, lists: lists, storeRemoved: { removals += 1 })
+
+        XCTAssertEqual(removals, 1)
+    }
+
     func testAWipeFailsWhileTheStoreOfASignInIsLeft() async throws {
         let fileManager = FileManager.default
         let pending = PaykitRingWallet.pendingStorage

@@ -93,9 +93,10 @@ struct PaykitStoreBackup: Codable, Equatable {
         createdAt = UInt64(now.timeIntervalSince1970 * 1000)
     }
 
-    /// Takes out what `identity` has, unless that is of another app than `appId`. False when it has nothing of that app.
-    mutating func remove(appId: Data, of identity: Data, at now: Date = Date()) -> Bool {
-        guard store(of: identity)?.appId == appId.hex else { return false }
+    /// Takes out what `identity` has of the app `appId`. False when it has nothing of that app, or a copy further on than
+    /// `cursor`, which is of another phone that took the app over.
+    mutating func remove(appId: Data, of identity: Data, readTo cursor: Cursor, at now: Date = Date()) -> Bool {
+        guard let stored = store(of: identity), stored.appId == appId.hex, stored.cursor <= cursor else { return false }
         stores[identity.hex] = nil
         createdAt = UInt64(now.timeIntervalSince1970 * 1000)
         return true
@@ -245,6 +246,17 @@ final class PaykitStoreBackups: @unchecked Sendable {
     func closed() {
         lock.withLock {
             open = nil
+        }
+    }
+
+    /// How far this phone got with the app `appId`: what the open wallet read last, or else the state it backed up last. Nil
+    /// when neither is known.
+    func position(of appId: Data) -> PaykitStoreBackup.Cursor? {
+        lock.withLock {
+            if let open, open.appId == appId {
+                return open.cursor
+            }
+            return saved.flatMap { $0.appId == appId ? $0.cursor : nil }
         }
     }
 

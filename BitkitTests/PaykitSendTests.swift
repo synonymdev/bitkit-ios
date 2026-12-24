@@ -668,6 +668,7 @@ final class PaykitSendTests: XCTestCase {
 /// Answers every payment the same and keeps what it was asked to pay.
 final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var answer: Result<PaykitPayment, Error> = .failure(PaykitRequestsError.walletUnavailable)
+    var whilePaying: () async -> Void = {}
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
@@ -685,11 +686,13 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         paid.append(("request", plan))
+        await whilePaying()
         return try answer.get()
     }
 
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         paid.append((publicKey, plan))
+        await whilePaying()
         return try answer.get()
     }
 

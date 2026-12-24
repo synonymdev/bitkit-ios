@@ -848,6 +848,24 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertTrue(requests.isEmpty)
     }
 
+    /// Its payment may still confirm, so it stays visible, but nothing more goes to a blocked contact.
+    func testAPaymentInDoubtStaysListedButIsNoLongerAskedForOnceItsPayeeIsBlocked() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try key(1)
+        await wallet.set(requests: [oneTime(payee: contact.bytes, status: .mayBePaid)])
+        // A subscription a restore holds keeps its status, and so asks for its periods.
+        await wallet.set(recurring: [recurring(status: .held, payee: contact.bytes, acceptedAt: startMs, unpaidPeriods: [day(0)])])
+        let host = host(now: { [startMs] in Date(paykitMs: startMs + 1000) })
+
+        for (blocked, isAskedFor) in [([], true), ([contact.bytes], false), ([], true)] {
+            await wallet.set(blocked: Set(blocked))
+            let requests = try await host.incomingRequests()
+            XCTAssertEqual(requests.map { $0.period != nil }, [true, false])
+            XCTAssertEqual(requests.map(\.status), [.mayBePaid, .mayBePaid])
+            XCTAssertEqual(requests.map(\.isAskedFor), [isAskedFor, isAskedFor], "Blocked: \(!isAskedFor)")
+        }
+    }
+
     func testNoSubscriptionWithABlockedContactIsListed() async throws {
         let wallet = try XCTUnwrap(wallet)
         let contact = try key(1)
