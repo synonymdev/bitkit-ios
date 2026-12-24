@@ -353,9 +353,10 @@ actor PaykitContactLists {
         startPass()
     }
 
-    /// A list made for them stays for the next save.
+    /// A list made for them stays for the next save. They may be a contact all the same, when only the answer was lost.
     func contactNotSaved(_ publicKey: String) {
         added[Self.key(publicKey)] = nil
+        contactsChanged()
         startPass()
     }
 
@@ -363,18 +364,17 @@ actor PaykitContactLists {
         if isOpen(wallet) {
             added[Self.key(publicKey)] = true
         }
-        contactAppeared(publicKey)
-    }
-
-    /// They may still be a contact, which only a new read of the contacts tells, and get a new list then.
-    func removalFailed(_ publicKey: String) {
-        contactAppeared(publicKey)
-    }
-
-    private func contactAppeared(_ publicKey: String) {
         removed.remove(Self.key(publicKey))
         retries[Self.key(publicKey)] = nil
         contactsChanged()
+        startPass()
+    }
+
+    /// They may still be a contact, which only a new read of the contacts tells, and get a new list then. A pass under way goes
+    /// by an earlier one, so they stay removed until the next.
+    func removalFailed(_ publicKey: String) {
+        retries[Self.key(publicKey)] = nil
+        removalEnded(publicKey)
         startPass()
     }
 
@@ -434,7 +434,14 @@ actor PaykitContactLists {
     /// Takes every list back before the identity leaves this device; one that doesn't go out can be paid until it expires.
     func withdrawAll(_ wallet: PaykitContactsWallet) async {
         walletClosed()
+        let enrollment = try? sources.enrollment()
         try? file.update {
+            // Those of an app of the identity that was removed since are not for this one to take back.
+            if let identity = $0.identity, PubkyPublicKeyFormat.matches(enrollment?.identity, identity),
+               let appId = enrollment?.appId, let givenBy = $0.appId, givenBy != appId
+            {
+                $0.begin(for: identity, appId: appId)
+            }
             $0.withdrawing.formUnion($0.lists.keys)
             $0.lists = [:]
         }
@@ -589,10 +596,11 @@ actor PaykitContactLists {
         var outdated = Set(due.filter { !$0.1.isStillPayable }.map(\.0)).union(known.unread)
         // Spark is about to take invoices: a list made without one would need another address right after.
         guard !due.isEmpty, rails.lightning != .connecting else { return outdated }
-        for (contact, reason) in due where !removed.contains(contact) && (areAdded || added.isEmpty) {
+        for (contact, reason) in due where isStillDue(contact, areAdded: areAdded) {
             do {
                 // First, so one that fails uses up no address.
                 let invoice = try await newInvoice(rails, attempt)
+                guard isStillDue(contact, areAdded: areAdded) else { continue }
                 if invoice == nil, reason.isStillPayable {
                     continue
                 }
@@ -621,6 +629,12 @@ actor PaykitContactLists {
         return outdated
     }
 
+    /// Whether the contact still gets a list in this pass: not once they are being removed or their save failed, nor while
+    /// another one is being added, whose list goes first.
+    private func isStillDue(_ contact: String, areAdded: Bool) -> Bool {
+        !removed.contains(contact) && (areAdded ? added[contact] != nil : added.isEmpty)
+    }
+
     /// Nil while the wallet can't take Lightning, or payers would find no way to it.
     private func newInvoice(_ rails: Rails, _ attempt: PaykitOpenAttempt) async throws -> PaykitContactListRecords.Invoice? {
         guard rails.lightning == .ready, !isUnreachable else { return nil }
@@ -628,11 +642,13 @@ actor PaykitContactLists {
         var changes: Int
         repeat {
             changes = railsChanges
+            // Right before each: the invoice may name no way in through what becomes ready while it is made.
+            let ready = await sources.rails().ready
             invoice = try await sources.newInvoice()
             try attempt.check()
+            invoice?.readyRails = ready
         } while invoice == nil && changes != railsChanges
         isUnreachable = invoice == nil
-        invoice?.readyRails = rails.ready
         return invoice
     }
 
