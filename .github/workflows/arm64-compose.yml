@@ -130,8 +130,8 @@ jobs:
             .github/native-regtest
             .github/ios-gate
           persist-credentials: false
-      - name: Short-circuit visibility checks and tune XCUITest waits
-        run: git apply --whitespace=error .ci/.github/ios-gate/performance.patch
+      - name: Apply hosted iOS gate performance and synchronization changes
+        run: git apply --whitespace=error .ci/.github/ios-gate/{performance,synchronization}.patch
       - uses: actions/checkout@v7
         with:
           repository: synonymdev/react-native-ldk

@@ -1,0 +1,96 @@
+diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
+index ba2bdba..7350e67 100644
+--- a/test/helpers/actions.ts
++++ b/test/helpers/actions.ts
+@@ -1819,26 +1819,24 @@ async function isTestIdDisplayed(testId: string): Promise<boolean> {
+     .catch(() => false);
+ }
+
+-/** The first Lightning balance can queue these Android sheets in either order. */
++/** The first Lightning balance can queue these sheets in either order. */
+ export async function dismissChannelPaymentIntros() {
+   const trigger = { triggerTimedSheet: true };
+-  if (driver.isAndroid) {
+-    const background = 'BackgroundPaymentsIntro-later';
+-    const quickPay = 'QuickpayIntro-button';
+-    try {
+-      await triggerTimedSheetUnlessPresent(background, true, quickPay);
+-    } catch (error) {
+-      // The sheet can cover HeaderMenu during the navigation tap itself.
+-      if (!(await isTestIdDisplayed(quickPay)) && !(await isTestIdDisplayed(background))) throw error;
+-    }
+-    if (await tryDismissQuickPayIntroIfVisible()) {
+-      await dismissBackgroundPaymentsTimedSheet(trigger);
+-      return;
+-    }
+-    await dismissBackgroundPaymentsTimedSheet();
+-  } else {
++  const background = driver.isAndroid
++    ? 'BackgroundPaymentsIntro-later'
++    : 'BackgroundPaymentsDescription';
++  const quickPay = driver.isAndroid ? 'QuickpayIntro-button' : 'QuickpayIntroDescription';
++  try {
++    await triggerTimedSheetUnlessPresent(background, true, quickPay);
++  } catch (error) {
++    // The sheet can cover HeaderMenu during the navigation tap itself.
++    if (!(await isTestIdDisplayed(quickPay)) && !(await isTestIdDisplayed(background))) throw error;
++  }
++  if (await tryDismissQuickPayIntroIfVisible()) {
+     await dismissBackgroundPaymentsTimedSheet(trigger);
++    return;
+   }
++  await dismissBackgroundPaymentsTimedSheet();
+   await dismissQuickPayIntro(trigger);
+ }
+
+diff --git a/test/helpers/gate-actions.ts b/test/helpers/gate-actions.ts
+index cc15972..777fee0 100644
+--- a/test/helpers/gate-actions.ts
++++ b/test/helpers/gate-actions.ts
+@@ -155,15 +155,17 @@ export async function rejectGateContinue(toast: string) {
+   await waitAndExpect({ all: [{ hidden: { id: toast } }] });
+ }
+
+-/** Observe the short auth confirmation before XCTest's post-click idle wait can outlive it. */
+ export async function authenticateGateLnurl() {
+-  const target = { id: 'LnurlAuthContinue' };
+-  const outcome = { appeared: [{ text: 'Signed In' }], timeout: 30_000 };
++  await tapForTransientFeedback('LnurlAuthContinue', 'Signed In');
++}
++
++export async function tapForTransientFeedback(id: string, text: string) {
++  const target = { id };
++  const outcome = { appeared: [{ text }], timeout: 30_000 };
+   if (!driver.isIOS) {
+     await tapAndExpect(target, outcome);
+     return;
+   }
+-  // Establish that the auth screen is ready under the original settings first.
+   await elementById(target.id).waitForDisplayed({ timeout: 30_000 });
+   await withIosTransientFeedback(() => tapAndExpect(target, outcome));
+ }
+diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
+index 90b04eb..a07d975 100644
+--- a/test/specs/send.e2e.ts
++++ b/test/specs/send.e2e.ts
+@@ -4,6 +4,7 @@ import {
+   confirmGateAction,
+   enterGateAmount,
+   continueGateRecipient,
++  tapForTransientFeedback,
+ } from '../helpers/gate-actions';
+ import { tapAndExpect } from '../helpers/outcome';
+ import { encode } from 'bip21';
+@@ -304,11 +305,9 @@ describe('@send - Send', () => {
+     await enterGateAddress(unified5, { acceptCameraPermission: false });
+     // max amount (lightning)
+
+-    await tap('AvailableAmount');
++    await tapForTransientFeedback('AvailableAmount', 'Reserve Balance');
+     await tap('ContinueAmount');
+     await expectText('4 998', { strategy: 'contains' });
+-    // expect toast about reserve balance
+-    await expectText('Reserve Balance');
+     await tap('NavigationBack');
+     // max amount (onchain)
+     await selectSendFundingSource('Savings');
