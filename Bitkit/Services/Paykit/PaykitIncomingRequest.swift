@@ -56,9 +56,9 @@ struct PaykitIncomingRequest: Identifiable {
     let manualOnly: Bool
     /// The Billing Period of a subscription it pays, always by hand; nil for a one-time request.
     let period: BillingPeriod?
-    /// Not for a period of a subscription that was canceled, or of which Paykit pays nothing. It is only listed because it
-    /// was paid or may have been.
-    let isAskedFor: Bool
+    /// Not for a period of a subscription that was canceled, or of which Paykit pays nothing, nor for a request whose record
+    /// contradicts itself or whose payee is blocked. It is only listed because it was paid or may have been.
+    private(set) var isAskedFor: Bool
     /// An Allowance may still pay it, so it doesn't open on its own.
     var awaitsAutomaticPayment = false
     /// An Allowance is paying it, so no list shows it, while a screen that was already open says so.
@@ -140,6 +140,14 @@ struct PaykitIncomingRequest: Identifiable {
         return request
     }
 
+    /// The request as shown while its payee is blocked, nil when nothing of it may still be paid.
+    func shownWhileBlocked() -> PaykitIncomingRequest? {
+        guard !isOver, status != .held else { return nil }
+        var request = self
+        request.isAskedFor = false
+        return request
+    }
+
     /// The asset the request asks for: `PaykitBitcoin.asset` or `PaykitUsdt.asset`.
     var asset: String {
         amount.asset
@@ -160,7 +168,7 @@ struct PaykitIncomingRequest: Identifiable {
         isMerchantRequest = request.label != nil
         manualOnly = request.manualOnly
         period = nil
-        isAskedFor = true
+        isAskedFor = !request.divergent
         createdAt = Date(paykitMs: request.createdAtMs)
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held

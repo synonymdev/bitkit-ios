@@ -404,6 +404,8 @@ final class PaykitOnchainRailTests: XCTestCase {
         await assertOffered(false, "Its request is gone")
         payment.requests = [payment.expired]
         await assertOffered(false, "Its request expired")
+        payment.requests = [payment.divergent]
+        await assertOffered(false, "Its request contradicts itself")
         payment.requests = [payment.request]
         attempt.releaseApproved = true
         await assertOffered(false, "Its coins are being taken back")
@@ -863,6 +865,7 @@ final class PaykitOnchainRailTests: XCTestCase {
 private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable {
     let request = InterruptedPayment.request(expiresAtMs: nil)
     let expired = InterruptedPayment.request(expiresAtMs: 1)
+    let divergent = InterruptedPayment.request(expiresAtMs: nil, isDivergent: true)
     lazy var requests = [request]
     lazy var reviewed = PaykitReviewedRequest(expiresAtMs: nil)
 
@@ -870,12 +873,12 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
         reviewed
     }
 
-    private static func request(expiresAtMs: UInt64?) -> PaykitIncomingRequest {
+    private static func request(expiresAtMs: UInt64?, isDivergent: Bool = false) -> PaykitIncomingRequest {
         let request = PaykitIncomingRequest(
             OneTimeRequest(
                 id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
                 amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: expiresAtMs,
-                status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
+                status: .open, held: nil, manualOnly: true, divergent: isDivergent, receipt: nil
             ),
             payee: "payee"
         )
