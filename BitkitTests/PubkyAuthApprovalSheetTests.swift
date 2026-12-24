@@ -1103,6 +1103,8 @@ final class PubkyAuthApprovalSheetTests: XCTestCase {
             XCTAssertFalse(pubkyAuthEndsShopLink(error))
             XCTAssertEqual(pubkyAuthApprovalFailureDescription(error), t("pubky_auth__identity_unavailable_desc"))
         }
+        XCTAssertFalse(pubkyAuthEndsShopLink(PaykitSignerRestoreUsed()))
+        XCTAssertEqual(pubkyAuthApprovalFailureDescription(PaykitSignerRestoreUsed()), t("other__try_again"))
     }
 
     /// Paykit refuses a relay that isn't public HTTPS on port 443, which bitkit-core takes.

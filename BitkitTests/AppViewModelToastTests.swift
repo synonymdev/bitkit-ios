@@ -35,6 +35,7 @@ final class AppViewModelToastTests: XCTestCase {
             MethodError.NotSubmitted(reason: "no route"),
             HomeserverError.Timeout,
             StorageError.InUse,
+            PaykitSignerRestoreUsed(),
         ]
         for error in errors {
             XCTAssertEqual(AppViewModel.toastDescription(for: error), t("other__try_again"), "\(error)")
