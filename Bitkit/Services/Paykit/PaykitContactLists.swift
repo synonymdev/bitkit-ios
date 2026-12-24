@@ -79,9 +79,10 @@ struct PaykitContactListRecords: Codable, Equatable {
         }
     }
 
-    /// Whether a contact may still hold a list `identity` gave them, which it takes back when it leaves this device.
-    func hasListsToWithdraw(of identity: String) -> Bool {
-        PubkyPublicKeyFormat.matches(self.identity, identity) && !(lists.isEmpty && withdrawing.isEmpty)
+    /// Whether a contact may still hold a list that this app of `identity` gave them, which it takes back when it leaves this
+    /// device. Older records don't name their app.
+    func hasListsToWithdraw(of identity: String, appId: Data) -> Bool {
+        PubkyPublicKeyFormat.matches(self.identity, identity) && (self.appId ?? appId) == appId && !(lists.isEmpty && withdrawing.isEmpty)
     }
 }
 
@@ -179,10 +180,15 @@ actor PaykitContactLists {
         }
 
         /// Whether the invoice is on Spark and would now go to the channels, or the other way round. At once when one of them
-        /// became ready since, else once a day, as the channels' inbound can move around the limit all the time.
+        /// became ready since, else once a day, as the channels' inbound can move around the limit all the time. One of the
+        /// channels also when another channel became ready since, as it names no way in through that one.
         func moved(_ invoice: PaykitContactListRecords.Invoice, madeAt: UInt64, now: UInt64) -> Bool {
-            guard let goesToSpark, goesToSpark != invoice.isRail else { return false }
-            return !ready.isSubset(of: invoice.readyRails ?? []) || madeAt + PaykitContactLists.railPauseSecs <= now
+            guard let goesToSpark else { return false }
+            let newlyReady = ready.subtracting(invoice.readyRails ?? [])
+            guard goesToSpark == invoice.isRail else {
+                return !newlyReady.isEmpty || madeAt + PaykitContactLists.railPauseSecs <= now
+            }
+            return !invoice.isRail && invoice.readyRails != nil && newlyReady.contains { $0 != "spark" }
         }
     }
 

@@ -546,6 +546,24 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
+    /// The invoice names no way in through a channel that came later, and the first one can be out of inbound.
+    func testAnInvoiceOfTheChannelsIsReplacedOnceWhenAnotherChannelBecameReady() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        makeInvoices(onSpark: false, ready: ["channel"])
+        await receive(lists, wallet)
+
+        var counts: [Int] = []
+        for ready in [["channel", "spark"], ["channel", "spark", "channel2"], ["channel2"], ["channel", "channel2"]] as [Set<String>] {
+            makeInvoices(onSpark: false, ready: ready)
+            await receive(lists, wallet)
+            await receive(lists, wallet)
+            await counts.append(wallet.published.count)
+        }
+
+        XCTAssertEqual(counts, [1, 2, 2, 2])
+    }
+
     func testAnInboundThatMovesAroundTheLimitReplacesAListAtMostOnceADay() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()
@@ -1821,7 +1839,7 @@ final class PaykitContactListsTests: XCTestCase {
 
         // Also after a relaunch.
         let identity = try key(99).publicKey
-        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity))
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity, appId: Data([1])))
         let relaunched = makeLists()
         for expected in [3, 3] {
             await receive(relaunched, wallet)
@@ -1834,7 +1852,7 @@ final class PaykitContactListsTests: XCTestCase {
             withdrawals = await wallet.withdrawn.count
             XCTAssertEqual(withdrawals, expected, "Nothing more once Paykit kept it")
         }
-        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity))
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: identity, appId: Data([1])))
         let published = await wallet.published
         XCTAssertEqual(published.count, 1)
     }
@@ -2037,11 +2055,11 @@ final class PaykitContactListsTests: XCTestCase {
         let lists = makeLists()
         await receive(lists, wallet)
         let given = try PaykitContactListFile(url: file).load()
-        XCTAssertTrue(try given.hasListsToWithdraw(of: key(99).publicKey))
-        XCTAssertFalse(try given.hasListsToWithdraw(of: key(98).publicKey), "Another identity's lists")
+        XCTAssertTrue(try given.hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])))
+        XCTAssertFalse(try given.hasListsToWithdraw(of: key(98).publicKey, appId: Data([1])), "Another identity's lists")
 
         await lists.withdrawAll(wallet)
-        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey))
+        XCTAssertFalse(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])))
         await lists.contactSaved(alice.publicKey, in: wallet)
         await lists.railsChanged()
         lists.nodeSynced(true)
@@ -2137,7 +2155,7 @@ final class PaykitContactListsTests: XCTestCase {
         await receive(lists, wallet)
         await wallet.failNextWithdrawals([Offline(), Offline()])
         await lists.withdrawAll(wallet)
-        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey))
+        XCTAssertTrue(try PaykitContactListFile(url: file).load().hasListsToWithdraw(of: key(99).publicKey, appId: Data([1])))
 
         // Bob was removed elsewhere meanwhile. Alice's new list takes the place of hers.
         let reopened = try makeWallet([alice])

@@ -1949,6 +1949,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.answer = answer
         }
 
+        private var begins: String?
+
+        /// The payment method begins `attemptId` for the next payments.
+        func set(begins attemptId: String?) {
+            begins = attemptId
+        }
+
         func requestDestinationPreview(id _: RequestId, options: PaymentOptions) async throws -> [ShownDestination] {
             try preview(options)
         }
@@ -2005,6 +2012,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 return PaymentResult(decision: .error(error: .NeedsUser(failure: changed)), publicFailures: [])
             }
             paid.append((payee, amount, options))
+            if let begins {
+                plans.began(attemptId: begins)
+            }
             return try answer.get()
         }
     }
@@ -2454,6 +2464,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let contact = try key(1)
         let shown = destination("btc-regtest-p2wpkh")
         let destinations = FakeDestinations([shown], plans: plans)
+        await destinations.set(begins: "a1")
         let host = host(destinations: destinations, canPayWithoutRequest: true)
         let errors: [WalletError] = [
             .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Storage(failure: .Unknown),
@@ -2670,9 +2681,41 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    /// As when a connection times out while Paykit still prepares the payment.
+    func testAPaymentWithoutAnAnswerBeforeItBeganSentNothing() async throws {
+        let request = try oneTime(payee: key(1).bytes)
+        let paid = PaymentResult(decision: .outcome(outcome: .pending(attemptId: "a1")), publicFailures: [])
+        await wallet.set(requests: [request])
+        let timeout = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer"))
+        let kept = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer", keptBatch: Data([1])))
+        for throwsIt in [false, true] {
+            for (error, result, status) in [
+                (timeout, PaykitPayResult.refused(code: "transport_no_answer"), PaykitIncomingRequest.Status.payable),
+                (.Storage(failure: .Unknown), nil, .payable), (kept, .unknown, .beingPaid),
+            ] {
+                let name = "\(error), thrown: \(throwsIt)"
+                await wallet.set(payError: throwsIt ? error : nil)
+                await wallet.set(payResult: PaymentResult(decision: .error(error: error), publicFailures: []))
+                let host = host()
+
+                let answer = try? await host.pay(request.id, plan: lightningPlan).result
+
+                XCTAssertEqual(answer, result, name)
+                let requests = try await host.incomingRequests()
+                XCTAssertEqual(requests.map(\.status), [status], name)
+                guard status == .payable else { continue }
+                await wallet.set(payError: nil)
+                await wallet.set(payResult: paid)
+                let again = try await host.pay(request.id, plan: lightningPlan).result
+                XCTAssertEqual(again, .outcome(.pending(attemptId: "a1")), name)
+            }
+        }
+    }
+
     func testAPaymentPaykitCantTellTheOutcomeOfIsNeverRefusedOrOfferedAgain() async throws {
         let request = try oneTime(payee: key(1).bytes)
         await wallet.set(requests: [request])
+        await wallet.set(begins: "a1")
         let errors: [WalletError] = [
             .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")), .Storage(failure: .Unknown),
         ]
@@ -2806,7 +2849,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             let checks = noChecks
             let host = host(effects: PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in }))
 
-            _ = try await host.pay(request.id, plan: lightningPlan)
+            _ = try? await host.pay(request.id, plan: lightningPlan)
 
             XCTAssertEqual(checks.all(), [], reason)
         }
@@ -5140,6 +5183,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     func testAPeriodsPaymentPaykitCantTellTheOutcomeOfIsNeverRefusedOrOfferedAgain() async throws {
         let start = Date().paykitMs - dayMs - dayMs / 2
         try await wallet.set(recurring: [recurring(status: .subscribed, payee: key(3).bytes, startsAt: start)])
+        await wallet.set(begins: "a1")
         let errors: [WalletError] = [
             .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown")),
             .Storage(failure: .Unknown),

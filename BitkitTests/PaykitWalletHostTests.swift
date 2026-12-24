@@ -2582,6 +2582,21 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
+    /// As when Dispatch limits the rate.
+    func testAStartIsNotMadeAgainByItselfBeforeTheServerAllowsIt() async {
+        for (asked, pause) in [(UInt64(1500), Duration.milliseconds(1500)), (10, .seconds(1))] {
+            let began = ContinuousClock.now
+            let failure = PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: asked)
+            let starts = await startsThatFail([WalletError.RetryLater(failure: failure)])
+
+            await waitUntil { await starts[0].lifecycle.wallet != nil }
+
+            XCTAssertGreaterThanOrEqual(began.duration(to: .now), pause)
+            XCTAssertEqual(starts[0].openings.events, ["wallet1", "wallet2"])
+            await starts[0].lifecycle.shutdown()
+        }
+    }
+
     func testAStartThatIsRefusedForGoodIsNotMadeAgainByItself() async throws {
         let starts = await startsThatFail([
             WalletError.UpdateRequired,
@@ -2600,6 +2615,31 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             XCTAssertEqual(wallet, "wallet2", "The next start still opens it")
             await lifecycle.shutdown()
         }
+    }
+
+    /// As when Paykit was turned off meanwhile.
+    func testAFailedStartIsNotMadeAgainByItselfOnceALaterStartFoundNothingToOpen() async throws {
+        let openings = Recorder()
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { attempt in
+                let name = openings.opening(attempt)
+                openings.record(name)
+                guard name != "wallet1" else { throw PubkyError.Transport(reason: "offline") }
+                return name == "wallet2" ? nil : name
+            },
+            close: { _ in },
+            feed: { _, _ in },
+            removeStore: {}
+        ))
+        await lifecycle.start()
+        await lifecycle.start()
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(openings.events, ["wallet1", "wallet2"])
+
+        await lifecycle.start()
+        let wallet = await lifecycle.wallet
+        XCTAssertEqual(wallet, "wallet3", "The next start still opens it")
+        await lifecycle.shutdown()
     }
 
     func testAFailedStartIsNotMadeAgainByItselfOffScreenOrAfterASignOut() async throws {
@@ -3563,6 +3603,32 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// It can bring the cancellation of a request that is still open here.
+    func testAWalletIsBehindWhileItsFeedIsBeingRead() async throws {
+        for isFeed in [true, false] {
+            let wallet = FeedWallet()
+            wallet.holdsReceives = true
+            let read = Task {
+                if isFeed {
+                    await PaykitWalletService.runFeed(wallet, attempt: PaykitOpenAttempt())
+                } else {
+                    _ = try? await wallet.catchUp()
+                }
+            }
+            try await waitUntil { wallet.receives == 1 }
+            XCTAssertTrue(PaykitWalletRequests.shared.isBehind(wallet), "feed: \(isFeed)")
+
+            wallet.release()
+            try await waitUntil { !PaykitWalletRequests.shared.isBehind(wallet) }
+            read.cancel()
+            await read.value
+
+            wallet.receiveError = URLError(.timedOut)
+            _ = try? await wallet.catchUp()
+            XCTAssertFalse(PaykitWalletRequests.shared.isBehind(wallet), "A read that failed is over too: \(isFeed)")
+        }
+    }
+
     func testAcknowledgesOnlyThroughTheLeadingHandledEvents() {
         let handled = WalletEvent(id: Data([1]), owners: [], data: .account(event: .renewalSeen))
         let alsoHandled = WalletEvent(id: Data([2]), owners: [], data: .other)
@@ -4052,6 +4118,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     var pause: WalletPause?
     /// Whether that is told only once released.
     var holdsPause = false
+    /// Whether a read of the feed ends only once released.
+    var holdsReceives = false
     var receiveError: Error?
     var events: [WalletEvent] = []
     private(set) var acknowledged: [Data] = []
@@ -4120,6 +4188,9 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     override func receive() async throws -> WalletReceiveReport {
         receives += 1
+        if holdsReceives {
+            await waitForRelease()
+        }
         if let receiveError {
             throw receiveError
         }

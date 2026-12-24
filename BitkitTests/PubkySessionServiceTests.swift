@@ -588,7 +588,7 @@ final class PubkySessionServiceTests: XCTestCase {
                 }
             }
             let lifecycle = PaykitWalletLifecycle<PaykitHomeserver>(operations: .init(
-                open: { attempt in .app(service, isWalletOpen: { attempt.isCurrent }) },
+                open: { .app(service, of: $0) },
                 close: { _ in },
                 identityLeaves: { await write($0) },
                 feed: { homeserver, _ in await write(homeserver) },
@@ -599,7 +599,8 @@ final class PubkySessionServiceTests: XCTestCase {
             let early = await refused.entries
             XCTAssertEqual(early, [], "The write waits for the session")
 
-            let closed: Void? = await withDeadline(.seconds(3)) {
+            // A sign-out and a wipe give the stored session as long as they give the server to end it.
+            let closed: Void? = await withDeadline(PubkySessionService.signOutDeadline() + .seconds(3)) {
                 switch close {
                 case "sign-out":
                     await service.beginProfileTeardown()
@@ -615,6 +616,51 @@ final class PubkySessionServiceTests: XCTestCase {
             XCTAssertNotNil(closed, close)
             let writes = await refused.entries
             XCTAssertEqual(writes.count, close == "background" ? 1 : 2, close)
+            gate.open()
+            _ = await restore.value
+        }
+    }
+
+    /// Only what the wallet of an identity that leaves still takes back, as its public payment details.
+    func testTheLastCallsOfAnIdentityThatLeavesBeforeTheRestoreUseTheStoredSession() async throws {
+        for close in ["sign-out", "wipe", "background"] {
+            try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+            let gate = Gate()
+            let imports = Count()
+            let service = PubkySessionService(backend: .stub(importSession: { secret, _ in
+                imports.add()
+                // The restore never answers.
+                if imports.value == 1 {
+                    await gate.pass()
+                }
+                return Self.grantSession(secret: secret)
+            }))
+            let restore = Task { try? await service.restorePersistedSession() }
+            await gate.waitUntilEntered()
+            let secrets = CallLog()
+            let ask: @Sendable (PaykitWalletSession) async -> Void = {
+                await secrets.record($0.secret(for: Self.rawPublicKey) ?? "none")
+            }
+            let lifecycle = PaykitWalletLifecycle<PaykitWalletSession>(operations: .init(
+                open: { PaykitWalletSession(service, of: $0) },
+                close: { await ask($0) },
+                feed: { _, _ in },
+                removeStore: {}
+            ))
+            await lifecycle.start()
+
+            switch close {
+            case "sign-out":
+                await service.beginProfileTeardown()
+                await lifecycle.shutdown(identityLeaves: true, teardown: ask)
+                await service.endProfileTeardown()
+            case "wipe": try await lifecycle.wipe()
+            default: await lifecycle.pause()
+            }
+
+            let used = await secrets.entries
+            XCTAssertEqual(Set(used), [close == "background" ? "none" : "saved-secret"], close)
+            XCTAssertEqual(imports.value, close == "background" ? 1 : 2, "Opened once for all of them: \(close)")
             gate.open()
             _ = await restore.value
         }

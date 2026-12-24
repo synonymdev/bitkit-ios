@@ -229,7 +229,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                     staysClosed()
                     return
                 }
-                try? await Task.sleep(for: pause)
+                try? await Task.sleep(for: max(pause, PaykitWalletService.pauseAsked(by: failure)))
                 pause = min(pause * 2, Self.longestRetryPause)
                 guard !Task.isCancelled else { return }
             }
@@ -363,6 +363,8 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             guard let opened = try await operations.open(attempt) else {
                 if attempt.isCurrent {
                     staysClosed()
+                    // A start that failed before isn't made again by itself either.
+                    comesBack(false)
                 }
                 await operations.nothingToOpen()
                 return

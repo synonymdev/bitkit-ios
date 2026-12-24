@@ -3113,6 +3113,47 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(rails.onchainSends.count, 2)
     }
 
+    /// Its rail has no record of such a send, which alone proves nothing.
+    func testAnOnchainPaymentTheAppEndedInBeforeItsRailWasAskedNeverSent() async throws {
+        rails.plan = savingsPlan { _ in }
+        rails.onchainResult = .failure(Unanswered())
+        _ = try? await method().pay(payment: payment(p2wpkh, payload: address))
+        let begun = try XCTUnwrap(store.history.first)
+        let asked = try [XCTUnwrap(rails.onchainSends.first?.journaled)]
+        var older = begun
+        older[0].isOnchainSendAsked = nil
+
+        for (attempts, outcome, name) in [
+            (begun, MethodOutcome.failed, "ended before"), (asked, .pending, "ended while it was asked"),
+            (older, .pending, "begun by an older version"),
+        ] {
+            let journal = PaykitMethodJournal(store: PaykitMemoryJournalStore(attempts))
+            let relaunched = PaykitWalletPaymentMethod(rails: rails, usdt: FakeUsdt(), journal: journal, now: { 1000 })
+            let found = try await relaunched.payment(attemptId: "attempt-1")
+            XCTAssertEqual(found, outcome, name)
+        }
+        XCTAssertEqual(rails.onchainSends.count, 1)
+    }
+
+    func testAnOnchainPayWhoseAttemptCantBeSavedBeforeTheSendSendsNothing() async {
+        let signed = PaykitSignedTransaction.paying([(address, 1500)])
+        for change in [PaykitMemoryJournalStore.LaterLoads.fail, .empty] {
+            for plan in [savingsPlan { _ in }, savingsPlan { $0.signedTransaction = signed }] {
+                store = PaykitMemoryJournalStore()
+                journal = PaykitMethodJournal(store: store)
+                rails.plan = plan
+                rails.onchainResult = .success(txid)
+                // The pay begins the attempt; then a full disk, or a reset, comes before the send is recorded.
+                store.makeLoads(change, after: 1)
+
+                let outcome = try? await method().pay(payment: payment(p2wpkh, payload: address))
+
+                XCTAssertEqual(outcome, change == .empty ? .failed : nil)
+            }
+        }
+        XCTAssertTrue(rails.onchainSends.isEmpty && rails.signedSends.isEmpty)
+    }
+
     func testAnOnchainSendUnderWayIsPending() async throws {
         rails.plan = PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 2, savingsFeeCapSats: 500)
         rails.onchainResult = .failure(PaykitRailInDoubt())
