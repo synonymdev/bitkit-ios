@@ -1667,8 +1667,10 @@ final class PaykitContactListsTests: XCTestCase {
         await receive(lists, wallet)
 
         let published = await wallet.published
-        XCTAssertEqual(published.map(\.recipient), [alice.bytes, bob.bytes])
-        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+        // One pass can send both, in the order of their keys.
+        XCTAssertEqual(published.count, 2)
+        XCTAssertEqual(Set(published.map(\.recipient)), [alice.bytes, bob.bytes])
+        XCTAssertEqual(Set(published.map(\.address)), ["bcrt1qlist1", "bcrt1qlist2"])
     }
 
     func testAContactAddedWhileTheOthersGetNewListsGoesBeforeTheRestOfThem() async throws {
