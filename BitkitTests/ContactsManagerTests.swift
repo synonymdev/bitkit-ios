@@ -2083,9 +2083,15 @@ final class ContactsManagerTests: XCTestCase {
         let manager = makeManager(host: FakeContactsHost(saved: []), lookups: HeldProfileLookups(profiles: [:]))
         manager.pendingImportProfile = makeProfile(publicKey: ownerKey)
         manager.pendingImportContacts = [makeContact(publicKey: aliceKey)]
-        XCTAssertTrue(manager.completePendingImport())
+        let token = manager.importGeneration
+        XCTAssertTrue(manager.completePendingImport(token: token))
         XCTAssertFalse(manager.hasPendingImport)
-        XCTAssertFalse(manager.completePendingImport(), "An import that finishes after the user left must not pull them away")
+        XCTAssertFalse(manager.completePendingImport(token: token), "An import that finishes after the user left must not pull them away")
+
+        manager.pendingImportProfile = makeProfile(publicKey: ownerKey)
+        manager.pendingImportContacts = [makeContact(publicKey: aliceKey)]
+        XCTAssertFalse(manager.completePendingImport(token: token), "An earlier import must not complete the one that replaced it")
+        XCTAssertTrue(manager.hasPendingImport)
     }
 
     // MARK: - Validation
