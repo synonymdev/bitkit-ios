@@ -489,7 +489,7 @@ class SheetViewModel: ObservableObject {
             return ReceiveSheetItem(id: config.presentationID, initialRoute: initialRoute, hardwareWalletId: receiveConfig?.hardwareWalletId)
         }
         set {
-            if newValue == nil {
+            if newValue == nil, activeSheetConfiguration?.id == .receive {
                 activeSheetConfiguration = nil
             }
         }

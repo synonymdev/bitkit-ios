@@ -6,6 +6,14 @@ import XCTest
 
 @MainActor
 final class SendSheetLifecycleTests: XCTestCase {
+    private func waitForSendSetup(_ sheets: SheetViewModel, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while sheets.activeSheetConfiguration?.sendState?.didStartSetup != true, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(sheets.activeSheetConfiguration?.sendState?.didStartSetup == true)
+    }
+
     func testScannerReplacementPreservesLnurlConfirmation() async throws {
         let (app, sheets, prompt, window, _) = makeHost()
         defer {
@@ -26,7 +34,7 @@ final class SendSheetLifecycleTests: XCTestCase {
         )
         app.selectedWalletToPayFrom = .lightning
         sheets.showSheet(.send, data: SendConfig(view: .lnurlPayConfirm))
-        try await Task.sleep(for: .seconds(2))
+        try await waitForSendSetup(sheets, timeout: .seconds(2))
         XCTAssertEqual(app.lnurlPayData?.minSendable, 222_538, "The retiring send must not clear the replacement scan")
         sheets.hideSheet(reason: "Close replacement")
         try await Task.sleep(for: .seconds(1))
