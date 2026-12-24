@@ -1259,8 +1259,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             let (wallet, sheets, setup) = (ControlledSendWallet(operation: .fee), SheetViewModel(), SendConfirmationTestSetup())
             sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
             var opened: Task<Void, Error>?
+            let generation = app.sendStateGeneration
+            setup.ownsSend = { app.sendStateGeneration == generation }
             if isBeingDecodedAtTheSwipe {
-                let generation = app.sendStateGeneration
                 opened = Task { try await app.handleDeepLinkData(link) }
                 await eventually("the link takes Send over") { app.sendStateGeneration != generation }
             } else {
@@ -1285,15 +1286,13 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             let window = host(app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup)
             defer { close(window) }
 
-            let deadline = ContinuousClock.now + .seconds(3)
-            while path.isEmpty, wallet.payments.isEmpty, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            await eventually("the payment ends") { setup.endedRuns == 1 }
 
             isDecoded = true
             try await opened?.value
             XCTAssertEqual(setup.pinChecks.count, isBeingDecodedAtTheSwipe ? 0 : 1, link)
             XCTAssertEqual(wallet.payments, [], "Only a swipe on the link's own review pays it")
+            XCTAssertEqual(path, [], "The link's review opens, not a failure")
             let shownLink = app.scannedLightningInvoice?.bolt11 ?? app.scannedOnchainInvoice.map { _ in "bitcoin:link" }
             XCTAssertEqual(shownLink, link, "It is still there to review")
         }
@@ -1342,7 +1341,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                     if !isRunning {
                         setup?.endedRuns += 1
                     }
-                }
+                },
+                ownsSend: { setup?.ownsSend() != false }
             )
         }
         let confirmation = SetupObservingConfirmation(setup: setup, makeConfirmation: makeConfirmation)
@@ -1496,6 +1496,7 @@ private final class SendConfirmationTestSetup {
     /// Whether the payment task was cancelled at each PIN request.
     var pinChecks: [Bool] = []
     var answerPin: () async -> Bool = { false }
+    var ownsSend: () -> Bool = { true }
     @ObservationIgnored var endedRuns = 0
 }
 

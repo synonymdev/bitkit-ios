@@ -220,6 +220,8 @@ struct LnurlPayConfirm: View {
             defer { swipeLock.end() }
             try await submitPayment()
         } catch is CancellationError {
+            // The review of the link that took Send over opens instead.
+            guard ownsSend() else { return }
             navigationPath.append(.failure(SendFailureContext(
                 error: CancellationError(),
                 retryRoute: .lnurlPayConfirm,
@@ -274,6 +276,8 @@ struct LnurlPayConfirm: View {
                 // User confirmed, continue with authentication if needed
             }
         }
+        // A link opened meanwhile is authorized on its own review.
+        try app.ensurePaysReviewed(of: reviewedGeneration)
 
         // Check if authentication is required for payments
         if settings.requirePinForPayments && settings.pinEnabled {
@@ -321,6 +325,7 @@ struct LnurlPayConfirm: View {
         let amountMsats = lnurlPayData.callbackAmountMsats(userSats: reviewedAmount)
         let contactPaymentContext = app.contactPaymentContext
         let incomingPaymentRequest = contactPaymentContext?.incomingPaymentRequest
+        let generation = app.sendStateGeneration
         let paymentTerms = app.paykitPaymentTerms
         let paymentActivity = PaykitPaymentActivity.shared.begin()
         defer { PaykitPaymentActivity.shared.end(paymentActivity) }
@@ -409,7 +414,8 @@ struct LnurlPayConfirm: View {
                 await PaykitPaymentProofService.shared.cancelPreparation(incomingPaymentRequest)
             }
             await contactPaymentContext?.resolvePrivatePaymentListConsumption(privatePaymentListOutcome)
-            return
+            // Resets the swipe of a review that a link replaced.
+            guard app.sendStateGeneration == generation else { throw CancellationError() }
         } catch {
             if let lightningPaymentHash {
                 if incomingPaymentRequest != nil, !lightningPaymentSubmitted {

@@ -135,7 +135,7 @@ final class LnurlPayConfirmTests: XCTestCase {
         XCTAssertFalse(flow.isSubmittingPayment)
     }
 
-    func testALinkOpenedDuringThePinWaitsForItsOwnSwipe() async throws {
+    func testALinkOpenedDuringThePinWaitsForItsOwnSwipe() async {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let settings = SettingsViewModel.shared
@@ -170,6 +170,8 @@ final class LnurlPayConfirmTests: XCTestCase {
         app.selectedWalletToPayFrom = .lightning
         let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
         var paid: [String?] = []
+        var hasEnded = false
+        let generation = app.sendStateGeneration
         let view = LnurlPayConfirm(
             navigationPath: Binding(get: { flow.navigationPath }, set: { flow.navigationPath = $0 }),
             isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
@@ -181,7 +183,9 @@ final class LnurlPayConfirmTests: XCTestCase {
                 paid.append(app.lnurlPayData?.uri)
                 throw CancellationError()
             },
-            routingCacheResetAttempted: false
+            routingCacheResetAttempted: false,
+            onRunChange: { hasEnded = !$0 },
+            ownsSend: { app.sendStateGeneration == generation }
         )
         .environment(PaykitPaymentRequestManager())
         .environmentObject(app)
@@ -195,11 +199,8 @@ final class LnurlPayConfirmTests: XCTestCase {
         window.makeKeyAndVisible()
         defer { window.isHidden = true; window.rootViewController = nil }
 
-        let deadline = ContinuousClock.now + .seconds(3)
-        while flow.navigationPath.isEmpty, paid.isEmpty, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-
+        await eventually("the payment ends") { hasEnded }
+        XCTAssertEqual(flow.navigationPath, [], "The link's review opens, not a failure")
         XCTAssertEqual(paid, [], "Only a swipe on the link's own review pays it")
         XCTAssertEqual(app.lnurlPayData?.uri, "https://example.com/link", "It is still there to review")
     }
