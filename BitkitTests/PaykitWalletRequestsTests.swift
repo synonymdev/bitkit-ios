@@ -1441,9 +1441,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    private func report(more: Bool = false) -> WalletReceiveReport {
+    private func report(more: Bool = false, events: [WalletEvent] = []) -> WalletReceiveReport {
         WalletReceiveReport(
-            generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, events: [], applied: [],
+            generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, events: events, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
             certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
             divergent: [], appRecordOwed: nil
@@ -1492,6 +1492,73 @@ final class PaykitWalletRequestsTests: XCTestCase {
         try await assertShown([.payable, .payable], [.activeRecurring, .proposed], "what Paykit says")
         let paid = await wallet.allowancePayCalls.count
         XCTAssertEqual(paid, 0, "The user declined it")
+    }
+
+    /// Paykit drops what it kept once the server refuses it for good, and the payer can then still accept or go on.
+    func testASentSubscriptionWhoseCancelPaykitKeptIsCanceledUntilNothingWaitsAndThenAsItsRecordSays() async throws {
+        let kept = WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1])))
+        let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+        let records: [(PayeeStatus, StoppedBy?, PaykitSentRequest.Status)] = [
+            (.requested, nil, .requested), (.accepted, nil, .accepted), (.rejected, .payer, .declined), (.cancelled, .payee, .cancelled),
+        ]
+        for (status, stoppedBy, expected) in records {
+            for isRestarted in [false, true] {
+                let name = "\(status), restarted: \(isRestarted)"
+                var sent = sentOrder()
+                sent.frequency = .monthly
+                await start(sent, .requested)
+                let wallet = try XCTUnwrap(wallet)
+                let record = payee(1, hash: sent.requestHash, status: status, stoppedBy: stoppedBy, recurring: true)
+                await wallet.set(activity: [[record]])
+                await wallet.set(cancelSentError: kept)
+                var host = host()
+                func read(_ report: WalletReceiveReport) async {
+                    _ = await host.reading(wallet) { report }
+                    await host.afterReceive(wallet)
+                }
+                await read(report())
+
+                _ = try await host.reading(wallet) {
+                    try await host.cancelSentRequest(sent.id)
+                    return report()
+                }
+                await host.afterReceive(wallet)
+                XCTAssertEqual(orders.saved.map(\.status), [.cancelled], "a read that began before, \(name)")
+                if isRestarted {
+                    host = self.host()
+                }
+                await read(report(more: true))
+                XCTAssertEqual(orders.saved.map(\.status), [.cancelled], "more to read, \(name)")
+                await read(report(events: [waiting]))
+                XCTAssertEqual(orders.saved.map(\.status), [.cancelled], "it still waits, \(name)")
+
+                await read(report())
+                XCTAssertEqual(orders.saved.map(\.status), [expected], name)
+            }
+        }
+    }
+
+    func testASentSubscriptionOpenAgainAfterAKeptCancelCanBeCanceledAgain() async throws {
+        var sent = sentOrder()
+        sent.frequency = .monthly
+        await start(sent, .requested)
+        let wallet = try XCTUnwrap(wallet)
+        await wallet.set(activity: [[payee(1, hash: sent.requestHash, status: .requested, recurring: true)]])
+        let host = host()
+        func read() async {
+            _ = await host.reading(wallet) { report() }
+            await host.afterReceive(wallet)
+        }
+        await wallet.set(cancelSentError: .OutcomeUnknown(failure: PaykitFakeFailure(code: "outcome_unknown", keptBatch: Data([1]))))
+        try await host.cancelSentRequest(sent.id)
+        await read()
+        XCTAssertEqual(orders.saved.map(\.status), [.requested])
+
+        await wallet.set(cancelSentError: nil)
+        try await host.cancelSentRequest(sent.id)
+        await read()
+
+        XCTAssertEqual(orders.saved.map(\.status), [.cancelled], "Its record may be older than the cancel that went out")
     }
 
     func testWhatThisWalletDoesItselfAsksForABackupOfTheStore() async throws {

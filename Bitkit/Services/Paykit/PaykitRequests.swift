@@ -131,6 +131,10 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// whether the request was paid.
     var stopReason: String?
 
+    /// Whether Paykit kept the cancel that ended it, to send it later. The server can still refuse that for good, so its record
+    /// decides once nothing waits any more.
+    var isCancelKept: Bool?
+
     /// Whether the send ended, or the app was closed, before anything said that the request went out.
     var isSendUnclear: Bool {
         status == .sending && requestHash == nil

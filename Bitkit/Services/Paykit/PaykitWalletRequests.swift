@@ -264,6 +264,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var failedAttempts: Set<String> = []
     /// Requests the user ended whose end Paykit kept: their records call them open until a read of the whole feed.
     private var keptEnds: Set<RequestId> = []
+    /// Orders whose cancel Paykit kept, until a whole read of the feed that began after it.
+    private var keptCancels: Set<UUID> = []
     /// What the payment of each attempt is known by, from Paykit checking its proof until its receipt is kept.
     private var verifiedPayments: [String: [String]] = [:]
     /// When each receipt was first asked for again, by the record it is in.
@@ -1171,7 +1173,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { reviewedRequests.filter { $0.key.request == id }.compactMap { $0.value() } }.forEach { $0.close() }
         try await orderWork {
             let wallet = try await openWallet()
-            try await ending(id) { try await answer(wallet) }
+            if try await ending({ try await answer(wallet) }) {
+                lock.withLock { _ = keptEnds.insert(id) }
+                automaticPayments().leaveToUser(id)
+            }
         }
         notifyChanged()
         // As after an acceptance.
@@ -1190,16 +1195,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Ends a request, a received one with its `id`. One whose end Paykit kept counts as ended too, as the user would else end it
-    /// a second time.
-    private func ending(_ id: RequestId? = nil, _ call: () async throws -> String) async throws {
+    /// Ends a request, and tells whether Paykit kept that to send it later. The request counts as ended then too, as the user would
+    /// else end it a second time.
+    private func ending(_ call: () async throws -> String) async throws -> Bool {
         do {
             _ = try await sending(call)
+            return false
         } catch where PaykitWalletService.isKept(error) {
             Logger.warn("Paykit ends a request at its next read of the feed: \(PaykitWalletService.describe(error))", context: Self.context)
-            guard let id else { return }
-            lock.withLock { _ = keptEnds.insert(id) }
-            automaticPayments().leaveToUser(id)
+            return true
         }
     }
 
@@ -1474,13 +1478,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             undecided = try await decideUnclearSends(wallet)
             try await followOrders(wallet)
         }
+        var isKept = false
         if let record = try order(id)?.record {
-            try await ending { try await wallet.cancelSentRequest(record: record, reason: nil) }
+            isKept = try await ending { try await wallet.cancelSentRequest(record: record, reason: nil) }
         } else if !undecided.contains(id) {
             // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
             throw PaykitRequestsError.unknownRequest
         }
-        try setCancelled(id)
+        try setCancelled(id, isKept: isKept)
         notifyChanged()
     }
 
@@ -1511,9 +1516,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// Runs `read`, a `receive` of the wallet, and notes how far it read.
     func reading(_ wallet: PaykitRequestsWallet, _ read: () async throws -> WalletReceiveReport) async rethrows -> WalletReceiveReport {
         let id = ObjectIdentifier(wallet as AnyObject)
-        let ended = lock.withLock {
+        let (ended, cancelled) = lock.withLock {
             readsUnderWay[id, default: 0] += 1
-            return keptEnds
+            return (keptEnds, keptCancels)
         }
         defer {
             lock.withLock {
@@ -1526,6 +1531,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         noteRead(wallet, end: end)
         if [.complete, .deferred].contains(end) {
             lock.withLock { keptEnds.subtract(ended) }
+        }
+        if end == .complete {
+            lock.withLock { keptCancels.subtract(cancelled) }
         }
         return report
     }
@@ -1710,11 +1718,25 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { usdtTransfers[attemptId] = payment }
     }
 
-    private func setCancelled(_ id: UUID) throws {
+    /// `isKept` when Paykit still has to send the cancel.
+    private func setCancelled(_ id: UUID, isKept: Bool = false) throws {
+        if isKept {
+            // First, so the last read doesn't count for it.
+            lock.withLock { _ = keptCancels.insert(id) }
+        }
         try mutateOrders { orders in
             if let index = orders.firstIndex(where: { $0.id == id }) {
                 orders[index].status = .cancelled
+                orders[index].isCancelKept = isKept ? true : nil
             }
+        }
+    }
+
+    /// The orders whose kept cancel went out or was refused by now, so their records say how they stand.
+    private func decidedCancels(_ wallet: PaykitRequestsWallet) throws -> Set<UUID> {
+        try lock.withLock {
+            guard isWholeRead(of: wallet) else { return [] }
+            return try Set(orders.load().filter { $0.isCancelKept == true }.map(\.id)).subtracting(keptCancels)
         }
     }
 
@@ -1755,6 +1777,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             paidRequests = []
             failedAttempts = []
             keptEnds = []
+            keptCancels = []
             receiptsAskedAt = [:]
             verifiedPayments = [:]
             usdtTransfers = [:]
@@ -1933,6 +1956,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
+        // Before the records, so those are at least as new.
+        let decided = try decidedCancels(wallet)
         let records = try await ownActivity(wallet).records
         var changed = false
         var isTold = false
@@ -1971,7 +1996,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 let wasSending = orders[index].status == .sending
                 if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
                     orders[index].record = record.record
-                    orders[index].status = Self.status(record, current: orders[index].status)
+                    if decided.contains(orders[index].id) {
+                        orders[index].isCancelKept = nil
+                        orders[index].status = .requested
+                    }
+                    if orders[index].isCancelKept != true {
+                        orders[index].status = Self.status(record, current: orders[index].status)
+                    }
                     orders[index].stopReason = PaykitPaymentReference.stopReason(record.stopReason)
                     if record.recurring {
                         orders[index].paidPeriods = record.periods.filter(\.credited).map { .init($0.billingPeriod) }
