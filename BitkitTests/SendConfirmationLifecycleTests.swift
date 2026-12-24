@@ -1103,6 +1103,151 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertTrue(isSubmittingPayment, "The original payment owns the retained submission flag")
     }
 
+    func testALinkOpenedDuringThePinWaitsForItsOwnSwipe() async throws {
+        try await assertALinkWaitsForItsOwnSwipe(isBeingDecodedAtTheSwipe: false)
+    }
+
+    /// Nothing is shown to swipe for until the link is decoded.
+    func testALinkBeingDecodedAtTheSwipeWaitsForItsOwn() async throws {
+        try await assertALinkWaitsForItsOwnSwipe(isBeingDecodedAtTheSwipe: true)
+    }
+
+    func testAPaymentThatEndsKeepsTheAmountOfTheLinkOpenedMeanwhile() {
+        let (app, wallet) = (AppViewModel(), WalletViewModel())
+        let paid = app.sendStateGeneration
+
+        SendConfirmationView.showSentAmount(1500, of: paid, app: app, wallet: wallet)
+        XCTAssertEqual(wallet.sendAmountSats, 1500)
+
+        app.resetSendState()
+        wallet.sendAmountSats = 7000
+        SendConfirmationView.showSentAmount(1500, of: paid, app: app, wallet: wallet)
+        XCTAssertEqual(wallet.sendAmountSats, 7000)
+    }
+
+    /// The review before the link slides out first, over the link's address and its own amount.
+    func testAReviewThatSlidesOutForALinkTakesNoSwipe() async throws {
+        let (sheets, wallet) = (SheetViewModel(), WalletViewModel())
+        let address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+        let link = OnChainInvoice(address: address, amountSatoshis: 5000, label: nil, message: nil, params: nil)
+        let app = AppViewModel(
+            sheetViewModel: sheets,
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: true, spendableOnchainBalanceSats: 1_000_000, totalLightningBalanceSats: 0,
+                        hasChannels: false, hasUsableChannels: false
+                    )
+                },
+                canSendLightning: { _ in false },
+                decodeInvoice: { _ in .onChain(invoice: link) }
+            )
+        )
+        app.scannedOnchainInvoice = invoice
+        wallet.sendAmountSats = 2000
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+
+        try await app.handleDeepLinkData("bitcoin:\(address)?amount=0.00005")
+        PaymentNavigationHelper.openPaymentSheet(
+            app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()), settings: .shared, sheetViewModel: sheets
+        )
+        XCTAssertEqual(app.scannedOnchainInvoice?.address, address)
+        XCTAssertEqual(wallet.sendAmountSats, 2000)
+        XCTAssertNil(app.reviewedSendGeneration, "It would pay the link's address with the 2,000 sats of the review before")
+
+        await eventually("the link's review opens") { sheets.activeSheetConfiguration != nil }
+        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+    }
+
+    private func assertALinkWaitsForItsOwnSwipe(isBeingDecodedAtTheSwipe: Bool) async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = true
+        settings.requirePinForPayments = true
+        settings.useBiometrics = false
+        settings.coinSelectionMethod = .autopilot
+        func lightning(_ bolt11: String, sats: UInt64) -> LightningInvoice {
+            LightningInvoice(
+                bolt11: bolt11, paymentHash: Data(repeating: 9, count: 32), amountSatoshis: sats, timestampSeconds: 0, expirySeconds: 0,
+                isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+            )
+        }
+        // An invoice without an amount would go out with the amount of the send before, and so would the address.
+        let links: [(link: String, payment: BitkitCore.Scanner)] = [
+            ("lnbcrt-link", .lightning(invoice: lightning("lnbcrt-link", sats: 0))),
+            ("bitcoin:link", .onChain(invoice: OnChainInvoice(
+                address: "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk", amountSatoshis: 7000, label: nil, message: nil, params: nil
+            ))),
+        ]
+        for (link, payment) in links {
+            var isDecoded = !isBeingDecodedAtTheSwipe
+            let app = AppViewModel(
+                sheetViewModel: SheetViewModel(),
+                navigationViewModel: NavigationViewModel(),
+                scanPaymentOperations: ScanPaymentOperations(
+                    state: {
+                        ScanPaymentState(
+                            isNodeRunning: true, spendableOnchainBalanceSats: 1_000_000, totalLightningBalanceSats: 1_000_000,
+                            hasChannels: true, hasUsableChannels: true
+                        )
+                    },
+                    canSendLightning: { _ in true },
+                    decodeInvoice: { _ in
+                        while !isDecoded {
+                            await Task.yield()
+                        }
+                        return payment
+                    }
+                )
+            )
+            let (wallet, sheets, setup) = (ControlledSendWallet(operation: .fee), SheetViewModel(), SendConfirmationTestSetup())
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            var opened: Task<Void, Error>?
+            if isBeingDecodedAtTheSwipe {
+                let generation = app.sendStateGeneration
+                opened = Task { try await app.handleDeepLinkData(link) }
+                await eventually("the link takes Send over") { app.sendStateGeneration != generation }
+            } else {
+                app.scannedLightningInvoice = lightning("test-invoice", sats: 6007)
+            }
+            // It goes out without a swipe, by the same steps as after one.
+            app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkytest", isInitialSubscriptionPayment: true)
+            app.selectedWalletToPayFrom = .lightning
+            (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
+            (wallet.totalLightningSats, wallet.totalOnchainSats) = (1_000_000, 1_000_000)
+            setup.isPending = false
+            setup.answerPin = {
+                isDecoded = true
+                do {
+                    try await (opened ?? Task { try await app.handleDeepLinkData(link) }).value
+                } catch {
+                    XCTFail("\(link): \(error)")
+                }
+                return true
+            }
+            var path: [SendRoute] = []
+            let window = host(app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup)
+            defer { close(window) }
+
+            let deadline = ContinuousClock.now + .seconds(3)
+            while path.isEmpty, wallet.payments.isEmpty, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+
+            isDecoded = true
+            try await opened?.value
+            XCTAssertEqual(setup.pinChecks.count, isBeingDecodedAtTheSwipe ? 0 : 1, link)
+            XCTAssertEqual(wallet.payments, [], "Only a swipe on the link's own review pays it")
+            let shownLink = app.scannedLightningInvoice?.bolt11 ?? app.scannedOnchainInvoice.map { _ in "bitcoin:link" }
+            XCTAssertEqual(shownLink, link, "It is still there to review")
+        }
+    }
+
     private func host(
         app: AppViewModel,
         wallet: WalletViewModel,
@@ -1130,7 +1275,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                         return false
                     }
                     setup.pinChecks.append(Task.isCancelled)
-                    return false
+                    return await setup.answerPin()
                 },
                 prepareIncomingPaymentRequest: {
                     XCTFail("Preparing confirmation must not submit a payment request")
@@ -1294,6 +1439,7 @@ private final class SendConfirmationTestSetup {
     var isPending = true
     /// Whether the payment task was cancelled at each PIN request.
     var pinChecks: [Bool] = []
+    var answerPin: () async -> Bool = { false }
 }
 
 private struct SendConfirmationNavigationHost<Content: View>: View {
@@ -1394,6 +1540,8 @@ private final class ControlledSendWallet: WalletViewModel {
     private(set) var selectedAlgorithm: CoinSelectionAlgorithm?
     var feeUtxos: [SpendableUtxo]?
     private(set) var routingAmounts: [UInt64?] = []
+    /// The invoices and addresses paid, each with the amount it was paid with.
+    private(set) var payments: [String] = []
 
     init(operation: Operation, fails: Bool = false, failsFeeCalculation: Bool = false, suspendsResumedPreparation: Bool = false) {
         self.operation = operation
@@ -1458,6 +1606,36 @@ private final class ControlledSendWallet: WalletViewModel {
     override func refreshRoutingFeeEstimate(bolt11: String, amountSats: UInt64?) async {
         routingAmounts.append(amountSats)
         routingFeeEstimateSats = 10
+    }
+
+    override func sendWithTimeout(
+        bolt11: String,
+        sats: UInt64? = nil,
+        timeoutSeconds: TimeInterval = 10,
+        paymentDeadline: PaykitPreciseInstant? = nil,
+        recheckBeforeSubmission: @escaping () async throws -> Void = {},
+        afterListening: (@MainActor (String) -> Void)? = nil,
+        onTimeout: (@MainActor (String) -> Void)? = nil
+    ) async throws -> SettledLightningPayment {
+        payments.append("\(bolt11) \(sendAmountSats ?? 0)")
+        throw CancellationError()
+    }
+
+    override func send(
+        address: String,
+        sats: UInt64,
+        isMaxAmount: Bool = false,
+        requestId: PaykitPaymentRequest.ID? = nil,
+        paymentIdentity: String? = nil,
+        followupContext: OnchainSendFollowupContext? = nil,
+        reviewedMiningFeeSats: UInt64? = nil,
+        reapprovedCandidateTxid: String? = nil,
+        paymentDeadline: PaykitPreciseInstant? = nil,
+        beforeBroadcastAttempt: () async throws -> Void = {},
+        onPreDispatchFailure: (Error) async throws -> Void = { _ in }
+    ) async throws -> OnchainSendResult {
+        payments.append("\(address) \(sats)")
+        throw CancellationError()
     }
 
     func resume() {

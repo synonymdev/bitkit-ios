@@ -251,6 +251,7 @@ struct LnurlPayConfirm: View {
     }
 
     private func authorizeAndPerformPayment() async throws {
+        guard let reviewedGeneration = app.reviewedSendGeneration else { throw CancellationError() }
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100 {
             let sats: UInt64 = if let invoice = app.scannedLightningInvoice {
@@ -294,6 +295,7 @@ struct LnurlPayConfirm: View {
             }
         }
 
+        try app.ensurePaysReviewed(of: reviewedGeneration)
         try await performPayment()
     }
 

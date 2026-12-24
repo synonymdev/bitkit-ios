@@ -1136,6 +1136,7 @@ struct SendConfirmationView: View {
 
     private func submitPayment(isAutomatic: Bool = false) async throws {
         guard !isSubmittingPayment else { return }
+        guard let reviewedGeneration = app.reviewedSendGeneration else { throw CancellationError() }
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
         guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,
@@ -1238,6 +1239,8 @@ struct SendConfirmationView: View {
                 }
             }
         }
+
+        try app.ensurePaysReviewed(of: reviewedGeneration)
 
         if requiresManualConfirmation(isAutomatic: isAutomatic) {
             showManualConfirmation(reason: "hardware wallet")
@@ -2105,11 +2108,19 @@ struct SendConfirmationView: View {
         }
     }
 
+    /// Pending and Sent read the amount from the wallet. So does the review of a link opened while `generation` was being paid,
+    /// which keeps its own.
+    static func showSentAmount(_ sats: UInt64, of generation: UUID, app: AppViewModel, wallet: WalletViewModel) {
+        guard app.sendStateGeneration == generation else { return }
+        wallet.sendAmountSats = sats
+    }
+
     private func performPayment(isAutomatic: Bool, reviewedFeeSats: UInt64) async throws {
         let paymentActivity = PaykitPaymentActivity.shared.begin()
         defer { PaykitPaymentActivity.shared.end(paymentActivity) }
         isSubmittingPayment = true
         defer { isSubmittingPayment = false }
+        let generation = app.sendStateGeneration
         var createdMetadataPaymentId: String? = nil
         let contactPaymentContext = app.contactPaymentContext
         let contactPublicKey = contactPaymentContext?.publicKey
@@ -2404,7 +2415,7 @@ struct SendConfirmationView: View {
                 }
 
                 // The accepted attempt owns the original amount and metadata during local resume.
-                wallet.sendAmountSats = savedActivity?.value ?? amount
+                Self.showSentAmount(savedActivity?.value ?? amount, of: generation, app: app, wallet: wallet)
 
                 Logger.info("Onchain send result txid: \(txid)")
 

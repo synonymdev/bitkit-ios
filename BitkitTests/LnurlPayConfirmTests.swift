@@ -135,6 +135,75 @@ final class LnurlPayConfirmTests: XCTestCase {
         XCTAssertFalse(flow.isSubmittingPayment)
     }
 
+    func testALinkOpenedDuringThePinWaitsForItsOwnSwipe() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let previousPinEnabled = settings.pinEnabled
+        defer { settings.pinEnabled = previousPinEnabled }
+        settings.pinEnabled = true
+        settings.requirePinForPayments = true
+        settings.useBiometrics = false
+        func data(_ uri: String) -> LnurlPayData {
+            LnurlPayData(
+                uri: uri, callback: "https://example.com/callback", minSendable: 222_000, maxSendable: 222_000,
+                metadataStr: "[]", commentAllowed: nil, allowsNostr: false, nostrPubkey: nil
+            )
+        }
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: true, spendableOnchainBalanceSats: 0, totalLightningBalanceSats: 1_000_000,
+                        hasChannels: true, hasUsableChannels: true
+                    )
+                },
+                canSendLightning: { _ in true },
+                decodeInvoice: { .lnurlPay(data: data($0)) }
+            )
+        )
+        // It goes out without a swipe, by the same steps as after one.
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "test-contact", isInitialSubscriptionPayment: true)
+        app.lnurlPayData = data("https://example.com/pay")
+        app.selectedWalletToPayFrom = .lightning
+        let flow = SendPresentationState(initialRoute: .lnurlPayConfirm)
+        var paid: [String?] = []
+        let view = LnurlPayConfirm(
+            navigationPath: Binding(get: { flow.navigationPath }, set: { flow.navigationPath = $0 }),
+            isSubmittingPayment: Binding(get: { flow.isSubmittingPayment }, set: { flow.isSubmittingPayment = $0 }),
+            requestPinCheck: {
+                do { try await app.handleDeepLinkData("https://example.com/link") } catch { XCTFail("\(error)") }
+                return true
+            },
+            prepareIncomingPaymentRequest: {
+                paid.append(app.lnurlPayData?.uri)
+                throw CancellationError()
+            },
+            routingCacheResetAttempted: false
+        )
+        .environment(PaykitPaymentRequestManager())
+        .environmentObject(app)
+        .environmentObject(WalletViewModel())
+        .environmentObject(SheetViewModel())
+        .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+        .environmentObject(settings)
+        .environmentObject(ContactsManager())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: view)
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while flow.navigationPath.isEmpty, paid.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(paid, [], "Only a swipe on the link's own review pays it")
+        XCTAssertEqual(app.lnurlPayData?.uri, "https://example.com/link", "It is still there to review")
+    }
+
     func testAmountScreenSurvivesContextResetDuringDismissal() async {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")

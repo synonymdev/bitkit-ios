@@ -1705,6 +1705,18 @@ extension AppViewModel {
         paykitUsesUsdt || scannedLightningInvoice != nil || scannedOnchainInvoice != nil || lnurlPayData != nil
     }
 
+    /// The send a swipe on the review now shown is for. A link takes Send over before its payment is decoded, and until then the
+    /// review has none. Nor does one that slides out for the link's: Send holds the link's payment with the amount before it.
+    var reviewedSendGeneration: UUID? {
+        hasSendPaymentTarget && !sheetViewModel.isReplacingSheet ? sendStateGeneration : nil
+    }
+
+    /// For after a payment's warnings and authentication: a link opened meanwhile may have replaced the send of `generation`. What
+    /// is shown now gets its own swipe, so this one is reset.
+    func ensurePaysReviewed(of generation: UUID) throws {
+        guard sendStateGeneration == generation else { throw CancellationError() }
+    }
+
     func resetSendState(preservingContactPaymentContext: Bool = false, ownerID: UUID? = nil) {
         sendStateOwnerID = ownerID
         sendStateGeneration = UUID()
