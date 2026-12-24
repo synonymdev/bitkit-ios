@@ -1399,7 +1399,6 @@
 "contacts__edit_title" = "Modifier le contact";
 "contacts__edit_notes_label" = "NOTES";
 "contacts__edit_bio_placeholder" = "Courte note sur ce contact.";
-"contacts__edit_public_note" = "Veuillez noter que les informations des contacts sont stockées dans des fichiers publics. Les modifications apportées à un contact dans Bitkit ne mettront pas à jour son profil.";
 "contacts__edit_saved" = "Contact mis à jour";
 "contacts__edit_error" = "Échec de l'enregistrement du contact";
 "contacts__error_saving" = "Échec de l'enregistrement des modifications";

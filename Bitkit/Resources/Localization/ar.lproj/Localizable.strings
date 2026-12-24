@@ -1198,7 +1198,6 @@
 "contacts__edit_title" = "تعديل جهة الاتصال";
 "contacts__edit_notes_label" = "ملاحظات";
 "contacts__edit_bio_placeholder" = "ملاحظة قصيرة عن جهة الاتصال هذه.";
-"contacts__edit_public_note" = "يرجى ملاحظة أن معلومات جهات الاتصال مخزنة في ملفات عامة. التغييرات التي تجريها على جهة اتصال في Bitkit لن تحدّث ملفها الشخصي.";
 "contacts__edit_saved" = "تم تحديث جهة الاتصال";
 "contacts__edit_error" = "فشل حفظ جهة الاتصال";
 "contacts__error_saving" = "فشل حفظ التغييرات";

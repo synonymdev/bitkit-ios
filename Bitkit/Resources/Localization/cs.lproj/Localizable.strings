@@ -1388,7 +1388,6 @@
 "contacts__edit_title" = "Upravit kontakt";
 "contacts__edit_notes_label" = "POZNÁMKY";
 "contacts__edit_bio_placeholder" = "Krátká poznámka o tomto kontaktu.";
-"contacts__edit_public_note" = "Upozorňujeme, že informace o kontaktech jsou uloženy ve veřejných souborech. Změny kontaktu provedené v Bitkitu neaktualizují jeho profil.";
 "contacts__edit_saved" = "Kontakt aktualizován";
 "contacts__edit_error" = "Kontakt se nepodařilo uložit";
 "contacts__error_saving" = "Změny se nepodařilo uložit";

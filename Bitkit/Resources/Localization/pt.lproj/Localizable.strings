@@ -1193,7 +1193,6 @@
 "contacts__edit_title" = "Editar contacto";
 "contacts__edit_notes_label" = "NOTAS";
 "contacts__edit_bio_placeholder" = "Nota breve sobre este contacto.";
-"contacts__edit_public_note" = "Tenha em atenção que as informações dos contactos são guardadas em ficheiros públicos. As alterações que fizer a um contacto na Bitkit não atualizam o perfil dele.";
 "contacts__edit_saved" = "Contacto atualizado";
 "contacts__edit_error" = "Falha ao guardar contacto";
 "contacts__error_saving" = "Falha ao guardar alterações";

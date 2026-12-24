@@ -3,7 +3,8 @@ import CryptoKit
 import ImageIO
 import SwiftUI
 
-/// Loads and displays an image from a `pubky://` URI using Paykit's Pubky file fetch.
+/// Loads and displays an image from a `pubky://` URI using Paykit's Pubky file fetch, or a contact's photo by its reference
+/// from `ContactPhotos`.
 /// Handles the Pubky file indirection: the URI may point to a JSON metadata object
 /// with a `src` field containing the actual blob URI.
 struct PubkyImage: View {
@@ -74,6 +75,7 @@ struct PubkyImage: View {
     nonisolated static func loadImageOffMain(
         uri: String,
         cache: PubkyImageCache = .shared,
+        contactPhoto: @escaping @Sendable (_ reference: String) async throws -> Data = { try await ContactPhotos.shared.photo($0) },
         fetchFile: @escaping @Sendable (_ uri: String, _ maxBytes: UInt64) async throws -> Data = {
             try await PubkyService.fetchFile(uri: $0, maxBytes: $1)
         }
@@ -87,6 +89,11 @@ struct PubkyImage: View {
         }
 
         do {
+            if ContactPhotos.isReference(uri) {
+                let image = try await PubkyImageDecoder.image(from: contactPhoto(uri))
+                cache.store(image, data: nil, for: uri, generation: cacheGeneration)
+                return image
+            }
             let data = try await fetchFile(uri, PubkyImagePolicy.maxDownloadBytes)
             let blobData = try await resolveImageData(data, originalUri: uri, fetchFile: fetchFile)
 
@@ -274,12 +281,14 @@ final class PubkyImageCache: @unchecked Sendable {
         return clearGeneration
     }
 
-    /// Drops the write, in memory and on disk, when `clear()` ran after `generation` was captured.
-    func store(_ image: UIImage, data: Data, for uri: String, generation: UInt64) {
-        guard data.count <= maxFileBytes else { return }
+    /// Drops the write, in memory and on disk, when `clear()` ran after `generation` was captured. Without `data`, the image
+    /// stays in memory only.
+    func store(_ image: UIImage, data: Data?, for uri: String, generation: UInt64) {
+        guard data.map({ $0.count <= maxFileBytes }) ?? true else { return }
 
         storeInMemory(image, for: uri, generation: generation)
 
+        guard let data else { return }
         diskQueue.async { [self] in
             guard generation == self.generation else { return }
             let path = diskPath(for: uri)

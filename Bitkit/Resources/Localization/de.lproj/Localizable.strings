@@ -1386,7 +1386,6 @@
 "contacts__edit_title" = "Kontakt bearbeiten";
 "contacts__edit_notes_label" = "NOTIZEN";
 "contacts__edit_bio_placeholder" = "Kurze Notiz zu diesem Kontakt.";
-"contacts__edit_public_note" = "Bitte beachte, dass Kontaktinformationen in öffentlichen Dateien gespeichert werden. Änderungen, die du in Bitkit an einem Kontakt vornimmst, aktualisieren nicht dessen Profil.";
 "contacts__edit_saved" = "Kontakt aktualisiert";
 "contacts__edit_error" = "Kontakt konnte nicht gespeichert werden";
 "contacts__error_saving" = "Änderungen konnten nicht gespeichert werden";

@@ -1390,7 +1390,6 @@
 "contacts__edit_title" = "Изменить Контакт";
 "contacts__edit_notes_label" = "ЗАМЕТКИ";
 "contacts__edit_bio_placeholder" = "Короткая заметка об этом контакте.";
-"contacts__edit_public_note" = "Обратите внимание: данные контактов хранятся в публичных файлах. Изменения контакта в Bitkit не обновят его профиль.";
 "contacts__edit_saved" = "Контакт обновлён";
 "contacts__edit_error" = "Не удалось сохранить контакт";
 "contacts__error_saving" = "Не удалось сохранить изменения";

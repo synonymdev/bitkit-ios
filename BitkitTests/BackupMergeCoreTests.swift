@@ -678,6 +678,54 @@ final class BackupMergeCoreTests: XCTestCase {
         await service.stopObservingBackups()
     }
 
+    func testAContactsPhotoFollowsItsEditIntoTheBackupAndTheLaterEditOfTwoPhonesDecidesWhichOneStays() async throws {
+        let keys = [
+            ContactEdits.key, ContactEdits.olderKey, RingContacts.key, DeletedContacts.key, "pubky_profile_identity", "contactPhotosInBackup",
+        ]
+        snapshotAppDefaults(keys)
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        UserDefaults.standard.set("pubkyme", forKey: "pubky_profile_identity")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let server = DigestStore()
+        let photoServer = PhotoServer()
+        photoServer.metadata = { await server.value(BackupCategory.metadata.rawValue) }
+        let photos = photoServer.photos(directory: directory, defaults: .standard)
+        let service = try digestService(
+            defaults: isolatedDefaults(UUID().uuidString), server: server, backsUpAppData: true, contactPhotos: photos
+        )
+        let profile = { PubkyProfileData(name: "Alice", bio: "", image: $0, links: [], tags: []) }
+        let mine = ContactPhotos.reference(to: Data("mine".utf8))
+        try photos.save(Data("mine".utf8)) { ContactEdits().save(profile($0), of: "pubkyalice", by: "pubkyme", now: Date(timeIntervalSince1970: 1)) }
+
+        photoServer.isDown = true
+        let failed = await service.triggerBackup(category: .metadata)
+        XCTAssertEqual(failed, .temporarilyUnavailable)
+        XCTAssertTrue(service.getBackupStatus(category: .metadata).isRequired, "The photo is still to come")
+        let written = await server.value(BackupCategory.metadata.rawValue)
+        let edits = try JSONDecoder().decode(MetadataBackupV1.self, from: XCTUnwrap(written)).pubkyContactEdits
+        XCTAssertEqual(edits?["pubkyme"]?["pubkyalice"]?.profile.image, mine, "The edits are backed up without waiting for it")
+
+        photoServer.isDown = false
+        let retried = await service.triggerBackup(category: .metadata)
+        XCTAssertEqual(retried, .completed)
+        XCTAssertEqual(photoServer.entries, [mine: Data("mine".utf8)])
+
+        let theirs = ContactPhotos.reference(to: Data("theirs".utf8))
+        photoServer.entries[theirs] = Data("theirs".utf8)
+        try await server.replaceKeepingVersion(key: BackupCategory.metadata.rawValue, value: metadataCopy(
+            [], createdAt: 5, edits: ["pubkyme": ["pubkyalice": PubkyContactEdit(profile: profile(theirs), updatedAt: 2000)]]
+        ))
+        let merged = await service.triggerBackup(category: .metadata)
+
+        XCTAssertEqual(merged, .completed)
+        XCTAssertEqual(ContactEdits().all["pubkyme"]?["pubkyalice"]?.profile.image, theirs)
+        XCTAssertEqual(photoServer.entries, [theirs: Data("theirs".utf8)])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+        service.setWiping(true)
+        await service.stopObservingBackups()
+    }
+
     func testTheContactsOfBothPhonesHardwarePaymentsStayInTheBackup() async throws {
         snapshotAppDefaults(hwContactKeys)
         hwContactKeys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
@@ -1009,13 +1057,16 @@ final class BackupMergeCoreTests: XCTestCase {
     /// A service on `defaults` whose merged calls follow the VSS client's rule against `server`: a stored copy merges
     /// unless its digest is the one this phone saved, whatever its version.
     /// `backsUpAppData` writes the app's own metadata snapshot rather than one with only the tag rows.
-    private func digestService(defaults: UserDefaults, server: DigestStore, backsUpAppData: Bool = false) -> BackupService {
+    private func digestService(
+        defaults: UserDefaults, server: DigestStore, backsUpAppData: Bool = false, contactPhotos: ContactPhotos = .shared
+    ) -> BackupService {
         BackupService(
             defaults: defaults,
             backupData: backsUpAppData ? nil : { [self] category in
                 guard category == .metadata else { return Data() }
                 return try await metadataCopy(Bitkit.CoreService.shared.activity.getAllPreActivityMetadata(), createdAt: 2)
             },
+            contactPhotos: contactPhotos,
             uploadBackup: { _, _ in },
             putMerged: { key, seen, merge, build in
                 if let stored = await server.copy(key), stored.digest != seen.digest {

@@ -127,6 +127,8 @@ struct ContactEdit {
     let imageUrl: String?
     let links: [PubkyProfileLink]
     let tags: [String]
+    /// A photo just picked, which takes the place of `imageUrl`.
+    var photo: Data?
 }
 
 // MARK: - ContactsManager
@@ -193,6 +195,7 @@ class ContactsManager: ObservableObject {
     /// count is the one it started with, so one queued before a removal writes nothing even once the contact is added back.
     private var contactRemovals: [String: Int] = [:]
     private let contactsHost: any PaykitContactsHost
+    private let contactPhotos: ContactPhotos
     private let deletedContacts: DeletedContacts
     private let contactEdits = ContactEdits()
     private let rememberedContacts = RememberedContacts()
@@ -211,6 +214,7 @@ class ContactsManager: ObservableObject {
 
     init(
         contactsHost: any PaykitContactsHost = PaykitWalletContacts.shared,
+        contactPhotos: ContactPhotos = .shared,
         deletedContacts: DeletedContacts = DeletedContacts(),
         fetchFollows: @escaping @Sendable (String) async throws -> [String] = { try await PubkyService.getContacts(publicKey: $0) },
         fetchRemoteProfile: @escaping @Sendable (String) async throws -> PubkyProfile? = ContactsManager.fetchRemoteContactProfile,
@@ -228,6 +232,7 @@ class ContactsManager: ObservableObject {
         self.isPaykitUIEnabled = isPaykitUIEnabled
         self.walletStarts = walletStarts ?? .shared
         self.contactsHost = contactsHost
+        self.contactPhotos = contactPhotos
         self.deletedContacts = deletedContacts
         self.fetchFollows = fetchFollows
         self.fetchRemoteProfile = fetchRemoteProfile
@@ -1035,14 +1040,13 @@ class ContactsManager: ObservableObject {
 
     /// Saves an edit made on a contact's edit screen once the lookup of a profile the row is still waiting for is done, so
     /// the save keeps the bio, links and avatar that lookup finds. `makeEdit` runs only then and returns the fields to
-    /// save, such as by filling the form again from the row and uploading a new avatar. Returns the saved profile.
+    /// save, such as by filling the form again from the row. Returns the saved profile.
     ///
     /// An edit belongs to the session Save was tapped in, bound before it waits for anything. Once `isSessionCurrent` is
     /// false, or a reset or another owner's load has run, it stops quietly and returns nil: `makeEdit` does not run, or its
-    /// result or error is dropped, and it writes no edit and reports no error. The lookup or upload it waits for
-    /// can finish after a sign-out, and the next identity may have saved a contact with the same key. `expectedIdentity` is
-    /// the pubky signed in when Save was tapped; the edit is dropped just as quietly unless it is still signed in when the
-    /// edit is written, or when `makeEdit` throws `identityChanged` for an avatar upload refused the same way.
+    /// result or error is dropped, and it writes no edit and reports no error. The lookup it waits for can finish after a
+    /// sign-out, and the next identity may have saved a contact with the same key. `expectedIdentity` is the pubky signed in
+    /// when Save was tapped; the edit is dropped just as quietly unless it is still signed in when the edit is written.
     func saveContactEdit(
         publicKey: String,
         expectedIdentity: String,
@@ -1051,7 +1055,7 @@ class ContactsManager: ObservableObject {
     ) async throws -> PubkyProfile? {
         // In line with the contact's tag changes: a change queued while this saves applies over it, and neither is lost.
         let key = Self.contactKey(for: publicKey)
-        // An edit of a contact removed, or removed while it runs, is dropped before its upload and after it.
+        // An edit of a contact removed, or removed while it runs, is dropped before `makeEdit` and after it.
         guard let isListed = listedCheck(key) else { return nil }
         let isCurrent = sessionCheck(isSessionCurrent)
         let isLive: @MainActor () -> Bool = { isCurrent() && isListed() }
@@ -1066,21 +1070,19 @@ class ContactsManager: ObservableObject {
         let edit: ContactEdit
         do {
             edit = try await makeEdit()
-        } catch PubkyServiceError.identityChanged {
-            Logger.info("Dropped a contact edit whose avatar upload was for an identity that is no longer signed in", context: "ContactsManager")
-            return nil
         } catch {
             guard isLive() else { return nil }
             throw error
         }
         guard isListed() else { return nil }
-        return await updateContact(
+        return try await updateContact(
             publicKey: publicKey,
             name: edit.name,
             bio: edit.bio,
             imageUrl: edit.imageUrl,
             links: edit.links,
             tags: edit.tags,
+            photo: edit.photo,
             expectedIdentity: expectedIdentity,
             isListed: isListed,
             isCurrent: isCurrent
@@ -1108,16 +1110,17 @@ class ContactsManager: ObservableObject {
         imageUrl: String?,
         links: [PubkyProfileLink],
         tags: [String],
+        photo: Data? = nil,
         expectedIdentity: String,
         isListed: @MainActor () -> Bool,
         isCurrent: @MainActor () -> Bool
-    ) async -> PubkyProfile? {
+    ) async throws -> PubkyProfile? {
         guard let prefixedKey = PubkyPublicKeyFormat.normalized(publicKey) else { return nil }
 
         let contactData = PubkyProfileData(
             name: name,
             bio: bio,
-            image: imageUrl,
+            image: photo.map(ContactPhotos.reference) ?? imageUrl,
             links: links.map { PubkyProfileData.Link(label: $0.label, url: $0.url) },
             tags: tags
         )
@@ -1136,7 +1139,14 @@ class ContactsManager: ObservableObject {
             Logger.info("Dropped a contact update for a removed contact", context: "ContactsManager")
             return nil
         }
-        contactEdits.save(contactData, of: prefixedKey, by: expectedIdentity, now: currentDate())
+        let saveEdit = { [contactEdits, currentDate] in
+            contactEdits.save(contactData, of: prefixedKey, by: expectedIdentity, now: currentDate())
+        }
+        if let photo {
+            try contactPhotos.save(photo) { _ in saveEdit() }
+        } else {
+            saveEdit()
+        }
 
         let updatedProfile = contactData.toProfile(publicKey: prefixedKey)
         if let index = contacts.firstIndex(where: { $0.publicKey == prefixedKey }) {
@@ -1177,7 +1187,7 @@ class ContactsManager: ObservableObject {
             guard isCurrent(), isListed(), !Task.isCancelled else { return }
             let latest = contactEdits.edits(of: expectedIdentity)[key]?.profile.toProfile(publicKey: key)
                 ?? contacts.first(where: { $0.publicKey == key })?.profile ?? shownProfile
-            await updateContact(
+            try await updateContact(
                 publicKey: publicKey,
                 name: latest.name,
                 bio: latest.bio,
