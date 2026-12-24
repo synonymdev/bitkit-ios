@@ -45,6 +45,7 @@ final class ContactPhotosTests: XCTestCase {
 
     func testAFailedUploadIsTriedAgainAndOnlyAChangeAsksTheServer() async throws {
         let phone = try makePhone()
+        phone.checkAgain(after: Data("{}".utf8))
         try await phone.backUp {}
         XCTAssertEqual(server.requests, [], "Without a photo there is nothing to ask for")
         let photo = Data("photo".utf8)
@@ -99,7 +100,7 @@ final class ContactPhotosTests: XCTestCase {
         XCTAssertEqual(server.entries.count, 4, "Without the stored edits nothing says that a photo is unused")
 
         try save(Data("mine".utf8), of: bob, on: phone)
-        phone.checkAgain()
+        phone.checkAgain(after: Data("{}".utf8))
         server.metadata = { Data(#"{"pubkyContactEdits":{"me":{"bob":{"profile":{"image":"\#(theirs)"}}}}}"#.utf8) }
         try await phone.backUp {}
 
@@ -113,10 +114,32 @@ final class ContactPhotosTests: XCTestCase {
         try await phone.backUp {}
         server.entries = [:]
 
-        phone.checkAgain()
+        phone.checkAgain(after: Data("{}".utf8))
         try await phone.backUp {}
 
         XCTAssertEqual(server.entries, [reference: Data("photo".utf8)])
+    }
+
+    func testAPhotoGoesFromTheBackupAlsoWhenNoBackupEndedBeforeItsContactWasDeleted() async throws {
+        let phone = try makePhone()
+        let reference = try save(Data("photo".utf8), of: alice, on: phone)
+        do {
+            try await phone.backUp {
+                if !server.entries.isEmpty {
+                    throw CancellationError()
+                }
+            }
+            XCTFail("expected the interruption")
+        } catch is CancellationError {}
+        XCTAssertEqual(Array(server.entries.keys), [reference], "It was interrupted once the photo was stored")
+
+        edits(on: phone).remove([alice], of: me)
+        try await phone.backUp {}
+        XCTAssertEqual(server.entries, [:])
+
+        server.requests = []
+        try await phone.backUp {}
+        XCTAssertEqual(server.requests, [], "It looks only once")
     }
 
     func testABrokenOversizedOrMissingPhotoIsRefused() async throws {
