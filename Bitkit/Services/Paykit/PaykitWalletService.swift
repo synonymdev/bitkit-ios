@@ -248,18 +248,21 @@ final class PaykitWalletService: Sendable {
     /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store, its
     /// enrollment marker and its copy in the wallet backup go, whether or not Paykit could tell the Dispatch. The same pubky
     /// enrolls a new app when it is used again. The signer ID the wallet backup keeps stays for that.
-    /// One that another phone took over leaves on this phone alone, and what is backed up is the other phone's.
+    /// One that another phone took over leaves on this phone alone, and what is backed up is the other phone's: the wallet tells
+    /// of it, or a copy further on than this phone got. While neither can be told, the copy stays.
     /// What another pubky left here at its sign-out stays for its next sign-in: the deleted one's wallet never opened then.
-    func deleteApp(removeBackup: (_ appId: Data, _ identity: Data) -> Void = { appId, identity in
+    func deleteApp(removeBackup: (_ appId: Data, _ identity: Data, _ readTo: PaykitStoreBackup.Cursor) -> Void = { appId, identity, cursor in
         // The deletion doesn't wait for the backup server.
-        Task.detached { await BackupService.shared.removePaykitStore(appId: appId, of: identity) }
+        Task.detached { await BackupService.shared.removePaykitStore(appId: appId, of: identity, readTo: cursor) }
     }) async {
         let held = Self.heldIdentity()
         let marker = try? KeychainPaykitEnrollmentStateStore().load()
+        // Before the store goes, which has it noted.
+        let position = (marker?.appId).flatMap { PaykitStoreBackups.shared.position(of: $0) }
         let wasTakenOver = await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
-        guard !wasTakenOver, PubkyPublicKeyFormat.matches(marker?.identity, held), let appId = marker?.appId,
+        guard !wasTakenOver, PubkyPublicKeyFormat.matches(marker?.identity, held), let appId = marker?.appId, let position,
               let identity = marker?.identity.flatMap({ try? PaykitWalletContacts.peer($0) }) else { return }
-        removeBackup(appId, identity)
+        removeBackup(appId, identity, position)
     }
 
     /// Whether the wallet stood still.
@@ -277,7 +280,7 @@ final class PaykitWalletService: Sendable {
         await Self.shutDown(ringSignIn, .shared, lifecycle, identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: { wallet in
             await cleanup.run(leaving: reserve) { _ in await PaykitPublicEndpoints.shared.withdraw(wallet) }
         }, installed: {
-            await Self.openForWithdrawal(of: identity) { enrollment in
+            await Self.openForWithdrawal(of: identity, appLeaves: appLeaves) { enrollment in
                 await cleanup.run(leaving: reserve) { _ in
                     await Self.homeserverSession(of: enrollment, PubkySessionService.shared)
                 } ?? nil
@@ -401,8 +404,9 @@ final class PaykitWalletService: Sendable {
         close: { wallet in await close { try await wallet.shutdown() } },
         leave: { wallet in
             await close {
-                // The leave ends the same for one another phone took over, whose copy in the backup has to stay.
-                if await (try? wallet.paused()) != nil {
+                // The leave ends the same for one another phone took over, whose copy in the backup has to stay. It stays too when
+                // the wallet can't tell.
+                if await (try? wallet.paused() != nil) ?? true {
                     PaykitWalletPause.shared.set(true)
                 }
                 let outcome = try await wallet.leaveDispatch(limitMs: UInt64(leaveLimit.components.seconds) * 1000)
@@ -486,14 +490,14 @@ final class PaykitWalletService: Sendable {
     /// What is left to do for a restored wallet beside its feed. It holds the wallet's store, so a close drops it.
     static let unfinishedRestore = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
 
-    /// The wallet installed for `identity`, opened only to withdraw its public endpoints and the contacts' payment lists while
-    /// none is open, as before the node started. It pays nothing. Nil when nothing is left to withdraw, no wallet is installed
-    /// for the identity or no session is left to write with.
+    /// The wallet installed for `identity`, opened only for its end while none is open, as before the node started: to withdraw
+    /// its public endpoints and the contacts' payment lists, and with `appLeaves` to leave. It pays nothing. Nil when it has
+    /// nothing left to do, no wallet is installed for the identity or no session is left to write with.
     private static func openForWithdrawal(
-        of identity: String?, session: (PaykitEnrollmentState) async -> String?
+        of identity: String?, appLeaves: Bool, session: (PaykitEnrollmentState) async -> String?
     ) async -> NativeWallet? {
         guard let identity, let enrollment = Self.enrollment(of: identity), let appId = enrollment.appId,
-              await hasLeftToWithdraw(of: identity, appId: appId),
+              await opensOnceMore(enrollment, of: identity, appLeaves: appLeaves),
               FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path),
               let session = await session(enrollment)
         else { return nil }
@@ -513,6 +517,19 @@ final class PaykitWalletService: Sendable {
             store: store, homeserver: PaykitHomeserver(sessionSecret: { PubkyPublicKeyFormat.matches($0, identity) ? session : nil }),
             isWalletOpen: { false }, method: PaykitWakePaymentMethod()
         )
+    }
+
+    /// Whether the closed wallet of `identity` opens for its end: with something left to withdraw, and always for an app that
+    /// leaves for good, since only the wallet knows whether another phone took over. One that Pubky Ring removed has left.
+    static func opensOnceMore(
+        _ enrollment: PaykitEnrollmentState, of identity: String, appLeaves: Bool,
+        endpoints: PaykitPublicEndpoints = .shared, lists: PaykitContactListFile = .live
+    ) async -> Bool {
+        guard let appId = enrollment.appId else { return false }
+        if appLeaves, !enrollment.isRemoved {
+            return true
+        }
+        return await hasLeftToWithdraw(of: identity, appId: appId, endpoints: endpoints, lists: lists)
     }
 
     /// Whether the endpoints this app of `identity` published aren't down yet, or a contact may still hold a payment list of it.

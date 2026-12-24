@@ -1053,20 +1053,21 @@ final class PubkySessionServiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: Env.paykitStorage) }
         try Data().write(to: file)
+        try backedUp(appId: Data([4]), sequence: 7)
         var kept = try PaykitEnrollmentState.fresh(
             identity: PubkyProfileManager.publicKeyFromSecretKey(keyA), scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
         )
         kept.appId = Data([4])
         let marker = KeychainPaykitEnrollmentStateStore()
         try marker.save(kept)
-        var backupsRemoved: [Data] = []
+        var backupsRemoved: [RemovedBackup] = []
 
         for held in [keyB, nil] {
             try signOutLocally()
             if let held {
                 try Keychain.upsert(key: .pubkySecretKey, data: Data(held.utf8))
             }
-            await PaykitWalletService.shared.deleteApp { appId, _ in backupsRemoved.append(appId) }
+            await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
 
             XCTAssertEqual(try marker.load(), kept, held ?? "none")
             XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), held ?? "none")
@@ -1074,11 +1075,32 @@ final class PubkySessionServiceTests: XCTestCase {
         }
 
         try Keychain.upsert(key: .pubkySecretKey, data: Data(keyA.utf8))
-        await PaykitWalletService.shared.deleteApp { appId, _ in backupsRemoved.append(appId) }
+        await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
 
         XCTAssertNil(try marker.load())
         XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path))
-        XCTAssertEqual(backupsRemoved, [Data([4])])
+        XCTAssertEqual(backupsRemoved, [.init(appId: Data([4]), readTo: .init(generation: 1, sequence: 7))])
+
+        // Nothing here tells how far this phone got, so the copy can be of another one that took over.
+        try marker.save(kept)
+        await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
+        XCTAssertNil(try marker.load())
+        XCTAssertEqual(backupsRemoved.count, 1)
+    }
+
+    private struct RemovedBackup: Equatable {
+        let appId: Data
+        let readTo: PaykitStoreBackup.Cursor
+    }
+
+    /// Notes the state backed up last, as `PaykitStoreBackups` does.
+    private func backedUp(appId: Data, sequence: UInt64) throws {
+        struct Saved: Encodable {
+            let appId: Data
+            let cursor: PaykitStoreBackup.Cursor
+        }
+        let saved = Saved(appId: appId, cursor: .init(generation: 1, sequence: sequence))
+        try JSONEncoder().encode(saved).write(to: PaykitWalletStore.backedUpUrl(in: Env.paykitStorage))
     }
 
     private func signOutLocally() throws {

@@ -75,13 +75,18 @@ final class PaykitWalletPauseTests: XCTestCase {
     /// The leave ends the same for it, and what is backed up is the other phone's then.
     func testAPauseOnlyTheStoreKnowsOfIsFoundBeforeTheAppLeaves() async {
         defer { PaykitWalletPause.shared.set(false) }
-        for pause in [nil, WalletPause(n: 2, seenAtMs: 1)] {
+        let answers: [(pause: Result<WalletPause?, Error>, stands: Bool)] = [
+            (.success(nil), false),
+            (.success(WalletPause(n: 2, seenAtMs: 1)), true),
+            (.failure(WalletError.Closed), true),
+        ]
+        for (pause, stands) in answers {
             PaykitWalletPause.shared.set(false)
             let wallet = LeavingWallet(pause: pause)
 
             await PaykitWalletService.operations.leave(wallet)
 
-            XCTAssertEqual(PaykitWalletPause.shared.stands, pause != nil)
+            XCTAssertEqual(PaykitWalletPause.shared.stands, stands, "\(pause)")
             XCTAssertEqual(wallet.calls.withLock { $0 }, ["paused", "leaveDispatch"])
         }
     }
@@ -89,9 +94,9 @@ final class PaykitWalletPauseTests: XCTestCase {
     /// A wallet with no Rust object behind it.
     private final class LeavingWallet: NativeWallet, @unchecked Sendable {
         let calls = OSAllocatedUnfairLock(initialState: [String]())
-        private let pause: WalletPause?
+        private let pause: Result<WalletPause?, Error>
 
-        init(pause: WalletPause?) {
+        init(pause: Result<WalletPause?, Error>) {
             self.pause = pause
             super.init(noPointer: NoPointer())
         }
@@ -102,7 +107,7 @@ final class PaykitWalletPauseTests: XCTestCase {
 
         override func paused() async throws -> WalletPause? {
             calls.withLock { $0.append("paused") }
-            return pause
+            return try pause.get()
         }
 
         override func leaveDispatch(limitMs _: UInt64) async throws -> LeaveOutcome {

@@ -983,6 +983,15 @@ final class PaykitPublicEndpointsTests: XCTestCase {
         try lists.update { $0.identity = "pubky\(String(repeating: "b", count: 52))" }
         left = await isLeft()
         XCTAssertFalse(left, "It's another identity's")
+        for (appLeaves, isRemoved) in [(false, false), (true, false), (true, true)] {
+            var enrollment = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+            enrollment.appId = FakePublicWallet.appId
+            enrollment.removedAppId = isRemoved ? FakePublicWallet.appId : nil
+            let opens = await PaykitWalletService.opensOnceMore(
+                enrollment, of: identity, appLeaves: appLeaves, endpoints: endpoints, lists: lists
+            )
+            XCTAssertEqual(opens, appLeaves && !isRemoved, "Only one that leaves for good has to say whether another phone took over")
+        }
     }
 
     func testAnOlderWithdrawalThatEndsLateLeavesTheNewerOnesMark() async {
