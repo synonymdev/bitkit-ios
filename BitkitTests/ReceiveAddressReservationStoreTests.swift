@@ -162,7 +162,7 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         let failsFirst = OSAllocatedUnfairLock(initialState: true)
         operations.derive = { addressType, isCurrent in
             for await _ in gate {}
-            if failsFirst.withLock({ defer { $0 = false }; return $0 }) {
+            if failsFirst.withLock({ fails in defer { fails = false }; return fails }) {
                 throw URLError(.notConnectedToInternet)
             }
             return try await wallet.derive(addressType, isCurrent)
