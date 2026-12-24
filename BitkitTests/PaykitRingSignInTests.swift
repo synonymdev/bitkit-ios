@@ -312,6 +312,7 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertEqual(world.enrollment?.identity, Self.pubky)
         XCTAssertEqual(world.enrollment?.appId, Data([0xA1]))
         XCTAssertEqual(world.enrollment?.ringSession, "session-s1")
+        XCTAssertEqual(world.enrollment?.awaitsFirstRead, true)
         XCTAssertEqual(world.revoked, [])
         await waitForAcknowledgment()
         XCTAssertNil(world.saved, "The link and its secrets go once the relay is cleared")
@@ -517,6 +518,27 @@ final class PaykitRingSignInTests: XCTestCase {
             XCTAssertEqual(world.acceptedIdentities.count, 1, "\(failure)")
             XCTAssertEqual(world.revoked, [], "\(failure)")
         }
+    }
+
+    func testASignInThatStillNamesARemovedAppIsNotGoneOnWith() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        let signIn = PaykitRingSignIn(calls: world.calls())
+        _ = await signIn.signIn(pubky: Self.pubky)
+
+        await signIn.end(appId: Data([0xB2]))
+        let isOpenForAnotherApp = await signIn.isOpen(for: Self.pubky)
+        XCTAssertTrue(isOpenForAnotherApp, "Another app's removal leaves it")
+
+        await signIn.end(appId: Data([0xA1]))
+        let resumed = await signIn.resume()
+        XCTAssertNil(resumed)
+        XCTAssertNil(world.saved)
+
+        let again = await signIn.signIn(pubky: Self.pubky)
+        XCTAssertEqual(again, .signedIn)
+        XCTAssertEqual(world.openedLinks.count, 2, "Ring is asked for a new approval")
+        XCTAssertEqual(Set(world.requests.values.map(\.reference)).count, 2, "With a new reference")
     }
 
     func testAnUnexpectedFailureEndsTheRequest() async {
@@ -1050,6 +1072,21 @@ final class PaykitRingSignInTests: XCTestCase {
             XCTAssertNil(wallet)
             XCTAssertEqual(takenBack.withLock { $0.sorted() }, identityLeaves ? ["endpoints", "lists"] : [])
         }
+    }
+
+    /// A wipe stops the wallet long before it deletes the store, and one can have opened since.
+    func testAWipeTakesBackTheListsOfAWalletThatIsStillOpen() async throws {
+        let steps = OSAllocatedUnfairLock(initialState: [String]())
+        let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+            open: { _ in "wallet" }, close: { _ in steps.withLock { $0.append("close") } },
+            identityLeaves: { _ in steps.withLock { $0.append("lists") } },
+            feed: { _, _ in }, removeStore: { steps.withLock { $0.append("store") } }
+        ))
+        await lifecycle.start()
+
+        try await PaykitWalletService.wipe(PaykitRingSignIn(calls: world.calls()), FakeRing().approval(), lifecycle)
+
+        XCTAssertEqual(steps.withLock { $0 }, ["lists", "close", "store"])
     }
 
     /// The close lets the calls that run end first, and one of them can be about to open Ring.

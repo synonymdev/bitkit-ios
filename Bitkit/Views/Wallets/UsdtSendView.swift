@@ -15,6 +15,7 @@ struct UsdtSendView: View {
     var quotePayment: ((String, String, UsdtDestination) async throws -> UsdtQuote)?
     var authenticatePayment: (() async -> Bool)?
     var sendPayment: ((UsdtQuote) async throws -> Void)?
+    var firstPayment: SubscriptionFirstPayment?
     var onBack: (() -> Void)?
     var onClose: (() -> Void)?
     @Environment(UsdtWalletManager.self) private var usdt
@@ -80,6 +81,7 @@ struct UsdtSendView: View {
         quotePayment: ((String, String, UsdtDestination) async throws -> UsdtQuote)? = nil,
         authenticatePayment: (() async -> Bool)? = nil,
         sendPayment: ((UsdtQuote) async throws -> Void)? = nil,
+        firstPayment: SubscriptionFirstPayment? = nil,
         onBack: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil
     ) {
@@ -93,6 +95,7 @@ struct UsdtSendView: View {
         self.quotePayment = quotePayment
         self.authenticatePayment = authenticatePayment
         self.sendPayment = sendPayment
+        self.firstPayment = firstPayment
         self.onBack = onBack
         self.onClose = onClose
         _recipient = State(initialValue: initialRecipient)
@@ -246,8 +249,18 @@ struct UsdtSendView: View {
                         dismiss()
                     }
                 }, onEnable: { settings.setUsdtPreference(.enabled) })
+            } else if firstPayment != nil, submitted, !busy, submittedStatus == .confirmed {
+                SubscriptionSuccessView(paidTo: .usdt) {
+                    if let onClose {
+                        onClose()
+                    } else {
+                        dismiss()
+                    }
+                }
+                .navigationBarHidden(true)
+                .allowSwipeBack(false)
             } else if embedded || hosted {
-                content
+                content.covered(by: firstPayment, isPaying: !submitted || busy)
             } else {
                 NavigationStack { content }
             }
@@ -281,6 +294,13 @@ struct UsdtSendView: View {
             preparedQuote = nil
             resolveWarning(proceed: false)
         }
+        .onChange(of: submitted ? submittedStatus : nil) { _, status in
+            switch status {
+            case .confirmed: app.showedPaymentEnd(isPaid: true)
+            case .failed, .replaced, .bridgeRefunded: app.showedPaymentEnd(isPaid: false)
+            default: break
+            }
+        }
         .onChange(of: usdt.recoveryGeneration) { _, _ in
             if submissionError?.canRetryRecovery == true {
                 submissionError = nil
@@ -309,6 +329,14 @@ struct UsdtSendView: View {
             do { quote = try await prepareQuote() }
             catch { self.error = UsdtWalletManager.message(for: error) }
             busy = false
+            guard !Task.isCancelled, let firstPayment else { return }
+            // The PIN screen cancels this view's own tasks.
+            Task {
+                await firstPayment.pay(if: quote != nil) {
+                    try await confirmPayment()
+                    guard submitted else { throw CancellationError() }
+                }
+            }
         }
     }
 

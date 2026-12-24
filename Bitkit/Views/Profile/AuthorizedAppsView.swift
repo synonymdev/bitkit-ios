@@ -63,13 +63,24 @@ struct AuthorizedAppsView: View {
         case apps([PaykitAuthorizedApp])
         /// Another app signs for this pubky, and only that one can list its apps.
         case otherSigner
+        /// A newer Bitkit signed for this pubky.
+        case updateRequired
         case failed
 
         init(_ error: Error) {
-            if case WalletError.NotSigner = error {
-                self = .otherSigner
-            } else {
-                self = .failed
+            self = switch error {
+            case WalletError.NotSigner: .otherSigner
+            case WalletError.UpdateRequired: .updateRequired
+            default: .failed
+            }
+        }
+
+        /// What the screen says instead of the apps, without a way to try again.
+        var refusal: String? {
+            switch self {
+            case .otherSigner: t("authorized_apps__other_signer")
+            case .updateRequired: t("profile__update_required")
+            case .loading, .apps, .failed: nil
             }
         }
     }
@@ -102,6 +113,9 @@ struct AuthorizedAppsView: View {
             case .otherSigner:
                 message(t("authorized_apps__other_signer"))
                     .accessibilityIdentifier("AuthorizedAppsOtherSigner")
+            case .updateRequired:
+                message(t("profile__update_required"))
+                    .accessibilityIdentifier("AuthorizedAppsUpdateRequired")
             case .failed:
                 failure
             }
@@ -199,14 +213,14 @@ struct AuthorizedAppsView: View {
             try await authorizedApps.disconnect(selected.appId)
         } catch {
             Logger.error("Failed to disconnect an app: \(PaykitWalletService.describe(error))", context: Self.context)
-            let isOtherSigner = Content(error) == .otherSigner
-            if isOtherSigner {
-                show(.otherSigner)
+            let refused = Content(error)
+            if refused.refusal != nil {
+                show(refused)
             }
             app.toast(
                 type: .error,
                 title: t("authorized_apps__disconnect_error_title"),
-                description: isOtherSigner ? t("authorized_apps__other_signer") : t("authorized_apps__try_again")
+                description: refused.refusal ?? t("authorized_apps__try_again")
             )
             return
         }

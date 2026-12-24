@@ -79,8 +79,8 @@ final class PaymentRequestPresenter {
               PubkyPublicKeyFormat.matches(live.lastFeedReadIdentity(), identity)
         else { return }
         // Only what belongs to a request or subscription the wallet still lists is kept, as master prunes them. It lists a
-        // blocked payee's too, or they would open again once the payee is unblocked. A period that is paid or expired goes, as
-        // it never opens again and a subscription can have many.
+        // blocked payee's too, or they would open again once the payee is unblocked, and nothing goes while it can't read all
+        // it has. A period that is paid or expired goes, as it never opens again and a subscription can have many.
         let over = Set(requests.filter { $0.period != nil && [.paid, .expired].contains($0.status) }.map(\.id))
         if !shown.load(identity).isSubset(of: Set(requests.map(\.id)).subtracting(over)), let listed = try? await host.listedRequests() {
             guard !Task.isCancelled, live.session() == session else { return }

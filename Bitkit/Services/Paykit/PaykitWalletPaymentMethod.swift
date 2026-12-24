@@ -445,26 +445,26 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
 
     // MARK: Selection
 
-    func selectEndpoints(candidates: [EndpointCandidate], amount: Amount?) throws -> SelectedEndpoints {
+    func selectEndpoints(candidates: [EndpointCandidate], requestedAmount amount: Amount?) throws -> SelectedEndpoints {
         if let preview = rails.preview() {
-            return SelectedEndpoints(payable: endpoints(for: preview, of: candidates, amount: amount), failures: [])
+            return SelectedEndpoints(payable: endpoints(for: preview, of: candidates, amount: amount), undecided: [])
         }
         guard rails.isNodeRunning() else {
             return SelectedEndpoints(
-                payable: [], failures: candidates.map { EndpointFailure(id: $0.id, error: .NotSubmitted(reason: Self.nodeIsOff)) }
+                payable: [], undecided: candidates.map { UndecidedEndpoint(id: $0.id, error: .NotSubmitted(reason: Self.nodeIsOff)) }
             )
         }
         let plan = rails.stagedPlan()
         var payable: [(id: UInt32, rank: Int)] = []
-        var failures: [EndpointFailure] = []
+        var undecided: [UndecidedEndpoint] = []
         for candidate in candidates {
             switch answer(candidate, amount: amount, plan: plan) {
             case .payable: payable.append((candidate.id, Self.rank(candidate.identifier)))
-            case let .notNow(reason): failures.append(EndpointFailure(id: candidate.id, error: .NotSubmitted(reason: reason)))
+            case let .notNow(reason): undecided.append(UndecidedEndpoint(id: candidate.id, error: .NotSubmitted(reason: reason)))
             case .notPaid: break
             }
         }
-        return SelectedEndpoints(payable: payable.sorted { $0.rank < $1.rank }.map(\.id), failures: failures)
+        return SelectedEndpoints(payable: payable.sorted { $0.rank < $1.rank }.map(\.id), undecided: undecided)
     }
 
     /// What the method says of one endpoint once the user approved the payment.

@@ -170,8 +170,8 @@ final class PaykitSendTests: XCTestCase {
         let cases: [(context: ContactPaymentContext, code: String, asksForReview: Bool)] = [
             (request, "destination_changed", true), (contact, "destination_changed", true),
             (request, "public_endpoint_changed", true), (contact, "public_endpoint_changed", true),
-            (request, "unsupported_endpoint", true), (contact, "unsupported_endpoint", true),
             (contact, "no_destination", true), (request, "no_destination", false), (contact, "identity_unconfirmed", false),
+            (request, "unsupported_endpoint", false),
         ]
         for (context, code, asksForReview) in cases {
             host.answer = .success(PaykitPayment(result: .refused(code: code), attempt: nil))
@@ -234,6 +234,38 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertNil(gone)
         XCTAssertEqual(notices.withLock { $0 }, [.paid])
         XCTAssertEqual(host.paid.map(\.recipient), ["request", "request"])
+    }
+
+    func testAPaymentThatEndsOnItsPendingScreenIsToldOnlyWithoutThatScreen() async throws {
+        let onchain = SendRoute.onchainOperationPending(OnchainSendPendingContext(attemptId: UUID(), walletId: "wallet0", txid: txid))
+        let spark = SendRoute.sparkWithdrawalPending(SparkWithdrawalAttempt(address: address, amountSats: 1500))
+        let cases: [(name: String, routes: [SendRoute], shown: Bool?, isOpen: Bool, told: [PaykitAppOutcomeEffects.Notice])] = [
+            ("open", [onchain, spark], nil, true, []),
+            ("closed before the end", [onchain, spark], nil, false, [.paid]),
+            ("closed after it showed the end", [onchain, spark], true, false, []),
+            ("closed after it showed a failure", [onchain, spark], false, false, [.paid]),
+            ("open without knowing the payment", [.unclearPending], nil, true, [.paid]),
+        ]
+
+        for (name, routes, shown, isOpen, told) in cases {
+            for route in routes {
+                notices.withLock { $0 = [] }
+                let app = AppViewModel()
+                app.contactPaymentContext = request
+                let send = send(request)
+                await send.follow(PaykitPayment(result: .outcome(.pending(attemptId: "a1")), attempt: nil), to: route, in: app)
+                if let shown {
+                    app.showedPaymentEnd(isPaid: shown)
+                }
+                if !isOpen {
+                    app.resetSendState()
+                }
+
+                try await send.effects.apply(.paid(attemptId: "a1", proofMessageId: nil), payment: nil, attempt: nil, isShown: false)
+
+                XCTAssertEqual(notices.withLock { $0 }, told, "\(name): \(route)")
+            }
+        }
     }
 
     // MARK: Hardware wallet
@@ -334,6 +366,7 @@ final class PaykitSendTests: XCTestCase {
             (.RetryLater(failure: failure("waiting_for_list_clock_behind")), "wallet__contact_pay_clock_behind"),
             (.RetryLater(failure: failure("transport")), "other__try_again"),
             (.RetryLater(failure: failure("homeserver")), "other__try_again"),
+            (.RetryLater(failure: failure("client_not_now")), "wallet__payment_request_waiting_for_details"),
             (.NeedsUser(failure: failure("identity_unconfirmed")), "wallet__payment_request_identity_unconfirmed"),
             (.NotSent(failure: failure("unsupported_endpoint")), "slashtags__error_pay_not_opened_msg"),
             (.Permanent(failure: failure("anything_else")), "wallet__contact_pay_refused"),
@@ -533,6 +566,24 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testThePayeeIsOnAPaymentThatPaidBeforeSentOpens() async throws {
+        for (outcome, payees) in [
+            (PaymentOutcome.paid(attemptId: "a1", proofMessageId: nil), ["contact"]), (.uncertain(attemptId: "a1"), []),
+        ] {
+            let linked = OSAllocatedUnfairLock(initialState: [String]())
+            var send = send(contact)
+            send.effects = PaykitAppOutcomeEffects(
+                checks: send.effects.checks, linkContact: { payee, _ in linked.withLock { $0.append(payee) } }, notify: { _ in },
+                onchainSend: { _ in nil }
+            )
+            host.answer = .success(PaykitPayment(result: .outcome(outcome), attempt: attempt(.lightning)))
+
+            _ = try await send.pay(send.plan(rail: .lightning, sats: 1500, destination: destinations[0]), isShown: { true })
+
+            XCTAssertEqual(linked.withLock { $0 }, payees)
+        }
+    }
+
     // MARK: Helpers
 
     private func send(_ context: ContactPaymentContext) -> PaykitSend {
@@ -617,6 +668,7 @@ final class PaykitSendTests: XCTestCase {
 /// Answers every payment the same and keeps what it was asked to pay.
 final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var answer: Result<PaykitPayment, Error> = .failure(PaykitRequestsError.walletUnavailable)
+    var whilePaying: () async -> Void = {}
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
@@ -634,11 +686,13 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
 
     func pay(_: RequestId, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         paid.append(("request", plan))
+        await whilePaying()
         return try answer.get()
     }
 
     func payContact(_ publicKey: String, plan: PaykitPaymentPlan) async throws -> PaykitPayment {
         paid.append((publicKey, plan))
+        await whilePaying()
         return try answer.get()
     }
 

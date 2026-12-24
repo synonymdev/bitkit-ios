@@ -93,6 +93,15 @@ struct PaykitStoreBackup: Codable, Equatable {
         createdAt = UInt64(now.timeIntervalSince1970 * 1000)
     }
 
+    /// Takes out what `identity` has of the app `appId`. False when it has nothing of that app, or a copy further on than
+    /// `cursor`, which is of another phone that took the app over.
+    mutating func remove(appId: Data, of identity: Data, readTo cursor: Cursor, at now: Date = Date()) -> Bool {
+        guard let stored = store(of: identity), stored.appId == appId.hex, stored.cursor <= cursor else { return false }
+        stores[identity.hex] = nil
+        createdAt = UInt64(now.timeIntervalSince1970 * 1000)
+        return true
+    }
+
     func encoded() throws -> Data {
         let data = try JSONEncoder().encode(self)
         guard data.count <= Self.maxSize else { throw Refusal.tooLarge }
@@ -110,11 +119,26 @@ protocol PaykitBackupWallet: AnyObject, Sendable {
 }
 
 extension NativeWallet: PaykitBackupWallet {
-    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs.
-    func readFeed() async throws -> WalletReceiveReport {
-        let report = try await receive()
-        PaykitStoreBackups.shared.read(report)
-        return report
+    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs, nor that another
+    /// phone took over: the read that finds that out still answers, and Paykit refuses those after it. A payment about to be made
+    /// doesn't wait for that, as Paykit refuses it too.
+    func readFeed(waitsForPause: Bool = true) async throws -> WalletReceiveReport {
+        do {
+            let report = try await receive()
+            PaykitStoreBackups.shared.read(report)
+            let pause = Task {
+                if try await paused() != nil {
+                    PaykitWalletPause.shared.set(true)
+                }
+            }
+            if waitsForPause {
+                try await pause.value
+            }
+            return report
+        } catch {
+            PaykitWalletPause.shared.isTold(by: error)
+            throw error
+        }
     }
 }
 
@@ -199,8 +223,7 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
     }
 
-    /// Any read of the feed. A backup from before a new receive key opens the restore question, which stops payments, and the
-    /// key changes without moving the cursor.
+    /// Any read of the feed. The backup is to hold each new receive key, which comes without moving the cursor.
     func read(_ report: WalletReceiveReport) {
         if report.isKeyRotated {
             changed()
@@ -223,6 +246,17 @@ final class PaykitStoreBackups: @unchecked Sendable {
         }
     }
 
+    /// How far this phone got with the app `appId`: what the open wallet read last, or else the state it backed up last. Nil
+    /// when neither is known.
+    func position(of appId: Data) -> PaykitStoreBackup.Cursor? {
+        lock.withLock {
+            if let open, open.appId == appId {
+                return open.cursor
+            }
+            return saved.flatMap { $0.appId == appId ? $0.cursor : nil }
+        }
+    }
+
     /// The open wallet's state now, or nil when Paykit has none to give any more.
     func take() async throws -> Taken? {
         guard let (current, changes) = lock.withLock({ open.map { ($0, changes) } }) else { throw CancellationError() }
@@ -234,7 +268,8 @@ final class PaykitStoreBackups: @unchecked Sendable {
             )
         } catch let error as WalletError {
             Logger.warn("Paykit's store not backed up: \(PaykitWalletService.describe(error))", context: Self.context)
-            // The app left its identity or stopped: what is backed up stays.
+            PaykitWalletPause.shared.isTold(by: error)
+            // The app left its identity or stopped, or another phone took over: what is backed up stays.
             if case .Recovery = error {
                 return nil
             }

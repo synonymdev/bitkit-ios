@@ -76,6 +76,10 @@ func pubkyAuthApprovalFailureDescription(_ error: Error) -> String {
         t("pubky_auth__service_label_taken")
     case WalletError.NotSigner:
         t("pubky_auth__service_other_signer")
+    case WalletError.UpdateRequired:
+        t("profile__update_required")
+    case let WalletError.NeedsUser(failure) where failure.code() == "device_clock_off":
+        t("usdt__error_clock")
     case is WalletError, is PaykitAppApprovalError:
         t("pubky_auth__identity_unavailable_desc")
     default:
@@ -93,8 +97,11 @@ func pubkyAuthEndsShopLink(_ error: Error) -> Bool {
     }
 }
 
-/// Whether Paykit takes no approval for a shop's link, such as one whose relay isn't a public HTTPS address.
+/// Whether a shop's link can't be approved, such as one whose relay isn't a public HTTPS address.
 func pubkyAuthIsUnusableShopLink(_ error: Error) -> Bool {
+    if case PubkyAuthRequestError.unsupportedAppRequest = error {
+        return true
+    }
     guard case let .InvalidInput(field) = error as? WalletError else { return false }
     return field.hasPrefix("sign-in link")
 }

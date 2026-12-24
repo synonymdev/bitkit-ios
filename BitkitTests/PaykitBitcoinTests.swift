@@ -128,6 +128,15 @@ final class PaykitBitcoinTests: XCTestCase {
         XCTAssertEqual(PaymentRequestDisplay.refusalKey("identity_unavailable", otherwise: other), other)
     }
 
+    func testAPaymentPaykitCantMakeYetSaysThatItsDetailsAreAwaited() {
+        for code in ["client_not_now", "value_awaits_key"] {
+            XCTAssertEqual(
+                PaymentRequestDisplay.refusalKey(code, otherwise: "wallet__payment_request_refused"), "wallet__payment_request_waiting_for_details"
+            )
+            XCTAssertEqual(PaymentRequestObstacle(refusal: code), .waitingForDetails)
+        }
+    }
+
     func testAPayloadMustBeAnAddressOfExactlyTheKindAndNetworkItsEndpointNames() {
         let p2wpkh = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
         XCTAssertTrue(PaykitBitcoin.isAddress(p2wpkh, of: "btc-regtest-p2wpkh", network: .regtest))

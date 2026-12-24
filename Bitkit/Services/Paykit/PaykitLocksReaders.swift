@@ -203,7 +203,7 @@ final class PaykitLocksReaders: @unchecked Sendable {
             else { continue }
             let deadline = record.paymentDeadlineMs ?? .max
             do {
-                if let paidAt = try await received.payment(request)?.paidAtMs, paidAt <= deadline {
+                if let payment = try await received.payment(request), payment.paidAtMs <= deadline {
                     return true
                 }
             } catch {

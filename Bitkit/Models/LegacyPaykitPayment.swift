@@ -1,4 +1,5 @@
 import BitkitCore
+import CryptoKit
 import Foundation
 import Paykit
 
@@ -75,6 +76,23 @@ extension LegacyPaykitPayment {
                 kind: $0.preparedLocally ? .received : .paid
             )
         } + failed.compactMap { payment($0, .failed) }
+    }
+
+    /// Those of `received`, each a payment hash, transaction ID or USDT transfer ID, that one of `receipts` is for. 3.2 didn't
+    /// keep the payment with a receipt it made, but made the receipt's ID from it.
+    static func payments(in received: Set<String>, with receipts: [LegacyPaykitReceipt]) -> [String] {
+        received.filter { payment in receipts.contains { $0.receiptId == receiptId(of: $0, for: payment) } }
+    }
+
+    private static func receiptId(of receipt: LegacyPaykitReceipt, for payment: String) -> String {
+        let seed = [
+            "bitkit-receipt", PubkyPublicKeyFormat.normalized(receipt.counterparty) ?? "", receipt.paymentRequestId ?? "",
+            receipt.periodStartsAt ?? "", payment.lowercased(),
+        ]
+        var bytes = Array(SHA256.hash(data: Data(seed.joined(separator: "|").utf8)).prefix(16))
+        bytes[6] = bytes[6] & 0x0F | 0x40
+        bytes[8] = bytes[8] & 0x3F | 0x80
+        return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }.uuidString.lowercased()
     }
 
     private init?(id: String, publicKey: String, value: String?, asset: String?, at timestamp: String, kind: Kind) {

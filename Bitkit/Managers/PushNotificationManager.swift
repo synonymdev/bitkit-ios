@@ -27,20 +27,21 @@ final class PushNotificationManager: ObservableObject {
 
     /// Asks for notification permission once, where a feature needs it; an earlier answer is kept.
     func requestPermissionIfUndecided() {
-        UNUserNotificationCenter.current().getNotificationSettings { settings in
-            guard settings.authorizationStatus == .notDetermined else { return }
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, error in
-                if let error {
-                    Logger.error("Notification permission request failed: \(error)")
-                }
-                if granted {
-                    DispatchQueue.main.async {
-                        UIApplication.shared.registerForRemoteNotifications()
-                    }
-                }
-                self.updateNotificationPermission()
+        Task { await decidePermission() }
+    }
+
+    /// As `requestPermissionIfUndecided`, and returns once the user answered: the app isn't in front while iOS asks.
+    func decidePermission() async {
+        let center = UNUserNotificationCenter.current()
+        guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
+        do {
+            if try await center.requestAuthorization(options: [.alert, .badge, .sound]) {
+                await UIApplication.shared.registerForRemoteNotifications()
             }
+        } catch {
+            Logger.error("Notification permission request failed: \(error)")
         }
+        updateNotificationPermission()
     }
 
     func updateNotificationPermission() {

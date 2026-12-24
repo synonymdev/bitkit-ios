@@ -32,6 +32,7 @@ final class PaykitContactListsTests: XCTestCase {
         private var denied: [Data] = []
         private var waiting: [ListWaitingForEndpoints] = []
         private var failures: [Error] = []
+        private var isPaused = false
         private var held: [PrivateListEndpoint]?
         private var withdrawalFailures: [Error] = []
         private var onPublish: (() -> Void)?
@@ -107,8 +108,15 @@ final class PaykitContactListsTests: XCTestCase {
             waiting.removeAll { $0.recipient == recipient }
         }
 
+        func standStill() {
+            isPaused = true
+        }
+
         func withdrawListFrom(recipient: Data) async throws {
             withdrawn.append(recipient)
+            if isPaused {
+                throw WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
+            }
             guard withdrawalFailures.isEmpty else { throw withdrawalFailures.removeFirst() }
         }
 
@@ -1691,6 +1699,35 @@ final class PaykitContactListsTests: XCTestCase {
         await receive(lists, reopened)
         let republished = await reopened.published
         XCTAssertEqual(republished.map(\.address), ["bcrt1qlist3"], "Signing in again never gives an earlier address")
+    }
+
+    func testAWalletAnotherPhoneTookOverTakesNoListBack() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let wallet = try makeWallet([key(1), key(2)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.standStill()
+
+        await lists.withdrawAll(wallet)
+        let asked = await wallet.withdrawn
+        XCTAssertEqual(asked.count, 1, "The first refusal ends it")
+    }
+
+    func testAContactGetsANewListOnceThisPhoneCarriesOnAgain() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        await receive(lists, wallet)
+
+        await lists.takenOver()
+        let withdrawn = await wallet.withdrawn
+        XCTAssertEqual(withdrawn, [])
+        XCTAssertNotNil(lists.contact(forPaymentHash: "hash1"), "A payment to the earlier list is still named")
+
+        let reopened = try makeWallet([alice])
+        await receive(lists, reopened)
+        let published = await reopened.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist2"], "Alice holds the other phone's list by then")
     }
 
     func testLeavingDuringASendDropsTheListsAndSendsNoMore() async throws {

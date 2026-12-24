@@ -132,15 +132,7 @@ struct PaykitIncomingRequest: Identifiable {
         return request
     }
 
-    /// The request as shown once the user dismissed it here: Paykit reads it like one its payee cancelled.
-    func shownDismissed() -> PaykitIncomingRequest {
-        guard status == .cancelled else { return self }
-        var request = self
-        request.status = .declined
-        return request
-    }
-
-    /// The request as shown while its payee is blocked, nil when nothing of it may still be paid.
+    /// The request as shown while its payee is blocked, or may be, nil when nothing of it may still be paid.
     func shownWhileBlocked() -> PaykitIncomingRequest? {
         guard !isOver, status != .held else { return nil }
         var request = self
@@ -173,7 +165,7 @@ struct PaykitIncomingRequest: Identifiable {
         stopReason = PaykitPaymentReference.stopReason(request.stopReason)
         held = request.held
         isAutoPaid = request.allowance != nil
-        status = Self.status(request.status, receipted: request.receipt != nil)
+        status = Self.status(of: request)
     }
 
     private init(_ request: RecurringRequest, payee: String, period: BillingPeriod, status: Status) {
@@ -253,18 +245,19 @@ struct PaykitIncomingRequest: Identifiable {
         }
     }
 
-    static func status(_ status: OneTimeRequestStatus, receipted: Bool) -> Status {
-        if receipted {
+    private static func status(of request: OneTimeRequest) -> Status {
+        if request.receipt != nil {
             return .paid
         }
-        switch status {
+        switch request.status {
         case .open: return .payable
         case .beingPaidHere: return .beingPaid
         case .beingHandledByOtherWallet: return .handledElsewhere
         case .mayBePaid: return .mayBePaid
         case .paid: return .paid
         case .rejected: return .declined
-        case .cancelled: return .cancelled
+        // The user ends a request already tried to be paid with a cancel, which Paykit rejects no more.
+        case .cancelled: return request.stoppedBy == .payer ? .declined : .cancelled
         case .expired: return .expired
         case .held: return .held
         case .blocked: return .blocked

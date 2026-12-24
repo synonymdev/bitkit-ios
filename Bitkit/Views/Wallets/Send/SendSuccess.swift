@@ -11,11 +11,14 @@ struct SendSuccess: View {
     let paymentId: String // The payment hash or txid from the successful payment
     let walletId: String
     let isRecoveredPayment: Bool
+    /// Whether it is the payment a subscription started with.
+    let isFirstPayment: Bool
 
-    init(paymentId: String, walletId: String = WalletScope.default, isRecoveredPayment: Bool = false) {
+    init(paymentId: String, walletId: String = WalletScope.default, isRecoveredPayment: Bool = false, isFirstPayment: Bool = false) {
         self.paymentId = paymentId
         self.walletId = walletId
         self.isRecoveredPayment = isRecoveredPayment
+        self.isFirstPayment = isFirstPayment
     }
 
     @State private var foundActivity: Activity?
@@ -49,11 +52,19 @@ struct SendSuccess: View {
     }
 
     var body: some View {
-        standardSuccess
-            .navigationBarHidden(true)
-            .allowSwipeBack(false)
-            .sheetBackground()
-            .task { await searchForActivity() }
+        Group {
+            if isFirstPayment {
+                SubscriptionSuccessView(paidTo: app.paykitDestination?.kind) {
+                    sheets.hideSheet(reason: "First subscription payment completed")
+                }
+            } else {
+                standardSuccess
+            }
+        }
+        .navigationBarHidden(true)
+        .allowSwipeBack(false)
+        .sheetBackground()
+        .task { await searchForActivity() }
     }
 
     private var standardSuccess: some View {

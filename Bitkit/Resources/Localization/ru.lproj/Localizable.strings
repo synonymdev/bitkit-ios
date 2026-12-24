@@ -2167,6 +2167,9 @@
 "subscriptions__allowances_paused_restore_description" = "Этот кошелёк был восстановлен из резервной копии. Запросы будут ждать вашего подтверждения, пока вы не возобновите платежи.";
 "subscriptions__allowances_paused_resume" = "Возобновить";
 "subscriptions__allowances_paused_title" = "Автоматические платежи приостановлены";
+"subscriptions__phone_paused_title" = "Платежи на этом телефоне приостановлены";
+"subscriptions__phone_paused_description" = "Этот кошелёк был восстановлен на другом телефоне, поэтому запросы, подписки и автоматические платежи здесь приостановлены. Если вы будете использовать этот телефон, они приостановятся на другом.";
+"subscriptions__phone_paused_use" = "Использовать этот телефон";
 "subscriptions__allowances_empty_description" = "Вы можете задать лимиты расходов, чтобы автоматически оплачивать запросы на оплату от доверенных контактов.";
 "subscriptions__allowance_add" = "Добавить Лимит";
 "subscriptions__allowance_title" = "Лимит автооплаты";

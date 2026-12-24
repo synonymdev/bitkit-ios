@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/synonymdev/bitkit-core",
       "state" : {
-        "revision" : "dc4d7c238ec9994bb31596e8c0e913d322b78277",
-        "version" : "0.8.0-rc27"
+        "revision" : "64e0c37b656658337338ffec6f1a8c67c63973bd",
+        "version" : "0.8.0-rc28"
       }
     },
     {
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/pubky/paykit-rs",
       "state" : {
-        "revision" : "18c3062cb8fa42ddedafd8342ea5511d923aff29",
-        "version" : "0.2.0-rc5"
+        "revision" : "7da2f52e5e7f19c8580029b3fea6c2dc19ece44a",
+        "version" : "0.2.0-rc7"
       }
     },
     {

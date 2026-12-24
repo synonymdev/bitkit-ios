@@ -3,7 +3,8 @@
 Cover the Paykit subscription lifecycle between two Bitkit instances: a creator proposes a
 subscription, the payer reviews and subscribes, and either side later cancels or deletes it. The
 Payments tab inside Subscriptions is covered here too, because it shares the screen's pinned chrome.
-Every period, the first one included, is paid by hand on its confirmation in Send.
+The swipe that subscribes also pays a first period due on acceptance. Every later period is paid by hand
+on its confirmation in Send.
 
 ## Setup
 

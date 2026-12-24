@@ -28,19 +28,28 @@ struct SubscriptionSheetItem: SheetItem {
 @Observable @MainActor
 final class SubscriptionsModel {
     private(set) var subscriptions: [PaykitSubscription] = []
-    private(set) var hasLoaded = false
+    /// Whether an empty list means that there is nothing. Until then, also while the wallet opens, the screens load.
+    var hasLoaded: Bool {
+        listRead != .unread && !walletStarts.isOpening
+    }
+
+    private var listRead = PaykitListRead.unread
 
     private let host: PaykitRequestsHost
+    private let walletStarts: PaykitWalletStarts
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
 
-    init(host: PaykitRequestsHost = PaykitWalletRequests.shared) {
+    init(host: PaykitRequestsHost = PaykitWalletRequests.shared, walletStarts: PaykitWalletStarts? = nil) {
         self.host = host
+        self.walletStarts = walletStarts ?? .shared
     }
 
     func load() async {
         loads += 1
         let load = loads
+        listRead.loadStarts()
+        var listRead = PaykitListRead.read
         do {
             let subscriptions = try await host.subscriptions()
             guard load == loads else { return }
@@ -51,25 +60,31 @@ final class SubscriptionsModel {
         } catch PaykitRequestsError.walletUnavailable, WalletError.Closed {
             guard load == loads else { return }
             subscriptions = []
+            listRead = .noWallet
         } catch {
             // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
             guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.warn("Subscriptions not loaded: \(PaykitWalletService.describe(error))", context: "SubscriptionsModel")
+            listRead = PaykitListRead(failure: error)
         }
         guard load == loads else { return }
-        hasLoaded = true
+        self.listRead = listRead
     }
 
     /// Accepts a proposal, which pays nothing, and gives the payment due at once, if any. Throws unless the subscription
-    /// runs then.
-    func accept(_ proposal: PaykitSubscription) async throws -> PaykitIncomingRequest? {
+    /// runs then. The acceptance approves a payment of the amount its review showed, and no other.
+    func accept(_ proposal: PaykitSubscription) async throws -> PaykitFirstPayment? {
         guard case let .incoming(request) = proposal.id else { throw PaykitRequestsError.unknownRequest }
-        try await host.acceptSubscription(request, isHoldShown: proposal.isHeld)
+        let approved = try await host.acceptSubscription(request, isHoldShown: proposal.isHeld)
         let accepted = try await host.subscriptions()
         guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
             throw PaykitRequestsError.requestUnavailable
         }
-        return try? await host.incomingRequests().first { $0.requestId == request && $0.isPayable }
+        guard let due = try? await host.incomingRequests().first(where: { $0.requestId == request && $0.isPayable }) else { return nil }
+        let isApproved = approved.map { approved in
+            approved.period == due.period && !approved.destinations.isEmpty && approved.destinations.allSatisfy { $0.costs(proposal.price) }
+        }
+        return PaykitFirstPayment(subscription: proposal, request: due, destinations: isApproved == true ? approved?.destinations : nil)
     }
 
     /// Ends a subscription the user pays, or deletes one the user created. The other side is told and no later period is due.
@@ -139,9 +154,12 @@ struct SubscriptionsView: View {
             InsetHeaderScrollView(
                 header: { header },
                 content: {
-                    tabContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.horizontal, 16)
+                    VStack(spacing: 0) {
+                        WalletPausedNotice()
+                        tabContent
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.horizontal, 16)
                 }
             )
 
@@ -809,9 +827,8 @@ struct SubscriptionSheet: View {
         isAccepting = true
         defer { isAccepting = false }
         let due = try await model.accept(subscription)
-        PushNotificationManager.shared.requestPermissionIfUndecided()
-        // The first period is approved in a review of its own, as Paykit tells where its payment goes only once the
-        // subscription is accepted.
+        // The payment opens only while the app is in front.
+        await PushNotificationManager.shared.decidePermission()
         guard let due, await paymentRequests.openFirstPayment(due, from: config.presentationID, in: sheets) else {
             route = .success
             return
@@ -925,15 +942,21 @@ struct SubscriptionSheet: View {
 }
 
 struct SubscriptionSuccessView: View {
+    /// What the first payment went to, when it was made with the subscription.
+    var paidTo: PaykitDestinationKind?
     let onClose: () -> Void
 
     var body: some View {
         ZStack {
-            LottieView(animation: .named("confetti-purple"))
-                .playing(loopMode: .loop)
-                .scaleEffect(1.9)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityHidden(true)
+            if paidTo == .usdt {
+                PaymentCelebration(isOnchain: true, isReceived: false, confettiColor: .usdtAccent, isUsdt: true)
+            } else {
+                LottieView(animation: .named(paidTo == .onchain ? "confetti-orange" : "confetti-purple"))
+                    .playing(loopMode: .loop)
+                    .scaleEffect(1.9)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityHidden(true)
+            }
 
             VStack(spacing: 0) {
                 SheetHeader(title: t("subscriptions__subscribed"))
@@ -962,6 +985,8 @@ struct SubscriptionReviewContent: View {
     let subscription: PaykitSubscription
     let now: Date
     let isLoading: Bool
+    /// Shows the swipe as made, while the first payment that follows it goes out.
+    var isSubmitted = false
     let onDetails: () -> Void
     let onSubscribe: () async throws -> Void
 
@@ -999,6 +1024,7 @@ struct SubscriptionReviewContent: View {
                     title: t("subscriptions__swipe_to_subscribe"),
                     accentColor: subscription.acceptedPaymentEndpointIdentifiers == [PaykitUsdt.identifier] ? .usdtAccent : .brandAccent,
                     isLoading: isLoading,
+                    isSubmitted: isSubmitted,
                     onComplete: onSubscribe
                 )
             }

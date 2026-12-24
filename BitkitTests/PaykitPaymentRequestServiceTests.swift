@@ -22,7 +22,8 @@ final class PaykitPaymentRequestServiceTests: XCTestCase {
     private func manager(
         _ keys: [String], hasDispatchApp: @escaping @Sendable (String) async throws -> Bool
     ) -> ContactsManager {
-        let manager = ContactsManager(hasDispatchApp: hasDispatchApp)
+        // With Paykit on, setting the contacts would start a check of its own.
+        let manager = ContactsManager(hasDispatchApp: hasDispatchApp, isPaykitUIEnabled: { false })
         manager.contacts = keys.map { PubkyContact(publicKey: $0, profile: .placeholder(publicKey: $0)) }
         manager.hasLoaded = true
         return manager

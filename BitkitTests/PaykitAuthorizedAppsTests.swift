@@ -103,6 +103,26 @@ final class PaykitAuthorizedAppsTests: XCTestCase {
         }
     }
 
+    func testDamagedSignerRecordsShowOnlyWhenTheirRepairFails() async throws {
+        let host = FakeAppHost()
+        host.apps = [summary(ownAppId)]
+        host.appsErrors = [WalletError.SignerRestoreRequired]
+        let apps = authorizedApps(host)
+
+        let listed = try await apps.load()
+        XCTAssertEqual(listed.map(\.appId), [ownAppId])
+        XCTAssertEqual(host.calls, ["restoreSigner"])
+
+        host.appsErrors = [WalletError.SignerRestoreRequired]
+        host.signerRestore = .failure(PaykitSignerRestoreUsed())
+        do {
+            _ = try await apps.load()
+            XCTFail("Expected the failure")
+        } catch {
+            XCTAssertEqual(AuthorizedAppsView.Content(error), .failed)
+        }
+    }
+
     // MARK: - Disconnect
 
     func testDisconnectRemovesTheAppAndThenEndsItsGrants() async throws {

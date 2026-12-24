@@ -1908,6 +1908,9 @@
 "subscriptions__allowances_paused_restore_description" = "Αυτό το πορτοφόλι επαναφέρθηκε από αντίγραφο ασφαλείας. Τα αιτήματα θα ζητούν την έγκρισή σου μέχρι να συνεχίσεις.";
 "subscriptions__allowances_paused_resume" = "Συνέχεια";
 "subscriptions__allowances_paused_title" = "Οι αυτόματες πληρωμές έχουν παυθεί";
+"subscriptions__phone_paused_title" = "Οι πληρωμές έχουν παυθεί σε αυτό το τηλέφωνο";
+"subscriptions__phone_paused_description" = "Αυτό το πορτοφόλι επαναφέρθηκε σε άλλο τηλέφωνο, γι' αυτό τα αιτήματα, οι συνδρομές και οι αυτόματες πληρωμές έχουν παυθεί εδώ. Αν χρησιμοποιήσεις αυτό το τηλέφωνο, θα παυθούν στο άλλο.";
+"subscriptions__phone_paused_use" = "Χρήση αυτού του τηλεφώνου";
 "subscriptions__allowances_empty_description" = "Μπορείς να ορίσεις όρια δαπανών για να εξοφλούνται αυτόματα αιτήματα πληρωμής από αξιόπιστες επαφές.";
 "subscriptions__allowance_add" = "Προσθήκη προέγκρισης";
 "subscriptions__allowance_title" = "Προέγκριση";

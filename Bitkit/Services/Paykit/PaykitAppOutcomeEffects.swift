@@ -155,7 +155,11 @@ struct PaykitAppOutcomeEffects: PaykitOutcomeEffects {
     }
 
     private func link(payment: PaymentEntry?, attempt: PaykitMethodAttempt?) async {
-        let publicKey = payment.flatMap { try? PaykitWalletContacts.publicKey($0.payee) }
+        await link(attempt, to: payment.flatMap { try? PaykitWalletContacts.publicKey($0.payee) })
+    }
+
+    /// Puts the payee `publicKey` on the activity that `attempt` paid with.
+    func link(_ attempt: PaykitMethodAttempt?, to publicKey: String?) async {
         if let attempt, attempt.signedTransaction != nil {
             return await recordSigned(attempt, publicKey)
         }

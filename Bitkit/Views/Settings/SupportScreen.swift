@@ -171,6 +171,8 @@ struct SupportScreen: View {
         // When tapped 5 times, toggle developer mode
         if versionTapCount >= 5 {
             versionTapCount = 0
+            // Dev mode also decides whether the Allowances switch counts.
+            PaykitAutomaticPayments.shared.noteSwitch()
             showDevSettings.toggle()
 
             app.toast(

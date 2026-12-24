@@ -106,23 +106,6 @@ final class PaykitMemoryLedger: PaykitOutcomeLedgerStoring, @unchecked Sendable 
     }
 }
 
-final class PaykitMemoryDismissedRequests: PaykitDismissedRequestStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var keys: Set<String>
-
-    init(_ keys: Set<String> = []) {
-        self.keys = keys
-    }
-
-    func load() throws -> Set<String> {
-        lock.withLock { keys }
-    }
-
-    func save(_ keys: Set<String>) throws {
-        lock.withLock { self.keys = keys }
-    }
-}
-
 final class PaykitMemorySentRequests: PaykitSentRequestStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var requests: [PaykitSentRequest]
@@ -303,18 +286,25 @@ final class MemoryPaymentTags: @unchecked Sendable {
     }
 }
 
+extension PaykitAutomaticPayments {
+    func covered(among requests: [OneTimeRequest]) async -> Covered {
+        await coverage()(requests)
+    }
+}
+
 extension OneTimeRequest {
     /// A request with none of the terms this wallet only shows.
     init(
         id: RequestId, record: Data, amount: Amount, paymentReference: String, label: String?, proposalExpiresAtMs: UInt64?,
         createdAtMs: UInt64 = 1_700_000_000_000, paymentDeadlineMs: UInt64? = nil, metadataJson: Data? = nil,
-        status: OneTimeRequestStatus, stopReason: String? = nil, held: PaymentRefusal?, manualOnly: Bool, divergent: Bool, receipt: Receipt?
+        status: OneTimeRequestStatus, stopReason: String? = nil, stoppedBy: StoppedBy? = nil, held: PaymentRefusal?, manualOnly: Bool,
+        divergent: Bool, receipt: Receipt?
     ) {
         self.init(
             id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
             proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: createdAtMs, paymentDeadlineMs: paymentDeadlineMs,
-            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: metadataJson, status: status, stopReason: stopReason, held: held,
-            manualOnly: manualOnly, divergent: divergent, receipt: receipt, allowance: nil
+            acceptedEndpointIdentifiers: nil, conversion: nil, metadataJson: metadataJson, status: status, stopReason: stopReason,
+            stoppedBy: stoppedBy, held: held, manualOnly: manualOnly, divergent: divergent, receipt: receipt, allowance: nil
         )
     }
 }
@@ -323,13 +313,14 @@ extension PayeeRequest {
     /// A sold request with only the terms this wallet reads.
     init(
         record: Data, payer: Data, requestHash: Data?, paymentReference: String? = nil, destination: RequestDestination? = nil,
-        amount: Amount?, label: String?, attemptId: String?, status: PayeeStatus, stopReason: String? = nil, divergent: Bool, recurring: Bool,
-        periods: [PeriodView], paymentDeadlineMs: UInt64? = nil, conversion: RequestConversion? = nil
+        amount: Amount?, label: String?, attemptId: String?, status: PayeeStatus, stopReason: String? = nil,
+        stoppedBy: StoppedBy? = nil, divergent: Bool, recurring: Bool, periods: [PeriodView], paymentDeadlineMs: UInt64? = nil,
+        conversion: RequestConversion? = nil
     ) {
         self.init(
             record: record, payer: payer, requestHash: requestHash, paymentReference: paymentReference, destination: destination,
-            amount: amount, label: label, attemptId: attemptId, status: status, stopReason: stopReason, divergent: divergent,
-            recurring: recurring, recurrence: nil, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
+            amount: amount, label: label, attemptId: attemptId, status: status, stopReason: stopReason, stoppedBy: stoppedBy,
+            divergent: divergent, recurring: recurring, recurrence: nil, perPeriodEndpoints: false, createdAtMs: nil, acceptanceCreatedAtMs: nil,
             proposalExpiresAtMs: nil, paymentDeadlineMs: paymentDeadlineMs, periodDeadlineS: nil, acceptedEndpointIdentifiers: nil,
             conversion: conversion, metadataJson: nil, periods: periods
         )
@@ -348,8 +339,8 @@ extension RecurringRequest {
             id: id, record: record, amount: amount, paymentReference: paymentReference, label: label,
             proposalExpiresAtMs: proposalExpiresAtMs, createdAtMs: 1_700_000_000_000, acceptanceCreatedAtMs: acceptanceCreatedAtMs,
             periodDeadlineS: periodDeadlineS, acceptedEndpointIdentifiers: acceptedEndpointIdentifiers, conversion: nil,
-            metadataJson: metadataJson, status: status, stopReason: stopReason, held: held, manualOnly: true, divergent: false,
-            receipt: nil, recurrence: recurrence, destination: .any, perPeriodEndpoints: false, periods: periods
+            metadataJson: metadataJson, status: status, stopReason: stopReason, stoppedBy: nil, held: held, manualOnly: true,
+            divergent: false, receipt: nil, recurrence: recurrence, destination: .any, perPeriodEndpoints: false, periods: periods
         )
     }
 }

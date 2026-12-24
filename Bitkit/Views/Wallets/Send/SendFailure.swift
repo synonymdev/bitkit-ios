@@ -96,9 +96,14 @@ struct SendFailure: View {
     @EnvironmentObject var wallet: WalletViewModel
 
     let context: SendFailureContext
+    /// Whether it is the payment a subscription started with, which goes on without it.
+    var isFirstPayment = false
     let onRetryReady: (Bool) async -> Void
 
     private var title: String {
+        if isFirstPayment {
+            return t("subscriptions__first_payment_failed")
+        }
         switch context.retryRoute {
         case .confirm:
             return app.selectedWalletToPayFrom == .lightning ? t("wallet__send_instant_failed") : t("wallet__send_error_tx_failed")
@@ -114,9 +119,13 @@ struct SendFailure: View {
                     SheetHeader(title: title, showBackButton: false)
                         .accessibilityIdentifier("SendFailure")
 
-                    BodyMText(context.message ?? t("wallet__payment_failed_description"))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("SendFailureMessage")
+                    BodyMText(
+                        isFirstPayment
+                            ? t("subscriptions__first_payment_failed_description")
+                            : context.message ?? t("wallet__payment_failed_description")
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("SendFailureMessage")
 
                     Spacer()
 
@@ -131,16 +140,20 @@ struct SendFailure: View {
 
                     VStack(spacing: 16) {
                         CustomButton(
-                            title: t("wallet__send_error_support"),
+                            title: isFirstPayment ? t("wallet__payment_requests_not_now") : t("wallet__send_error_support"),
                             variant: .secondary,
                             isDisabled: wallet.isRetryingLightningPayment
                         ) {
-                            contactSupport()
+                            if isFirstPayment {
+                                sheets.hideSheet(reason: "First subscription payment deferred")
+                            } else {
+                                contactSupport()
+                            }
                         }
-                        .accessibilityIdentifier("Support")
+                        .accessibilityIdentifier(isFirstPayment ? "NotNow" : "Support")
 
                         CustomButton(
-                            title: t("common__try_again"),
+                            title: isFirstPayment ? t("subscriptions__retry_payment") : t("common__try_again"),
                             isLoading: wallet.isRetryingLightningPayment
                         ) {
                             retryPayment()

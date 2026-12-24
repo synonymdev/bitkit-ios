@@ -815,29 +815,67 @@ class BackupService {
         }
     }
 
+    /// Adds what another phone keeps for Paykit in the wallet backup, such as the signer ID it carries on with.
+    func addStoredPaykitRecords() async throws {
+        guard let stored = try await fetchBackup(BackupCategory.wallet.rawValue),
+              let paykitWallet = try? JSONDecoder().decode(WalletBackupV1.self, from: stored).paykitWallet
+        else { return }
+        try PaykitWalletBackupStore.keychain.update { $0.add(paykitWallet) }
+    }
+
     /// Puts the open wallet's store in the stored copy, which keeps those of other identities. One that must not go there
     /// leaves the stored copy as it is and isn't tried again before its next change.
     private func backUpPaykitStore(wipeGeneration: UInt64) async throws {
-        guard let putMerged, let taken = try await paykitStores.take() else { return }
+        guard putMerged != nil, let taken = try await paykitStores.take() else { return }
         do {
-            // The server's client hands each stored copy to `merge` only once, also when nothing was written after it.
-            let backup = try await OSAllocatedUnfairLock(initialState: storedPaykitStores())
-            _ = try await putMerged(BackupCategory.paykitStore.rawValue, MergedCopy(version: 0, digest: nil), { stored in
-                let stored = try PaykitStoreBackup(stored: stored)
-                backup.withLock { $0 = stored }
-            }, { [self] in
-                try Task.checkCancellation()
-                try requireWipeGeneration(wipeGeneration)
-                return try backup.withLock {
-                    try $0.set(taken.store, of: taken.identity)
-                    return try $0.encoded()
-                }
-            })
+            try await changePaykitStores(storedPaykitStores(), wipeGeneration: wipeGeneration) {
+                // Another phone took over meanwhile, so the stored copy is its.
+                guard !PaykitWalletPause.shared.stands else { throw CancellationError() }
+                try $0.set(taken.store, of: taken.identity)
+            }
         } catch let refusal as PaykitStoreBackup.Refusal where refusal != .tooLarge {
             Logger.warn("Paykit's store not backed up: \(refusal)", context: "BackupService")
         }
         try requireWipeGeneration(wipeGeneration)
         paykitStores.settled(taken)
+    }
+
+    /// Takes the app of a deleted profile out of the stored copy, unless another phone backed it up further on than `cursor`.
+    /// Tried once: while the server can't be reached it stays there, and a wallet restored with it finds that the app left and
+    /// enrolls a new one.
+    func removePaykitStore(appId: Data, of identity: Data, readTo cursor: PaykitStoreBackup.Cursor) async {
+        do {
+            let wipeGeneration = try captureWipeGeneration()
+            // An upload still under way would put it back.
+            _ = await (try? ServiceQueue.background(.backup) { self.runningBackupTasks[.paykitStore] })?.value
+            var stored = try await storedPaykitStores()
+            guard stored.remove(appId: appId, of: identity, readTo: cursor) else { return }
+            try await changePaykitStores(stored, wipeGeneration: wipeGeneration) {
+                _ = $0.remove(appId: appId, of: identity, readTo: cursor)
+            }
+        } catch {
+            Logger.warn("The Paykit store of a deleted profile stays in the backup: \(error)", context: "BackupService")
+        }
+    }
+
+    /// Writes `stored`, or the copy the server holds by then, back with `change` made to it.
+    private func changePaykitStores(
+        _ stored: PaykitStoreBackup, wipeGeneration: UInt64, _ change: @escaping @Sendable (inout PaykitStoreBackup) throws -> Void
+    ) async throws {
+        guard let putMerged else { return }
+        // The server's client hands each stored copy to `merge` only once, also when nothing was written after it.
+        let backup = OSAllocatedUnfairLock(initialState: stored)
+        _ = try await putMerged(BackupCategory.paykitStore.rawValue, MergedCopy(version: 0, digest: nil), { stored in
+            let stored = try PaykitStoreBackup(stored: stored)
+            backup.withLock { $0 = stored }
+        }, { [self] in
+            try Task.checkCancellation()
+            try requireWipeGeneration(wipeGeneration)
+            return try backup.withLock {
+                try change(&$0)
+                return try $0.encoded()
+            }
+        })
     }
 
     /// Read from the server. A copy that doesn't decrypt counts as an empty one, as `putMerged` takes it.

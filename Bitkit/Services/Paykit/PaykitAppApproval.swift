@@ -30,6 +30,14 @@ extension WalletHost: PaykitAppApprovalHost {}
 final class PaykitSigningWallet: Sendable {
     typealias Sign = @Sendable (_ label: String, _ fields: [Data]) async throws -> SignedStatement
 
+    /// The signer whose records on this phone Paykit finds damaged.
+    struct SignerCare: Sendable {
+        /// Restores it, once per start.
+        var restore: @Sendable (_ identitySecret: Data) async throws -> Void
+        /// Keeps the ID it signs by, which can have changed in a restore whose answer was lost.
+        var keepId: @Sendable (Data) async throws -> Void
+    }
+
     /// Without a connection a call can take minutes.
     private static let closeLimit: Duration = .seconds(3)
 
@@ -50,6 +58,8 @@ final class PaykitSigningWallet: Sendable {
     let progress: PaykitAppApprovalProgress
     /// Whether a run goes on with the disconnects that were cut short.
     let isFinishingDisconnects = OSAllocatedUnfairLock(initialState: false)
+    /// Nil where Pubky Ring signs for the identity.
+    private let signerCare: SignerCare?
     private let host: PaykitAppApprovalHost
     private let sign: Sign
     private let revokeStore: @Sendable () -> Void
@@ -61,13 +71,14 @@ final class PaykitSigningWallet: Sendable {
     ///   - earlier: The wallet that was closed while the app was in the background: that of the same identity goes on with its
     ///     answers and the progress of its approvals.
     init(
-        host: PaykitAppApprovalHost, publicKey: String, sign: @escaping Sign, revokeStore: @escaping @Sendable () -> Void,
-        continuing earlier: PaykitSigningWallet? = nil
+        host: PaykitAppApprovalHost, publicKey: String, signerCare: SignerCare? = nil, sign: @escaping Sign,
+        revokeStore: @escaping @Sendable () -> Void, continuing earlier: PaykitSigningWallet? = nil
     ) {
         let earlier = earlier?.publicKey == publicKey ? earlier : nil
         shopAnswers = earlier?.shopAnswers ?? OSAllocatedUnfairLock(initialState: [:])
         progress = earlier?.progress ?? PaykitAppApprovalProgress()
         self.host = host
+        self.signerCare = signerCare
         self.publicKey = publicKey
         self.sign = sign
         self.revokeStore = revokeStore
@@ -83,6 +94,20 @@ final class PaykitSigningWallet: Sendable {
         guard isOpen else { throw PaykitAppApprovalError.walletUnavailable }
         defer { callEnded() }
         return try await call(host)
+    }
+
+    /// Restores the signer after a call that found its records damaged.
+    func restoreSigner(identitySecret: Data) async throws {
+        guard let signerCare else { throw WalletError.SignerRestoreRequired }
+        try await run { _ in try await signerCare.restore(identitySecret) }
+    }
+
+    func keepSignerId(_ signerId: Data) async {
+        do {
+            try await signerCare?.keepId(signerId)
+        } catch {
+            Logger.warn("The ID of the Paykit signer not kept: \(PaykitWalletService.describe(error))", context: "PaykitSigningWallet")
+        }
     }
 
     func signStatement(label: String, fields: [Data]) async throws -> SignedStatement {
@@ -401,6 +426,9 @@ struct PaykitAppApproval: Sendable {
         }
         let failure = await openWallet()
         guard let signer = await openSigner(secretKeyHex) else {
+            if case WalletError.UpdateRequired? = failure {
+                throw WalletError.UpdateRequired
+            }
             throw PaykitWalletService.isManagedElsewhere(failure) ? WalletError.NotSigner : PaykitAppApprovalError.walletUnavailable
         }
         return signer
@@ -419,9 +447,12 @@ struct PaykitAppApproval: Sendable {
         return PaykitAppSigner(secretKeyHex: secretKeyHex, wallet: wallet)
     }
 
-    /// Paykit's own check of the request in `link`. Nothing is signed or sent for it.
+    /// Paykit's own check of the request in `link`. Nothing is signed or sent for it. One that asks for the user's files too is
+    /// refused: the screen names a shop's rights alone.
     func review(link: String, signer: PaykitAppSigner) async throws -> ReviewedApp {
-        try await callSigner(signer) { try await $0.reviewApp(identitySecret: $1, link: link) }
+        let app = try await callSigner(signer) { try await $0.reviewApp(identitySecret: $1, link: link) }
+        guard app.summary().grantPaths.isEmpty else { throw PubkyAuthRequestError.unsupportedAppRequest }
+        return app
     }
 
     /// Refuses a shop that would share its label with another connected app: nothing would tell their payment requests apart.
@@ -515,7 +546,24 @@ struct PaykitAppApproval: Sendable {
 
     private func resumeApprovals(_ signer: PaykitAppSigner) async throws -> [ResumedAppApproval] {
         let grants = grants(signer)
-        let resumed = try await callSigner(signer) { try await $0.resumeAppApprovals(identitySecret: $1, grants: grants) }
+        let resume = {
+            let resumed = try await callSigner(signer) { try await $0.resumeAppApprovals(identitySecret: $1, grants: grants) }
+            await signer.wallet.keepSignerId(resumed.signerId)
+            return resumed
+        }
+        var resumed = try await resume()
+        if case .SignerRestoreRequired = resumed.periodicWorkError {
+            do {
+                try await restoreSigner(signer)
+                let ended = resumed.approvals.filter { $0.outcome == .completed || $0.outcome == .dropped }
+                resumed = try await resume()
+                // One that ended is named once.
+                resumed.approvals.insert(contentsOf: ended, at: 0)
+            } catch {
+                // What the first call answered still counts.
+                Logger.warn("Paykit signer not restored: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
+        }
         if let error = resumed.periodicWorkError {
             Logger.warn("Paykit signer work stopped: \(PaykitWalletService.describe(error))", context: Self.context)
             signer.wallet.progress.resumeSoon()
@@ -559,16 +607,36 @@ struct PaykitAppApproval: Sendable {
         }
     }
 
-    /// The signer does one call at a time and answers `InUse` while another one runs. It hasn't started then, so the call is made
-    /// again after a second, for as long as the wallet stays open.
+    /// A call that finds the signer's records on this phone damaged is made again once they are restored. The user hears of it
+    /// only when that fails.
     func callSigner<T>(
         _ signer: PaykitAppSigner, _ call: (_ host: PaykitAppApprovalHost, _ identitySecret: Data) async throws -> T
     ) async throws -> T {
         var identitySecret = signer.secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
+        func run() async throws -> T {
+            try await waitingForSigner { try await signer.wallet.run { try await call($0, identitySecret) } }
+        }
+        do {
+            return try await run()
+        } catch WalletError.SignerRestoreRequired {
+            try await restoreSigner(signer)
+            return try await run()
+        }
+    }
+
+    private func restoreSigner(_ signer: PaykitAppSigner) async throws {
+        var identitySecret = signer.secretKeyHex.hexaData
+        defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
+        try await waitingForSigner { try await signer.wallet.restoreSigner(identitySecret: identitySecret) }
+    }
+
+    /// The signer does one call at a time and answers `InUse` while another one runs. It hasn't started then, so the call is made
+    /// again after a second, for as long as the wallet stays open.
+    private func waitingForSigner<T>(_ call: () async throws -> T) async throws -> T {
         while true {
             do {
-                return try await signer.wallet.run { try await call($0, identitySecret) }
+                return try await call()
             } catch WalletError.Storage(failure: .InUse) {
                 try await Task.sleep(for: .seconds(1))
             }

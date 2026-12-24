@@ -161,7 +161,7 @@ private struct PaykitWakeNativeWallet: PaykitWakeWallet, @unchecked Sendable {
     }
 
     func requests() async throws -> [OneTimeRequest] {
-        try await wallet.requests()
+        try await wallet.requests().entries
     }
 
     func shutdown() async {
@@ -193,8 +193,8 @@ final class PaykitWakePaymentMethod: PaymentMethod, @unchecked Sendable {
         PaykitBitcoin.endpointSupport() + (includesUsdt ? [PaykitUsdt.endpointSupport] : [])
     }
 
-    func selectEndpoints(candidates: [EndpointCandidate], amount _: Amount?) throws -> SelectedEndpoints {
-        SelectedEndpoints(payable: [], failures: candidates.map { EndpointFailure(id: $0.id, error: .NotSubmitted(reason: Self.reason)) })
+    func selectEndpoints(candidates: [EndpointCandidate], requestedAmount _: Amount?) throws -> SelectedEndpoints {
+        SelectedEndpoints(payable: [], undecided: candidates.map { UndecidedEndpoint(id: $0.id, error: .NotSubmitted(reason: Self.reason)) })
     }
 
     func transfer(endpoint _: String, payload _: String, amount _: Amount) throws -> MethodTransfer {

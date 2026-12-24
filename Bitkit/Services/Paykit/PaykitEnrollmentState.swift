@@ -21,6 +21,14 @@ struct PaykitEnrollmentState: Codable, Equatable {
     /// The signer ID the wallet's backup had when that restore began, if there is a signer to bring back. The backup's one can
     /// become the ID of a phone that was set up since.
     var restoredSignerId: Data?
+    /// The App ID whose approval Pubky Ring took back (`PaykitRingRemoval`).
+    var removedAppId: Data?
+    /// Set by an enrollment until the new app first read its feed to the end: only then does it know whom the user blocked.
+    var awaitsFirstRead: Bool?
+
+    var isRemoved: Bool {
+        appId != nil && removedAppId == appId
+    }
 
     static func fresh(
         identity: String,
@@ -45,6 +53,24 @@ struct PaykitEnrollmentState: Codable, Equatable {
 protocol PaykitEnrollmentStateStore {
     func load() throws -> PaykitEnrollmentState?
     func save(_ state: PaykitEnrollmentState) throws
+}
+
+extension PaykitEnrollmentStateStore {
+    /// The app `appId` was removed from its identity, so the next opening enrolls a new one beside it in the store. False when
+    /// the marker names another app by now.
+    func enrollAnew(insteadOf appId: Data) throws -> Bool {
+        guard let state = try load(), state.appId == appId, let identity = state.identity, let scopes = state.scopes else { return false }
+        // Its reference would open the removed app again.
+        try save(.fresh(identity: identity, scopes: scopes))
+        return true
+    }
+
+    /// The app read its feed to the end.
+    func feedWasRead() throws {
+        guard var state = try load(), state.awaitsFirstRead == true else { return }
+        state.awaitsFirstRead = nil
+        try save(state)
+    }
 }
 
 struct KeychainPaykitEnrollmentStateStore: PaykitEnrollmentStateStore {

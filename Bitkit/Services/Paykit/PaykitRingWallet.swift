@@ -91,8 +91,9 @@ enum PaykitRingWallet {
         guard fileManager.fileExists(atPath: pending.path) else { throw StoreMissing() }
         if fileManager.fileExists(atPath: storage.path) {
             try fileManager.removeItem(at: storage)
-            storeRemoved()
         }
+        // Also when the old store was set aside already.
+        storeRemoved()
         lists.removed()
         try fileManager.moveItem(at: pending, to: storage)
     }
@@ -155,7 +156,9 @@ extension PaykitRingSignInCalls {
             saveEnrollment: {
                 // The store `adoptStore` replaces next holds the records of whoever the marker still names.
                 PaykitWalletService.keepBackedUpRecords()
-                try KeychainPaykitEnrollmentStateStore().save($0)
+                let marker = KeychainPaykitEnrollmentStateStore()
+                try PaykitRingRemoval.setStoreAside(of: marker.load(), for: ($0.identity, PaykitRingWallet.pendingStorage))
+                try marker.save($0)
             }
         )
     }

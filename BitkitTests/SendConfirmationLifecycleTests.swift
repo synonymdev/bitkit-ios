@@ -1022,6 +1022,197 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertTrue(shownToasts.isEmpty)
     }
 
+    // MARK: The first payment of a subscription
+
+    private func firstPayment() throws -> SubscriptionFirstPayment {
+        let startMs = Date().paykitMs
+        return try SubscriptionFirstPayment(XCTUnwrap(PaykitSubscription(RecurringRequest(
+            id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            amount: PaykitBitcoin.amount(sats: 2500), paymentReference: "Gym", proposalExpiresAtMs: nil, acceptanceCreatedAtMs: nil,
+            status: .open, recurrence: Recurrence(every: 1, unit: .month, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
+        ), payee: "pubkycontact")))
+    }
+
+    func testAFirstPaymentIsMadeOnceAndGoesToTheUserWhenItCant() async throws {
+        let paid = try firstPayment()
+        var payments = 0
+        for _ in 0 ..< 2 {
+            await paid.pay(if: true) { payments += 1 }
+        }
+        XCTAssertEqual(payments, 1, "A review that is built again doesn't pay again")
+        XCTAssertTrue(paid.isAutomatic, "The review stays covered until the end screen is up")
+
+        let (refused, stopped, picking) = try (firstPayment(), firstPayment(), firstPayment())
+        await refused.pay(if: false) { payments += 1 }
+        await stopped.pay(if: true) { throw CancellationError() }
+        picking.opened(.confirm)
+        XCTAssertTrue(picking.isAutomatic)
+        picking.opened(.amount)
+        await picking.pay(if: true) { payments += 1 }
+        XCTAssertEqual(payments, 1)
+        XCTAssertEqual([refused, stopped, picking].map(\.isAutomatic), [false, false, false])
+    }
+
+    func testAFirstPaymentStartsByItselfOnlyWithCoinsBitkitPicks() async throws {
+        requirePinForPayments()
+        for (isManual, isFirst) in [(false, true), (true, true), (false, false)] {
+            SettingsViewModel.shared.coinSelectionMethod = isManual ? .manual : .autopilot
+            let wallet = ControlledSendWallet(operation: isManual ? .manualUtxos : .selection)
+            wallet.spendableOnchainBalanceSats = 1_000_000
+            let setup = SendConfirmationTestSetup()
+            let payment = isFirst ? try firstPayment() : nil
+            let window = hostSavingsRequest(wallet: wallet, setup: setup, firstPayment: payment)
+            defer { close(window) }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(setup.pinChecks.isEmpty)
+
+            setup.isPending = false
+            await fulfillment(of: [wallet.started], timeout: 3)
+            XCTAssertTrue(setup.pinChecks.isEmpty, "Its coins and fee come first")
+            wallet.resume()
+            await fulfillment(of: [wallet.finished], timeout: 3)
+            await waitUntil { !setup.pinChecks.isEmpty || payment?.isAutomatic != true }
+            try await Task.sleep(for: .milliseconds(200))
+
+            XCTAssertEqual(setup.pinChecks, isFirst && !isManual ? [false] : [], "Manual: \(isManual), first: \(isFirst)")
+            XCTAssertNotEqual(payment?.isAutomatic, true, "The review is the user's once the PIN was refused or coins are to be picked")
+        }
+    }
+
+    func testAFirstPaymentOpenedWhileTheWalletStartsGoesOutOnceThereIsAWayToPay() async throws {
+        requirePinForPayments()
+        let wallet = ControlledSendWallet(operation: .selection)
+        wallet.nodeLifecycleState = .running
+        wallet.hasSyncedOnchainSinceStart = false
+        wallet.spendableOnchainBalanceSats = 0
+        let setup = SendConfirmationTestSetup()
+        let payment = try firstPayment()
+        let window = hostSavingsRequest(wallet: wallet, setup: setup, firstPayment: payment)
+        defer { close(window) }
+        setup.isPending = false
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(payment.isAutomatic, "Nothing is known yet that the user has to see")
+        XCTAssertNil(ToastWindowManager.shared.currentToast)
+        XCTAssertTrue(setup.pinChecks.isEmpty)
+
+        wallet.spendableOnchainBalanceSats = 1_000_000
+        wallet.hasSyncedOnchainSinceStart = true
+        await fulfillment(of: [wallet.started], timeout: 3)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(payment.isAutomatic)
+        XCTAssertTrue(setup.pinChecks.isEmpty, "Its coins and fee come first")
+        wallet.resume()
+        await waitUntil { !setup.pinChecks.isEmpty || !payment.isAutomatic }
+        XCTAssertEqual(setup.pinChecks, [false])
+    }
+
+    func testAFirstPaymentThatWasRefusedStaysWithTheUserWhenThereIsAWayLater() async throws {
+        requirePinForPayments()
+        for isStillPreparing in [true, false] {
+            let wallet = ControlledSendWallet(operation: isStillPreparing ? .selection : .fee)
+            wallet.nodeLifecycleState = .running
+            wallet.spendableOnchainBalanceSats = 0
+            let setup = SendConfirmationTestSetup()
+            let payment = try firstPayment()
+            let window = hostSavingsRequest(wallet: wallet, setup: setup, firstPayment: payment)
+            defer { close(window) }
+            setup.isPending = false
+            await waitUntil { !payment.isAutomatic }
+            XCTAssertFalse(payment.isAutomatic, "Still preparing: \(isStillPreparing)")
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, "PaykitRouteBalanceToast")
+            try await Task.sleep(for: .milliseconds(200))
+
+            wallet.feeUtxos = nil
+            wallet.spendableOnchainBalanceSats = 1_000_000
+            wallet.resume()
+            await waitUntil { wallet.feeUtxos != nil }
+            XCTAssertNotNil(wallet.feeUtxos, "The review shows the way there is now")
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertTrue(setup.pinChecks.isEmpty, "The user was told, and swipes. Still preparing: \(isStillPreparing)")
+        }
+    }
+
+    func testAFirstPaymentThatTurnsOutToPayAnLnurlIsLeftToTheLnurlsScreen() async throws {
+        requirePinForPayments()
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.nodeLifecycleState = .starting
+        wallet.maxSendLightningSats = 0
+        let lnurl = "lnurl1dp68gurn8ghj7um9wfmxjcm99e3k7mf0v9cxj0m385ekvcenxc6r2c35xvukxefcv5mkvv34x5ekzd3ev56nyd3hxqurzepexejxxepnxscrvwfnv9nxzcn9xq6xyefhvgcxxcmyxymnserxfq5fns"
+        let app = AppViewModel()
+        app.contactPaymentContext = onchainRequest(isQuoted: false, lightning: .lnurl(2500), address: realAddress, lnurl: lnurl)
+        app.selectedWalletToPayFrom = .lightning
+        app.lnurlPayData = LnurlPayData(
+            uri: lnurl, callback: "https://example.com/pay", minSendable: 1000, maxSendable: 100_000_000, metadataStr: "[]", commentAllowed: nil,
+            allowsNostr: false, nostrPubkey: nil
+        )
+        wallet.sendAmountSats = 2500
+        let setup = SendConfirmationTestSetup()
+        let payment = try firstPayment()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        var path: [SendRoute] = []
+        let window = host(
+            app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment
+        )
+        defer { close(window) }
+        setup.isPending = false
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(path, [])
+
+        wallet.maxSendLightningSats = 50000
+        wallet.nodeLifecycleState = .running
+        await waitUntil { !path.isEmpty }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(path, [.lnurlPayConfirm])
+        XCTAssertTrue(payment.isAutomatic, "The LNURL's own screen makes it")
+        XCTAssertTrue(setup.pinChecks.isEmpty)
+    }
+
+    /// The router takes only a real address.
+    private let realAddress = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+
+    /// A payment shows that it goes out by asking for the PIN.
+    private func requirePinForPayments() {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        ToastWindowManager.shared.hideToast()
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in
+            settings.pinEnabled = pinEnabled
+            ToastWindowManager.shared.hideToast()
+        }
+        settings.pinEnabled = true
+        settings.requirePinForPayments = true
+        settings.useBiometrics = false
+        settings.coinSelectionMethod = .autopilot
+    }
+
+    /// Confirm of a contact's request for 2,500 sats that Savings pays.
+    private func hostSavingsRequest(wallet: WalletViewModel, setup: SendConfirmationTestSetup, firstPayment: SubscriptionFirstPayment?) -> UIWindow {
+        let app = AppViewModel()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        app.scannedOnchainInvoice = OnChainInvoice(address: realAddress, amountSatoshis: 2500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        app.contactPaymentContext = onchainRequest(isQuoted: false, address: realAddress)
+        app.paykitPaymentTerms = app.paykitDestination
+        app.paykitReviewedAmount = app.paykitPaymentTerms?.price
+        wallet.sendAmountSats = app.paykitPaymentTerms?.units
+        wallet.selectedFeeRateSatsPerVByte = 2
+        var path: [SendRoute] = []
+        return host(
+            app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: firstPayment
+        )
+    }
+
+    private func waitUntil(_ isDone: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !isDone(), ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     private func host(
         app: AppViewModel,
         wallet: WalletViewModel,
@@ -1032,7 +1223,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         confirmationIsRoot: Bool = false,
         includesAmountScreen: Bool = false,
         isSubmittingPayment: Binding<Bool> = .constant(false),
-        hwSend: HwSendCoordinator? = nil
+        hwSend: HwSendCoordinator? = nil,
+        firstPayment: SubscriptionFirstPayment? = nil
     ) -> UIWindow {
         // Confirm waits for a wallet that still starts.
         wallet.nodeLifecycleState = .running
@@ -1059,7 +1251,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                     set: { navigation?.flow.isAmountReviewRequired = $0 }
                 ),
                 amountIsRoot: navigation?.flow.rootOverride == .amount,
-                isSetupPending: isSetupPending
+                isSetupPending: isSetupPending,
+                firstPayment: firstPayment
             )
         }
         let confirmation = SetupObservingConfirmation(setup: setup, makeConfirmation: makeConfirmation)
@@ -1162,17 +1355,18 @@ final class SendConfirmationLifecycleTests: XCTestCase {
 
     /// A request for dollars at the payee's rates, or for 2,500 sats, with what each of its endpoints costs.
     private func onchainRequest(
-        isQuoted: Bool = true, onchainSats: UInt64 = 2500, lightning: LightningPrice? = nil, isHeld: Bool = false
+        isQuoted: Bool = true, onchainSats: UInt64 = 2500, lightning: LightningPrice? = nil, isHeld: Bool = false, address: String? = nil,
+        lnurl: String = "https://example.com/pay"
     ) -> ContactPaymentContext {
         func destination(_ endpoint: String, _ payload: String, sats: UInt64) -> PaykitDestination {
             PaykitDestination(
                 appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data(payload.utf8), amount: PaykitBitcoin.amount(sats: sats)
             )
         }
-        var destinations = [destination("btc-regtest-p2wpkh", invoice.address, sats: onchainSats)]
+        var destinations = [destination("btc-regtest-p2wpkh", address ?? invoice.address, sats: onchainSats)]
         switch lightning {
         case let .bolt11(sats): destinations.append(destination(PaykitBitcoin.lightningBolt11, "test-invoice", sats: sats))
-        case let .lnurl(sats): destinations.append(destination(PaykitBitcoin.lightningLnurl, "https://example.com/pay", sats: sats))
+        case let .lnurl(sats): destinations.append(destination(PaykitBitcoin.lightningLnurl, lnurl, sats: sats))
         case nil: break
         }
         let request = PaykitIncomingRequest(
@@ -1310,8 +1504,12 @@ private final class ControlledSendWallet: WalletViewModel {
             feeEstimatesManager: FeeEstimatesManager()
         )
         // These lifecycles run after the first on-chain sync; before it, Confirm defers a Savings fee failure to the sync
+        nodeLifecycleState = .running
         hasSyncedOnchainSinceStart = true
     }
+
+    /// The tests set the balances.
+    override func refreshAndSyncState() async {}
 
     override func setFeeRate(speed: TransactionSpeed, isCurrentSend: () -> Bool = { true }) async throws {
         if operation == .fee {

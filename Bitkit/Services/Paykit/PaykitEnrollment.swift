@@ -16,17 +16,29 @@ protocol PaykitEnrollmentSteps {
         capabilities: String,
         authSecret: Data
     ) async throws -> SelfEnrollmentApproval
-    /// Carries on as the signer `signerId` names and returns the ID to keep from then on.
-    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data
+    /// Carries on as the signer `signerId` names, and answers with the ID to keep from then on.
+    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner
     func accept(reference: Data, identity: Data, claim: Data) async throws
     func complete(reference: Data) async throws -> Wallet
     func load(appId: Data) async throws -> Wallet
     /// Installs the app a backup is of in the empty store.
     func restore(appId: Data, bytes: Data) async throws -> Wallet
-    /// Reads the feed: whether the identity no longer has the wallet's app, or nil while more waits to be read. It counts
-    /// too when an earlier read brought it.
-    func readsRemoval(_ wallet: Wallet) async throws -> Bool?
+    /// Reads the feed to its end, and tells whether the identity still has the wallet's app.
+    func readFeed(_ wallet: Wallet) async throws -> PaykitRestoredFeed
+    /// The signer's own work, which takes an app that left off the identity's list.
+    func runSigner(identitySecret: Data) async throws -> ResumedAppApprovals
     func close(_ wallet: Wallet) async
+}
+
+/// What the feed of a restored app tells about it.
+enum PaykitRestoredFeed {
+    case current
+    /// It ended for good: the identity's signer removed it, or it left.
+    case ended
+    /// Nothing more comes, which an app that left reads too until the identity's signer took it off the list.
+    case stopped
+    /// More waits to be read.
+    case unread
 }
 
 struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
@@ -65,7 +77,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         )
     }
 
-    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> Data {
+    func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner {
         try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
     }
 
@@ -85,37 +97,37 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
         try await host.restore(appId: appId, bytes: bytes)
     }
 
-    func readsRemoval(_ wallet: NativeWallet) async throws -> Bool? {
-        try await Self.readsRemoval(kept: wallet.unacknowledgedEvents, read: wallet.readFeed)
-    }
-
-    /// Paykit reports a removal only once, and keeps it in `kept` from then on.
-    static func readsRemoval(kept: () async throws -> [WalletEvent], read: () async throws -> WalletReceiveReport) async throws -> Bool? {
+    func readFeed(_ wallet: NativeWallet) async throws -> PaykitRestoredFeed {
         do {
-            if try await kept().contains(where: { isRemoval($0.data) }) {
-                return true
-            }
             for _ in 0 ..< PaykitWalletWake.maxReceives {
-                let report = try await read()
-                if report.events.contains(where: { Self.isRemoval($0.data) }) {
-                    return true
+                let report = try await wallet.readFeed()
+                if report.stopped {
+                    return .stopped
                 }
-                if report.stopped || !report.more {
-                    return false
+                if !report.more {
+                    return .current
                 }
             }
-            return nil
-        } catch let WalletError.Recovery(failure) where failure.dispatchRefusal()?.kind() == .left {
-            return true
+            return .unread
+        } catch where Self.hasEnded(error) {
+            return .ended
         }
     }
 
-    /// An account that is gone isn't one: its provider was lost, and the app goes on at the next one.
-    static func isRemoval(_ data: WalletEventData) -> Bool {
-        switch data {
-        case .account(event: .removed), .account(event: .left): true
-        default: false
-        }
+    func runSigner(identitySecret: Data) async throws -> ResumedAppApprovals {
+        let grants = PaykitGrantApprover(secretKeyHex: identitySecret.hex, approve: PaykitGrantApprover.approveWithCore)
+        return try await host.resumeAppApprovals(identitySecret: identitySecret, grants: grants)
+    }
+
+    /// Whether `error` tells that the app is no longer one of its identity: its signer removed it, or it left by itself.
+    static func hasEnded(_ error: Error) -> Bool {
+        hasLeft(error) || PaykitWalletService.isRemoved(error)
+    }
+
+    /// Whether `error` tells that the app left its identity, as at a profile deletion.
+    static func hasLeft(_ error: Error) -> Bool {
+        guard case let WalletError.Recovery(failure) = error else { return false }
+        return failure.code() == "left"
     }
 
     func close(_ wallet: NativeWallet) async {
@@ -180,7 +192,7 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
             approval = try await approve()
         } catch WalletError.SignerRestoreRequired {
             guard let signerId = try signerIds.load() else { throw WalletError.SignerRestoreRequired }
-            try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
+            _ = try await restoreSigner(signerId, identitySecret: identitySecret, restoringSigner: restoringSigner)
             do {
                 approval = try await approve()
             } catch WalletError.SignerRestoreRequired {
@@ -191,8 +203,41 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try await steps.accept(reference: state.reference, identity: approval.identity, claim: approval.claim)
         let wallet = try await steps.complete(reference: state.reference)
         state.appId = info.appId
+        state.awaitsFirstRead = true
         try await save(state, opened: wallet)
         return wallet
+    }
+
+    /// Keeps the ID it signs by from now on, and answers with it.
+    private func restoreSigner(
+        _ signerId: Data, identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
+    ) async throws -> Data {
+        let restoredId = try await restoringSigner {
+            let signer = try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
+            if !signer.cutOff.isEmpty || signer.recordsReplaced {
+                // Each has to connect again. Bitkit's own app does so by itself, once its feed tells that it was removed.
+                Logger.warn(
+                    "Paykit signer restored, apps cut off: \(signer.cutOff.count), records replaced: \(signer.recordsReplaced)",
+                    context: "PaykitWalletService"
+                )
+            }
+            return signer.signerId
+        }
+        try signerIds.save(restoredId)
+        return restoredId
+    }
+
+    /// Restores the signer whose records on this phone are damaged. One a restored wallet still brings back is the one its
+    /// backup named then, not one of a phone set up since.
+    func repairSigner(identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data) async throws {
+        if try isRestoring() {
+            guard try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner) else {
+                throw WalletError.SignerRestoreRequired
+            }
+            return
+        }
+        guard let signerId = try signerIds.load() else { throw WalletError.SignerRestoreRequired }
+        _ = try await restoreSigner(signerId, identitySecret: identitySecret, restoringSigner: restoringSigner)
     }
 
     private func save(_ state: PaykitEnrollmentState, opened wallet: Steps.Wallet) async throws {
@@ -226,11 +271,31 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         return wallet
     }
 
+    /// Restores `backup`, the newest one of the app this phone has, over its store, where another phone took over. The next
+    /// opening does what is left, as after any restore. On an error the wallet is as it was.
+    func takeBack(_ backup: PaykitStoreBackup.Store) async throws {
+        guard let saved = try savedState(), let appId = saved.appId, appId.hex == backup.appId else { throw PaykitTakeBack.NoBackup() }
+        // Pubky Ring, which granted the session, signs for its pubky.
+        if saved.ringSession == nil {
+            var state = saved
+            state.isRestoring = true
+            state.restoredSignerId = try signerIds.load()
+            // Before the restore, so one that a crash cuts off after it is finished too.
+            try stateStore.save(state)
+        }
+        do {
+            try await steps.close(steps.restore(appId: appId, bytes: backup.data))
+        } catch {
+            try? stateStore.save(saved)
+            throw error
+        }
+    }
+
     /// Paykit checks a backup before it writes any of it, so every refusal is of the backup itself. A store that failed isn't one.
     private static func isRefusal(ofBackup error: Error) -> Bool {
         switch error as? WalletError {
         case .InvalidInput, .NotSent, .Permanent, .Recovery: true
-        case let .OutcomeUnknown(failure): failure.code() == "invalid_data"
+        case let .NeedsUser(failure): failure.code() == "backup_unusable"
         default: false
         }
     }
@@ -239,18 +304,41 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         try savedState()?.isRestoring ?? false
     }
 
-    /// Signs from this installation on, with the signer ID the wallet's backup had when the restore began, and ends the
-    /// restore. Without `identitySecret`, as for an identity Pubky Ring signs for, or without that ID there is no signer to
-    /// bring back, nor once another installation signs.
+    /// Signs from this installation on, with the signer ID the wallet's backup had when the restore began. False without that ID.
+    private func bringSignerBack(
+        identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
+    ) async throws -> Bool {
+        guard var state = try savedState(), let signerId = state.restoredSignerId else { return false }
+        state.restoredSignerId = try await restoreSigner(signerId, identitySecret: identitySecret, restoringSigner: restoringSigner)
+        try stateStore.save(state)
+        return true
+    }
+
+    /// Whether the app of `wallet`, whose feed stopped, left its identity: that shows once the identity's signer did its work,
+    /// which is this wallet's own to do.
+    func hasLeft(
+        _ wallet: Steps.Wallet, identitySecret: Data, restoringSigner: (() async throws -> Data) async throws -> Data
+    ) async throws -> Bool {
+        guard try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner) else { return false }
+        let resumed = try await steps.runSigner(identitySecret: identitySecret)
+        try signerIds.save(resumed.signerId)
+        if let error = resumed.periodicWorkError {
+            throw error
+        }
+        return try await steps.readFeed(wallet) == .ended
+    }
+
+    /// Brings the signer back and ends the restore. Without `identitySecret`, as for an identity Pubky Ring signs for, there is
+    /// none to bring back, nor once another installation signs.
     func finishRestore(identitySecret: Data?, restoringSigner: (() async throws -> Data) async throws -> Data) async throws {
-        guard var state = try savedState() else { return }
-        if let identitySecret, let signerId = state.restoredSignerId {
+        if let identitySecret {
             do {
-                try await signerIds.save(restoringSigner { try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId) })
+                _ = try await bringSignerBack(identitySecret: identitySecret, restoringSigner: restoringSigner)
             } catch WalletError.NotSigner {
                 Logger.info("Another installation signs for the restored Paykit identity", context: "PaykitWalletService")
             }
         }
+        guard var state = try savedState() else { return }
         state.isRestoring = nil
         state.restoredSignerId = nil
         try stateStore.save(state)
@@ -265,6 +353,8 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         let unfinished: PaykitEnrollmentFlow<Steps>?
     }
 
+    /// Whether this wallet signs for the identity. For one linked from Pubky Ring, Ring does.
+    let signsItself: Bool
     /// Over the store on this device, which `removeStore` replaced with an empty one.
     let flow: () throws -> PaykitEnrollmentFlow<Steps>
     /// The backup to restore, if this device has no wallet of the identity. Throws when it can't be read now, and then
@@ -281,10 +371,23 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         if let backup = try await backup() {
             restored = try await flow.restore(backup)
         }
-        let wallet = if let restored {
-            restored
-        } else {
-            try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
+        let enroll = { (restoringSigner: (() async throws -> Data) async throws -> Data) in
+            try await Opened(
+                wallet: self.flow().open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner),
+                unfinished: nil
+            )
+        }
+        let wallet: Steps.Wallet
+        do {
+            wallet = if let restored {
+                restored
+            } else {
+                try await flow.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
+            }
+        } catch where PaykitSdkEnrollmentSteps.hasLeft(error) {
+            // The app was closed in the middle of a profile deletion, before the store was deleted.
+            try removeStore()
+            return try await enroll(restoringSigner)
         }
         do {
             guard try restored != nil || flow.isRestoring() else { return Opened(wallet: wallet, unfinished: nil) }
@@ -293,11 +396,21 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             await flow.steps.close(wallet)
             throw error
         }
+        var isSignerBack = false
         do {
-            switch try await flow.steps.readsRemoval(wallet) {
-            case false?: return Opened(wallet: wallet, unfinished: flow)
-            case nil: return Opened(wallet: wallet, unfinished: nil)
-            case true?: break
+            switch try await flow.steps.readFeed(wallet) {
+            case .current: return Opened(wallet: wallet, unfinished: flow)
+            case .unread: return Opened(wallet: wallet, unfinished: nil)
+            case .ended: break
+            case .stopped where !signsItself:
+                // Whether the app left shows once Ring did its signer's work, so the next opening asks again.
+                return Opened(wallet: wallet, unfinished: nil)
+            case .stopped:
+                guard try await flow.hasLeft(wallet, identitySecret: identitySecret, restoringSigner: restoringSigner) else {
+                    try await flow.finishRestore(identitySecret: nil, restoringSigner: restoringSigner)
+                    return Opened(wallet: wallet, unfinished: nil)
+                }
+                isSignerBack = true
             }
         } catch {
             // The feed reads again, and the next opening tries what is left of the restore.
@@ -307,9 +420,8 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
         Logger.warn("The restored Paykit app was removed from its identity, enrolling a new one", context: "PaykitWalletService")
         await flow.steps.close(wallet)
         try removeStore()
-        let new = try await self.flow()
-            .open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: restoringSigner)
-        return Opened(wallet: new, unfinished: nil)
+        // The signer this opening brought back went with the store, so bringing it back once more takes signing from nobody.
+        return try await enroll(isSignerBack ? { try await $0() } : restoringSigner)
     }
 }
 

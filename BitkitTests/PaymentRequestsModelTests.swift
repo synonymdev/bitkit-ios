@@ -20,6 +20,8 @@ final class PaymentRequestsModelTests: XCTestCase {
         private(set) var dismissed: [PaykitIncomingRequest.ID] = []
         /// Runs after the received requests were read and before the load ends.
         var whileReading: (@MainActor () async -> Void)?
+        /// Runs once the one-time requests were read and before the Billing Periods are.
+        var beforePeriods: (@MainActor () async -> Void)?
 
         var isWalletAway = false
 
@@ -33,6 +35,13 @@ final class PaymentRequestsModelTests: XCTestCase {
                 throw failure
             }
             return incoming
+        }
+
+        func incomingRequests(oneTimeRead: @MainActor ([PaykitIncomingRequest]) async -> Void) async throws -> [PaykitIncomingRequest] {
+            let requests = try await incomingRequests()
+            await oneTimeRead(requests.filter { $0.period == nil })
+            await beforePeriods?()
+            return requests
         }
 
         func subscriptions() async throws -> [PaykitSubscription] {
@@ -84,7 +93,13 @@ final class PaymentRequestsModelTests: XCTestCase {
         url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
     )
 
-    private lazy var model = PaymentRequestsModel(host: host, checks: checks, now: { [unowned self] in date })
+    private var isWalletPaused = false
+    private let walletStarts = PaykitWalletStarts()
+
+    private lazy var model = PaymentRequestsModel(
+        host: host, checks: checks, isWalletPaused: { [unowned self] in isWalletPaused }, walletStarts: walletStarts,
+        now: { [unowned self] in date }
+    )
 
     private func received(
         _ hash: UInt8, age: TimeInterval = 0, status: OneTimeRequestStatus = .open, expiresIn seconds: TimeInterval? = 3600, asset: String = "btc"
@@ -123,6 +138,22 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.history.map(\.id), [.sent(paid.id), .incoming(received(2).id)])
     }
 
+    func testAWalletThatStandsStillListsItsRequestsButPaysNone() async {
+        host.incoming = [received(1)]
+        isWalletPaused = true
+
+        await model.load()
+
+        XCTAssertEqual(model.active.map(\.id), [.incoming(received(1).id)])
+        XCTAssertEqual(model.pending.map(\.id), [])
+        XCTAssertNil(model.active.first.flatMap(model.actionable))
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .walletPaused)
+
+        isWalletPaused = false
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(received(1).id)])
+        XCTAssertNil(model.obstacle(toPaying: received(1).id))
+    }
+
     func testTheListsStayAsReadWhileTheWalletIsClosedForTheBackground() async {
         host.sent = [sent(200)]
         host.incoming = [received(1)]
@@ -149,6 +180,54 @@ final class PaymentRequestsModelTests: XCTestCase {
         await model.load()
 
         XCTAssertFalse(model.hasLoaded, "Empty lists would say that there is nothing")
+    }
+
+    func testTheListsLoadUntilTheWalletHasReadWhatItHolds() async {
+        host.incoming = [received(1)]
+        host.sent = [sent(200)]
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertEqual(model.pending.count, 1)
+
+        // As when the wallet is taken back from another phone: closed, then open with nothing read yet.
+        walletStarts.begin()
+        host.failure = PaykitRequestsError.walletUnavailable
+        await model.load()
+        XCTAssertFalse(model.hasLoaded, "The wallet is still to open")
+        host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "records_not_listed"))
+        await model.load()
+        await endStart()
+        XCTAssertFalse(model.hasLoaded, "Empty lists would say that there is nothing")
+        XCTAssertEqual(model.active.map(\.id), [], "What was listed before may be paid by now, as with the other phone")
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .unavailable)
+
+        host.failure = nil
+        host.incoming = [received(1, status: .paid)]
+        await model.load()
+        XCTAssertTrue(model.hasLoaded)
+        XCTAssertEqual(model.pending.map(\.id), [])
+        XCTAssertEqual(model.history.map(\.id), [.incoming(received(1).id)])
+
+        host.failure = WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
+        await model.load()
+        XCTAssertTrue(model.hasLoaded, "Any other failure ends the load, as before")
+    }
+
+    func testAWalletThatDidntOpenLeavesTheListsEmpty() async {
+        walletStarts.begin()
+        host.failure = PaykitRequestsError.walletUnavailable
+        await model.load()
+
+        await endStart()
+
+        XCTAssertTrue(model.hasLoaded)
+    }
+
+    private func endStart() async {
+        walletStarts.end()
+        let ended = expectation(description: "The start ended")
+        RunLoop.main.perform { ended.fulfill() }
+        await fulfillment(of: [ended], timeout: 2)
     }
 
     func testAReceivedRequestSaysWhenItWasMadeAndWhyItWasStopped() {
@@ -229,6 +308,21 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(model.expirations, 1)
         await model.load()
         XCTAssertEqual(model.expirations, 1, "One request's expiry is told once")
+    }
+
+    func testAReviewClosesOnceAnotherPaymentMayHavePaidItsRequest() async {
+        let request = received(1)
+        host.incoming = [request]
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id))
+
+        host.incoming = [received(1, status: .mayBePaid)]
+        host.beingPaid = [request.id]
+        await model.load()
+        XCTAssertFalse(model.isOver(request.id), "Its own payment shows how it ended")
+        host.beingPaid = []
+
+        XCTAssertTrue(model.isOver(request.id))
     }
 
     func testARequestThatLeftTheListIsOver() async {
@@ -434,6 +528,70 @@ final class PaymentRequestsModelTests: XCTestCase {
         XCTAssertEqual(pendingAfterFirst, 1, "Who waited for the list has it")
     }
 
+    /// The rest waits while the wallet reads its feed or sends, which can take long.
+    func testARequestIsPaidOnceTheWalletSaysSoWhileTheRestOfTheLoadHangs() async throws {
+        try listRenewing()
+        host.incoming.append(received(1))
+        await model.load()
+        XCTAssertEqual(model.pending.map(\.id), [.incoming(received(1).id)])
+        let period = try XCTUnwrap(model.history.first?.id)
+
+        let gate = AsyncStream<Void>.makeStream()
+        var hanging = 0
+        host.beforePeriods = {
+            hanging += 1
+            for await _ in gate.stream {}
+        }
+        host.incoming = [received(1, status: .paid)]
+        let loads = (0 ..< 2).map { _ in Task { await model.load() } }
+        for _ in 0 ..< 300 where hanging < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        XCTAssertEqual(model.pending.map(\.id), [])
+        XCTAssertEqual(model.obstacle(toPaying: received(1).id), .alreadyPaid)
+        XCTAssertEqual(Set(model.history.map(\.id)), [.incoming(received(1).id), period], "The Billing Periods stay until they are read")
+        gate.continuation.finish()
+        for load in loads {
+            _ = await load.value
+        }
+        XCTAssertEqual(model.history.map(\.id), [.incoming(received(1).id)])
+    }
+
+    func testAReplacedLoadShowsWhatItReadUntilTheNewerOneHasIt() async throws {
+        host.incoming = [received(1)]
+        let (older, newer) = (AsyncStream<Void>.makeStream(), AsyncStream<Void>.makeStream())
+        var gates = [older, newer]
+        host.whileReading = {
+            guard !gates.isEmpty else { return }
+            for await _ in gates.removeFirst().stream {}
+        }
+        host.sent = [sent(200)]
+        let first = Task { await model.load() }
+        while gates.count > 1 {
+            await Task.yield()
+        }
+        host.incoming = [received(1, status: .paid)]
+        let second = Task { await model.load() }
+        while !gates.isEmpty {
+            await Task.yield()
+        }
+        XCTAssertEqual(model.incoming.map(\.status), [.paid])
+        XCTAssertEqual(model.sent, [])
+
+        older.continuation.finish()
+        for _ in 0 ..< 300 where model.sent.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.sent, host.sent, "The newer load waits for these")
+        XCTAssertEqual(model.incoming.map(\.status), [.paid], "It has these already")
+
+        host.sent = []
+        newer.continuation.finish()
+        _ = await (first.value, second.value)
+        XCTAssertEqual(model.sent, [])
+    }
+
     // MARK: The payment of a tapped reminder
 
     private let tap = PaykitSubscriptionReminders.Tap()
@@ -519,18 +677,32 @@ final class PaymentRequestsModelTests: XCTestCase {
         return try (sheets, XCTUnwrap(sheets.activeSheetConfiguration?.presentationID))
     }
 
+    private func firstPayment(_ request: PaykitIncomingRequest, destinations: [PaykitDestination]? = nil) throws -> PaykitFirstPayment {
+        try PaykitFirstPayment(
+            subscription: XCTUnwrap(PaykitSubscription(renewing, payee: "pubkypayee")), request: request, destinations: destinations
+        )
+    }
+
     func testTheFirstPaymentOpensInPlaceOfTheSheetThatAccepted() async throws {
-        let (sheets, accepted) = try subscriptionSheet()
-        host.incoming = [received(1)]
+        let approved = PaykitDestination(
+            appId: Data([4]), endpoint: PaykitBitcoin.lightningBolt11, payload: "payload", payloadHash: Data([5]),
+            amount: PaykitBitcoin.amount(sats: 1500)
+        )
+        for destinations in [[approved], nil] {
+            let (sheets, accepted) = try subscriptionSheet()
+            host.incoming = [received(1)]
+            model.opening.map { model.endOpening($0.id) }
 
-        let opens = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+            let opens = try await model.openFirstPayment(firstPayment(received(1), destinations: destinations), from: accepted, in: sheets)
 
-        XCTAssertTrue(opens)
-        XCTAssertNil(sheets.activeSheetConfiguration)
-        for _ in 0 ..< 300 where model.opening == nil {
-            try await Task.sleep(for: .milliseconds(10))
+            XCTAssertTrue(opens)
+            XCTAssertNil(sheets.activeSheetConfiguration)
+            for _ in 0 ..< 300 where model.opening == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(model.opening?.request.id, received(1).id)
+            XCTAssertEqual(model.opening?.firstPayment?.destinations, destinations, "Only an approved one goes out by itself")
         }
-        XCTAssertEqual(model.opening?.request.id, received(1).id)
     }
 
     func testTheFirstPaymentLeavesASheetThatCameUpMeanwhile() async throws {
@@ -541,7 +713,7 @@ final class PaymentRequestsModelTests: XCTestCase {
             sheets.showSheet(.receive)
         }
 
-        _ = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+        _ = try await model.openFirstPayment(firstPayment(received(1)), from: accepted, in: sheets)
 
         XCTAssertEqual(sheets.activeSheetConfiguration?.id, .receive)
         try await Task.sleep(for: .seconds(SheetViewModel.replacementDelaySeconds + 0.2))
@@ -552,7 +724,7 @@ final class PaymentRequestsModelTests: XCTestCase {
         let (sheets, accepted) = try subscriptionSheet()
         host.incoming = [received(1, status: .paid)]
 
-        let opens = await model.openFirstPayment(received(1), from: accepted, in: sheets)
+        let opens = try await model.openFirstPayment(firstPayment(received(1)), from: accepted, in: sheets)
 
         XCTAssertFalse(opens, "The sheet then says that the subscription runs")
         XCTAssertEqual(sheets.activeSheetConfiguration?.presentationID, accepted)
@@ -621,15 +793,17 @@ final class PaymentRequestsModelTests: XCTestCase {
     func testWhatKeepsARequestFromOpeningIsNamed() async throws {
         host.incoming = [
             received(1), received(2, status: .paid), received(3, status: .expired), received(4, status: .rejected),
-            received(5, status: .beingHandledByOtherWallet), received(6), received(7),
+            received(5, status: .beingHandledByOtherWallet), received(6), received(7), received(8, status: .mayBePaid),
         ]
         host.beingPaid = [received(6).id]
         try checks.save(PaykitPaymentCheck(attemptId: "a", requestHash: Data(repeating: 7, count: 32), activity: nil))
         await model.load()
 
-        let obstacles = (1 ... 8).map { model.obstacle(toPaying: received(UInt8($0)).id) }
+        let obstacles = (1 ... 9).map { model.obstacle(toPaying: received(UInt8($0)).id) }
 
-        XCTAssertEqual(obstacles, [nil, .alreadyPaid, .expired, .unavailable, .beingPaid, .beingPaid, .beingPaid, .unavailable])
+        XCTAssertEqual(obstacles, [
+            nil, .alreadyPaid, .expired, .unavailable, .beingPaid, .beingPaid, .mayBePaid, .mayBePaid, .unavailable,
+        ])
     }
 
     func testDismissingARequestTakesItOffTheList() async throws {

@@ -2180,6 +2180,9 @@
 "subscriptions__allowances_paused_restore_description" = "Deze wallet is hersteld vanuit een backup. Verzoeken vragen om je goedkeuring tot je hervat.";
 "subscriptions__allowances_paused_resume" = "Hervatten";
 "subscriptions__allowances_paused_title" = "Automatische betalingen gepauzeerd";
+"subscriptions__phone_paused_title" = "Betalingen gepauzeerd op deze telefoon";
+"subscriptions__phone_paused_description" = "Deze wallet is hersteld op een andere telefoon, daarom zijn verzoeken, abonnementen en automatische betalingen hier gepauzeerd. Als u deze telefoon gebruikt, worden ze op de andere gepauzeerd.";
+"subscriptions__phone_paused_use" = "Deze telefoon gebruiken";
 "subscriptions__allowances_empty_description" = "U kunt bestedingslimieten instellen om betaalverzoeken van vertrouwde contacten automatisch te voldoen.";
 "subscriptions__allowance_add" = "Toelage toevoegen";
 "subscriptions__allowance_title" = "Toelage";

@@ -4,7 +4,7 @@ import XCTest
 
 final class PubkySessionServiceTests: XCTestCase {
     private static let rawPublicKey = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
-    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey, .paykitEnrollment]
+    private static let storedKeys: [KeychainEntryType] = [.paykitSession, .pubkySecretKey, .paykitEnrollment, .paykitWalletBackup]
 
     // The service writes the device's own keychain entries, so the ones there before a test come back after it.
     private var savedKeychain: [(KeychainEntryType, Data?)] = []
@@ -45,6 +45,35 @@ final class PubkySessionServiceTests: XCTestCase {
         XCTAssertEqual(result, .restored(publicKey: "pubky\(Self.rawPublicKey)"))
         let publicKey = await service.publicKey
         XCTAssertEqual(publicKey, "pubky\(Self.rawPublicKey)")
+    }
+
+    func testARestoreNeitherUsesTheSessionNorSignsInWhileARemovalByRingStands() async throws {
+        try Keychain.upsert(key: .paykitSession, data: Data("saved-secret".utf8))
+        AdoptedPubkyReference.current = (SharedPubkyKeychain.ringSourceApp, Self.rawPublicKey)
+        var marker = PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: "pubky\(Self.rawPublicKey)"
+        )
+        let service = PubkySessionService(backend: .stub(importSession: { secret, _ in Self.grantSession(secret: secret) }))
+        let removing = PubkySessionService(backend: .stub(
+            importSession: { _, _ in
+                XCTFail("The saved session stays unused")
+                throw CancellationError()
+            },
+            signIn: { _ in
+                XCTFail("Bitkit may not sign in by itself")
+                throw CancellationError()
+            }
+        ))
+
+        marker.removedAppId = marker.appId
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        let removed = try await removing.restorePersistedSession()
+        XCTAssertEqual(removed, .removedByRing)
+
+        marker.appId = Data([5])
+        try KeychainPaykitEnrollmentStateStore().save(marker)
+        let approved = try await service.restorePersistedSession()
+        XCTAssertEqual(approved, .restored(publicKey: "pubky\(Self.rawPublicKey)"), "Ring approved Bitkit again")
     }
 
     func testSignOutDuringRestoreDoesNotPersistSession() async throws {
@@ -1015,6 +1044,100 @@ final class PubkySessionServiceTests: XCTestCase {
                 try signOutLocally()
             }
         }
+    }
+
+    func testAWalletIsRestoredOnlyWhileItIsStillTheOneTheBackupWasReadFor() async throws {
+        let (keyA, keyB) = (String(repeating: "0a", count: 32), String(repeating: "0b", count: 32))
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(keyA)
+        let scopes = PaykitSdkEnrollmentSteps.scopes.recordKey
+        let enrollment = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
+        let marker = KeychainPaykitEnrollmentStateStore()
+        func mayRestore() async -> Bool {
+            await PaykitWalletService.mayRestore(identity, enrollment)
+        }
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(keyA.utf8))
+        try marker.save(enrollment)
+        var isAllowed = await mayRestore()
+        XCTAssertTrue(isAllowed)
+
+        await PubkySessionService.shared.beginProfileTeardown()
+        isAllowed = await mayRestore()
+        await PubkySessionService.shared.endProfileTeardown()
+        XCTAssertFalse(isAllowed, "The profile is being torn down")
+
+        try marker.save(PaykitEnrollmentState.fresh(identity: identity, scopes: scopes))
+        isAllowed = await mayRestore()
+        XCTAssertFalse(isAllowed, "The identity enrolled anew")
+
+        try Keychain.delete(key: .paykitEnrollment)
+        isAllowed = await mayRestore()
+        XCTAssertFalse(isAllowed, "A wipe took the enrollment")
+
+        // A sign-out leaves the enrollment here.
+        try marker.save(enrollment)
+        try signOutLocally()
+        isAllowed = await mayRestore()
+        XCTAssertFalse(isAllowed, "Nobody is signed in")
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(keyB.utf8))
+        isAllowed = await mayRestore()
+        XCTAssertFalse(isAllowed, "Another identity is signed in")
+    }
+
+    /// The deleted profile's wallet may never have opened, and what is here is then another identity's.
+    func testADeletedProfileTakesOnlyItsOwnPaykitStoreWithIt() async throws {
+        let (keyA, keyB) = (String(repeating: "0a", count: 32), String(repeating: "0b", count: 32))
+        let file = Env.paykitStorage.appendingPathComponent("file")
+        try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: Env.paykitStorage) }
+        try Data().write(to: file)
+        try backedUp(appId: Data([4]), sequence: 7)
+        var kept = try PaykitEnrollmentState.fresh(
+            identity: PubkyProfileManager.publicKeyFromSecretKey(keyA), scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
+        )
+        kept.appId = Data([4])
+        let marker = KeychainPaykitEnrollmentStateStore()
+        try marker.save(kept)
+        var backupsRemoved: [RemovedBackup] = []
+
+        for held in [keyB, nil] {
+            try signOutLocally()
+            if let held {
+                try Keychain.upsert(key: .pubkySecretKey, data: Data(held.utf8))
+            }
+            await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
+
+            XCTAssertEqual(try marker.load(), kept, held ?? "none")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), held ?? "none")
+            XCTAssertEqual(backupsRemoved, [], held ?? "none")
+        }
+
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(keyA.utf8))
+        await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
+
+        XCTAssertNil(try marker.load())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path))
+        XCTAssertEqual(backupsRemoved, [.init(appId: Data([4]), readTo: .init(generation: 1, sequence: 7))])
+
+        // Nothing here tells how far this phone got, so the copy can be of another one that took over.
+        try marker.save(kept)
+        await PaykitWalletService.shared.deleteApp { appId, _, cursor in backupsRemoved.append(.init(appId: appId, readTo: cursor)) }
+        XCTAssertNil(try marker.load())
+        XCTAssertEqual(backupsRemoved.count, 1)
+    }
+
+    private struct RemovedBackup: Equatable {
+        let appId: Data
+        let readTo: PaykitStoreBackup.Cursor
+    }
+
+    /// Notes the state backed up last, as `PaykitStoreBackups` does.
+    private func backedUp(appId: Data, sequence: UInt64) throws {
+        struct Saved: Encodable {
+            let appId: Data
+            let cursor: PaykitStoreBackup.Cursor
+        }
+        let saved = Saved(appId: appId, cursor: .init(generation: 1, sequence: sequence))
+        try JSONEncoder().encode(saved).write(to: PaykitWalletStore.backedUpUrl(in: Env.paykitStorage))
     }
 
     private func signOutLocally() throws {

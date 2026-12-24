@@ -96,6 +96,10 @@ struct PaykitSend {
             guard isShown() else { return nil }
             throw PaykitDestinationChanged()
         }
+        if case let .outcome(outcome) = payment.result, case .paid = PaykitOutcomeRank(outcome) {
+            // Before Sent opens, whose details show it. The outcome's own handling, which does the same, can still be waiting.
+            await effects.link(payment.attempt, to: context.publicKey)
+        }
         guard !isShown() else { return payment }
         if case let .outcome(outcome) = payment.result, let notice = PaykitAppOutcomeEffects.notice(for: outcome, attempt: payment.attempt) {
             await effects.notify(notice)
@@ -103,10 +107,9 @@ struct PaykitSend {
         return nil
     }
 
-    /// An unsupported endpoint means that the reviewed one is gone and that none left is paid the way the user chose. A contact
-    /// that lists no destination any more is asked again too, which says why it can't be paid.
+    /// A contact that lists no destination any more is asked again too, which says why it can't be paid.
     private func isDestinationChanged(_ code: String) -> Bool {
-        ["destination_changed", "public_endpoint_changed", "unsupported_endpoint"].contains(code)
+        ["destination_changed", "public_endpoint_changed"].contains(code)
             || code == "no_destination" && context.incomingPaymentRequest == nil
     }
 
@@ -148,11 +151,19 @@ struct PaykitSend {
     }
 
     /// Has `app` tell the pending screen of `route` how a Lightning payment ends, a swap's hold payment included. Called
-    /// before the screen opens, it also reads an end that came in before: no later event reports that one.
+    /// before the screen opens, it also reads an end that came in before: no later event reports that one. The pending
+    /// screen of an on-chain payment finds out by itself.
     func follow(_ payment: PaykitPayment, to route: SendRoute, in app: AppViewModel) async {
-        guard case let .pending(paymentHash?, _, _) = route, let attemptId = payment.result.attemptId else { return }
-        await app.followPendingPayment(paymentHash, attemptId: attemptId, context: context) {
-            await end(of: payment, paymentHash: paymentHash)
+        guard let attemptId = payment.result.attemptId else { return }
+        switch route {
+        case let .pending(paymentHash?, _, _):
+            await app.followPendingPayment(paymentHash, attemptId: attemptId, context: context) {
+                await end(of: payment, paymentHash: paymentHash)
+            }
+        case .onchainOperationPending, .sparkWithdrawalPending:
+            app.followPayment(attemptId: attemptId, context: context)
+        default:
+            break
         }
     }
 

@@ -368,9 +368,17 @@ actor PaykitContactLists {
         }
         let contacts = (try? file.load().withdrawing.sorted()) ?? []
         await passEnded()
-        for contact in contacts where !Task.isCancelled {
+        for contact in contacts where !Task.isCancelled && !PaykitWalletPause.shared.stands {
             await withdrawList(of: contact, wallet)
         }
+    }
+
+    /// Another phone took over, and the contacts get their lists from it. When this one carries on again, each of them gets a new
+    /// one.
+    func takenOver() async {
+        walletClosed()
+        await passEnded()
+        try? file.update { $0.lists = [:] }
     }
 
     /// Forgets the withdrawal once Paykit kept it and delivers it by itself. False while it has to be tried again.
@@ -379,6 +387,7 @@ actor PaykitContactLists {
         do {
             try await wallet.withdrawListFrom(recipient: PaykitWalletContacts.peer(contact))
         } catch {
+            PaykitWalletPause.shared.isTold(by: error)
             Logger.warn("Private payment list not withdrawn: \(PaykitWalletService.describe(error))", context: Self.context)
             // Kept before, and Paykit can't tell whether the contact got it.
             guard Self.refusalCode(error) == "list_delivery_unknown" else { return false }

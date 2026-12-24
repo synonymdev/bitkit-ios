@@ -281,14 +281,54 @@ struct PaykitPreview: Equatable {
     var hasRates = false
 }
 
+/// The Billing Period due at once, and the ways it could be paid when the user accepted its subscription.
+struct PaykitApprovedPeriod {
+    let period: BillingPeriod
+    let destinations: [PaykitDestination]
+}
+
+/// The first payment of a subscription the user just accepted.
+struct PaykitFirstPayment {
+    let subscription: PaykitSubscription
+    let request: PaykitIncomingRequest
+    /// The ways to pay it that the acceptance approved; nil when the payment needs a review of its own.
+    let destinations: [PaykitDestination]?
+}
+
+/// What the last load of a list told a screen of the Paykit wallet.
+enum PaykitListRead {
+    /// Nothing yet: no load ended, or the wallet itself hasn't read what it holds, as after a restore. The first feed read ends
+    /// that and has the screens load again.
+    case unread
+    case read
+    /// There was no wallet, which says nothing about one that opened since.
+    case noWallet
+
+    init(failure: Error) {
+        self = if case let WalletError.RetryLater(failure) = failure, failure.code() == "records_not_listed" {
+            .unread
+        } else {
+            .read
+        }
+    }
+
+    mutating func loadStarts() {
+        if self == .noWallet {
+            self = .unread
+        }
+    }
+}
+
 /// The payer and payee calls the request flows make on the open Paykit wallet.
 protocol PaykitRequestsHost: Sendable {
     /// Whether the wallet is closed only while the app is in the background, so the lists stay as last read.
     var isWalletAway: Bool { get }
     /// The requests received, without those of a blocked payee.
     func incomingRequests() async throws -> [PaykitIncomingRequest]
-    /// Every request the wallet has, subscriptions and those of a blocked payee included.
-    func listedRequests() async throws -> Set<RequestId>
+    /// The same, and hands over the one-time ones as soon as they are read, which the rest can keep waiting for a while.
+    func incomingRequests(oneTimeRead: @MainActor ([PaykitIncomingRequest]) async -> Void) async throws -> [PaykitIncomingRequest]
+    /// Every request the wallet has, subscriptions and those of a blocked payee included; nil while it can't read some.
+    func listedRequests() async throws -> Set<RequestId>?
     /// The recurring requests both ways, those the user pays and those the user created.
     func subscriptions() async throws -> [PaykitSubscription]
     /// The requests and Billing Periods a payment is under way for, from the user's tap until Paykit's own record shows how
@@ -307,8 +347,10 @@ protocol PaykitRequestsHost: Sendable {
     /// keeps it.
     func review(_ request: PaykitIncomingRequest) -> PaykitReviewedRequest
     /// Accepts a subscription a contact proposed. Nothing is paid: each period is a payment of its own. `isHoldShown` when
-    /// the user saw that the contact may have canceled it.
-    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws
+    /// the user saw that the contact may have canceled it. Gives the period that can be paid now, unless Paykit tells only
+    /// later where it goes.
+    @discardableResult
+    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitApprovedPeriod?
     /// Refuses a request.
     func decline(_ id: RequestId) async throws
     /// Ends a subscription the user pays, so no later period is due.
@@ -337,7 +379,13 @@ extension PaykitRequestsHost {
         false
     }
 
-    func listedRequests() async throws -> Set<RequestId> {
+    func incomingRequests(oneTimeRead: @MainActor ([PaykitIncomingRequest]) async -> Void) async throws -> [PaykitIncomingRequest] {
+        let requests = try await incomingRequests()
+        await oneTimeRead(requests.filter { $0.period == nil })
+        return requests
+    }
+
+    func listedRequests() async throws -> Set<RequestId>? {
         try await Set(incomingRequests().map(\.requestId))
     }
 
@@ -376,7 +424,7 @@ extension PaykitRequestsHost {
         throw PaykitRequestsError.walletUnavailable
     }
 
-    func acceptSubscription(_: RequestId, isHoldShown _: Bool) async throws {
+    func acceptSubscription(_: RequestId, isHoldShown _: Bool) async throws -> PaykitApprovedPeriod? {
         throw PaykitRequestsError.walletUnavailable
     }
 

@@ -218,6 +218,13 @@ actor PaykitRingSignIn {
         await end()
     }
 
+    /// Ends a sign-in that still names `appId`, which Ring removed since: going on with it would count as a new approval and
+    /// open the removed app again.
+    func end(appId: Data) async {
+        guard loadState()?.appId == appId else { return }
+        await stop()
+    }
+
     // MARK: - Run
 
     private func waitForLeft(cancelling requestId: String? = nil) async {
@@ -437,7 +444,7 @@ actor PaykitRingSignIn {
                 try calls.saveEnrollment(PaykitEnrollmentState(
                     reference: state.reference, clientKey: state.clientKey, authSecret: state.authSecret,
                     appId: state.appId, identity: state.pubky, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey,
-                    ringSession: session
+                    ringSession: session, awaitsFirstRead: true
                 ))
                 try calls.adoptStore()
                 try calls.saveState(state)

@@ -542,6 +542,15 @@ class ContactsManager: ObservableObject {
                 guard isCurrent() else { return .dropped }
                 guard contactsRevision == revision else { continue }
 
+                if PaykitWalletPause.isRefusal(error) {
+                    // Another phone has the wallet, and this one doesn't read them again: those it listed last are all it knows.
+                    hasLoaded = true
+                    if isPaykitUIEnabled() {
+                        refreshPaymentRequestReach()
+                    }
+                    Logger.info("Kept \(contacts.count) contacts, as the Paykit wallet is paused here", context: "ContactsManager")
+                    return .loaded
+                }
                 if case PaykitContactsError.walletUnavailable = error {
                     Logger.info("Contacts not loaded, as the Paykit wallet isn't open", context: "ContactsManager")
                 } else {
@@ -1271,10 +1280,14 @@ class ContactsManager: ObservableObject {
         do {
             try await contactsHost.removeContact(publicKey: key) { await isCurrent() }
         } catch {
-            // After a sign-out or switch the wallet open is another one, which tells nothing.
-            if !wasNoted, let saved = try? await contactsHost.contacts(), isCurrent(),
-               saved.contains(where: { Self.contactKey(for: $0.publicKey) == key })
-            {
+            // A paused wallet removes nobody, and lists nobody either. After a sign-out or switch the wallet open is another
+            // one, which tells nothing.
+            let isKept = if PaykitWalletPause.isRefusal(error) {
+                true
+            } else {
+                await (try? contactsHost.contacts())?.contains { Self.contactKey(for: $0.publicKey) == key } == true
+            }
+            if !wasNoted, isKept, isCurrent() {
                 deletedContacts.remove(key, of: owner)
             }
             throw error

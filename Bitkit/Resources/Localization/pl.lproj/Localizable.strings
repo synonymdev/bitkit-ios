@@ -2185,6 +2185,9 @@
 "subscriptions__allowances_paused_restore_description" = "Ten portfel został przywrócony z kopii zapasowej. Prośby będą czekać na Twoją zgodę, dopóki nie wznowisz.";
 "subscriptions__allowances_paused_resume" = "Wznów";
 "subscriptions__allowances_paused_title" = "Płatności automatyczne wstrzymane";
+"subscriptions__phone_paused_title" = "Płatności wstrzymane na tym telefonie";
+"subscriptions__phone_paused_description" = "Ten portfel został przywrócony na innym telefonie, dlatego prośby, subskrypcje i płatności automatyczne są tutaj wstrzymane. Jeśli użyjesz tego telefonu, zostaną wstrzymane na drugim.";
+"subscriptions__phone_paused_use" = "Użyj tego telefonu";
 "subscriptions__allowances_empty_description" = "Możesz ustawić limity wydatków, aby automatycznie realizować żądania płatności od zaufanych kontaktów.";
 "subscriptions__allowance_add" = "Dodaj przydział";
 "subscriptions__allowance_title" = "Przydział";

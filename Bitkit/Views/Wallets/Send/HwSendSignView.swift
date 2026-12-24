@@ -173,6 +173,9 @@ struct HwSendSignView: View {
                 navigationPath.append(.success(paymentId: result.txId, walletId: walletId))
             } catch _ where openRoute != nil {
                 hwSend.completeBroadcast()
+                if case let .hardwarePending(attemptId, _, _) = openRoute, let contact {
+                    app.followPayment(attemptId: attemptId, context: contact)
+                }
                 openRoute.map { navigationPath.append($0) }
             } catch is CancellationError {
                 return

@@ -179,7 +179,9 @@ struct ContactImportSelectView: View {
             // A sign-out or reset stopped the import; it failed nothing the user can retry.
             return
         } catch {
-            app.toast(type: .error, title: t("contacts__import_error"))
+            if !app.showWalletPaused(error) {
+                app.toast(type: .error, title: t("contacts__import_error"))
+            }
         }
     }
 }

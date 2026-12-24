@@ -36,6 +36,15 @@ struct PaykitDestination {
     /// What Paykit wants the user to have seen before it pays this, such as the price a rate made.
     var confirmations: [PaymentRefusal] = []
 
+    /// Whether the review shows what `refusal` is about, by the exact amount. A blocked payee it doesn't show, nor anything else
+    /// Paykit may come to ask for.
+    static func isShownInReview(_ refusal: PaymentRefusal) -> Bool {
+        switch refusal.kind() {
+        case .pricedByRate, .transfer: true
+        default: false
+        }
+    }
+
     var kind: PaykitDestinationKind? {
         PaykitDestinationKind(endpoint: endpoint)
     }
@@ -54,6 +63,11 @@ struct PaykitDestination {
     /// The amount as the review shows it, in the asset it is paid in.
     var price: PaykitAmount? {
         units.map { PaykitAmount(asset: kind == .usdt ? .usdt : .btc, atomic: $0) }
+    }
+
+    /// Whether it takes what `other` reads, a dollar being one USDT.
+    func costs(_ other: PaykitAmount) -> Bool {
+        price == other || other.asset == .usd && kind == .usdt && units != nil && units == PaykitUsdt.units(ofValue: other.value)
     }
 
     func isAmount(_ other: Amount) -> Bool {

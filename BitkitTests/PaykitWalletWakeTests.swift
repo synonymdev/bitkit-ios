@@ -159,7 +159,7 @@ final class PaykitWalletWakeTests: XCTestCase {
         let method = PaykitWakePaymentMethod()
         let candidates = [EndpointCandidate(id: 1, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")]
 
-        let selected = try method.selectEndpoints(candidates: candidates, amount: PaykitBitcoin.amount(sats: 1))
+        let selected = try method.selectEndpoints(candidates: candidates, requestedAmount: PaykitBitcoin.amount(sats: 1))
         XCTAssertEqual(selected.payable, [])
         do {
             _ = try await method.pay(payment: MethodPayment(

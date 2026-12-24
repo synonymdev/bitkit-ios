@@ -5,23 +5,32 @@ import SwiftUI
 @Observable @MainActor
 final class PaykitAllowancesModel {
     private(set) var entries: [PaykitAllowance] = []
-    private(set) var hasLoaded = false
     /// The automatic payments that are paused, or nil while they run.
     private(set) var paused: PaykitPausedPayments?
     /// An action the user started, which its sheet waits for.
     private(set) var isWorking = false
+    /// Whether an empty list means that there is nothing. Until then, also while the wallet opens, the screens load.
+    var hasLoaded: Bool {
+        listRead != .unread && !walletStarts.isOpening
+    }
+
+    private var listRead = PaykitListRead.unread
 
     private let host: PaykitWalletAllowances
+    private let walletStarts: PaykitWalletStarts
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
 
-    init(host: PaykitWalletAllowances = .shared) {
+    init(host: PaykitWalletAllowances = .shared, walletStarts: PaykitWalletStarts? = nil) {
         self.host = host
+        self.walletStarts = walletStarts ?? .shared
     }
 
     func load() async {
         loads += 1
         let load = loads
+        listRead.loadStarts()
+        var listRead = PaykitListRead.read
         do {
             let entries = try await host.allowances()
             let paused = try await host.pausedPayments()
@@ -35,13 +44,15 @@ final class PaykitAllowancesModel {
             guard load == loads else { return }
             entries = []
             paused = nil
+            listRead = .noWallet
         } catch {
             // A cancelled or superseded load reports nothing and leaves the screen to the load that replaced it.
             guard load == loads, !Task.isCancelled, !(error is CancellationError) else { return }
             Logger.warn("Allowances not loaded: \(PaykitWalletService.describe(error))", context: "PaykitAllowancesModel")
+            listRead = PaykitListRead(failure: error)
         }
         guard load == loads else { return }
-        hasLoaded = true
+        self.listRead = listRead
     }
 
     func entry(id: Data) -> PaykitAllowance? {
@@ -162,14 +173,7 @@ private struct AllowancesPausedNotice: View {
     @State private var isShown = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            BodyMSBText(t("subscriptions__allowances_paused_title"))
-            BodySText(description, textColor: .white64)
-                .padding(.top, 4)
-            if paused.pause == .walletRestored(mayHaveEnded: true) {
-                BodySText(t("subscriptions__allowances_paused_ended_description"), textColor: .white64)
-                    .padding(.top, 4)
-            }
+        PaymentsPausedCard(title: t("subscriptions__allowances_paused_title"), descriptions: descriptions) {
             if paused.pause.canResume {
                 CustomButton(
                     title: t("subscriptions__allowances_paused_resume"),
@@ -180,25 +184,21 @@ private struct AllowancesPausedNotice: View {
                     await resume()
                 }
                 .accessibilityIdentifier("AllowancesResume")
-                .padding(.top, 16)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(Color.gray6)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("AllowancesPaused")
         .paymentAuthorization(authorization)
         .onAppear { isShown = true }
         .onDisappear { isShown = false }
     }
 
-    private var description: String {
+    private var descriptions: [String] {
         switch paused.pause {
-        case .walletRestored: t("subscriptions__allowances_paused_restore_description")
-        case .needsConfirmation: t("subscriptions__allowances_paused_description")
-        case .unavailable: t("subscriptions__allowance_error_unavailable")
+        case let .walletRestored(mayHaveEnded):
+            [t("subscriptions__allowances_paused_restore_description")]
+                + (mayHaveEnded ? [t("subscriptions__allowances_paused_ended_description")] : [])
+        case .needsConfirmation: [t("subscriptions__allowances_paused_description")]
+        case .unavailable: [t("subscriptions__allowance_error_unavailable")]
         }
     }
 
