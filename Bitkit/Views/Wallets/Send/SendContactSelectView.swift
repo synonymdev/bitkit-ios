@@ -19,6 +19,7 @@ struct SendContactSelectView: View {
     /// Reports the context this picker claimed, so the sheet can release it when the user comes back.
     var onContextClaimed: (UUID) -> Void = { _ in }
     @State private var selectedContactKey: String?
+    @State private var lookup: Task<PaykitContactPayment, Error>?
 
     private var contacts: [PubkyContact] {
         contactsManager.contacts.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
@@ -60,6 +61,7 @@ struct SendContactSelectView: View {
         .navigationBarHidden(true)
         .padding(.horizontal, 16)
         .sheetBackground()
+        .onDisappear { lookup?.cancel() }
     }
 
     private func pay(_ contact: PubkyContact) async {
@@ -70,7 +72,10 @@ struct SendContactSelectView: View {
         defer { selectedContactKey = nil }
 
         do {
-            let payment = try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: settings.isUsdtEnabled)
+            let includesUsdt = settings.isUsdtEnabled
+            let lookup = Task { try await PaykitContactPayment.resolve(contact.publicKey, includesUsdt: includesUsdt) }
+            self.lookup = lookup
+            let payment = try await lookup.value
             guard isCurrent() else { return }
             switch payment {
             case let .open(destinations):

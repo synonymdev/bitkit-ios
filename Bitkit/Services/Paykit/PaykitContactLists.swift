@@ -680,6 +680,11 @@ actor PaykitContactLists {
 
     // MARK: - Reads
 
+    /// Whether `wallet` has the contact, by what the lists last read of its contacts.
+    func isContact(_ publicKey: String, in wallet: PaykitListsWallet) async throws -> Bool {
+        try await readContacts(wallet).contains(Self.key(publicKey))
+    }
+
     private func readContacts(_ wallet: PaykitListsWallet) async throws -> [String] {
         if let contacts, (contacts.readAt ..< contacts.readAt + Self.contactsReadPauseSecs).contains(sources.now()) {
             return contacts.keys

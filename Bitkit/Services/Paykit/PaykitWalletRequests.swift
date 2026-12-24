@@ -195,6 +195,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
         .map { _ in }.receive(on: DispatchQueue.main).eraseToAnyPublisher()
 
+    /// Posted when a contact's private list arrived, with the contact's key as its object.
+    private static let listArrivedNotification = Notification.Name("PaykitContactListArrived")
+
     /// Why this wallet cancels a request paid without a proof, as the payer reads it. A text of the protocol, so not translated.
     static let paidOutsideReason = "Paid outside Paykit"
     /// How long a proof may take to follow the money before the request is cancelled at the payer.
@@ -225,6 +228,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let reminders: @Sendable (@escaping @Sendable () async -> [PaykitSubscription]?) async -> Void
     private let destinationWallet: @Sendable () async -> PaykitDestinationWallet?
     private let canPayWithoutRequest: @Sendable () -> Bool
+    private let isSavedContact: @Sendable (String) async throws -> Bool
     private let lnurl: PaykitLnurlPay
     private let received: PaykitReceivedPayments
     private let walletBackup: PaykitWalletBackupStore
@@ -310,6 +314,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         },
         destinationWallet: @escaping @Sendable () async -> PaykitDestinationWallet? = { await PaykitWalletService.shared.nativeWallet },
         canPayWithoutRequest: @escaping @Sendable () -> Bool = { PaykitFeatureFlags.canPayWithoutRequest },
+        isSavedContact: @escaping @Sendable (String) async throws -> Bool = {
+            guard let wallet = await PaykitWalletService.shared.nativeWallet else { throw PaykitRequestsError.walletUnavailable }
+            return try await PaykitContactLists.shared.isContact($0, in: wallet)
+        },
         lnurl: PaykitLnurlPay = .live,
         received: PaykitReceivedPayments = .live,
         walletBackup: PaykitWalletBackupStore = .keychain,
@@ -334,6 +342,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.now = now
         self.destinationWallet = destinationWallet
         self.canPayWithoutRequest = canPayWithoutRequest
+        self.isSavedContact = isSavedContact
         self.lnurl = lnurl
         self.wallet = wallet
         self.orders = orders
@@ -787,6 +796,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             let payer = try await openContactPay()
             let wallet = try await openWallet()
             guard let destination = plan.destination else { throw PaykitRequestsError.unnamedDestination }
+            if destination.isPublic, try await isPaidPrivately(publicKey, amount: destination.amount) {
+                return PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)
+            }
             let invoiced: PaykitPaymentPlan
             do {
                 invoiced = try await self.invoiced(plan, to: destination)
@@ -798,6 +810,45 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return try await paying(invoiced, for: nil, wallet: wallet) {
                 try await payer.payWithoutRequest(payee: payee, amount: destination.amount, options: Self.options(paying: destination))
             }
+        }
+    }
+
+    func isContact(_ publicKey: String) async throws -> Bool {
+        try await isSavedContact(publicKey)
+    }
+
+    /// Whether the contact is paid only at its private list now, as when it was saved since the review.
+    private func isPaidPrivately(_ publicKey: String, amount: Amount) async throws -> Bool {
+        guard try await isContact(publicKey) else { return false }
+        do {
+            _ = try await destinations(ofContact: publicKey, amount: amount, isEntered: true, isPublic: false)
+            return true
+        } catch let error as WalletError {
+            return try await !PaykitContactPayment.isPaidPublicly(publicKey, refusal: error, host: self)
+        }
+    }
+
+    func listArrivals(from publicKey: String, within wait: Duration) -> AsyncStream<Void> {
+        let (arrivals, continuation) = AsyncStream<Void>.makeStream()
+        let contact = try? Self.peer(publicKey)
+        let observer = NotificationCenter.default.publisher(for: Self.listArrivedNotification)
+            .filter { $0.object as? Data == contact }
+            .sink { _ in continuation.yield() }
+        let end = Task {
+            try await Task.sleep(for: wait)
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in
+            observer.cancel()
+            end.cancel()
+        }
+        return arrivals
+    }
+
+    /// Tells whoever waits for a contact's list which ones a read of the feed brought.
+    static func noteLists(in events: [WalletEvent]) {
+        for case let .inbox(.messageReceived(_, _, "paykit.private_payment_list", _, sender)) in events.map(\.data) {
+            NotificationCenter.default.post(name: listArrivedNotification, object: sender)
         }
     }
 

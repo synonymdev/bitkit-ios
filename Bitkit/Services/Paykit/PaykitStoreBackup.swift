@@ -119,14 +119,15 @@ protocol PaykitBackupWallet: AnyObject, Sendable {
 }
 
 extension NativeWallet: PaykitBackupWallet {
-    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs, nor that another
-    /// phone took over: the read that finds that out still answers, and Paykit refuses those after it. A payment about to be made
-    /// doesn't wait for that, as Paykit refuses it too.
+    /// Every read of the feed in the app, instead of `receive()`, so none misses what the store's backup needs, a contact's list
+    /// that is waited for, nor that another phone took over: the read that finds that out still answers, and Paykit refuses those
+    /// after it. A payment about to be made doesn't wait for that, as Paykit refuses it too.
     func readFeed(waitsForPause: Bool = true) async throws -> WalletReceiveReport {
         do {
             // Also a read without events can change what the wallet lists.
             let report = try await PaykitWalletReads.shared.changing { try await receive() }
             PaykitStoreBackups.shared.read(report)
+            PaykitWalletRequests.noteLists(in: report.events)
             let pause = Task {
                 if try await paused() != nil {
                     PaykitWalletPause.shared.set(true)
