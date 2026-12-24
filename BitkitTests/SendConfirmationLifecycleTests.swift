@@ -1181,15 +1181,17 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         settings.pinEnabled = false
         settings.coinSelectionMethod = .autopilot
         let suite = "SendConfirmationLifecycleTests.\(UUID().uuidString)"
-        let (contacts, defaults) = try (ActivityService.sentPaymentContacts, XCTUnwrap(UserDefaults(suiteName: suite)))
-        ActivityService.sentPaymentContacts = SentPaymentContacts(defaults: defaults)
+        // Named with the module, as these tests compile their own copy of the service, which the screen doesn't use.
+        let (contacts, defaults) = try (Bitkit.ActivityService.sentPaymentContacts, XCTUnwrap(UserDefaults(suiteName: suite)))
+        Bitkit.ActivityService.sentPaymentContacts = Bitkit.SentPaymentContacts(defaults: defaults)
         addTeardownBlock {
-            ActivityService.sentPaymentContacts = contacts
+            Bitkit.ActivityService.sentPaymentContacts = contacts
             defaults.removePersistentDomain(forName: suite)
         }
         let hash = Data(repeating: 9, count: 32)
-        // The invoice asks for 6,007 sats, so a payment of 2,000 is refused.
-        for (sats, contact) in [(UInt64(2000), String?.none), (6007, "pubkytest")] {
+        // Without a node the payment is refused before it goes out. One that went out and is still pending keeps its contact.
+        let cases: [(refusal: Error?, contact: String?)] = [(Bitkit.AppError(serviceError: .nodeNotSetup), nil), (nil, "pubkytest")]
+        for (refusal, contact) in cases {
             let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel())
             let (wallet, sheets, setup) = (ControlledSendWallet(operation: .fee), SheetViewModel(), SendConfirmationTestSetup())
             sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
@@ -1199,16 +1201,18 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             )
             app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkytest", isInitialSubscriptionPayment: true)
             app.selectedWalletToPayFrom = .lightning
-            (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (sats, 2)
+            (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (6007, 2)
             (wallet.totalLightningSats, wallet.totalOnchainSats) = (1_000_000, 1_000_000)
-            setup.isPending = false
+            (wallet.lightningRefusal, wallet.lightningEnd) = (refusal, Bitkit.PaymentTimeoutError.timedOut)
+            (setup.isPending, setup.pays) = (false, true)
             var path: [SendRoute] = []
             let window = host(app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup)
             defer { close(window) }
 
-            await eventually("the payment of \(sats) sats ends") { setup.endedRuns == 1 }
-            XCTAssertEqual(wallet.payments, contact == nil ? [] : ["test-invoice 6007"])
-            XCTAssertEqual(ActivityService.sentPaymentContacts.contact(forPaymentHash: hash.hex), contact)
+            await eventually("the payment ends") { setup.endedRuns == 1 }
+            XCTAssertEqual(wallet.lightningRequests, 1)
+            XCTAssertEqual(wallet.payments, refusal == nil ? ["test-invoice 6007"] : [])
+            XCTAssertEqual(Bitkit.ActivityService.sentPaymentContacts.contact(forPaymentHash: hash.hex), contact)
         }
     }
 
@@ -1328,7 +1332,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                     return await setup.answerPin()
                 },
                 prepareIncomingPaymentRequest: {
-                    XCTFail("Preparing confirmation must not submit a payment request")
+                    if setup?.pays != true {
+                        XCTFail("Preparing confirmation must not submit a payment request")
+                    }
                 },
                 routingCacheResetAttempted: false,
                 isAmountReviewRequired: Binding(
@@ -1498,6 +1504,8 @@ private final class SendConfirmationTestSetup {
     var answerPin: () async -> Bool = { false }
     var ownsSend: () -> Bool = { true }
     @ObservationIgnored var endedRuns = 0
+    /// Whether the test pays, rather than only prepares the review.
+    @ObservationIgnored var pays = false
 }
 
 private struct SendConfirmationNavigationHost<Content: View>: View {
@@ -1600,6 +1608,11 @@ private final class ControlledSendWallet: WalletViewModel {
     private(set) var routingAmounts: [UInt64?] = []
     /// The invoices and addresses paid, each with the amount it was paid with.
     private(set) var payments: [String] = []
+    private(set) var lightningRequests = 0
+    /// Refuses a Lightning payment before its last check, so nothing goes out.
+    var lightningRefusal: Error?
+    /// How a Lightning payment that went out ends.
+    var lightningEnd: Error = CancellationError()
 
     init(operation: Operation, fails: Bool = false, failsFeeCalculation: Bool = false, suspendsResumedPreparation: Bool = false) {
         self.operation = operation
@@ -1675,9 +1688,13 @@ private final class ControlledSendWallet: WalletViewModel {
         afterListening: (@MainActor (String) -> Void)? = nil,
         onTimeout: (@MainActor (String) -> Void)? = nil
     ) async throws -> SettledLightningPayment {
+        lightningRequests += 1
+        if let lightningRefusal {
+            throw lightningRefusal
+        }
         try await recheckBeforeSubmission()
         payments.append("\(bolt11) \(sendAmountSats ?? 0)")
-        throw CancellationError()
+        throw lightningEnd
     }
 
     override func send(
