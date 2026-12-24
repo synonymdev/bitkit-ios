@@ -1031,6 +1031,7 @@ final class ContactsManagerTests: XCTestCase {
         let last = makeManager(host: host, apps: later)
         try await last.loadContacts(for: ownerKey)
         XCTAssertEqual(last.paymentRequestTargets, [], "The last check found no app")
+        await later.release()
     }
 
     func testWhoHasAnAppIsForgottenWithTheContactAndTheIdentity() async throws {
@@ -1055,6 +1056,7 @@ final class ContactsManagerTests: XCTestCase {
         try await other.loadContacts(for: carolKey)
         XCTAssertEqual(other.contacts.count, 2)
         XCTAssertEqual(other.paymentRequestTargets, [], "Another pubky knows nothing of it")
+        await held.release()
     }
 
     func testACheckThatEndsAfterTheSignOutKeepsNothing() async throws {
@@ -1090,6 +1092,7 @@ final class ContactsManagerTests: XCTestCase {
 
         let called = await apps.calls
         XCTAssertTrue(called.contains(last))
+        await apps.release()
     }
 
     private func waitUntilChecked(
