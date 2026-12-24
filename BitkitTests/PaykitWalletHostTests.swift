@@ -556,12 +556,15 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
 
         /// The ID a restore whose answer was lost left the signer with.
         var ranWithSignerId: Data?
+        /// Runs while the signer works, and tells what stopped it.
+        var duringSignerWork: (() -> WalletError)?
 
         func runSigner(identitySecret: Data) async throws -> ResumedAppApprovals {
             XCTAssertEqual(identitySecret, Data([9]))
             XCTAssertTrue(isSigner)
             try run(.runSigner)
-            return ResumedAppApprovals(signerId: ranWithSignerId ?? account.signerId, approvals: [], periodicWorkError: nil)
+            let signerId = ranWithSignerId ?? account.signerId
+            return ResumedAppApprovals(signerId: signerId, approvals: [], periodicWorkError: duringSignerWork?())
         }
 
         func close(_ wallet: String) async {
@@ -985,6 +988,26 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(stateStore.state?.appId, Data([0xC1]))
         XCTAssertNil(stateStore.state?.isRestoring)
         XCTAssertEqual(steps.closed, [])
+    }
+
+    func testASignerWhoseWorkStoppedKeepsTheIdOfThePhoneThatSignsNow() async throws {
+        let steps = FakeSteps()
+        let stateStore = MemoryStateStore()
+        let backup = Backup()
+        backup.signerId = steps.account.signerId
+        steps.feed = [.stopped]
+        steps.duringSignerWork = {
+            // The other phone's backup arrives.
+            backup.signerId = Data([5])
+            return .NotSigner
+        }
+
+        let opened = try await open(opening(steps, stateStore, backup) { self.stored })
+
+        XCTAssertEqual(opened.wallet, "restored")
+        XCTAssertEqual(steps.calls, [.restore, .read, .restoreSigner, .runSigner])
+        XCTAssertEqual(backup.signerId, Data([5]))
+        XCTAssertEqual(stateStore.state?.isRestoring, true, "The next opening asks again")
     }
 
     // MARK: An app of an identity made in Bitkit that was removed
