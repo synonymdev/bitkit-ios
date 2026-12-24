@@ -27,13 +27,15 @@ struct PaykitContactListRecords: Codable, Equatable {
         let isRail: Bool
         /// The short channel ids its route hints name.
         let hintChannels: [UInt64]
+        /// `Rails.ready` when it was made; nil when that wasn't kept.
+        var readyRails: Set<String>?
     }
 
     struct List: Codable, Equatable {
         let address: String
         var invoice: Invoice?
         let usdtAddress: String?
-        let madeAt: UInt64
+        var madeAt: UInt64
         /// A completed wallet backup holds whose address this is.
         var isBackedUp = false
         /// Paykit kept it at a try that failed, so its invoice can't change any more.
@@ -146,6 +148,8 @@ actor PaykitContactLists {
     static let balanceMaxAgeSecs: UInt64 = 24 * 60 * 60
     /// How long after a sync the server counts as reachable. The node syncs every ten seconds.
     static let syncMaxAgeSecs: UInt64 = 60
+    /// How long an invoice stays on Spark or the channels when only the channels' inbound moved past the limit.
+    static let railPauseSecs: UInt64 = 24 * 60 * 60
     /// How long the contacts as last read are used, which another app of the identity may have changed since.
     static let contactsReadPauseSecs: UInt64 = 15 * 60
 
@@ -159,12 +163,23 @@ actor PaykitContactLists {
         var isSparkLeaving = false
         /// The short channel ids and inbound aliases of the open channels; nil while the node hasn't read them.
         var openChannels: Set<UInt64>?
+        /// Whether an invoice made for a contact now goes to Spark; nil while that can't be told.
+        var goesToSpark: Bool?
+        /// The ready channels, and Spark if it is ready.
+        var ready: Set<String> = []
 
         func canPay(_ invoice: PaykitContactListRecords.Invoice) -> Bool {
             if invoice.isRail {
                 return !isSparkLeaving
             }
             return openChannels.map { !$0.isDisjoint(with: invoice.hintChannels) } ?? true
+        }
+
+        /// Whether the invoice is on Spark and would now go to the channels, or the other way round. At once when one of them
+        /// became ready since, else once a day, as the channels' inbound can move around the limit all the time.
+        func moved(_ invoice: PaykitContactListRecords.Invoice, madeAt: UInt64, now: UInt64) -> Bool {
+            guard let goesToSpark, goesToSpark != invoice.isRail else { return false }
+            return !ready.isSubset(of: invoice.readyRails ?? []) || madeAt + PaykitContactLists.railPauseSecs <= now
         }
     }
 
@@ -196,8 +211,13 @@ actor PaykitContactLists {
     }
 
     private enum Reason: Equatable, CustomStringConvertible {
-        case noList, addressPaid, invoicePaid, invoiceExpired, invoiceUnpayable, lightningReady, addressUnwatched, usdtChanged
+        case noList, addressPaid, invoicePaid, invoiceExpired, invoiceUnpayable, lightningReady, railChanged, addressUnwatched, usdtChanged
         case waiting(ListWaitReason)
+
+        /// The list can still be paid, so it is only replaced by one with a new invoice.
+        var isStillPayable: Bool {
+            self == .lightningReady || self == .railChanged
+        }
 
         var description: String {
             switch self {
@@ -207,6 +227,7 @@ actor PaykitContactLists {
             case .invoiceExpired: "invoice_expired"
             case .invoiceUnpayable: "invoice_unpayable"
             case .lightningReady: "lightning_ready"
+            case .railChanged: "rail_changed"
             case .addressUnwatched: "address_unwatched"
             case .usdtChanged: "usdt_changed"
             case .waiting(.notDelivered): "waiting_not_delivered"
@@ -521,29 +542,36 @@ actor PaykitContactLists {
             reasons[contact] = known.paid[contact] ?? reason(lists[contact], rails: rails, usdt: usdt, waiting: waiting[contact])
         }
         // The server isn't asked about a list that is replaced anyway.
-        let kept = lists.filter { reasons[$0.key] == nil || reasons[$0.key] == .lightningReady }
+        let kept = lists.filter { reasons[$0.key]?.isStillPayable != false }
         let funded = await fundedAddresses(among: Set(kept.values.map(\.address)), wallet)
         try attempt.check()
         for (contact, list) in kept where funded.contains(list.address) {
             reasons[contact] = .addressPaid
         }
         let due = contacts.compactMap { contact in reasons[contact].map { (contact, $0) } }
-        // One that only lacks an invoice can be paid as it is.
-        var outdated = Set(due.filter { $0.1 != .lightningReady }.map(\.0)).union(known.unread)
+        var outdated = Set(due.filter { !$0.1.isStillPayable }.map(\.0)).union(known.unread)
         // Spark is about to take invoices: a list made without one would need another address right after.
         guard !due.isEmpty, rails.lightning != .connecting else { return outdated }
         for (contact, reason) in due where !removed.contains(contact) {
             do {
                 // First, so one that fails uses up no address.
                 let invoice = try await newInvoice(rails, attempt)
-                if invoice == nil, reason == .lightningReady {
+                if invoice == nil, reason.isStillPayable {
                     continue
                 }
-                let address = try await sources.newAddress(contact) { attempt.isCurrent }
+                var list: PaykitContactListRecords.List
+                if reason == .railChanged, let unsent = lists[contact], !unsent.isSent, !unsent.isHeld {
+                    list = unsent
+                    list.invoice = invoice
+                    list.madeAt = sources.now()
+                } else {
+                    // Paykit takes no list with an address it was given before, also when nobody paid there.
+                    let address = try await sources.newAddress(contact) { attempt.isCurrent }
+                    list = PaykitContactListRecords.List(address: address, invoice: invoice, usdtAddress: usdt.address, madeAt: sources.now())
+                }
                 try attempt.check()
                 guard !removed.contains(contact) else { continue }
-                let list = PaykitContactListRecords.List(address: address, invoice: invoice, usdtAddress: usdt.address, madeAt: sources.now())
-                try file.update { $0.give(list, to: contact) }
+                try file.update { [list] in $0.give(list, to: contact) }
                 outdated.remove(contact)
                 Logger.info("New private payment list, reason=\(reason)", context: Self.context)
             } catch {
@@ -567,6 +595,7 @@ actor PaykitContactLists {
             try attempt.check()
         } while invoice == nil && changes != railsChanges
         isUnreachable = invoice == nil
+        invoice?.readyRails = rails.ready
         return invoice
     }
 
@@ -595,6 +624,9 @@ actor PaykitContactLists {
         // Until Paykit took the kept list, what it says is about the one before.
         if let waiting, list.isSent, waiting != .notDelivered || list.madeAt + Self.undeliveredPauseSecs <= sources.now() {
             return .waiting(waiting)
+        }
+        if let invoice = list.invoice, !isUnreachable, rails.moved(invoice, madeAt: list.madeAt, now: sources.now()) {
+            return .railChanged
         }
         return nil
     }
@@ -873,16 +905,19 @@ extension PaykitContactLists {
 
 @MainActor
 extension PaykitContactLists.Rails {
-    static func live() -> PaykitContactLists.Rails {
+    static func live() async -> PaykitContactLists.Rails {
         let spark = SparkManager.shared
         let lightning = LightningService.shared
+        await lightning.refreshCache()
         let channels = lightning.status?.isRunning == true ? lightning.channels : nil
         let takesPayments = spark.isReceiving && lightning.channelFreeRail != nil || channels?.contains(where: \.isUsable) == true
         let isConnecting = spark.isSupported && !spark.isReady && !spark.hasStartFailed && !spark.isExiting
         return PaykitContactLists.Rails(
             lightning: takesPayments ? .ready : isConnecting ? .connecting : .unavailable,
             isSparkLeaving: spark.isExiting,
-            openChannels: channels.map { Set($0.flatMap { [$0.shortChannelId, $0.inboundScidAlias].compactMap { $0 } }) }
+            openChannels: channels.map { Set($0.flatMap { [$0.shortChannelId, $0.inboundScidAlias].compactMap { $0 } }) },
+            goesToSpark: lightning.paykitEndpointGoesToRail(),
+            ready: Set((channels ?? []).filter(\.isChannelReady).map(\.channelId) + (spark.isReceiving ? ["spark"] : []))
         )
     }
 }

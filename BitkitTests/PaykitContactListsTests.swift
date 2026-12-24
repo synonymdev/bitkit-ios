@@ -482,6 +482,127 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertEqual(published.map(\.invoice), ["lnbcrt1", nil])
     }
 
+    /// From here on invoices are made on Spark, or on the channels, as the rule for them says.
+    private func makeInvoices(onSpark: Bool, ready: Set<String>) {
+        source.update {
+            $0.isRail = onSpark
+            $0.rails.goesToSpark = onSpark
+            $0.rails.ready = ready
+        }
+    }
+
+    func testASparkInvoiceIsReplacedAtOnceWhenAChannelCameThatTakesItAndStillNamesItsContact() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        let lists = makeLists()
+        makeInvoices(onSpark: true, ready: ["spark"])
+        await receive(lists, wallet)
+
+        source.update { $0.rails.ready = ["spark", "channel"] }
+        await receive(lists, wallet)
+        var published = await wallet.published
+        XCTAssertEqual(published.count, 1, "Its inbound is too small")
+
+        makeInvoices(onSpark: false, ready: ["spark", "channel"])
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+        published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt1", "lnbcrt2"])
+        XCTAssertEqual(["hash1", "hash2"].map(lists.contact), [alice.publicKey, alice.publicKey])
+    }
+
+    func testAnInvoiceOfTheChannelsIsReplacedAtOnceWhenSparkBecameReadyToTakeIt() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        source.update { $0.rails.ready = ["channel"] }
+        await receive(lists, wallet)
+
+        makeInvoices(onSpark: true, ready: ["spark", "channel"])
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAnInboundThatMovesAroundTheLimitReplacesAListAtMostOnceADay() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        let ready: Set = ["spark", "channel"]
+        makeInvoices(onSpark: false, ready: ready)
+        await receive(lists, wallet)
+
+        var counts: [Int] = []
+        for onSpark in [true, false] {
+            makeInvoices(onSpark: onSpark, ready: ready)
+            for step in [PaykitContactLists.railPauseSecs - 1, 1] {
+                source.update { $0.now += step }
+                await receive(lists, wallet)
+                await counts.append(wallet.published.count)
+            }
+        }
+
+        XCTAssertEqual(counts, [1, 2, 2, 3])
+    }
+
+    func testAListStillUnsentGetsTheOtherInvoiceAndKeepsItsAddress() async throws {
+        let wallet = try makeWallet([key(1)])
+        await wallet.failNextPublishes([Offline()])
+        let lists = makeLists()
+        makeInvoices(onSpark: true, ready: ["spark"])
+        await receive(lists, wallet)
+
+        makeInvoices(onSpark: false, ready: ["spark", "channel"])
+        source.update { $0.now += 60 }
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+        XCTAssertEqual(published.map(\.invoice), ["lnbcrt2"])
+        XCTAssertEqual(source.update { $0.backups }, 1, "The backup holds its address already")
+    }
+
+    func testASparkInvoiceStaysWhileTheChannelThatIsToTakeItNamesNoWayToIt() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        makeInvoices(onSpark: true, ready: ["spark"])
+        await receive(lists, wallet)
+
+        makeInvoices(onSpark: false, ready: ["spark", "channel"])
+        source.update { $0.hasRouteHints = false }
+        await receive(lists, wallet)
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1"])
+        XCTAssertEqual(source.update { $0.invoices }, 2)
+        XCTAssertEqual(source.update { $0.addresses.count }, 1)
+    }
+
+    func testListsKeptWithoutWhatWasReadyStayAndStillNameTheirContactUntilTheirInvoiceMoves() async throws {
+        let alice = try key(1)
+        let wallet = try makeWallet([alice])
+        makeInvoices(onSpark: true, ready: ["spark"])
+        await receive(makeLists(), wallet)
+        let kept = try XCTUnwrap(String(data: Data(contentsOf: file), encoding: .utf8))
+        let earlier = kept.replacingOccurrences(of: #","readyRails":\["spark"\]|"readyRails":\["spark"\],"#, with: "", options: .regularExpression)
+        XCTAssertNotEqual(earlier, kept)
+        try Data(earlier.utf8).write(to: file)
+
+        let lists = makeLists()
+        await receive(lists, wallet)
+        var published = await wallet.published
+        XCTAssertEqual(published.count, 1)
+        XCTAssertEqual(lists.contact(forPaymentHash: "hash1"), alice.publicKey)
+
+        makeInvoices(onSpark: false, ready: ["spark", "channel"])
+        await receive(lists, wallet)
+        published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+        XCTAssertEqual(["hash1", "hash2"].map(lists.contact), [alice.publicKey, alice.publicKey])
+    }
+
     func testTheUsdtAddressIsEverybodysAndTheRestIsNot() async throws {
         source.update { $0.usdtAddress = "0xabc" }
         let wallet = try makeWallet([key(1), key(2)])
