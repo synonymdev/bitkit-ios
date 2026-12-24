@@ -3,10 +3,15 @@ import BitkitCore
 import enum BreezSdkSpark.SdkError
 import LDKNode
 import os
+import struct Paykit.BillingPeriod
 import struct Paykit.ListEndpoint
 import enum Paykit.MethodOutcome
 import struct Paykit.MethodPayment
 import struct Paykit.OneTimeRequest
+import struct Paykit.PeriodView
+import struct Paykit.Recurrence
+import struct Paykit.RecurringRequest
+import enum Paykit.RecurringRequestStatus
 import struct Paykit.RequestId
 import XCTest
 
@@ -405,6 +410,44 @@ final class PaykitOnchainRailTests: XCTestCase {
         attempt.releaseApproved = nil
         try methodJournal.update("attempt-1") { $0.state = .paid }
         await assertOffered(false, "It was paid")
+        XCTAssertEqual(node.broadcasts, 1)
+    }
+
+    /// Whatever became of the subscription, the period stays in the lists, as its payment may still confirm.
+    func testASubscriptionsPaymentIsSentAgainOnlyWhileItsPeriodIsStillAskedFor() async throws {
+        let payment = InterruptedPayment()
+        let running = try XCTUnwrap(InterruptedPayment.period(.subscribed))
+        let methodJournal = PaykitMethodJournal(store: PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: "btc-regtest-p2wpkh", payload: address, amountValue: "0.000015", rail: .onchain, createdAtMs: 1,
+            paysFor: running.id.journalKey
+        )]))
+        node.result = .rejected(txid: node.txid, reason: "refused")
+        await assertInDoubt { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
+        let attempt = try XCTUnwrap(journal.snapshot().first)
+        let retry = PaykitSavingsRetry(host: payment, journal: methodJournal, sends: sends, neverReachedNetwork: { _ in false })
+        let cases: [(name: String, status: RecurringRequestStatus, isDivergent: Bool, isAskedFor: Bool)] = [
+            ("running", .subscribed, false, true),
+            ("ended", .ended, false, true),
+            ("canceled", .cancelled, false, false),
+            ("from a blocked payee", .blocked, false, false),
+            ("contradicts itself", .subscribed, true, false),
+            ("contradicts itself by its status", .divergent, false, false),
+            ("contradicts itself and ended", .ended, true, false),
+        ]
+
+        for (name, status, isDivergent, isAskedFor) in cases {
+            let period = try XCTUnwrap(InterruptedPayment.period(status, isDivergent: isDivergent), "\(name): it stays in the lists")
+            XCTAssertEqual(period.id, running.id, name)
+            XCTAssertEqual(period.status, .mayBePaid, name)
+            payment.requests = [period]
+
+            let isOffered = await retry.isOffered(attempt)
+            XCTAssertEqual(isOffered, isAskedFor, name)
+            let isAuthorized = await (try? retry.authorize(attempt)) != nil
+            XCTAssertEqual(isAuthorized, isAskedFor, name)
+            let isChecked = await (try? retry.submissionCheck(attempt)) != nil
+            XCTAssertEqual(isChecked, isAskedFor, name)
+        }
         XCTAssertEqual(node.broadcasts, 1)
     }
 
@@ -837,6 +880,22 @@ private final class InterruptedPayment: PaykitRequestsHost, @unchecked Sendable 
             payee: "payee"
         )
         return request.shown(beingPaid: [request.id])
+    }
+
+    /// The first period of a subscription, whose payment may have gone out, as the lists show it.
+    static func period(_ status: RecurringRequestStatus, isDivergent: Bool = false) -> PaykitIncomingRequest? {
+        let period = BillingPeriod(startsAt: 0, endsAt: 86_400_000)
+        var request = RecurringRequest(
+            id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Gym", acceptanceCreatedAtMs: 0, status: status,
+            recurrence: Recurrence(every: 1, unit: .day, anchor: 0, startsAt: 0, endsAt: nil),
+            periods: [PeriodView(
+                record: Data([9]), billingPeriod: period, details: [], paid: false, mayBePaid: true, credited: false, receipt: nil, allowance: nil
+            )]
+        )
+        request.divergent = isDivergent
+        return PaykitIncomingRequest.requests(request, payee: "payee", payments: [], now: Date(paykitMs: 1))
+            .first { $0.period == period }
     }
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
