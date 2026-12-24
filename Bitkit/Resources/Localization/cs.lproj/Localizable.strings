@@ -1814,6 +1814,7 @@
 "wallet__payment_request_status_paid" = "Zaplaceno";
 "wallet__payment_request_contact" = "Kontakt";
 "wallet__payment_request_held_after_restore" = "Od vaší zálohy to mohlo být zrušeno.";
+"wallet__payment_request_before_loss" = "Tato žádost už mohla být zaplacena nebo zrušena. Než zaplatíte, ověřte to.";
 "wallet__payment_request_refused" = "Tento požadavek teď nelze zaplatit. Nic nebylo odesláno.";
 "wallet__payment_request_identity_unconfirmed" = "Údaje tohoto kontaktu teď nelze ověřit. Nic nebylo odesláno. Zkuste to znovu později.";
 "wallet__payment_request_needs_check" = "Tato platba už možná byla zaplacena.";
@@ -1883,6 +1884,7 @@
 "subscriptions__retry_payment" = "Zopakovat platbu";
 "subscriptions__renews_date" = "Obnoví se {date}";
 "subscriptions__payment_methods" = "Platební metody";
+"subscriptions__payment_before_loss" = "Tato platba už mohla být provedena nebo předplatné zrušeno. Také pozdější platby už mohly být provedeny. Pokud zaplatíte, předplatné bude pokračovat jako dříve.";
 "subscriptions__review_and_subscribe" = "Zkontrolovat a předplatit";
 "subscriptions__status" = "Stav";
 "subscriptions__subscribed" = "Předplaceno";

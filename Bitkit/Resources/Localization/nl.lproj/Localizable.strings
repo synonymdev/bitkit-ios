@@ -1820,6 +1820,7 @@
 "wallet__payment_request_status_paid" = "Betaald";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_held_after_restore" = "Dit is mogelijk geannuleerd sinds je back-up.";
+"wallet__payment_request_before_loss" = "Dit is mogelijk al betaald of geannuleerd. Controleer dit voordat u betaalt.";
 "wallet__payment_request_refused" = "Dit verzoek kan nu niet worden betaald. Er is niets verzonden.";
 "wallet__payment_request_identity_unconfirmed" = "De gegevens van dit contact kunnen nu niet worden gecontroleerd. Er is niets verzonden. Probeer het later opnieuw.";
 "wallet__payment_request_needs_check" = "Deze betaling is mogelijk al betaald.";
@@ -1889,6 +1890,7 @@
 "subscriptions__retry_payment" = "Betaling opnieuw proberen";
 "subscriptions__renews_date" = "Wordt verlengd op {date}";
 "subscriptions__payment_methods" = "Betaalmethoden";
+"subscriptions__payment_before_loss" = "Deze betaling is mogelijk al gedaan, of het abonnement is geannuleerd. Ook latere betalingen zijn mogelijk al gedaan. Als u betaalt, loopt het abonnement door zoals voorheen.";
 "subscriptions__review_and_subscribe" = "Controleren & abonneren";
 "subscriptions__status" = "Status";
 "subscriptions__subscribed" = "Geabonneerd";

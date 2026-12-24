@@ -88,6 +88,31 @@ struct PaykitDestination {
     }
 }
 
+extension PaymentRefusal {
+    /// Whether the payment is in doubt only because the server lost the account: it may have been made, or the request
+    /// canceled, before that. Any other sign of an earlier payment leaves it blocked.
+    var isOnlyBeforeLoss: Bool {
+        guard case let .mayBePaid(doubt?) = kind(), doubt.beforeLoss != nil else { return false }
+        return doubt.restored.isEmpty && doubt.unknown.isEmpty && doubt.orphaned.isEmpty && doubt.pendingAtMethod.isEmpty
+            && doubt.otherAppFailed.isEmpty && !doubt.nextPossiblyDuplicate && !doubt.divergent && !doubt.afterDistrust
+            && !doubt.earlyPin && !doubt.unverifiedHistory
+    }
+}
+
+extension PaykitIncomingRequest {
+    /// What the user should know before paying it at one of `destinations`.
+    func warningKeys(payingAt destinations: [PaykitDestination]) -> [String] {
+        var keys: [String] = []
+        if held != nil {
+            keys.append("wallet__payment_request_held_after_restore")
+        }
+        if destinations.contains(where: { $0.confirmations.contains(where: \.isOnlyBeforeLoss) }) {
+            keys.append(period == nil ? "wallet__payment_request_before_loss" : "subscriptions__payment_before_loss")
+        }
+        return keys
+    }
+}
+
 extension PaykitDestination: Hashable {
     static func == (lhs: PaykitDestination, rhs: PaykitDestination) -> Bool {
         lhs.appId == rhs.appId && lhs.endpoint == rhs.endpoint && lhs.payload == rhs.payload && lhs.payloadHash == rhs.payloadHash &&

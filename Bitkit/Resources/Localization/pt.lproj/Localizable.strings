@@ -1520,6 +1520,7 @@
 "wallet__payment_request_status_paid" = "Pago";
 "wallet__payment_request_contact" = "Contato";
 "wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois da sua cópia de segurança.";
+"wallet__payment_request_before_loss" = "Isto pode já ter sido pago ou cancelado. Verifique antes de pagar.";
 "wallet__payment_request_refused" = "Este pedido não pode ser pago agora. Nada foi enviado.";
 "wallet__payment_request_identity_unconfirmed" = "Não é possível verificar os dados deste contacto agora. Nada foi enviado. Tente novamente mais tarde.";
 "wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito.";
@@ -1589,6 +1590,7 @@
 "subscriptions__retry_payment" = "Repetir pagamento";
 "subscriptions__renews_date" = "Renova a {date}";
 "subscriptions__payment_methods" = "Métodos de pagamento";
+"subscriptions__payment_before_loss" = "Este pagamento pode já ter sido feito, ou a subscrição cancelada. Pagamentos posteriores também podem já ter sido feitos. Se pagar, a subscrição continua como antes.";
 "subscriptions__review_and_subscribe" = "Rever e subscrever";
 "subscriptions__status" = "Status";
 "subscriptions__subscribed" = "Subscritas";

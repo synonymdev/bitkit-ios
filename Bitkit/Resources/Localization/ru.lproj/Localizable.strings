@@ -1809,6 +1809,7 @@
 "wallet__payment_request_status_paid" = "Оплачен";
 "wallet__payment_request_contact" = "Контакт";
 "wallet__payment_request_held_after_restore" = "Возможно, этот запрос отменили после создания вашей резервной копии.";
+"wallet__payment_request_before_loss" = "Возможно, этот запрос уже оплачен или отменён. Проверьте это перед оплатой.";
 "wallet__payment_request_refused" = "Этот запрос сейчас нельзя оплатить. Ничего не отправлено.";
 "wallet__payment_request_identity_unconfirmed" = "Сейчас невозможно проверить данные этого контакта. Ничего не отправлено. Попробуйте позже.";
 "wallet__payment_request_needs_check" = "Возможно, этот платёж уже оплачен.";
@@ -1878,6 +1879,7 @@
 "subscriptions__retry_payment" = "Повторить Платёж";
 "subscriptions__renews_date" = "Продление {date}";
 "subscriptions__payment_methods" = "Способы оплаты";
+"subscriptions__payment_before_loss" = "Возможно, этот платёж уже был сделан или подписка отменена. Более поздние платежи тоже могли быть уже сделаны. Если вы заплатите, подписка продолжится как прежде.";
 "subscriptions__review_and_subscribe" = "Проверить и Подписаться";
 "subscriptions__status" = "Статус";
 "subscriptions__subscribed" = "Подписка оформлена";

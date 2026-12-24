@@ -1818,6 +1818,7 @@
 "wallet__payment_request_status_paid" = "Paid";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_held_after_restore" = "This may have been canceled since your backup.";
+"wallet__payment_request_before_loss" = "This may already be paid or canceled. Check before you pay.";
 "wallet__payment_request_refused" = "This request can't be paid right now. Nothing was sent.";
 "wallet__payment_request_identity_unconfirmed" = "Can't check this contact's details now. Nothing was sent. Try again later.";
 "wallet__payment_request_needs_check" = "This payment may already have been paid.";
@@ -1886,6 +1887,7 @@
 "subscriptions__retry_payment" = "Retry Payment";
 "subscriptions__renews_date" = "Renews {date}";
 "subscriptions__payment_methods" = "Payment methods";
+"subscriptions__payment_before_loss" = "This payment may already have been made, or the subscription canceled. Later payments may have been made too. If you pay, the subscription goes on as before.";
 "subscriptions__review_and_subscribe" = "Review & Subscribe";
 "subscriptions__status" = "Status";
 "subscriptions__subscribed" = "Subscribed";

@@ -1692,6 +1692,7 @@
 "wallet__payment_request_status_paid" = "Pagada";
 "wallet__payment_request_contact" = "Contacte";
 "wallet__payment_request_held_after_restore" = "Pot ser que s'hagi cancel·lat després de la teva còpia de seguretat.";
+"wallet__payment_request_before_loss" = "Pot ser que ja s'hagi pagat o cancel·lat. Comprova-ho abans de pagar.";
 "wallet__payment_request_refused" = "Ara mateix no es pot pagar aquesta sol·licitud. No s'ha enviat res.";
 "wallet__payment_request_identity_unconfirmed" = "Ara mateix no es poden comprovar les dades d'aquest contacte. No s'ha enviat res. Torna-ho a provar més tard.";
 "wallet__payment_request_needs_check" = "Pot ser que aquest pagament ja s'hagi fet.";
@@ -1761,6 +1762,7 @@
 "subscriptions__retry_payment" = "Reintentar el pagament";
 "subscriptions__renews_date" = "Es renova el {date}";
 "subscriptions__payment_methods" = "Mètodes de pagament";
+"subscriptions__payment_before_loss" = "Pot ser que aquest pagament ja s'hagi fet o que la subscripció s'hagi cancel·lat. Pot ser que també s'hagin fet pagaments posteriors. Si pagues, la subscripció continua com abans.";
 "subscriptions__review_and_subscribe" = "Revisar i subscriure's";
 "subscriptions__status" = "Estat";
 "subscriptions__subscribed" = "Subscrit";

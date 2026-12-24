@@ -1564,6 +1564,7 @@
 "wallet__payment_request_status_paid" = "Πληρώθηκε";
 "wallet__payment_request_contact" = "Επαφή";
 "wallet__payment_request_held_after_restore" = "Μπορεί να έχει ακυρωθεί μετά το αντίγραφο ασφαλείας σας.";
+"wallet__payment_request_before_loss" = "Μπορεί να έχει ήδη πληρωθεί ή ακυρωθεί. Ελέγξτε το πριν πληρώσετε.";
 "wallet__payment_request_refused" = "Αυτό το αίτημα δεν μπορεί να πληρωθεί αυτή τη στιγμή. Δεν στάλθηκε τίποτα.";
 "wallet__payment_request_identity_unconfirmed" = "Τα στοιχεία αυτής της επαφής δεν μπορούν να ελεγχθούν αυτή τη στιγμή. Δεν στάλθηκε τίποτα. Δοκιμάστε ξανά αργότερα.";
 "wallet__payment_request_needs_check" = "Αυτή η πληρωμή μπορεί να έχει ήδη γίνει.";
@@ -1633,6 +1634,7 @@
 "subscriptions__retry_payment" = "Επανάληψη πληρωμής";
 "subscriptions__renews_date" = "Ανανεώνεται {date}";
 "subscriptions__payment_methods" = "Τρόποι πληρωμής";
+"subscriptions__payment_before_loss" = "Αυτή η πληρωμή μπορεί να έχει ήδη γίνει ή η συνδρομή να έχει ακυρωθεί. Μπορεί να έχουν γίνει και μεταγενέστερες πληρωμές. Αν πληρώσετε, η συνδρομή συνεχίζεται όπως πριν.";
 "subscriptions__review_and_subscribe" = "Έλεγχος και εγγραφή";
 "subscriptions__status" = "Κατάσταση";
 "subscriptions__subscribed" = "Εγγεγραμμένος";

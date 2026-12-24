@@ -1661,6 +1661,7 @@
 "wallet__payment_request_status_paid" = "مدفوع";
 "wallet__payment_request_contact" = "جهة الاتصال";
 "wallet__payment_request_held_after_restore" = "ربما تم إلغاء هذا الطلب منذ نسختك الاحتياطية.";
+"wallet__payment_request_before_loss" = "ربما تم دفع هذا الطلب أو إلغاؤه بالفعل. تحقق قبل أن تدفع.";
 "wallet__payment_request_refused" = "لا يمكن دفع هذا الطلب الآن. لم يتم إرسال أي شيء.";
 "wallet__payment_request_identity_unconfirmed" = "لا يمكن التحقق من بيانات جهة الاتصال هذه الآن. لم يتم إرسال أي شيء. يرجى المحاولة لاحقًا.";
 "wallet__payment_request_needs_check" = "ربما تم دفع هذه الدفعة بالفعل.";
@@ -1730,6 +1731,7 @@
 "subscriptions__retry_payment" = "إعادة محاولة الدفع";
 "subscriptions__renews_date" = "يتجدد في {date}";
 "subscriptions__payment_methods" = "طرق الدفع";
+"subscriptions__payment_before_loss" = "ربما تمت هذه الدفعة بالفعل، أو تم إلغاء الاشتراك. وربما تمت دفعات لاحقة أيضًا. إذا دفعت، فسيستمر الاشتراك كما كان.";
 "subscriptions__review_and_subscribe" = "المراجعة والاشتراك";
 "subscriptions__status" = "الحالة";
 "subscriptions__subscribed" = "مشترك";

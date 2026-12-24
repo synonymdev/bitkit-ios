@@ -1825,6 +1825,7 @@
 "wallet__payment_request_status_paid" = "Payée";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_held_after_restore" = "Cette demande a peut-être été annulée depuis votre sauvegarde.";
+"wallet__payment_request_before_loss" = "Cette demande a peut-être déjà été payée ou annulée. Vérifiez avant de payer.";
 "wallet__payment_request_refused" = "Cette demande ne peut pas être payée pour le moment. Rien n'a été envoyé.";
 "wallet__payment_request_identity_unconfirmed" = "Les informations de ce contact ne peuvent pas être vérifiées pour le moment. Rien n'a été envoyé. Réessayez plus tard.";
 "wallet__payment_request_needs_check" = "Ce paiement a peut-être déjà été effectué.";
@@ -1894,6 +1895,7 @@
 "subscriptions__retry_payment" = "Réessayer le paiement";
 "subscriptions__renews_date" = "Renouvellement le {date}";
 "subscriptions__payment_methods" = "Moyens de paiement";
+"subscriptions__payment_before_loss" = "Ce paiement a peut-être déjà été effectué, ou l'abonnement annulé. Des paiements ultérieurs ont peut-être aussi été effectués. Si vous payez, l'abonnement continue comme avant.";
 "subscriptions__review_and_subscribe" = "Vérifier et s'abonner";
 "subscriptions__status" = "Statut";
 "subscriptions__subscribed" = "Abonnés";
