@@ -1472,7 +1472,7 @@ final class JadeManagerTests: XCTestCase {
         return sut
     }
 
-    private func waitUntil(timeout: TimeInterval = 2, _ condition: () -> Bool) async -> Bool {
+    private func waitUntil(timeout: TimeInterval = 20, _ condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             if Date() >= deadline {

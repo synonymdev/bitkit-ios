@@ -886,6 +886,25 @@ final class PaykitWalletService: Sendable {
         return StoreReset()
     }
 
+    /// Clears what `reset` says, and nothing once `attempt` ended. The requests `endedApp` left open end with its store.
+    static func clear(_ reset: StoreReset, endedApp: Data? = nil, attempt: PaykitOpenAttempt) throws {
+        guard reset != StoreReset() else { return }
+        try attempt.write {
+            if reset.removeStore {
+                // Before the wallet backup keeps them, which doesn't say which app sent one.
+                if let endedApp {
+                    PaykitWalletRequests.shared.appWasRemoved(endedApp)
+                }
+                keepBackedUpRecords()
+                try PaykitRingRemoval.setStoreAside(of: KeychainPaykitEnrollmentStateStore().load())
+                try removeStore()
+            }
+            if reset.dropMarker {
+                try Keychain.delete(key: .paykitEnrollment)
+            }
+        }
+    }
+
     /// Whether the app shows Recovery Mode, which opens no wallet and closes one that was open before it.
     @MainActor static var isRecoveryModeShown = false {
         didSet {
@@ -1037,23 +1056,10 @@ final class PaykitWalletService: Sendable {
         let fileManager = FileManager.default
         let state = try stateStore.load()
         let databaseExists = fileManager.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path)
-        let clear = { (reset: StoreReset) in
-            guard reset != StoreReset() else { return }
-            try attempt.write {
-                if reset.removeStore {
-                    keepBackedUpRecords()
-                    try PaykitRingRemoval.setStoreAside(of: stateStore.load())
-                    try removeStore()
-                }
-                if reset.dropMarker {
-                    try Keychain.delete(key: .paykitEnrollment)
-                }
-            }
-        }
         let restoresBackup = restoresBackup(state: state, identity: identity, databaseExists: databaseExists)
         try clear(storeReset(
             state: state, identity: identity, storeExists: fileManager.fileExists(atPath: Env.paykitStorage.path), databaseExists: databaseExists
-        ))
+        ), attempt: attempt)
         try attempt.check()
         if Self.isEnrolled(state, identity: identity, databaseExists: databaseExists) {
             try await askForSession(secretKeyHex: secretKeyHex)
@@ -1082,13 +1088,7 @@ final class PaykitWalletService: Sendable {
                 try attempt.check()
                 return backup
             },
-            removeStore: { endedApp in
-                // Before the wallet backup keeps them, which doesn't say which app sent one.
-                if let endedApp {
-                    PaykitWalletRequests.shared.appWasRemoved(endedApp)
-                }
-                try clear(StoreReset(removeStore: true, dropMarker: true))
-            }
+            removeStore: { try clear(StoreReset(removeStore: true, dropMarker: true), endedApp: $0, attempt: attempt) }
         )
         let opened = try await sharingSignerId(signerIds, attempt: attempt, adopted: adopted) {
             try await opening.open(identitySecret: identitySecret, dispatchOrigin: dispatchOrigin, restoringSigner: attempt.restoringSigner)
