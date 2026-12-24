@@ -324,6 +324,12 @@ final class PaykitWalletService: Sendable {
         await BackupService.shared.backUpChangedPaykitStore()
     }
 
+    /// Sends what waits for contacts while the wallet is still open: a payment or an answer ends before the contact has its message.
+    func sendBeforeClose() async {
+        guard !Task.isCancelled, let wallet = await nativeWallet else { return }
+        await Self.sendWaiting(wallet)
+    }
+
     /// Closes the wallet until `openAfterBackground`. The user stays signed in, and neither a request to Pubky Ring nor what
     /// the screens show ends.
     func closeForBackground() async {

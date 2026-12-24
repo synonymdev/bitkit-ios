@@ -10,6 +10,8 @@ final class PaykitBackgroundCloseTests: XCTestCase {
         private(set) var isWorking = false
         var isStoreLost = false
         var isEnabled = true
+        /// How long it takes to send what waits. Nil when nothing does.
+        var sendTime: Duration?
         private var ended: [CheckedContinuation<Void, Never>] = []
 
         func startWork() {
@@ -29,6 +31,10 @@ final class PaykitBackgroundCloseTests: XCTestCase {
                 workEnded: {
                     guard self.isWorking else { return }
                     await withCheckedContinuation { self.ended.append($0) }
+                },
+                sendWaiting: {
+                    guard let time = self.sendTime, await (try? Task.sleep(for: time)) != nil else { return }
+                    self.events.append("sent")
                 },
                 isStoreLost: { self.isStoreLost },
                 close: {
@@ -99,6 +105,30 @@ final class PaykitBackgroundCloseTests: XCTestCase {
         XCTAssertEqual(wallet.events, ["close"])
         XCTAssertTrue(wallet.isWorking)
         wallet.endWork()
+    }
+
+    /// A payment that ended in the background only queued its proof.
+    func testWhatWaitsIsSentOnceTheWorkEndedAndBeforeTheWalletCloses() async throws {
+        let close = close()
+        wallet.startWork()
+        wallet.sendTime = .milliseconds(10)
+        let closing = close.sceneChanged(to: .background)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(wallet.events, [])
+
+        wallet.endWork()
+        await closing?.value
+
+        XCTAssertEqual(wallet.events, ["work ended", "sent", "close"])
+    }
+
+    /// Looking up contacts who can't be reached takes long.
+    func testTheWalletClosesOnceTheTimeIsUpWhateverStillWaits() async {
+        wallet.sendTime = .seconds(60)
+
+        await close(limit: .milliseconds(50)).sceneChanged(to: .background)?.value
+
+        XCTAssertEqual(wallet.events, ["close"])
     }
 
     func testAWalletThatLostItsStoreMeanwhileOpensAnew() async {
