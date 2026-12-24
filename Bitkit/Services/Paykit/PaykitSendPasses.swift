@@ -50,7 +50,7 @@ final class PaykitSendPasses: @unchecked Sendable {
             for await start in passes {
                 timer?.cancel()
                 pause = start == .asked ? Self.firstPause : min(pause * 2, Self.longestPause)
-                // A flush holds the wallet, and what changed would show only after it.
+                // What changed shows before the pass takes its turn with the wallet.
                 await screenReads.areDone()
                 guard !Task.isCancelled else { return }
                 let (passEnds, passEnd) = AsyncStream<Void>.makeStream()
@@ -68,11 +68,20 @@ final class PaykitSendPasses: @unchecked Sendable {
         }
     }
 
-    /// One pass: Paykit tries a few messages at a time and says whether some are left that this pass hasn't tried.
-    static func sendAll(screenReads: PaykitScreenReads = .shared, _ flush: () async throws -> Bool) async throws {
-        while try await flush() {
-            await screenReads.areDone()
-            try Task.checkCancellation()
+    /// One pass: Paykit tries every message once, and ends only with the last one, also where a contact can't be reached. `partSent`
+    /// runs beside it every `pause`, as some of them can be with their contacts long before.
+    static func sendAll(
+        every pause: Duration = .seconds(1), partSent: @escaping @Sendable () async -> Void, _ flush: () async throws -> Void
+    ) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                while true {
+                    try await Task.sleep(for: pause)
+                    await partSent()
+                }
+            }
+            defer { group.cancelAll() }
+            try await flush()
         }
     }
 

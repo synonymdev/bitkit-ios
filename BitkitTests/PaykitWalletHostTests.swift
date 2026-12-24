@@ -3897,16 +3897,6 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
-    func testAPassSendsAllThatWaits() async throws {
-        let wallet = FeedWallet()
-        wallet.leftToSend.withLock { $0 = 2 }
-        try await whileTheFeedRuns(wallet) {
-            try await waitUntil { wallet.flushCount == 3 }
-            try await Task.sleep(for: .milliseconds(100))
-            XCTAssertEqual(wallet.flushCount, 3)
-        }
-    }
-
     /// Nothing the delivery leaves is in the feed, so no read has to follow it.
     func testARequestAPassDeliversNoLongerShowsAsBeingSent() async throws {
         try isolatePaykitStorage()
@@ -3928,18 +3918,17 @@ final class PaykitWalletServiceTests: XCTestCase {
             try await waitUntil { wallet.flushCount == 1 }
             try await Task.sleep(for: .milliseconds(100))
             told.withLock { $0 = 0 }
-            wallet.leftToSend.withLock { $0 = 2 }
             passes.ask()
-            try await waitUntil { wallet.flushCount == 4 }
+            try await waitUntil { wallet.flushCount == 2 }
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual(try orders.load().map(\.status), [.sending])
-            XCTAssertEqual(told.withLock { $0 }, 0, "No step of the pass delivered it")
+            XCTAssertEqual(told.withLock { $0 }, 0, "The pass didn't deliver it")
 
             wallet.delivery.withLock { $0 = .accepted(acceptedAtMs: 1) }
             passes.ask()
             try await waitUntil { told.withLock { $0 } == 1 }
             XCTAssertEqual(try orders.load().map(\.status), [.requested])
-            XCTAssertEqual(wallet.flushCount, 5)
+            XCTAssertEqual(wallet.flushCount, 3)
             XCTAssertEqual(wallet.receives, 1)
         }
     }
@@ -3971,15 +3960,14 @@ final class PaykitWalletServiceTests: XCTestCase {
         )])
         let wallet = FeedWallet()
         wallet.delivery.withLock { $0 = .accepted(acceptedAtMs: 1) }
-        wallet.leftToSend.withLock { $0 = 1 }
-        wallet.holdsLastFlush = true
+        wallet.holdsFlushes = true
 
         let leaving = Task { await PaykitWalletService.operations.identityLeaves(wallet) }
         try await waitUntil { (try? orders.load().map(\.status)) == [.requested] }
         wallet.releaseFlushes()
         await leaving.value
 
-        XCTAssertEqual(wallet.flushCount, 2)
+        XCTAssertEqual(wallet.flushCount, 1)
     }
 
     func testAReceiptAPassDeliversNoLongerShowsAsBeingSent() async throws {
@@ -4915,8 +4903,6 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     /// Whether each flush lasts until `releaseFlushes`.
     var holdsFlushes = false
-    /// Whether the one that sends the last does.
-    var holdsLastFlush = false
     /// Whether what the screens read waits for `releaseReads`.
     var holdsReads = false
     let calls = OSAllocatedUnfairLock(initialState: [String]())
@@ -4932,8 +4918,6 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     private let readEnds = AsyncStream<Void>.makeStream()
     private let released = AsyncStream<Void>.makeStream()
     private let flushes = OSAllocatedUnfairLock(initialState: 0)
-    /// After how many more flushes nothing is left to send.
-    let leftToSend = OSAllocatedUnfairLock(initialState: 0)
     private let listings = OSAllocatedUnfairLock(initialState: 0)
     private let isStopped: Bool
     private let hasMore: Bool
@@ -5110,19 +5094,14 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         nil
     }
 
-    override func flush() async throws -> Bool {
+    override func flush() async throws {
         flushes.withLock { $0 += 1 }
         calls.withLock { $0.append("flush") }
-        if holdsFlushes || holdsLastFlush && leftToSend.withLock({ $0 }) == 0 {
+        if holdsFlushes {
             await Task { [flushEnds] in for await _ in flushEnds.stream {} }.value
         }
         if let flushError {
             throw flushError
-        }
-        return leftToSend.withLock { left in
-            guard left > 0 else { return false }
-            left -= 1
-            return true
         }
     }
 

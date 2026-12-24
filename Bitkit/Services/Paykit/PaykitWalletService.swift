@@ -160,8 +160,7 @@ final class PaykitWalletService: Sendable {
     private static let leaveAnswer = OSAllocatedUnfairLock<LeaveOutcome?>(initialState: nil)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     static let sendPasses = PaykitSendPasses()
-    /// Paykit starts no further message after 20 seconds, and no further swap request after another 20, so only a flush that
-    /// hangs takes longer.
+    /// Only a flush that hangs takes longer.
     private static let flushLimit: Duration = .seconds(300)
     static let feedReads = PaykitFeedReads()
     static let lastReads = PaykitLastReads<FeedRead>()
@@ -1427,13 +1426,13 @@ final class PaykitWalletService: Sendable {
     private static func sendWaiting(_ wallet: NativeWallet) async {
         guard !PaykitWalletPause.shared.stands else { return }
         let version = PaykitWalletPause.shared.version
+        let followDeliveries = { @Sendable in await PaykitWalletRequests.shared.followDeliveries(wallet) }
         _ = await withDeadline(flushLimit) {
             do {
-                try await PaykitSendPasses.sendAll {
-                    let isMoreLeft = try await PaykitWalletReads.shared.changing { try await wallet.flush() }
-                    await PaykitWalletRequests.shared.followDeliveries(wallet)
-                    return isMoreLeft
+                try await PaykitSendPasses.sendAll(partSent: followDeliveries) {
+                    try await PaykitWalletReads.shared.changing { try await wallet.flush() }
                 }
+                await followDeliveries()
             } catch WalletError.Closed {
                 // Closing the wallet ends it, and the next start sends what is left.
             } catch {
