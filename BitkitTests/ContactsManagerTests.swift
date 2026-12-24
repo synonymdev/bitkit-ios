@@ -62,7 +62,7 @@ final class ContactsManagerTests: XCTestCase {
         try await next.loadContacts(for: ownerKey)
         XCTAssertNil(next.shownContact(aliceKey), "The wallet's list counts once it is there")
 
-        RememberedContacts().save(first.contacts, of: ownerKey)
+        RememberedContacts().save(first.contacts, withApp: [], of: ownerKey)
         next.reset()
         XCTAssertEqual(next.shownContact(aliceKey)?.displayName, "Alice")
         UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
@@ -996,6 +996,119 @@ final class ContactsManagerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
 
         XCTAssertTrue(manager.paymentRequestReach.isEmpty)
+    }
+
+    func testAContactKnownToHaveAnAppIsOfferedAfterARestartBeforeItsCheckEnds() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let first = makeManager(host: host, apps: HeldAppLookups(with: [aliceKey]))
+        try await first.loadContacts(for: ownerKey)
+        try await waitUntilOffered(first, [aliceKey])
+        try await waitUntilChecked(first, [aliceKey, bobKey])
+
+        let failing = HeldAppLookups(with: nil)
+        let offline = makeManager(host: host, apps: failing)
+        try await offline.loadContacts(for: ownerKey)
+        XCTAssertTrue(offline.paymentRequestTargets.map(\.publicKey).contains(aliceKey), "Known from the last check")
+        // Bob is offered once his look-up failed, and Alice's, which failed as well, tells nothing.
+        try await waitUntilOffered(offline, [aliceKey, bobKey])
+        try await waitUntilCalled(failing, 2)
+
+        let held = HeldAppLookups(with: [])
+        await held.hold()
+        let next = makeManager(host: host, apps: held)
+        try await next.loadContacts(for: ownerKey)
+        XCTAssertEqual(next.paymentRequestTargets.map(\.publicKey), [aliceKey], "A failed look-up forgets nothing")
+        let start = ContinuousClock.now
+        let canRequest = await next.canRequestPayment(from: aliceKey, waitingAtMost: .seconds(30))
+        XCTAssertTrue(canRequest)
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(10), "Doesn't wait for the check")
+        try await waitUntilCalled(held, 2)
+        await held.release()
+        try await waitUntilOffered(next, [])
+
+        let later = HeldAppLookups(with: [])
+        await later.hold()
+        let last = makeManager(host: host, apps: later)
+        try await last.loadContacts(for: ownerKey)
+        XCTAssertEqual(last.paymentRequestTargets, [], "The last check found no app")
+    }
+
+    func testWhoHasAnAppIsForgottenWithTheContactAndTheIdentity() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let first = makeManager(host: host, apps: HeldAppLookups(with: [aliceKey, bobKey]))
+        try await first.loadContacts(for: ownerKey)
+        try await waitUntilOffered(first, [aliceKey, bobKey])
+
+        let held = HeldAppLookups(with: [])
+        await held.hold()
+        let next = makeManager(host: host, apps: held)
+        try await next.loadContacts(for: ownerKey)
+        XCTAssertEqual(next.paymentRequestTargets.map(\.publicKey), [aliceKey, bobKey])
+        try await next.removeContact(publicKey: bobKey)
+        try await next.addContact(publicKey: bobKey, existingProfile: publishedContactProfile)
+        XCTAssertEqual(next.paymentRequestTargets.map(\.publicKey), [aliceKey], "Saved again, so checked anew")
+        let again = makeManager(host: host, apps: held)
+        try await again.loadContacts(for: ownerKey)
+        XCTAssertEqual(again.paymentRequestTargets.map(\.publicKey), [aliceKey])
+
+        let other = makeManager(host: host, apps: held, identity: carolKey)
+        try await other.loadContacts(for: carolKey)
+        XCTAssertEqual(other.contacts.count, 2)
+        XCTAssertEqual(other.paymentRequestTargets, [], "Another pubky knows nothing of it")
+    }
+
+    func testACheckThatEndsAfterTheSignOutKeepsNothing() async throws {
+        let signIn = TestSignIn()
+        let apps = HeldAppLookups(with: [aliceKey])
+        await apps.hold()
+        let manager = makeManager(host: FakeContactsHost(saved: [aliceKey]), apps: apps, signIn: signIn)
+        try await manager.loadContacts(for: ownerKey)
+        try await waitUntilCalled(apps, 1)
+
+        signIn.end()
+        UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
+        await apps.release()
+        try await waitUntilOffered(manager, [aliceKey])
+
+        XCTAssertNil(UserDefaults.standard.data(forKey: RememberedContacts.key))
+    }
+
+    func testContactsNotKnownToHaveAnAppAreCheckedFirst() async throws {
+        let known = ["b", "d", "e", "f", "g", "h", "j", "k", "m"].map(key)
+        let last = key("z")
+        let host = FakeContactsHost(saved: known + [last])
+        let first = makeManager(host: host, apps: HeldAppLookups(with: Set(known)))
+        try await first.loadContacts(for: ownerKey)
+        try await waitUntilChecked(first, known + [last])
+
+        let apps = HeldAppLookups(with: [])
+        await apps.hold()
+        let next = makeManager(host: host, apps: apps)
+        try await next.loadContacts(for: ownerKey)
+        XCTAssertEqual(next.contacts.last?.publicKey, last)
+        try await waitUntilCalled(apps, 8)
+
+        let called = await apps.calls
+        XCTAssertTrue(called.contains(last))
+    }
+
+    private func waitUntilChecked(
+        _ manager: ContactsManager, _ publicKeys: [String], file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        for _ in 0 ..< 300 where Set(manager.paymentRequestReach.keys) != Set(publicKeys) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(Set(manager.paymentRequestReach.keys), Set(publicKeys), file: file, line: line)
+    }
+
+    private func waitUntilCalled(_ apps: HeldAppLookups, _ count: Int, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0 ..< 300 {
+            if await apps.calls.count >= count {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Fewer than \(count) look-ups", file: file, line: line)
     }
 
     private func waitUntilOffered(
@@ -2203,7 +2316,20 @@ final class ContactsManagerTests: XCTestCase {
 
     private func makeManager(
         host: FakeContactsHost,
+        apps: HeldAppLookups,
+        identity: String = ownerKey,
+        signIn: TestSignIn? = nil
+    ) -> ContactsManager {
+        makeManager(
+            host: host, fetch: { _ in nil }, hasDispatchApp: { try await apps.hasApp($0) }, identity: identity, signIn: signIn,
+            isPaykitUIEnabled: { true }
+        )
+    }
+
+    private func makeManager(
+        host: FakeContactsHost,
         fetch: @escaping @Sendable (String) async throws -> Bitkit.PubkyProfile?,
+        hasDispatchApp: @escaping @Sendable (String) async throws -> Bool = { _ in true },
         clock: TestClock = TestClock(),
         identity: String = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
@@ -2218,7 +2344,7 @@ final class ContactsManagerTests: XCTestCase {
             contactPhotos: contactPhotos,
             fetchFollows: { _ in [] },
             fetchRemoteProfile: fetch,
-            hasDispatchApp: { _ in true },
+            hasDispatchApp: hasDispatchApp,
             currentIdentity: { identity },
             currentDate: { clock.now() },
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
@@ -2448,6 +2574,37 @@ private actor FakeContactsHost: PaykitContactsHost {
             throw removalError
         }
         savedKeys.removeAll { $0 == publicKey }
+    }
+}
+
+/// Tells which contacts have an app, each look-up once it isn't held; none can be read without an answer.
+private actor HeldAppLookups {
+    private let withApp: Set<String>?
+    private(set) var calls: [String] = []
+    private var isHolding = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+
+    init(with withApp: Set<String>?) {
+        self.withApp = withApp
+    }
+
+    func hold() {
+        isHolding = true
+    }
+
+    func release() {
+        isHolding = false
+        held.forEach { $0.resume() }
+        held = []
+    }
+
+    func hasApp(_ publicKey: String) async throws -> Bool {
+        calls.append(publicKey)
+        if isHolding {
+            await withCheckedContinuation { held.append($0) }
+        }
+        guard let withApp else { throw TransportError() }
+        return withApp.contains(publicKey)
     }
 }
 
