@@ -46,7 +46,7 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
     let host: WalletHost
 
     /// Every scope the Paykit flows use, asked for at the first enrollment: a different set enrolls anew and drops the
-    /// store, so no later flow adds one. No extensions, so `paykit_prune` is never requested.
+    /// store, so no later flow adds one.
     static let scopes = WalletScopes(
         pay: true, request: true, allowance: true, allowanceExecute: true, contacts: true, manageContacts: true, recovery: true
     )
