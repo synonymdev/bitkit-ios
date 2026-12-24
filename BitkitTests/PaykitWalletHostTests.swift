@@ -1240,8 +1240,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
     func testAPubkyLinkedFromRingRestoresItsSignerOnlyWhileThatIsStillBitkit() async throws {
         let pubky = String(repeating: "y", count: 52)
         let (account, backup) = (Account(), Backup())
-        SharedSignerId.removeAll()
-        defer { SharedSignerId.removeAll() }
+        SharedRingEntry.removeAll()
+        defer { SharedRingEntry.removeAll() }
         func openAfterReinstall(_ steps: FakeSteps) async throws -> String {
             let attempt = PaykitOpenAttempt()
             return try await PaykitWalletService.sharingSignerId(
@@ -1256,7 +1256,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let wallet = try await openAfterReinstall(ours)
         XCTAssertEqual(wallet, "wallet")
         XCTAssertTrue(ours.isSigner)
-        XCTAssertEqual(SharedSignerId.shared(for: pubky), "02", "Ring compares it with the public record")
+        XCTAssertEqual(SharedRingEntry.signerId.shared(for: pubky), "02", "Ring compares it with the public record")
 
         let ring = UUID()
         (account.signer, account.signerId) = (ring, Data([9]))
@@ -1267,7 +1267,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             XCTAssertTrue(PaykitWalletService.isManagedElsewhere(error), "Bitkit asks Ring")
         }
         XCTAssertEqual(account.signer, ring)
-        XCTAssertNil(SharedSignerId.shared(for: pubky))
+        XCTAssertNil(SharedRingEntry.signerId.shared(for: pubky))
     }
 
     func testOnlyAPubkyLinkedFromRingSharesItsSignerIdWhileBitkitSigns() async {
@@ -1275,8 +1275,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: pubky)
         let other = (sourceApp: "other.app", pubky: pubky)
         let backup = Backup()
-        SharedSignerId.removeAll()
-        defer { SharedSignerId.removeAll() }
+        SharedRingEntry.removeAll()
+        defer { SharedRingEntry.removeAll() }
         func open(
             _ adopted: (sourceApp: String, pubky: String)?, failure: Error? = nil, attempt: PaykitOpenAttempt = PaykitOpenAttempt()
         ) async -> String? {
@@ -1286,7 +1286,7 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
                 }
                 return "wallet"
             }
-            return SharedSignerId.shared(for: pubky)
+            return SharedRingEntry.signerId.shared(for: pubky)
         }
 
         let withoutId = await open(ring)
@@ -1313,6 +1313,29 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
         XCTAssertEqual(endedBefore, changed, "Signed in again since: the entry is the later sign-in's")
         let passedOn = await open(ring, failure: WalletError.NotSigner)
         XCTAssertNil(passedOn)
+    }
+
+    /// Also of a wallet Ring approved, and after Ring took over: the App ID stays the same.
+    func testOnlyAPubkyLinkedFromRingSharesItsApp() {
+        let pubky = String(repeating: "y", count: 52)
+        let ring = (sourceApp: SharedPubkyKeychain.ringSourceApp, pubky: pubky)
+        SharedRingEntry.removeAll()
+        defer { SharedRingEntry.removeAll() }
+        func share(
+            _ appId: Data, _ adopted: (sourceApp: String, pubky: String)?, attempt: PaykitOpenAttempt = PaykitOpenAttempt()
+        ) -> String? {
+            PaykitWalletService.shareApp(appId, attempt: attempt, adopted: adopted)
+            return SharedRingEntry.app.shared(for: pubky)
+        }
+        let (first, next) = (Data(repeating: 0xAB, count: 16), Data(repeating: 0xCD, count: 16))
+        let ended = PaykitOpenAttempt()
+        ended.end()
+
+        XCTAssertNil(share(first, nil), "Made in Bitkit")
+        XCTAssertNil(share(first, ("other.app", pubky)))
+        XCTAssertNil(share(first, ring, attempt: ended), "A sign-out came first")
+        XCTAssertEqual(share(first, ring), "\(first.hex):\(PubkySessionService.clientID)")
+        XCTAssertEqual(share(next, ring), "\(next.hex):\(PubkySessionService.clientID)", "Approved anew")
     }
 
     func testAnEndedAttemptKeepsNoSignerId() throws {
