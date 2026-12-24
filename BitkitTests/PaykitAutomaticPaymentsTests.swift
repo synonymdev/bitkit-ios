@@ -790,6 +790,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, 1)
     }
 
+    func testAWalletThatStandsStillLooksForNothingToPay() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let service = try await service(paying: [allowance()])
+
+        PaykitWalletPause.shared.set(true)
+        try await read([request()], by: service)
+        XCTAssertEqual(payer.payments, [])
+
+        PaykitWalletPause.shared.set(false)
+        try await read([request()], by: service)
+        XCTAssertEqual(payer.payments.count, 1, "The user took it back")
+    }
+
     // MARK: App in the background
 
     func testAPaymentStartsOnlyWhileTheAppIsInFrontAndOnceItIsAgain() async throws {
