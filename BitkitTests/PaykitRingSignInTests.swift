@@ -1048,6 +1048,27 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertNotNil(next, "The identity signed in next keeps its wallet")
     }
 
+    /// The next identity's sign-in deletes the store. A deleted profile's copy goes, and one that stays signed in keeps its store.
+    func testASignOutBacksUpTheOpenWalletBeforeItsLastCalls() async {
+        for (identityLeaves, appLeaves, expected) in [
+            (true, false, ["backup", "endpoints", "close"]), (true, true, ["endpoints", "leave"]), (false, false, ["close"]),
+        ] {
+            let steps = OSAllocatedUnfairLock(initialState: [String]())
+            let note = { @Sendable (step: String) in steps.withLock { $0.append(step) } }
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { _ in "wallet" }, close: { _ in note("close") }, leave: { _ in note("leave") }, feed: { _, _ in }, removeStore: {}
+            ))
+            await lifecycle.start()
+
+            await PaykitWalletService.shutDown(
+                PaykitRingSignIn(calls: world.calls()), FakeRing().approval(), lifecycle, identityLeaves: identityLeaves, appLeaves: appLeaves,
+                teardown: { _ in note("endpoints") }, backUp: { note("backup") }
+            )
+
+            XCTAssertEqual(steps.withLock { $0 }, expected)
+        }
+    }
+
     /// Recovery Mode closes the wallet too, and there the user stays the same.
     func testOnlyAnIdentityThatLeavesTakesBackWhatItPublished() async {
         for identityLeaves in [false, true] {

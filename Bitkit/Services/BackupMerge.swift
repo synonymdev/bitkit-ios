@@ -38,11 +38,11 @@ enum BackupMerge {
         return (changed || merged, folded)
     }
 
-    /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note, keeps a USDT
-    /// send's settled delivery over one still pending here, and adds the stored tags and closed channels. Returns
-    /// whether anything changed. An on-chain activity whose transaction this
-    /// device already holds under another id (bitkit-android keys sends by payment id) is left out, and its tags move to
-    /// the id this device uses.
+    /// Adds the stored activities missing here, gives a Lightning activity without a note the stored note and an activity
+    /// without a contact the stored contact, keeps a USDT send's settled delivery over one still pending here, and adds the
+    /// stored tags and closed channels. Returns whether anything changed. An on-chain activity whose transaction this
+    /// device already holds under another id (bitkit-android keys sends by payment id) is left out, and its tags and contact
+    /// move to the id this device uses.
     static func mergeActivities(_ stored: ActivityBackupV1, activity: ActivityService) async throws -> Bool {
         let local = try await activity.get()
         let localIds = Set(local.map(scopedId))
@@ -85,6 +85,16 @@ enum BackupMerge {
                 noted = true
             }
         }
+        var contacted = false
+        let withContact = Set(local.filter(\.hasAssignedContact).map(scopedId))
+        // The node stores a payment another device made without its contact, a missing one also meanwhile.
+        for remote in stored.activities {
+            let id = localIdByStoredId[scopedId(remote)] ?? rawId(remote)
+            guard let contact = remote.contactPublicKey, !withContact.contains("\(remote.walletId):\(id)") else { continue }
+            if try await activity.setStoredContactIfMissing(contact, id: id, walletId: remote.walletId) {
+                contacted = true
+            }
+        }
         var settled = false
         // A payment sync can store a missing USDT send pending first, so its settled delivery is offered too.
         for delivery in settledDeliveries(stored: stored.activities, local: local) + missingDeliveries(missing) {
@@ -92,7 +102,7 @@ enum BackupMerge {
                 settled = true
             }
         }
-        return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted || settled
+        return !missing.isEmpty || !tags.isEmpty || !channels.isEmpty || noted || contacted || settled
     }
 
     /// The stored USDT sends from Spending whose settled delivery this device holds as still pending.

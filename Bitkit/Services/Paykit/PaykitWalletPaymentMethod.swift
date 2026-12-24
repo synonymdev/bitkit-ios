@@ -271,6 +271,8 @@ struct PaykitSignedTransaction: Codable, Equatable {
     let feeSats: UInt64
     /// The hardware wallet that signed it, whose activity shows the payment.
     var walletId: String
+    /// Set when a server may have had it before this payment, so one that refuses it now doesn't prove that it isn't out.
+    var wasHandedOver: Bool?
 
     /// Whether `bytes` are the transaction of `txid` and pay `address` exactly `sats`.
     func pays(_ address: String, sats: UInt64) -> Bool {
@@ -628,6 +630,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.sendMax = plan?.sendMax
         fresh.tags = plan?.tags
         fresh.signedTransaction = plan?.signedTransaction
+        fresh.isOnchainSendAsked = rail == .onchain ? false : nil
         if plan != nil {
             rails.began(attemptId: payment.attemptId)
         }
@@ -765,6 +768,12 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             }
         }
         guard attempt.coins?.isEmpty != true else { return try markFailed(attempt, reason: "no coins picked") }
+        let asked = try save(attempt.attemptId) {
+            guard $0.state == .submitting else { return }
+            $0.isOnchainSendAsked = true
+        }
+        // One that ended meanwhile, or went with a reset, sends nothing any more.
+        guard asked?.state == .submitting else { return try markFailed(attempt, reason: "ended before it was sent") }
         let txid: String
         do {
             if let signed = attempt.signedTransaction {
@@ -1078,6 +1087,8 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 return paid.map(Self.paidOutcome)
             }
         case .onchain:
+            // Its rail has no record of a send it was never asked for, which alone proves nothing.
+            guard attempt.isOnchainSendAsked != false else { return try neverSent(attempt, since: mark) }
             switch try? await rails.onchainSend(attemptId: attempt.attemptId) {
             case let .sent(txid):
                 let paid = try save(attempt.attemptId) {

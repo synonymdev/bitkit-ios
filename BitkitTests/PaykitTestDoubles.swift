@@ -188,10 +188,14 @@ final class PaykitFakeRefusal: PaymentRefusal, @unchecked Sendable {
 final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     private let fakeCode: String
     private let fakeRefusal: PaymentRefusal?
+    private let fakeKeptBatch: Data?
+    private let fakeRetryAfterMs: UInt64?
 
-    init(code: String, refusal: PaymentRefusal? = nil) {
+    init(code: String, refusal: PaymentRefusal? = nil, keptBatch: Data? = nil, retryAfterMs: UInt64? = nil) {
         fakeCode = code
         fakeRefusal = refusal
+        fakeKeptBatch = keptBatch
+        fakeRetryAfterMs = retryAfterMs
         super.init(noPointer: NoPointer())
     }
 
@@ -212,7 +216,7 @@ final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     }
 
     override func keptBatch() -> Data? {
-        nil
+        fakeKeptBatch
     }
 
     override func quotaLimit() -> String? {
@@ -224,7 +228,7 @@ final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     }
 
     override func retryAfterMs() -> UInt64? {
-        nil
+        fakeRetryAfterMs
     }
 
     override func serviceCode() -> String? {
@@ -462,16 +466,24 @@ extension XCTestCase {
                 return []
             }, lookUp: { _ in })
         }
-        defer { lookups.cancel() }
         func reaches(_ count: Int) async throws -> Bool {
             for _ in 0 ..< 500 where looks.withLock({ $0 }) < count {
                 try await Task.sleep(for: .milliseconds(10))
             }
             return looks.withLock { $0 } >= count
         }
-        guard try await reaches(1) else { return XCTFail("They are looked up at the start", line: line) }
-        try await change()
-        let isLookedUp = try await reaches(2)
-        XCTAssertTrue(isLookedUp, message, line: line)
+        let result: Result<Bool, Error>
+        do {
+            let isStarted = try await reaches(1)
+            XCTAssertTrue(isStarted, "They are looked up at the start", line: line)
+            try await change()
+            result = try await .success(reaches(2))
+        } catch {
+            result = .failure(error)
+        }
+        // The next one can run only after it.
+        lookups.cancel()
+        await lookups.value
+        XCTAssertTrue(try result.get(), message, line: line)
     }
 }

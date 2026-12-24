@@ -50,6 +50,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
 
         func allowances() async throws -> AllowanceList {
+            defer { listRead() }
             guard !failsNextRead else {
                 failsNextRead = false
                 throw WalletError.RetryLater(failure: PaykitFakeFailure(code: "busy"))
@@ -64,7 +65,26 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
 
         func requests() async throws -> OneTimeRequestList {
-            OneTimeRequestList(entries: listed, leftOut: leftOut.requests)
+            defer { listRead() }
+            return OneTimeRequestList(entries: listed, leftOut: leftOut.requests)
+        }
+
+        private var arrivals: (lists: Int, allowances: [AllowanceView], requests: [OneTimeRequest])?
+
+        /// What a read of the feed brings right after the Allowances and the requests were asked for `lists` times in all.
+        func bring(after lists: Int, allowances: [AllowanceView], requests: [OneTimeRequest]) {
+            arrivals = (lists, allowances, requests)
+        }
+
+        private func listRead() {
+            guard let arrivals else { return }
+            guard arrivals.lists == 1 else {
+                self.arrivals?.lists -= 1
+                return
+            }
+            self.arrivals = nil
+            set(allowances: arrivals.allowances)
+            set(requests: arrivals.requests)
         }
     }
 
@@ -171,6 +191,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     private let canPay = OSAllocatedUnfairLock(initialState: true)
     private let isEnabled = OSAllocatedUnfairLock(initialState: true)
     private let isAppActive = OSAllocatedUnfairLock(initialState: true)
+    private let isSignedIn = OSAllocatedUnfairLock(initialState: true)
     private let isStoreLost = OSAllocatedUnfairLock(initialState: false)
     /// How often what waits to be sent was asked to go out.
     private let asks = OSAllocatedUnfairLock(initialState: 0)
@@ -190,6 +211,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         canPay.withLock { $0 = true }
         isEnabled.withLock { $0 = true }
         isAppActive.withLock { $0 = true }
+        isSignedIn.withLock { $0 = true }
         isStoreLost.withLock { $0 = false }
     }
 
@@ -211,13 +233,14 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         sleep: @escaping @Sendable (Duration) async -> Void = { _ in }
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
-        let isStoreLost = isStoreLost
+        let (isSignedIn, isStoreLost) = (isSignedIn, isStoreLost)
         return PaykitAutomaticPayments(
             wallet: { wallet },
             file: file,
             journal: PaykitMethodJournal(store: store),
             isEnabled: { isEnabled.withLock { $0 } },
             isAppActive: { isAppActive.withLock { $0 } },
+            isSignedIn: { isSignedIn.withLock { $0 } },
             canPay: ready ?? { _ in canPay.withLock { $0 } },
             isStoreLost: { isStoreLost.withLock { $0 } },
             pay: { request, record, sats, isDue in
@@ -675,6 +698,28 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.map(\.request), [after.id])
     }
 
+    /// The feed is read beside a pass.
+    func testARequestThatArrivesWithItsAllowanceBetweenTheListsOfAPassIsPaid() async throws {
+        for (before, lists) in [(false, 1), (false, 2), (false, 3), (true, 1), (true, 2), (true, 3)] {
+            startOver()
+            var (earlier, accepted) = try (allowance(1), allowance(2, perPayment: 1500))
+            (earlier.acceptanceCreatedAtMs, accepted.acceptanceCreatedAtMs) = (nowMs, nowMs)
+            earlier.counterparty = try peer(4).bytes
+            pass(minutes: 1)
+            let request = try request()
+            let service = service()
+            await wallet.set(allowances: before ? [earlier] : [])
+            await wallet.bring(after: lists, allowances: before ? [earlier, accepted] : [accepted], requests: [request])
+
+            // The last pass is the one of the read that brought them.
+            for _ in 1 ... 3 {
+                await service.afterReceive(wallet, isReconciled: true).value
+            }
+
+            XCTAssertEqual(payer.payments, [Payment(request: request.id, allowance: 2, sats: 1500)], "Another one starts: \(before), after \(lists)")
+        }
+    }
+
     func testWhatWasAskedForWhileAllowancesWereOffStaysTheUsersAlsoWhenItArrivesLater() async throws {
         var accepted = try allowance()
         accepted.acceptanceCreatedAtMs = nowMs
@@ -832,6 +877,19 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments.count, 1)
     }
 
+    func testAWalletThatStandsStillLooksForNothingToPay() async throws {
+        defer { PaykitWalletPause.shared.set(false) }
+        let service = try await service(paying: [allowance()])
+
+        PaykitWalletPause.shared.set(true)
+        try await read([request()], by: service)
+        XCTAssertEqual(payer.payments, [])
+
+        PaykitWalletPause.shared.set(false)
+        try await read([request()], by: service)
+        XCTAssertEqual(payer.payments.count, 1, "The user took it back")
+    }
+
     // MARK: App in the background
 
     func testAPaymentStartsOnlyWhileTheAppIsInFrontAndOnceItIsAgain() async throws {
@@ -846,6 +904,38 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         await service.payWaiting()?.value
 
         XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    /// The wallet opens and reads its feed before the app has signed the user in again.
+    func testAPaymentWaitsUntilTheUserIsSignedIn() async throws {
+        let service = try await service(paying: [allowance()])
+        isSignedIn.withLock { $0 = false }
+        try await read([request()], by: service)
+        let covered = try await service.covered(among: [request()])
+        XCTAssertEqual(payer.payments, [])
+        XCTAssertEqual(covered, try .init(waiting: [request().id]))
+
+        isSignedIn.withLock { $0 = true }
+        await service.payWaiting()?.value
+        await service.payWaiting()?.value
+
+        XCTAssertEqual(payer.payments.count, 1)
+    }
+
+    @MainActor
+    func testTheUserIsSignedInWhileTheProfileOnScreenHasASession() {
+        let shown = PaykitAutomaticPayments.profile
+        defer { PaykitAutomaticPayments.profile = shown }
+        PaykitAutomaticPayments.profile = nil
+        XCTAssertFalse(PaykitAutomaticPayments.isSignedIn)
+
+        let profile = PubkyProfileManager()
+        PaykitAutomaticPayments.profile = profile
+        XCTAssertFalse(PaykitAutomaticPayments.isSignedIn)
+        profile.publicKey = "pubkyme"
+        XCTAssertFalse(PaykitAutomaticPayments.isSignedIn, "Its session isn't restored yet")
+        profile.authState = .authenticated
+        XCTAssertTrue(PaykitAutomaticPayments.isSignedIn)
     }
 
     func testAnAppThatLeavesDuringAPaymentStartsNoFurtherOneUntilItIsBack() async throws {

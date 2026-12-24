@@ -168,6 +168,21 @@ final class PaykitPaymentResumesTests: XCTestCase {
         XCTAssertTrue(condition(), message, line: line)
     }
 
+    /// A pause can end just when a call that came before it cancels it.
+    func testAPauseThatIsCancelledAsksNothing() async throws {
+        let resumes = PaykitPaymentResumes { _ in try? await Task.sleep(for: .seconds(60)) }
+        payments.entries = [payment(.paying)]
+        let task = Task { [payments] in
+            await resumes.run(isNodeRunning: { true }, payments: { try payments.list() }, resume: { try await payments.resume() })
+        }
+        try await expect(1)
+        resumes.callBegan()
+        resumes.callEnded(.undecided)
+        try await expect(2)
+        task.cancel()
+        await task.value
+    }
+
     // MARK: Returns
 
     func testAReturnWithNothingSinceAsksNothing() async throws {

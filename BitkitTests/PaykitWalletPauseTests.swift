@@ -85,7 +85,10 @@ final class PaykitWalletPauseTests: XCTestCase {
 
     /// The leave ends the same for it, and what is backed up is the other phone's then.
     func testAPauseOnlyTheStoreKnowsOfIsFoundBeforeTheAppLeaves() async {
-        defer { PaykitWalletPause.shared.set(false) }
+        defer {
+            PaykitWalletPause.shared.set(false)
+            PaykitPaymentWaits.setClosing(false)
+        }
         let answers: [(pause: Result<WalletPause?, Error>, stands: Bool)] = [
             (.success(nil), false),
             (.success(WalletPause(n: 2, seenAtMs: 1)), true),
