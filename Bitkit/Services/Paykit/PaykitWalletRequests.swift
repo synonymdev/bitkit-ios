@@ -349,7 +349,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         let periods = try await periods(wallet).map { $0.shown(beingPaid: beingPaid) }
         // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here. Paykit doesn't mark what a restore
         // holds as blocked.
-        let listed = (periods + oneTime).filter { !blocked.contains($0.requestId.payee) || !$0.isOver && $0.status != .held }
+        let listed = (periods + oneTime).compactMap { blocked.contains($0.requestId.payee) ? $0.shownWhileBlocked() : $0 }
         return await addingPaidEndpoints(listed, wallet: wallet)
     }
 
