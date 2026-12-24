@@ -202,7 +202,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                     staysClosed()
                     return
                 }
-                try? await Task.sleep(for: pause)
+                try? await Task.sleep(for: max(pause, PaykitWalletService.pauseAsked(by: failure)))
                 pause = min(pause * 2, Self.longestRetryPause)
                 guard !Task.isCancelled else { return }
             }

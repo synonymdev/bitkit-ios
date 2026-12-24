@@ -363,6 +363,12 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// How long a server that limits the rate asks to wait before the next try, an hour at most.
+    static func pauseAsked(by failure: Error) -> Duration {
+        guard case let WalletError.RetryLater(failure) = failure, let asked = failure.retryAfterMs() else { return .zero }
+        return .milliseconds(min(asked, 3_600_000))
+    }
+
     /// Whether `error` proves that the identity's signer removed this app: the one place that decides it. Only `app_removed`
     /// does. `dispatch_not_current` also comes from a Dispatch set back to an older state, `gone`, a stopped report and the
     /// event `Removed` from one that lost the identity, and `left` is this app's own leave.

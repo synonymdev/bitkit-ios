@@ -189,11 +189,13 @@ final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     private let fakeCode: String
     private let fakeRefusal: PaymentRefusal?
     private let fakeKeptBatch: Data?
+    private let fakeRetryAfterMs: UInt64?
 
-    init(code: String, refusal: PaymentRefusal? = nil, keptBatch: Data? = nil) {
+    init(code: String, refusal: PaymentRefusal? = nil, keptBatch: Data? = nil, retryAfterMs: UInt64? = nil) {
         fakeCode = code
         fakeRefusal = refusal
         fakeKeptBatch = keptBatch
+        fakeRetryAfterMs = retryAfterMs
         super.init(noPointer: NoPointer())
     }
 
@@ -226,7 +228,7 @@ final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     }
 
     override func retryAfterMs() -> UInt64? {
-        nil
+        fakeRetryAfterMs
     }
 
     override func serviceCode() -> String? {

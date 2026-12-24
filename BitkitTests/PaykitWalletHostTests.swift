@@ -2419,6 +2419,21 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
+    /// As when Dispatch limits the rate.
+    func testAStartIsNotMadeAgainByItselfBeforeTheServerAllowsIt() async {
+        for (asked, pause) in [(UInt64(1500), Duration.milliseconds(1500)), (10, .seconds(1))] {
+            let began = ContinuousClock.now
+            let failure = PaykitFakeFailure(code: "dispatch_rate_limited", retryAfterMs: asked)
+            let starts = await startsThatFail([WalletError.RetryLater(failure: failure)])
+
+            await waitUntil { await starts[0].lifecycle.wallet != nil }
+
+            XCTAssertGreaterThanOrEqual(began.duration(to: .now), pause)
+            XCTAssertEqual(starts[0].openings.events, ["wallet1", "wallet2"])
+            await starts[0].lifecycle.shutdown()
+        }
+    }
+
     func testAStartThatIsRefusedForGoodIsNotMadeAgainByItself() async throws {
         let starts = await startsThatFail([
             WalletError.UpdateRequired,
