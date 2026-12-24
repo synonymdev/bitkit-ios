@@ -2190,6 +2190,12 @@ class PubkyProfileManager: ObservableObject {
         return (session, { [weak self] in self?.isCurrent(session) == true })
     }
 
+    /// Why a contact can't be changed now: the profile is still loading or no one is signed in. Nil while signed in.
+    var contactChangeRefusal: String? {
+        guard currentSession == nil else { return nil }
+        return isRestoringSession ? t("profile__choice_loading_profile") : t("pubky_auth__no_identity")
+    }
+
     var automaticPaykitSession: SignedInSession? {
         guard authState == .authenticated, !isDeletingProfile else { return nil }
         return currentSession

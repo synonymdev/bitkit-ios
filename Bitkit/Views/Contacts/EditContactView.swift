@@ -13,6 +13,8 @@ struct EditContactView: View {
     @State private var isSaving = false
     @State private var isDeleting = false
     @State private var showDeleteConfirmation = false
+    /// Whether the session the delete confirmation opened in is still the signed-in one.
+    @State private var isDeleteSessionCurrent: (@MainActor () -> Bool)?
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var avatarImage: UIImage?
 
@@ -34,7 +36,7 @@ struct EditContactView: View {
                 deleteActionStyle: .buttonWithIcon(),
                 onSave: { await saveContact() },
                 onCancel: { navigation.navigateBack() },
-                onDelete: { showDeleteConfirmation = !isSaving }
+                onDelete: { confirmDelete() }
             ) {
                 avatarSection
             }
@@ -130,8 +132,14 @@ struct EditContactView: View {
 
     // MARK: - Delete
 
+    private func confirmDelete() {
+        guard !isDeleting, !isSaving, let check = app.sessionForContactChange(pubkyProfile) else { return }
+        isDeleteSessionCurrent = check.isCurrent
+        showDeleteConfirmation = true
+    }
+
     private func deleteContact() async {
-        guard !isDeleting, !isSaving else { return }
+        guard !isDeleting, !isSaving, isDeleteSessionCurrent?() == true else { return }
         isDeleting = true
         defer { isDeleting = false }
         do {
@@ -168,7 +176,8 @@ struct EditContactView: View {
     /// is signed in.
     private func saveContact() async {
         let pubkyProfile = pubkyProfile
-        guard !isSaving, !isDeleting, !form.trimmedName.isEmpty, let check = pubkyProfile.sessionCheck() else { return }
+        guard !isSaving, !isDeleting, !form.trimmedName.isEmpty,
+              let check = app.sessionForContactChange(pubkyProfile) else { return }
         let session = check.session
         let avatarImage = avatarImage
 

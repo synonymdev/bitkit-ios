@@ -2276,6 +2276,34 @@ final class PubkyProfileManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testAContactChangeWithoutASessionSaysWhy() async {
+        let manager = RecoveryProfileManager()
+        let app = AppViewModel()
+        ToastWindowManager.shared.hideToast()
+        defer { ToastWindowManager.shared.hideToast() }
+        var shownToasts: [String] = []
+        let subscription = ToastWindowManager.shared.$currentToast.compactMap { $0 }.sink { shownToasts.append($0.title) }
+        defer { subscription.cancel() }
+
+        XCTAssertNil(app.sessionForContactChange(manager))
+        XCTAssertEqual(shownToasts, [t("pubky_auth__no_identity")])
+
+        let (stream, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        manager.scheduleInitializationAfterRestore {
+            for await _ in stream {}
+            return .restored(publicKey: "restored-identity")
+        }
+        XCTAssertNil(app.sessionForContactChange(manager))
+        XCTAssertEqual(shownToasts.last, t("profile__choice_loading_profile"))
+
+        release.finish()
+        await manager.initialize { .noSession }
+        XCTAssertEqual(app.sessionForContactChange(manager)?.session.publicKey, "restored-identity")
+        XCTAssertEqual(shownToasts.count, 2)
+    }
+
+    @MainActor
     func testScheduledInitializationCannotApplyAfterIdentityReplacement() async throws {
         let manager = RecoveryProfileManager()
         let started = expectation(description: "scheduled initialization started")

@@ -799,6 +799,17 @@ extension AppViewModel {
         return true
     }
 
+    /// The session a contact change starts in. Without one it says why, so a tap on Save, Edit or Delete is never ignored
+    /// silently.
+    func sessionForContactChange(
+        _ profile: PubkyProfileManager
+    ) -> (session: PubkyProfileManager.SignedInSession, isCurrent: @MainActor () -> Bool)? {
+        if let refusal = profile.contactChangeRefusal {
+            toast(type: .warning, title: refusal)
+        }
+        return profile.sessionCheck()
+    }
+
     func toastWalletPaused() {
         toast(
             type: .error, title: t("subscriptions__phone_paused_title"), description: t("subscriptions__phone_paused_description"),
