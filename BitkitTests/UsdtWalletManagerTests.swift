@@ -155,7 +155,7 @@ final class UsdtWalletManagerTests: XCTestCase {
                                             XCTFail("Retry must not load signing credentials for a new payment")
                                             throw UsdtError.InvalidCredentials
                                         })
-        manager.isSendPresented = true
+        manager.shownSends = [UUID()]
         do {
             try await manager.retryTransfer("original")
             XCTFail("A failed recovery backup must propagate to the caller")
@@ -164,7 +164,7 @@ final class UsdtWalletManagerTests: XCTestCase {
         XCTAssertEqual(wallet.transfers.map(\.id), ["original"])
 
         // Closing the presentation does not cancel the saved operation.
-        manager.isSendPresented = false
+        manager.shownSends = []
         wallet.backupUnavailable = false
         try await manager.retryTransfer("original")
         XCTAssertEqual(manager.transfers.map(\.id), ["original"])

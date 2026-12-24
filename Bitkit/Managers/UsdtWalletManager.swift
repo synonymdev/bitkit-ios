@@ -53,7 +53,12 @@ final class UsdtWalletManager {
     private(set) var refreshing = false
     private(set) var recoveryGeneration = 0
     var errorMessage: String?
-    var isSendPresented = false
+    /// The send views on screen. One that starts anew and the one it replaces appear and go in any order.
+    var shownSends: Set<UUID> = []
+    var isSendPresented: Bool {
+        !shownSends.isEmpty
+    }
+
     private var core: UsdtWallet?
     /// Core gives a quote once, so those given since the app started are kept for a payment made on one later.
     private var quotes: [String: UsdtQuote] = [:]
