@@ -401,6 +401,10 @@ final class PaykitWalletService: Sendable {
         close: { wallet in await close { try await wallet.shutdown() } },
         leave: { wallet in
             await close {
+                // The leave ends the same for one another phone took over, whose copy in the backup has to stay.
+                if await (try? wallet.paused()) != nil {
+                    PaykitWalletPause.shared.set(true)
+                }
                 let outcome = try await wallet.leaveDispatch(limitMs: UInt64(leaveLimit.components.seconds) * 1000)
                 Logger.info("Asked to leave the identity of a deleted profile: \(outcome)", context: PaykitWalletService.context)
             }

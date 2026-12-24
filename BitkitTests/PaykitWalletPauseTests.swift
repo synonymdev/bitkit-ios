@@ -72,6 +72,45 @@ final class PaykitWalletPauseTests: XCTestCase {
         XCTAssertEqual(both.error as? Failure, Failure(step: "restore"), "The first failure is the cause")
     }
 
+    /// The leave ends the same for it, and what is backed up is the other phone's then.
+    func testAPauseOnlyTheStoreKnowsOfIsFoundBeforeTheAppLeaves() async {
+        defer { PaykitWalletPause.shared.set(false) }
+        for pause in [nil, WalletPause(n: 2, seenAtMs: 1)] {
+            PaykitWalletPause.shared.set(false)
+            let wallet = LeavingWallet(pause: pause)
+
+            await PaykitWalletService.operations.leave(wallet)
+
+            XCTAssertEqual(PaykitWalletPause.shared.stands, pause != nil)
+            XCTAssertEqual(wallet.calls.withLock { $0 }, ["paused", "leaveDispatch"])
+        }
+    }
+
+    /// A wallet with no Rust object behind it.
+    private final class LeavingWallet: NativeWallet, @unchecked Sendable {
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        private let pause: WalletPause?
+
+        init(pause: WalletPause?) {
+            self.pause = pause
+            super.init(noPointer: NoPointer())
+        }
+
+        required init(unsafeFromRawPointer _: UnsafeMutableRawPointer) {
+            fatalError("fakes have no pointer")
+        }
+
+        override func paused() async throws -> WalletPause? {
+            calls.withLock { $0.append("paused") }
+            return pause
+        }
+
+        override func leaveDispatch(limitMs _: UInt64) async throws -> LeaveOutcome {
+            calls.withLock { $0.append("leaveDispatch") }
+            return .left
+        }
+    }
+
     func testOnlyPaykitsRefusalOfAPausedWalletTellsOfThePause() {
         let pause = PaykitWalletPause()
         let others: [Error] = [
