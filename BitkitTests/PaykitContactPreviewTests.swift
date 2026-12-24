@@ -356,6 +356,41 @@ final class PaykitContactPreviewTests: XCTestCase {
         }
     }
 
+    func testASwipeIsForNothingUntilTheLinkThatTookSendOverIsDecoded() async throws {
+        let decoding = expectation(description: "The link is being decoded")
+        var decoded: CheckedContinuation<BitkitCore.Scanner, Never>?
+        let app = AppViewModel(
+            sheetViewModel: SheetViewModel(),
+            navigationViewModel: NavigationViewModel(),
+            scanPaymentOperations: ScanPaymentOperations(
+                state: {
+                    ScanPaymentState(
+                        isNodeRunning: true, spendableOnchainBalanceSats: 1_000_000, totalLightningBalanceSats: 0,
+                        hasChannels: false, hasUsableChannels: false
+                    )
+                },
+                canSendLightning: { _ in false },
+                decodeInvoice: { _ in
+                    await withCheckedContinuation {
+                        decoded = $0
+                        decoding.fulfill()
+                    }
+                }
+            )
+        )
+        let invoice = OnChainInvoice(address: address, amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.scannedOnchainInvoice = invoice
+        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+
+        let link = Task { try await app.handleDeepLinkData("bitcoin:\(otherAddress)?amount=0.00001500") }
+        await fulfillment(of: [decoding], timeout: 3)
+        XCTAssertNil(app.reviewedSendGeneration, "Nothing is shown to swipe for, and the link still waits for its review")
+
+        try XCTUnwrap(decoded).resume(returning: .onChain(invoice: invoice))
+        try await link.value
+        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+    }
+
     func testAHardwareWalletIsNoLongerTheSourceOnceTheContactTakesOnlyLightning() async throws {
         let hwSend = HwSendCoordinator(walletId: "hw", retainedSends: .inMemory())
         open([way(.onchain, address, sats: 1)])

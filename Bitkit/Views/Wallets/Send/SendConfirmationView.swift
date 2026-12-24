@@ -1118,9 +1118,8 @@ struct SendConfirmationView: View {
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
         let reviewedDestination = app.paykitDestination
-        let reviewedGeneration = app.sendStateGeneration
-        guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,
-              !isRouteRefused, !isAwaitingRoute,
+        guard let reviewedGeneration = app.reviewedSendGeneration, !requiresAmountReview, preparingRequest == nil,
+              !isRequestSetupPending, walletSwitchContext == nil, !isRouteRefused, !isAwaitingRoute,
               !prepareRequestCoinsIfNeeded(), !isPreparingOnchainSend else { throw CancellationError() }
         try await Self.requireManualCoinSelection(
             walletType: app.selectedWalletToPayFrom,

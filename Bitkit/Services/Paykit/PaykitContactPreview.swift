@@ -65,6 +65,12 @@ extension AppViewModel {
         paykitDestination?.endpoint == destination?.endpoint && paykitDestination?.payload == destination?.payload
     }
 
+    /// The send a swipe on the review now shown is for. A link takes Send over before its payment is decoded, and until then the
+    /// review has none.
+    var reviewedSendGeneration: UUID? {
+        hasSendPaymentTarget ? sendStateGeneration : nil
+    }
+
     /// For after a payment's warnings and authentication: a link opened meanwhile may have replaced the send of `generation`, or
     /// an answer moved the payment elsewhere than to `reviewed`, the destination shown at the swipe. What is shown now gets its
     /// own swipe, so this one is reset.
