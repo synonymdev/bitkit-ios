@@ -1132,6 +1132,35 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    func testAFirstPaymentThatPaysAnLnurlFromTheStartIsLeftToTheLnurlsScreen() async throws {
+        requirePinForPayments()
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.maxSendLightningSats = 50000
+        let lnurl = "https://example.com/pay"
+        let app = AppViewModel()
+        app.contactPaymentContext = onchainRequest(isQuoted: false, lightning: .lnurl(2500), address: realAddress, lnurl: lnurl)
+        app.selectedWalletToPayFrom = .lightning
+        app.lnurlPayData = lnurlPayData(lnurl)
+        wallet.sendAmountSats = 2500
+        let setup = SendConfirmationTestSetup()
+        let payment = try firstPayment()
+        let sheets = SheetViewModel()
+        sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+        var path: [SendRoute] = []
+        let window = host(
+            app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment
+        )
+        defer { close(window) }
+
+        setup.isPending = false
+        await waitUntil { !path.isEmpty }
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(path, [.lnurlPayConfirm])
+        XCTAssertTrue(payment.isAutomatic, "The LNURL's own screen makes it")
+        XCTAssertTrue(setup.pinChecks.isEmpty)
+    }
+
     func testAFirstPaymentThatTurnsOutToPayAnLnurlIsLeftToTheLnurlsScreen() async throws {
         requirePinForPayments()
         let wallet = ControlledSendWallet(operation: .fee)
@@ -1224,6 +1253,28 @@ final class SendConfirmationLifecycleTests: XCTestCase {
             XCTAssertFalse(payment.isAutomatic, "\(link)")
             try await assertReviewed(link, in: app, wallet: wallet, sheets: sheets)
         }
+    }
+
+    func testAFirstPaymentThatEndsWithoutAScreenOfItsOwnIsLeftToTheUser() async throws {
+        requirePinForPayments(false)
+        let wallet = savingsWallet()
+        let (app, setup, payment, paykit) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment(), AnsweringHost())
+        paykit.answer = .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil))
+        paykit.whilePaying = { @MainActor [self] in app.contactPaymentContext = onchainRequest(isQuoted: false, address: realAddress) }
+        var path: [SendRoute] = []
+        let window = hostSavingsRequest(
+            app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment, paykit: paykit
+        )
+        defer { close(window) }
+
+        setup.isPending = false
+        await fulfillment(of: [wallet.started], timeout: 3)
+        wallet.resume()
+        await waitUntil { !payment.isAutomatic }
+
+        XCTAssertEqual(paykit.paid.count, 1)
+        XCTAssertFalse(payment.isAutomatic, "Nothing follows this review, so it is uncovered")
+        XCTAssertEqual(path, [])
     }
 
     private enum Link: String {

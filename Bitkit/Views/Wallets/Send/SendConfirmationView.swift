@@ -532,7 +532,8 @@ struct SendConfirmationView: View {
                 }
                 guard preparingRequest == nil, !isRequestSetupPending, !returnToAmountReviewIfNeeded() else { return }
                 await prepareReview()
-                isReviewPrepared = !Task.isCancelled && !isAwaitingRoute
+                // A payment to an LNURL continues on that one's own screen.
+                isReviewPrepared = !Task.isCancelled && !isAwaitingRoute && isTopScreen
             }
             .onChange(of: isReviewSettled, initial: true) { _, isSettled in
                 guard isSettled, let firstPayment else { return }
@@ -1218,7 +1219,13 @@ struct SendConfirmationView: View {
             let plan = try await paykitPlan(send, reviewedFeeSats: reviewedFeeSats)
             // Pending and Sent read the amount from here.
             wallet.sendAmountSats = plan.amountSats
-            guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else { return }
+            guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else {
+                // No other screen follows, so a first payment's review has to be uncovered.
+                if firstPayment != nil {
+                    throw CancellationError()
+                }
+                return
+            }
             if let feeSats = send.feeAboveReviewed(payment), let address = plan.destination?.value, let feeRate = plan.satsPerVbyte {
                 var sats = plan.amountSats
                 if plan.sendMax {
