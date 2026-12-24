@@ -1128,6 +1128,53 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertEqual(snapshot, ["nativeSegwit": 0])
     }
 
+    func testALedgerThisVersionCantReadStaysAndNobodyGetsAnAddress() async throws {
+        let newer: [String: Any] = [
+            "version": 2,
+            "reservedReceiveIndexesByAddressType": ["nativeSegwit": [3]],
+            "contactAssignments": [:],
+            "contactAssignmentHistory": [:],
+            "restoredReservedReceiveIndexCeilingsByAddressType": [:],
+        ]
+        for stored in try [JSONSerialization.data(withJSONObject: newer), Data("unreadable".utf8)] {
+            let defaults = try makeIsolatedDefaults()
+            defaults.set(stored, forKey: "privatePaykitAddressReservations")
+            defaults.set(AddressWallet.address(7), forKey: "onchainAddress")
+            let wallet = AddressWallet()
+            let store = ReceiveAddressReservationStore(defaults: defaults, operations: wallet.operations)
+
+            await store.mergeBackup(["nativeSegwit": 9], givenAddresses: [:], legacyPublicAddresses: [AddressWallet.address(9)])
+            let refused: [() async throws -> String] = [
+                { try await store.newAddress(for: self.bob, addressType: .nativeSegwit, isForList: true) },
+                { try await store.newRequestAddress(for: self.bob) { true } },
+                { try await store.publicAddress(for: self.carol, addressType: .nativeSegwit) },
+            ]
+            for take in refused {
+                do {
+                    let address = try await take()
+                    XCTFail("Someone may hold \(address) already")
+                } catch {}
+            }
+            do {
+                try await store.requireReadableForBackup()
+                XCTFail("A wallet backup would carry none of the reservations")
+            } catch {}
+
+            XCTAssertEqual(defaults.data(forKey: "privatePaykitAddressReservations"), stored)
+            XCTAssertEqual(defaults.string(forKey: "onchainAddress"), AddressWallet.address(7), "Nothing of the other phone's backup was taken")
+
+            // The wallet's own money and Receive go on.
+            _ = try await store.nextNonReservedReceiveAddress(addressType: .nativeSegwit, derive: wallet.derive)
+            _ = try await store.nextSavingsAddress()
+            XCTAssertEqual(defaults.data(forKey: "privatePaykitAddressReservations"), stored)
+
+            await store.restoreBackup(["nativeSegwit": 4])
+            let address = try await store.newAddress(for: bob, addressType: .nativeSegwit)
+            XCTAssertNotEqual(defaults.data(forKey: "privatePaykitAddressReservations"), stored, "A restore replaces it")
+            XCTAssertFalse((0 ... 4).map { AddressWallet.address($0) }.contains(address))
+        }
+    }
+
     func testClearReleasesReservationsAndLegacyAddresses() async throws {
         let defaults = try makeIsolatedDefaults()
         let store = ReceiveAddressReservationStore(defaults: defaults, operations: AddressWallet().operations)

@@ -1992,6 +1992,7 @@ class BackupService {
             return try await changes.capture {
                 try walletRestoreGate.requireReplacementBackupAllowed()
                 let transfers = try TransferStorage.shared.getAll()
+                try await ReceiveAddressReservationStore.shared.requireReadableForBackup()
                 let reservedReceiveIndexes = await ReceiveAddressReservationStore.shared.backupSnapshot()
                 let givenAddresses = await ReceiveAddressReservationStore.shared.givenAddressesSnapshot()
                 let legacyPublicAddresses = await ReceiveAddressReservationStore.shared.legacyPublicAddressesSnapshot()
