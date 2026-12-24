@@ -1046,6 +1046,41 @@ final class PubkySessionServiceTests: XCTestCase {
         }
     }
 
+    /// The deleted profile's wallet may never have opened, and what is here is then another identity's.
+    func testADeletedProfileTakesOnlyItsOwnPaykitStoreWithIt() async throws {
+        let (keyA, keyB) = (String(repeating: "0a", count: 32), String(repeating: "0b", count: 32))
+        let file = Env.paykitStorage.appendingPathComponent("file")
+        try FileManager.default.createDirectory(at: Env.paykitStorage, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: Env.paykitStorage) }
+        try Data().write(to: file)
+        var kept = try PaykitEnrollmentState.fresh(
+            identity: PubkyProfileManager.publicKeyFromSecretKey(keyA), scopes: PaykitSdkEnrollmentSteps.scopes.recordKey
+        )
+        kept.appId = Data([4])
+        let marker = KeychainPaykitEnrollmentStateStore()
+        try marker.save(kept)
+        var backupsRemoved: [Data] = []
+
+        for held in [keyB, nil] {
+            try signOutLocally()
+            if let held {
+                try Keychain.upsert(key: .pubkySecretKey, data: Data(held.utf8))
+            }
+            await PaykitWalletService.shared.deleteApp { appId, _ in backupsRemoved.append(appId) }
+
+            XCTAssertEqual(try marker.load(), kept, held ?? "none")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), held ?? "none")
+            XCTAssertEqual(backupsRemoved, [], held ?? "none")
+        }
+
+        try Keychain.upsert(key: .pubkySecretKey, data: Data(keyA.utf8))
+        await PaykitWalletService.shared.deleteApp { appId, _ in backupsRemoved.append(appId) }
+
+        XCTAssertNil(try marker.load())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path))
+        XCTAssertEqual(backupsRemoved, [Data([4])])
+    }
+
     private func signOutLocally() throws {
         for key in [KeychainEntryType.paykitSession, .pubkySecretKey] {
             try Keychain.delete(key: key)

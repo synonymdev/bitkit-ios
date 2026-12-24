@@ -160,7 +160,7 @@ final class PaykitRingRemovalTests: XCTestCase {
             try Data(file.utf8).write(to: storage.appendingPathComponent(file))
         }
 
-        try PaykitRingRemoval.setStoreAside(of: marker(removed: true), for: next, storage: storage, ended: ended)
+        try PaykitRingRemoval.setStoreAside(of: marker(removed: true), for: (Self.pubky, next), storage: storage, ended: ended)
 
         XCTAssertEqual(try journal(next).load(), [paid])
         XCTAssertEqual(checks(next).all(), [open])

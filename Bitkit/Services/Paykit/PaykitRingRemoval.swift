@@ -50,19 +50,19 @@ enum PaykitRingRemoval {
         ].map(\.lastPathComponent)
     }
 
-    /// Moves the store of a removed approval out of the way of the one in `next`, which gets a copy of Bitkit's own files. Does
-    /// nothing for any other marker.
+    /// Moves the store of a removed approval out of the way of the one in `next`, which gets a copy of Bitkit's own files when it
+    /// is of the same pubky. Does nothing for any other marker.
     static func setStoreAside(
-        of marker: PaykitEnrollmentState?, for next: URL? = nil, storage: URL = Env.paykitStorage, ended: URL = endedStorage,
-        fileManager: FileManager = .default
+        of marker: PaykitEnrollmentState?, for next: (identity: String?, storage: URL)? = nil, storage: URL = Env.paykitStorage,
+        ended: URL = endedStorage, fileManager: FileManager = .default
     ) throws {
         guard let marker, marker.isRemoved, let appId = marker.appId, fileManager.fileExists(atPath: storage.path) else { return }
         let target = ended.appendingPathComponent(appId.hex)
         // Set aside already: files written since belong to no approval.
         guard !fileManager.fileExists(atPath: target.path) else { return }
-        if let next {
+        if let next, PubkyPublicKeyFormat.matches(marker.identity, next.identity) {
             for file in ownFiles {
-                let (source, copy) = (storage.appendingPathComponent(file), next.appendingPathComponent(file))
+                let (source, copy) = (storage.appendingPathComponent(file), next.storage.appendingPathComponent(file))
                 guard fileManager.fileExists(atPath: source.path), !fileManager.fileExists(atPath: copy.path) else { continue }
                 try fileManager.copyItem(at: source, to: copy)
             }

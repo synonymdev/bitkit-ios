@@ -249,13 +249,17 @@ final class PaykitWalletService: Sendable {
     /// enrollment marker and its copy in the wallet backup go, whether or not Paykit could tell the Dispatch. The same pubky
     /// enrolls a new app when it is used again. The signer ID the wallet backup keeps stays for that.
     /// One that another phone took over leaves on this phone alone, and what is backed up is the other phone's.
-    func deleteApp() async {
-        let marker = try? KeychainPaykitEnrollmentStateStore().load()
-        let wasTakenOver = await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
-        guard !wasTakenOver, let appId = marker?.appId,
-              let identity = marker?.identity.flatMap({ try? PaykitWalletContacts.peer($0) }) else { return }
+    /// What another pubky left here at its sign-out stays for its next sign-in: the deleted one's wallet never opened then.
+    func deleteApp(removeBackup: (_ appId: Data, _ identity: Data) -> Void = { appId, identity in
         // The deletion doesn't wait for the backup server.
         Task.detached { await BackupService.shared.removePaykitStore(appId: appId, of: identity) }
+    }) async {
+        let held = Self.heldIdentity()
+        let marker = try? KeychainPaykitEnrollmentStateStore().load()
+        let wasTakenOver = await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
+        guard !wasTakenOver, PubkyPublicKeyFormat.matches(marker?.identity, held), let appId = marker?.appId,
+              let identity = marker?.identity.flatMap({ try? PaykitWalletContacts.peer($0) }) else { return }
+        removeBackup(appId, identity)
     }
 
     /// Whether the wallet stood still.
@@ -280,7 +284,7 @@ final class PaykitWalletService: Sendable {
             }
         }, then: {
             if appLeaves {
-                try Self.removeLeftStore()
+                try Self.removeLeftStore(of: identity)
             }
         })
         let stoodStill = PaykitWalletPause.shared.stands
@@ -331,11 +335,12 @@ final class PaykitWalletService: Sendable {
         await ended
     }
 
-    /// The store of an app that left its identity, with its enrollment marker, but not what the wallet backup carries of it. One
-    /// whose app Pubky Ring removed stays as it is, until Ring approves another.
-    private static func removeLeftStore() throws {
-        let marker = KeychainPaykitEnrollmentStateStore()
-        guard try marker.load()?.isRemoved != true else { return }
+    /// The store of an app that left `identity`, with its enrollment marker, but not what the wallet backup carries of it. One
+    /// whose app Pubky Ring removed stays as it is, until Ring approves another, and so does one of another identity.
+    private static func removeLeftStore(of identity: String?) throws {
+        guard let marker = try KeychainPaykitEnrollmentStateStore().load(), !marker.isRemoved,
+              PubkyPublicKeyFormat.matches(marker.identity, identity)
+        else { return }
         keepBackedUpRecords()
         try removeStore()
         try Keychain.delete(key: .paykitEnrollment)
