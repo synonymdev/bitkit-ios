@@ -670,6 +670,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         )
     }
 
+    /// When a sample request expires. The lists judge it by the real clock.
+    private let expiresAtMs = Date().paykitMs + 86_400_000
+
     private func oneTime(
         payee: Data,
         value: String = "0.000015",
@@ -681,7 +684,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         OneTimeRequest(
             id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
             amount: Amount(asset: PaykitBitcoin.asset, value: value), paymentReference: "Coffee", label: nil,
-            proposalExpiresAtMs: 1_800_000_000_000, status: status, stoppedBy: stoppedBy, held: held, manualOnly: true, divergent: false,
+            proposalExpiresAtMs: expiresAtMs, status: status, stoppedBy: stoppedBy, held: held, manualOnly: true, divergent: false,
             receipt: receipt
         )
     }
@@ -737,7 +740,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(request.payee, contact.publicKey)
         XCTAssertEqual(request.sats, 1500)
         XCTAssertEqual(request.note, "Coffee")
-        XCTAssertEqual(request.expiresAt, Date(timeIntervalSince1970: 1_800_000_000))
+        XCTAssertEqual(request.expiresAt, Date(paykitMs: expiresAtMs))
         XCTAssertTrue(request.manualOnly)
         XCTAssertEqual(request.status, .payable)
         XCTAssertTrue(request.isPayable)
