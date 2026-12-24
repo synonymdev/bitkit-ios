@@ -188,10 +188,12 @@ final class PaykitFakeRefusal: PaymentRefusal, @unchecked Sendable {
 final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     private let fakeCode: String
     private let fakeRefusal: PaymentRefusal?
+    private let fakeKeptBatch: Data?
 
-    init(code: String, refusal: PaymentRefusal? = nil) {
+    init(code: String, refusal: PaymentRefusal? = nil, keptBatch: Data? = nil) {
         fakeCode = code
         fakeRefusal = refusal
+        fakeKeptBatch = keptBatch
         super.init(noPointer: NoPointer())
     }
 
@@ -212,7 +214,7 @@ final class PaykitFakeFailure: WalletFailure, @unchecked Sendable {
     }
 
     override func keptBatch() -> Data? {
-        nil
+        fakeKeptBatch
     }
 
     override func quotaLimit() -> String? {

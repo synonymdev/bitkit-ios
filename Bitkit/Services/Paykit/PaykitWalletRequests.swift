@@ -660,6 +660,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         case behind, notDue
     }
 
+    /// Paykit gave no answer, as without a connection, before the payment method got anything.
+    private struct NothingSent: Error {
+        let code: String
+    }
+
     /// Shows the request or Billing Period `id`, counted in `paymentsInFlight` already, as being paid while `pay` runs, and
     /// after it unless no money left.
     private func following(_ id: PaykitIncomingRequest.ID, _ pay: () async throws -> PaykitPayment) async throws -> PaykitPayment {
@@ -980,6 +985,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         } catch let error as NotStarted {
             end = .notMade
             throw error
+        } catch let error as NothingSent {
+            // Paykit may still hold the payment as one being made, so it is asked soon, which ends that.
+            result = .refused(code: error.code)
         } catch where attemptId != nil {
             // The method had begun to pay, so an error that decides nothing, as when the wallet closes, may hide a payment.
             Logger.warn("A Paykit payment ended without an answer: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -1036,9 +1044,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
             return .outcome(outcome)
         case let .error(error):
-            // The store was taken before the payment method got anything, so nothing went out.
-            if !hasBegun(), Self.isStoreTaken(error) {
-                throw error
+            // Paykit hands a payment to the method last, so nothing went out before the method began, unless Paykit kept something
+            // that it still sends.
+            if !hasBegun() {
+                switch error {
+                case .Storage: throw error
+                case let .OutcomeUnknown(failure) where failure.keptBatch() == nil:
+                    Logger.warn("Paykit gave no answer before a payment began: code=\(failure.code())", context: Self.context)
+                    throw NothingSent(code: failure.code())
+                default: break
+                }
             }
             if Self.leavesPaymentOpen(error) {
                 Logger.warn("Paykit can't tell whether a payment went out: \(PaykitWalletService.describe(error))", context: Self.context)
@@ -1079,14 +1094,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private static func leavesPaymentOpen(_ error: WalletError) -> Bool {
         switch error {
         case .OutcomeUnknown, .Storage: true
-        default: false
-        }
-    }
-
-    /// Whether the wallet lost its store, as once iOS ended the background time.
-    private static func isStoreTaken(_ error: WalletError) -> Bool {
-        switch error {
-        case .Storage(failure: .Unavailable), .Storage(failure: .NotOwner): true
         default: false
         }
     }
