@@ -71,6 +71,17 @@ final class PaykitWalletService: Sendable {
         get async { await lifecycle.openedWallet() }
     }
 
+    /// The user was told that a call was refused because another phone goes on. The open wallet says whether that is so for it,
+    /// as the refusal can be an earlier one's.
+    func askForPause() async {
+        let version = PaykitWalletPause.shared.version
+        do {
+            try await nativeWallet?.checkPause(at: version)
+        } catch {
+            Logger.warn("Not read whether the Paykit wallet is paused: \(Self.describe(error))", context: Self.context)
+        }
+    }
+
     private static let openSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)
     /// The last one, which the next goes on with after a close for the background.
     private static let closedSigningWallet = OSAllocatedUnfairLock<PaykitSigningWallet?>(initialState: nil)

@@ -124,23 +124,25 @@ extension NativeWallet: PaykitBackupWallet {
     /// doesn't wait for that, as Paykit refuses it too.
     func readFeed(waitsForPause: Bool = true) async throws -> WalletReceiveReport {
         let version = PaykitWalletPause.shared.version
-        let checkPause = { [self] in
-            if try await paused() != nil {
-                PaykitWalletPause.shared.set(true, at: version)
-            }
-        }
         do {
             let report = try await receive()
             PaykitStoreBackups.shared.read(report)
             if waitsForPause {
-                try await checkPause()
+                try await checkPause(at: version)
             } else {
-                Task { try? await checkPause() }
+                Task { try? await checkPause(at: version) }
             }
             return report
         } catch {
             PaykitWalletPause.shared.isTold(by: error, at: version)
             throw error
+        }
+    }
+
+    /// Whether another phone took over, which Paykit knows from the store, without a request.
+    func checkPause(at version: Int) async throws {
+        if try await paused() != nil {
+            PaykitWalletPause.shared.set(true, at: version)
         }
     }
 }
