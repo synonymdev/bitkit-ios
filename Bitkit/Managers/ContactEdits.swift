@@ -106,7 +106,7 @@ struct ContactEdits {
 }
 
 /// The signed-in identity's contacts as last listed, each with the last name and picture seen, or none while its profile was
-/// never read. Signing out forgets them.
+/// never read, and which of them had an app when last checked. Signing out forgets them.
 struct RememberedContacts {
     static let key = "pubkyRememberedContacts"
 
@@ -114,19 +114,25 @@ struct RememberedContacts {
         let owner: String
         let names: [String: String?]
         var images: [String: String]?
+        let withApp: Set<String>
     }
 
-    func contacts(of owner: String) -> [String: (name: String?, imageUrl: String?)] {
+    func contacts(of owner: String) -> [String: (name: String?, imageUrl: String?, hasApp: Bool)] {
         guard let stored = UserDefaults.standard.data(forKey: Self.key).flatMap({ try? JSONDecoder().decode(Stored.self, from: $0) }),
               PubkyPublicKeyFormat.matches(stored.owner, owner)
         else { return [:] }
-        return stored.names.reduce(into: [:]) { $0[$1.key] = ($1.value, stored.images?[$1.key]) }
+        return stored.names.reduce(into: [:]) {
+            $0[$1.key] = ($1.value, stored.images?[$1.key], stored.withApp.contains($1.key))
+        }
     }
 
-    func save(_ contacts: [PubkyContact], of owner: String) {
+    func save(_ contacts: [PubkyContact], withApp: Set<String>, of owner: String) {
         let names = contacts.map { ($0.publicKey, $0.displayName == $0.profile.truncatedPublicKey ? nil : $0.displayName) }
         let images = contacts.compactMap { contact in contact.profile.imageUrl.map { (contact.publicKey, $0) } }
-        let stored = Stored(owner: owner, names: Dictionary(names) { first, _ in first }, images: Dictionary(images) { first, _ in first })
+        let stored = Stored(
+            owner: owner, names: Dictionary(names) { first, _ in first }, images: Dictionary(images) { first, _ in first },
+            withApp: withApp.intersection(contacts.map(\.publicKey))
+        )
         guard let data = try? JSONEncoder().encode(stored) else { return }
         UserDefaults.standard.set(data, forKey: Self.key)
     }

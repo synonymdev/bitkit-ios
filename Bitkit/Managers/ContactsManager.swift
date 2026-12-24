@@ -253,10 +253,7 @@ class ContactsManager: ObservableObject {
     /// Profile refreshes replace rows without counting as a change to the saved contacts.
     @Published var contacts: [PubkyContact] = [] {
         didSet {
-            // A sign-out forgets them before the list is emptied.
-            if let listOwner, currentSignIn() != nil {
-                rememberedContacts.save(contacts, of: listOwner)
-            }
+            rememberContacts()
             guard !isApplyingProfileRefresh else { return }
             contactsRevision += 1
             forgetPaymentRequestReach(of: Set(oldValue.map(\.publicKey)).subtracting(contacts.map(\.publicKey)))
@@ -267,8 +264,11 @@ class ContactsManager: ObservableObject {
         }
     }
 
-    /// What the contacts' public files told about each, absent until a contact was checked.
+    /// What the contacts' public files told about each, absent until a contact was checked. One that had an app when last
+    /// checked, in this session or before, is reachable until a check tells otherwise.
     @Published private(set) var paymentRequestReach: [String: PaykitRequestReach] = [:]
+    /// The contacts reachable by a check of an earlier session, until one of this session tells.
+    private var rememberedReach: Set<String> = []
     /// The running check of each contact, by its number: one of a contact removed since tells nothing.
     private var paymentRequestReachChecks: [String: Int] = [:]
     private var lastPaymentRequestReachCheck = 0
@@ -572,14 +572,15 @@ class ContactsManager: ObservableObject {
         return .dropped
     }
 
-    /// Checks which contacts a payment can be requested from, all or only `publicKey`, but those already known to be. A
-    /// contact keeps what an earlier check told until a later one tells more.
+    /// Checks which contacts a payment can be requested from, all or only `publicKey`, but those this session knows to be. A
+    /// contact keeps what an earlier check told until a later one tells more, so those not checked yet come first.
     func refreshPaymentRequestReach(of publicKey: String? = nil, timeout: Duration = ContactsManager.paymentRequestReachTimeout) {
-        let keys = contacts.map(\.publicKey).filter { key in
-            paymentRequestReach[key] != .reachable && paymentRequestReachChecks[key] == nil
+        let unconfirmed = contacts.map(\.publicKey).filter { key in
+            (paymentRequestReach[key] != .reachable || rememberedReach.contains(key)) && paymentRequestReachChecks[key] == nil
                 && publicKey.map { PubkyPublicKeyFormat.matches($0, key) } ?? true
         }
-        guard !keys.isEmpty else { return }
+        guard !unconfirmed.isEmpty else { return }
+        let keys = unconfirmed.filter { paymentRequestReach[$0] == nil } + unconfirmed.filter { paymentRequestReach[$0] != nil }
         lastPaymentRequestReachCheck += 1
         let number = lastPaymentRequestReachCheck
         for key in keys {
@@ -638,13 +639,18 @@ class ContactsManager: ObservableObject {
             paymentRequestReachChecks[publicKey] = nil
             paymentRequestReach[publicKey] = nil
         }
+        rememberedReach.subtract(removed)
     }
 
     private func finishReachCheck(of publicKey: String, reach: PaykitRequestReach, number: Int) {
         guard paymentRequestReachChecks[publicKey] == number else { return }
         paymentRequestReachChecks[publicKey] = nil
-        if reach != .unknown || paymentRequestReach[publicKey] == nil {
-            paymentRequestReach[publicKey] = reach
+        let earlier = paymentRequestReach[publicKey]
+        guard reach != .unknown || earlier == nil else { return }
+        paymentRequestReach[publicKey] = reach
+        rememberedReach.remove(publicKey)
+        if (earlier == .reachable) != (reach == .reachable) {
+            rememberContacts()
         }
     }
 
@@ -658,9 +664,21 @@ class ContactsManager: ObservableObject {
     private func list(_ publicKeys: [String], of owner: String) {
         let edits = contactEdits.edits(of: owner)
         let remembered = rememberedContacts.contacts(of: owner)
+        let withApp = publicKeys.filter { remembered[$0]?.hasApp == true && paymentRequestReach[$0] == nil }
+        if !withApp.isEmpty {
+            rememberedReach.formUnion(withApp)
+            paymentRequestReach.merge(withApp.map { ($0, .reachable) }) { _, new in new }
+        }
         contacts = publicKeys.map { savedContact(publicKey: $0, edits: edits, lastSeen: remembered[$0]) }.sorted(by: Self.isOrderedByName)
         let now = currentDate()
         refreshContactProfiles(for: publicKeys.filter { edits[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true })
+    }
+
+    /// Keeps the contacts for the next start. A sign-out forgets them before the list is emptied.
+    private func rememberContacts() {
+        guard let listOwner, currentSignIn() != nil else { return }
+        let withApp = Set(paymentRequestReach.filter { $0.value == .reachable }.keys)
+        rememberedContacts.save(contacts, withApp: withApp, of: listOwner)
     }
 
     /// The contact to show for `publicKey` beside what the open Paykit wallet lists. The wallet opens before the session is
@@ -681,7 +699,7 @@ class ContactsManager: ObservableObject {
 
     /// `lastSeen` shows until the contact's profile is read in this session.
     private func savedContact(
-        publicKey: String, edits: [String: PubkyContactEdit], lastSeen: (name: String?, imageUrl: String?)?
+        publicKey: String, edits: [String: PubkyContactEdit], lastSeen: (name: String?, imageUrl: String?, hasApp: Bool)?
     ) -> PubkyContact {
         if let edit = edits[publicKey] {
             return PubkyContact(publicKey: publicKey, profile: edit.profile.toProfile(publicKey: publicKey))
