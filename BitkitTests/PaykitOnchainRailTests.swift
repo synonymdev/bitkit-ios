@@ -13,6 +13,7 @@ import struct Paykit.Recurrence
 import struct Paykit.RecurringRequest
 import enum Paykit.RecurringRequestStatus
 import struct Paykit.RequestId
+import SwiftUI
 import XCTest
 
 /// Paykit payments from savings and from a hardware wallet, over the wallet's own send journal and a fake node.
