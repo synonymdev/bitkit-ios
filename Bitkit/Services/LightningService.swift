@@ -1436,6 +1436,10 @@ class LightningService: NodeLifecycleService {
         isPaykitEndpoint: Bool = false
     ) async throws -> String {
         if let rail = channelFreeRail {
+            // Kept by contacts for weeks, so it goes by what the channels hold now, not at the last sync.
+            if isPaykitEndpoint {
+                await refreshCache()
+            }
             // Judged on the amount rounded up, so channels that can't take the last part of a sat don't get it.
             let railTakes = await shouldReceiveWithRail(rail, amountSats: amountMsats.map { ($0 + 999) / 1000 }, isPaykitEndpoint: isPaykitEndpoint)
             switch Self.receiveRoute(amountMsats: amountMsats, railTakes: railTakes) {

@@ -1007,14 +1007,14 @@ class BackupService {
     /// is. Waits no longer than `timeout`: while the backup server can't be reached the address goes out all the same, and
     /// the backup stays due. True when a backup with the address was completed in that time.
     func backUpWalletBeforeSending(within timeout: Duration = .seconds(3)) async -> Bool {
+        // One already under way may have read the wallet before the address was recorded, so it is only waited for. The next
+        // holds the address, whatever else changes in the wallet meanwhile.
+        let earlier = try? await ServiceQueue.background(.backup) { [self] in runningBackupTasks[.wallet] }
         markBackupRequired(category: .wallet)
         let (results, end) = AsyncStream<Bool>.makeStream()
         Task {
-            var outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
-            // A run already under way may have read the wallet before the address was recorded.
-            if outcome == .completed, getBackupStatus(category: .wallet).isRequired {
-                outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
-            }
+            _ = await earlier?.value
+            let outcome = await triggerBackup(category: .wallet, isScheduled: true, waitForExisting: true)
             end.yield(outcome == .completed)
             end.finish()
         }
