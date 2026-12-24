@@ -433,7 +433,7 @@ final class PaykitSendTests: XCTestCase {
         let pending = SendRoute.hardwarePending(attemptId: "a1", walletId: transaction.walletId, transactionId: transaction.txid)
         for isShown in [true, false] {
             for (result, route) in [
-                (.outcome(.pending(attemptId: "a1")), pending), (.unknown, .unclearPending), (.mayBePaid, .unclearPending),
+                (.outcome(.pending(attemptId: "a1")), pending), (.unknown, .unclearPending),
             ] as [(PaykitPayResult, SendRoute)] {
                 let open = await pay(result, isShown: isShown)
                 XCTAssertEqual(open.open, route, "\(result) shown: \(isShown)")
@@ -452,6 +452,14 @@ final class PaykitSendTests: XCTestCase {
                         return XCTFail("\(result) shown: \(isShown): \($0)")
                     }
                     XCTAssertEqual(notSubmitted.underlying is CancellationError, !isShown, "Without its screen the app told it: \(result)")
+                }
+            }
+
+            for (result, messageKey) in paidBefore {
+                let refused = await pay(result, isShown: isShown)
+                try checkEnd(XCTUnwrap(refused.open, "\(result) shown: \(isShown)"), of: result, messageKey: messageKey)
+                XCTAssertThrowsError(try refused.result.get()) {
+                    XCTAssertTrue($0 is PreparedOnchainSendNotSubmitted, "It never went out: \(result) shown: \(isShown): \($0)")
                 }
             }
         }
