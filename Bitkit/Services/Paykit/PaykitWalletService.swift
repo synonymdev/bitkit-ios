@@ -155,6 +155,8 @@ final class PaykitWalletService: Sendable {
     private static let listWithdrawalLimit: Duration = .seconds(3)
     /// How long the app of a deleted profile gets to leave its identity, once those are taken back. Paykit allows no more.
     static let leaveLimit: Duration = .seconds(5)
+    /// What Paykit said as the app was to leave its identity.
+    private static let leaveAnswer = OSAllocatedUnfairLock<LeaveOutcome?>(initialState: nil)
     private static let feedWaker = PaykitFeedWaker<FeedWake>()
     static let sendPasses = PaykitSendPasses()
     /// Paykit starts no further message after 20 seconds, and no further swap request after another 20, so only a flush that
@@ -411,11 +413,12 @@ final class PaykitWalletService: Sendable {
         await shutdown(identityLeaves: identityLeaves, appLeaves: false, remoteCleanup: remoteCleanup)
     }
 
-    /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store, its
-    /// enrollment marker and its copy in the wallet backup go, whether or not Paykit could tell the Dispatch. The same pubky
-    /// enrolls a new app when it is used again. The signer ID the wallet backup keeps stays for that.
-    /// One that another phone took over leaves on this phone alone, and what is backed up is the other phone's: the wallet tells
-    /// of it, or a copy further on than this phone got. While neither can be told, the copy stays.
+    /// Ends the wallet of a profile the user deletes, like a sign-out, but the app leaves the identity for good: its store and its
+    /// enrollment marker go, whether or not Paykit could tell the Dispatch. The same pubky enrolls a new app when it is used
+    /// again. The signer ID the wallet backup keeps stays for that.
+    /// Its copy in the wallet backup goes only once Paykit says that it left. One that another phone took over leaves on this phone
+    /// alone, and what is backed up is the other phone's: the wallet tells of it, or a copy further on than this phone got. While
+    /// neither can be told, the copy stays.
     /// What another pubky left here at its sign-out stays for its next sign-in: the deleted one's wallet never opened then.
     func deleteApp(removeBackup: (_ appId: Data, _ identity: Data, _ readTo: PaykitStoreBackup.Cursor) -> Void = { appId, identity, cursor in
         // The deletion doesn't wait for the backup server.
@@ -425,13 +428,13 @@ final class PaykitWalletService: Sendable {
         let marker = try? KeychainPaykitEnrollmentStateStore().load()
         // Before the store goes, which has it noted.
         let position = (marker?.appId).flatMap { PaykitStoreBackups.shared.position(of: $0) }
-        let wasTakenOver = await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
-        guard !wasTakenOver, PubkyPublicKeyFormat.matches(marker?.identity, held), let appId = marker?.appId, let position,
+        let hasLeft = await shutdown(identityLeaves: true, appLeaves: true, remoteCleanup: nil)
+        guard hasLeft, PubkyPublicKeyFormat.matches(marker?.identity, held), let appId = marker?.appId, let position,
               let identity = marker?.identity.flatMap({ try? PaykitWalletContacts.peer($0) }) else { return }
         removeBackup(appId, identity, position)
     }
 
-    /// Whether the wallet stood still.
+    /// Whether the app left the identity for good, as `hasLeftForGood` says.
     @discardableResult
     private func shutdown(identityLeaves: Bool, appLeaves: Bool, remoteCleanup: RemoteCleanup?) async -> Bool {
         // Read before anything waits: another identity can be signed in once a slow stop gets to the wallet.
@@ -463,9 +466,18 @@ final class PaykitWalletService: Sendable {
                 try Self.removeLeftStore(of: identity)
             }
         })
-        let stoodStill = PaykitWalletPause.shared.stands
+        let hasLeft = Self.hasLeftForGood()
         await Self.forgetIdentityState()
-        return stoodStill
+        return hasLeft
+    }
+
+    /// Whether the app that was to leave its identity did, and no other phone goes on with its wallet. Asked once per leave.
+    static func hasLeftForGood() -> Bool {
+        let answer = leaveAnswer.withLock { answer in
+            defer { answer = nil }
+            return answer
+        }
+        return answer == .left && !PaykitWalletPause.shared.stands
     }
 
     /// The open wallet's last changes go into the wallet backup, as before a wipe and within the same limit, since the next
@@ -650,6 +662,7 @@ final class PaykitWalletService: Sendable {
                     PaykitWalletPause.shared.set(true)
                 }
                 let outcome = try await wallet.leaveDispatch(limitMs: UInt64(leaveLimit.components.seconds) * 1000)
+                leaveAnswer.withLock { $0 = outcome }
                 Logger.info("Asked to leave the identity of a deleted profile: \(outcome)", context: PaykitWalletService.context)
             }
         },
