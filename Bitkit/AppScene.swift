@@ -1763,12 +1763,8 @@ struct AppScene: View {
     }
 
     private func endPaymentRequestPreparation(_ preparation: PaymentRequestPreparation) {
-        let context = preparation.paymentContext
         preparation.clear()
-        if let context, app.ownsContactPaymentContext(context) {
-            app.resetSendState()
-            wallet.resetSendState(speed: settings.defaultTransactionSpeed)
-        }
+        preparation.releaseSend(app: app, wallet: wallet, speed: settings.defaultTransactionSpeed)
         if preparation.ownsSheet(sheets) {
             sheets.hideSheet(reason: "Incoming payment request preparation ended")
         }
