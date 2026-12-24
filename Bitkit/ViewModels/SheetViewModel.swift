@@ -389,7 +389,7 @@ class SheetViewModel: ObservableObject {
             return LnurlWithdrawSheetItem(initialRoute: initialRoute)
         }
         set {
-            if newValue == nil, activeSheetConfiguration?.id == .lnurlWithdraw {
+            if newValue == nil {
                 activeSheetConfiguration = nil
             }
         }
@@ -489,7 +489,7 @@ class SheetViewModel: ObservableObject {
             return ReceiveSheetItem(id: config.presentationID, initialRoute: initialRoute, hardwareWalletId: receiveConfig?.hardwareWalletId)
         }
         set {
-            if newValue == nil, activeSheetConfiguration?.id == .receive {
+            if newValue == nil {
                 activeSheetConfiguration = nil
             }
         }

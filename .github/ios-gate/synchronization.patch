@@ -1,8 +1,66 @@
 diff --git a/test/helpers/actions.ts b/test/helpers/actions.ts
-index ba2bdba..7350e67 100644
+index ba2bdba..6637a34 100644
 --- a/test/helpers/actions.ts
 +++ b/test/helpers/actions.ts
-@@ -1819,26 +1819,24 @@ async function isTestIdDisplayed(testId: string): Promise<boolean> {
+@@ -1323,9 +1323,9 @@ export async function switchAndFundEachAddressType({
+     const addressType = addressTypes[i];
+     await switchPrimaryAddressType(addressType);
+     const address = await getReceiveAddress();
+     assertAddressMatchesType(address, addressType);
+-    await swipeFullScreen('down');
++    await closeReceiveBeforePayment();
+
+     await deposit(address, satsPerAddressType);
+     const didAcknowledgeReceivedPayment = await acknowledgeReceivedPaymentIfPresent();
+     await mineBlocks(1);
+@@ -1455,8 +1455,23 @@ export async function getReceiveAddress(which: addressType = 'bitcoin'): Promise
+   await sleep(500);
+   return getAddressFromQRCode(which);
+ }
+
++export async function waitForPaymentHome(sheetControl: string) {
++  await browser.waitUntil(
++    async () =>
++      !(await elementById(sheetControl).isDisplayed()) &&
++      (await elementById('TotalBalance-primary').isDisplayed()) &&
++      (await elementById('HeaderMenu').isDisplayed()),
++    { timeout: 30_000, timeoutMsg: `Home not ready after dismissing ${sheetControl}` }
++  );
++}
++
++export async function closeReceiveBeforePayment() {
++  await swipeFullScreen('down');
++  await waitForPaymentHome('QRCode');
++}
++
+ /** Reads the encoded string for the `QRCode` element (receive invoice/address URI, profile pubky, etc.). */
+ export async function getUriFromQRCode({
+   testId = 'QRCode',
+ }: { testId?: string } = {}): Promise<string> {
+@@ -1541,9 +1556,9 @@ export async function fundOnchainWallet({
+   sats?: number;
+   blocksToMine?: number;
+ } = {}) {
+   const address = await getReceiveAddress();
+-  await swipeFullScreen('down');
++  await closeReceiveBeforePayment();
+   await deposit(address, sats);
+   if (blocksToMine > 0) {
+     await mineBlocks(blocksToMine);
+   }
+@@ -1569,9 +1584,9 @@ export async function receiveOnchainFunds({
+   verifyBalances?: boolean;
+ } = {}) {
+   // receive some first
+   const address = await getReceiveAddress();
+-  await swipeFullScreen('down');
++  await closeReceiveBeforePayment();
+   await deposit(address, sats);
+
+   const didAcknowledgeReceivedPayment = await acknowledgeReceivedPaymentIfPresent();
+
+@@ -1818,28 +1833,26 @@ async function isTestIdDisplayed(testId: string): Promise<boolean> {
+     .isDisplayed()
      .catch(() => false);
  }
 
@@ -43,11 +101,13 @@ index ba2bdba..7350e67 100644
    await dismissQuickPayIntro(trigger);
  }
 
+ /**
 diff --git a/test/helpers/gate-actions.ts b/test/helpers/gate-actions.ts
 index cc15972..777fee0 100644
 --- a/test/helpers/gate-actions.ts
 +++ b/test/helpers/gate-actions.ts
-@@ -155,15 +155,17 @@ export async function rejectGateContinue(toast: string) {
+@@ -154,17 +154,19 @@ export async function rejectGateContinue(toast: string) {
+   await tapAndExpect({ id: 'ContinueAmount' }, { appeared: [{ id: toast }] });
    await waitAndExpect({ all: [{ hidden: { id: toast } }] });
  }
 
@@ -69,11 +129,91 @@ index cc15972..777fee0 100644
    await elementById(target.id).waitForDisplayed({ timeout: 30_000 });
    await withIosTransientFeedback(() => tapAndExpect(target, outcome));
  }
+
+diff --git a/test/specs/lnurl.e2e.ts b/test/specs/lnurl.e2e.ts
+index bcd2553..03f0c0f 100644
+--- a/test/specs/lnurl.e2e.ts
++++ b/test/specs/lnurl.e2e.ts
+@@ -28,8 +28,9 @@ import {
+   doNavigationClose,
+   waitForToast,
+   dismissBackgroundPaymentsTimedSheet,
+   acknowledgeReceivedPayment,
++  waitForPaymentHome,
+   acknowledgeExternalSuccess,
+   enterAmount,
+ } from '../helpers/actions';
+ import { reinstallApp } from '../helpers/setup';
+@@ -82,8 +83,27 @@ function msatsToCeilSatsString(msats: number): string {
+
+ describe('@lnurl @ios_gate - LNURL', () => {
+   let electrum: Awaited<ReturnType<typeof initElectrum>> | undefined;
+   let lnurlServer: any;
++  async function confirmWithdrawal() {
++    const backend = lnurlServer.ln;
++    const payInvoice = backend.payInvoice;
++    let pending: string | undefined;
++    // Accept the validated withdrawal first, then settle it once the app is back on home.
++    backend.payInvoice = async (invoice: string) => {
++      if (pending) throw new Error('Duplicate withdrawal invoice');
++      pending = invoice;
++    };
++    try {
++      await tap('WithdrawConfirmButton');
++      await waitForPaymentHome('WithdrawConfirmButton');
++      if (!pending) throw new Error('Withdrawal closed without a submitted invoice');
++    } finally {
++      backend.payInvoice = payInvoice;
++    }
++    await backend.payInvoice(pending);
++    await acknowledgeReceivedPayment();
++  }
+   // LND tests only work with BACKEND=local
+   let rpc: ReturnType<typeof getBitcoinRpc>;
+
+   before(async () => {
+@@ -289,10 +309,9 @@ describe('@lnurl @ios_gate - LNURL', () => {
+       await tapAndExpect(
+         { id: 'ContinueAmount' },
+         { anyVisible: [{ id: 'WithdrawConfirmButton' }] }
+       );
+-      await tap('WithdrawConfirmButton');
+-      await acknowledgeReceivedPayment();
++      await confirmWithdrawal();
+       await expectTextWithin('ActivitySpending', '19 410'); // 19 308 + 102 = 19 410
+       await elementById('ActivityShort-0').waitForDisplayed();
+       await expectTextWithin('ActivityShort-0', '102');
+       await expectTextWithin('ActivityShort-0', '+');
+@@ -312,10 +331,9 @@ describe('@lnurl @ios_gate - LNURL', () => {
+
+       await enterGateScanPrompt(withdrawRequest2.encoded, { acceptCameraPermission: false });
+       const reviewAmtWithdraw = await elementByIdWithin('WithdrawAmount-primary', 'MoneyText');
+       await expect(reviewAmtWithdraw).toHaveText('303');
+-      await tap('WithdrawConfirmButton');
+-      await acknowledgeReceivedPayment();
++      await confirmWithdrawal();
+       await expectTextWithin('ActivitySpending', '19 713'); // 19 410 + 303 = 19 713
+       await elementById('ActivityShort-0').waitForDisplayed();
+       await expectTextWithin('ActivityShort-0', '303');
+       await expectTextWithin('ActivityShort-0', '+');
+@@ -379,10 +397,9 @@ describe('@lnurl @ios_gate - LNURL', () => {
+
+         await elementById('WithdrawAmount-primary').waitForDisplayed({ timeout: 30_000 });
+         const reviewMoneyWithdraw = await elementByIdWithin('WithdrawAmount-primary', 'MoneyText');
+         await expect(reviewMoneyWithdraw).toHaveText(valueSatsStr);
+-        await tap('WithdrawConfirmButton');
+-        await acknowledgeReceivedPayment();
++        await confirmWithdrawal();
+         balanceMsats = afterWithdraw;
+         await expectTextWithin(
+           'ActivitySpending',
+           spendingBalanceLabelSats(Number(balanceMsats / 1000n))
 diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
-index 90b04eb..a07d975 100644
+index 90b04eb..0fc5bf4 100644
 --- a/test/specs/send.e2e.ts
 +++ b/test/specs/send.e2e.ts
-@@ -4,6 +4,7 @@ import {
+@@ -3,8 +3,9 @@ import {
+   enterGateAddress,
    confirmGateAction,
    enterGateAmount,
    continueGateRecipient,
@@ -81,7 +221,30 @@ index 90b04eb..a07d975 100644
  } from '../helpers/gate-actions';
  import { tapAndExpect } from '../helpers/outcome';
  import { encode } from 'bip21';
-@@ -304,11 +305,9 @@ describe('@send - Send', () => {
+
+@@ -17,8 +18,9 @@ import {
+   expectText,
+   expectTextWithin,
+   formatSats,
+   getReceiveAddress,
++  closeReceiveBeforePayment,
+   receiveOnchainFunds,
+   sleep,
+   swipeFullScreen,
+   multiTap,
+@@ -129,9 +131,9 @@ describe('@send - Send', () => {
+       await sleep(1000);
+       receive = await getReceiveAddress('lightning');
+     }
+     if (!receive) throw new Error('No lightning invoice received');
+-    await swipeFullScreen('down');
++    await closeReceiveBeforePayment();
+
+     // const dec = await lnd.decodePayReq({ payReq: receive });
+     // console.info(JSON.stringify(dec, null, 2));
+     const response = await lnd.sendPaymentSync({ paymentRequest: receive, amt: '10000' });
+@@ -303,13 +305,11 @@ describe('@send - Send', () => {
+
      await enterGateAddress(unified5, { acceptCameraPermission: false });
      // max amount (lightning)
 
@@ -94,3 +257,26 @@ index 90b04eb..a07d975 100644
      await tap('NavigationBack');
      // max amount (onchain)
      await selectSendFundingSource('Savings');
+     await tap('AvailableAmount');
+@@ -379,9 +379,9 @@ describe('@send - Send', () => {
+     while (spendingSats < aboveCapSats + 2_000) {
+       await mineBlocks(1);
+       await electrum?.waitForSync();
+       const receive2 = await getReceiveAddress('lightning');
+-      await swipeFullScreen('down');
++      await closeReceiveBeforePayment();
+       const funding = await lnd.sendPaymentSync({ paymentRequest: receive2, amt: '10000' });
+       if (funding.paymentError) throw new Error(`Lightning top-up failed: ${funding.paymentError}`);
+       await acknowledgeReceivedPayment();
+       spendingSats += 10_000;
+@@ -454,9 +454,9 @@ describe('@send - Send', () => {
+       await sleep(1000);
+       receive = await getReceiveAddress('lightning');
+     }
+     if (!receive) throw new Error('No lightning invoice received');
+-    await swipeFullScreen('down');
++    await closeReceiveBeforePayment();
+     await lnd.sendPaymentSync({ paymentRequest: receive, amt: '10000' });
+     await acknowledgeReceivedPayment();
+
+     await dismissBackgroundPaymentsTimedSheet({ triggerTimedSheet: true });

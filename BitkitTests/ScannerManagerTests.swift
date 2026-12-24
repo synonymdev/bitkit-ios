@@ -478,14 +478,6 @@ final class ScannerManagerTests: XCTestCase {
         XCTAssertTrue(routes.isEmpty, "The retiring image's completion must not navigate")
     }
 
-    private func waitForSuspension(_ suspended: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !suspended(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(suspended())
-    }
-
     func testDelayedImageCannotOverwriteNewerScanInSameSend() async throws {
         snapshotAppDefaultsDomain()
         UserDefaults.standard.set(false, forKey: ToastWindowManager.disableAllToastsKey)
@@ -502,16 +494,18 @@ final class ScannerManagerTests: XCTestCase {
             sheets.showSheet(.send, data: SendConfig(view: .options))
             let presentation = try XCTUnwrap(sheets.activeSheetConfiguration)
             let flow = try XCTUnwrap(presentation.sendState)
+            let started = expectation(description: "Older photo decoding suspended")
             var continuation: CheckedContinuation<QRCodePayload, Error>?
             var staleRoutes: [SendRoute?] = []
-            let task = Task(priority: .high) {
+            let task = Task {
                 await scanner.handleImageScan(context: .send, decode: {
                     try await withCheckedThrowingContinuation {
                         continuation = $0
+                        started.fulfill()
                     }
                 }) { staleRoutes.append($0) }
             }
-            try await waitForSuspension { continuation != nil }
+            await fulfillment(of: [started], timeout: 2)
             await scanner.handleSendScan(paymentURI + "?amount=0.00001") { route in
                 if let route {
                     flow.navigationPath.append(route)
@@ -732,14 +726,16 @@ final class ScannerManagerTests: XCTestCase {
     func testDeepLinkLookupFromBeforeALockIsDropped() async throws {
         let decoded = try await decode(invoice: paymentURI)
         let sheets = SheetViewModel()
+        let started = expectation(description: "Deep link lookup suspended")
         var continuation: CheckedContinuation<BitkitCore.Scanner, Error>?
         let app = configure(ScannerManager {}, sheets: sheets, decodeInvoice: { _ in
             try await withCheckedThrowingContinuation {
                 continuation = $0
+                started.fulfill()
             }
         })
-        let link = Task(priority: .high) { try await app.handleDeepLinkData(paymentURI) }
-        try await waitForSuspension { continuation != nil }
+        let link = Task { try await app.handleDeepLinkData(paymentURI) }
+        await fulfillment(of: [started], timeout: 2)
 
         // The app locks while the lookup runs, and the user unlocks before it returns.
         app.noteAppLocked()
