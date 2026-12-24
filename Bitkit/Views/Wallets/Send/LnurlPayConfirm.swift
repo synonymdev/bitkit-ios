@@ -217,7 +217,7 @@ struct LnurlPayConfirm: View {
 
     private func authorizeAndPerformPayment() async throws {
         let reviewedDestination = app.paykitDestination
-        let reviewedGeneration = app.sendStateGeneration
+        guard let reviewedGeneration = app.reviewedSendGeneration else { throw CancellationError() }
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100, Self.isOver100Usd(app: app, wallet: wallet, currency: currency) {
             showWarningAlert = true

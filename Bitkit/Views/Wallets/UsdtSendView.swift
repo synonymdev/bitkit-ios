@@ -332,7 +332,7 @@ struct UsdtSendView: View {
             guard !Task.isCancelled, let firstPayment else { return }
             // The PIN screen cancels this view's own tasks.
             Task {
-                await firstPayment.pay(if: quote != nil) {
+                await firstPayment.pay(if: firstPayment.pays(app.contactPaymentContext) && quote != nil) {
                     try await confirmPayment()
                     guard submitted else { throw CancellationError() }
                 }
@@ -1281,6 +1281,9 @@ struct UsdtSendView: View {
         do {
             if let sendPayment {
                 try await sendPayment(quote)
+            } else if embedded {
+                // A link took Send over. Paid without Paykit, the request would stay open and could be paid again.
+                throw CancellationError()
             } else {
                 try await usdt.send(quote)
             }

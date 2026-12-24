@@ -30,6 +30,26 @@ final class PaykitRingWalletTests: XCTestCase {
         XCTAssertFalse(opens(changed { $0.ringSession = nil }), "An enrollment Bitkit approved itself")
     }
 
+    /// The key is asked for when Ring's session has ended.
+    func testAWalletOpensWithTheKeyOfTheReferenceItsOpenBeganWith() async throws {
+        let marker = PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: Data([4]), identity: Self.pubky,
+            scopes: PaykitSdkEnrollmentSteps.scopes.recordKey, ringSessionEnded: true
+        )
+        var asked: [String?] = []
+
+        let opened = try await PaykitRingWallet.open(
+            pubky: Self.pubky, adopted: (SharedPubkyKeychain.ringSourceApp, Self.pubky), attempt: PaykitOpenAttempt(), marker: { marker },
+            databaseExists: { true }, heldKey: {
+                asked.append($0?.pubky)
+                return nil
+            }
+        )
+
+        XCTAssertNil(opened)
+        XCTAssertEqual(asked, [Self.pubky], "Not the one linked by now")
+    }
+
     func testOnlyTheWalletOfNoIdentityOrTheSameOneIsReplaced() throws {
         struct Unreadable: Error {}
         let bare = String(Self.pubky.dropFirst(5))

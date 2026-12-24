@@ -28,21 +28,20 @@ enum PaykitRingWallet {
         return (appId, marker.ringSession)
     }
 
+    /// Opens the wallet of `pubky`, linked as `adopted`.
     static func open(
-        pubky: String, attempt: PaykitOpenAttempt
+        pubky: String, adopted: (sourceApp: String, pubky: String)?, attempt: PaykitOpenAttempt,
+        marker: () throws -> PaykitEnrollmentState? = { try KeychainPaykitEnrollmentStateStore().load() },
+        databaseExists: () -> Bool = { FileManager.default.fileExists(atPath: PaykitWalletStore.databaseUrl(in: Env.paykitStorage).path) },
+        heldKey: ((sourceApp: String, pubky: String)?) -> String? = { PaykitWalletService.heldSecretKeyHex(adopted: $0) }
     ) async throws -> (store: PaykitWalletStore, method: PaykitWalletPaymentMethod, host: WalletHost, wallet: NativeWallet)? {
-        let database = PaykitWalletStore.databaseUrl(in: Env.paykitStorage)
-        guard let enrollment = try enrollment(
-            of: pubky,
-            marker: KeychainPaykitEnrollmentStateStore().load(),
-            databaseExists: FileManager.default.fileExists(atPath: database.path)
-        ) else { return nil }
+        guard let enrollment = try enrollment(of: pubky, marker: marker(), databaseExists: databaseExists()) else { return nil }
         let homeserver: PaykitHomeserver
         if let session = enrollment.session {
             try await PubkySessionService.shared.configureClient()
             homeserver = Self.homeserver(pubky: pubky, session: session)
         } else {
-            guard let secretKeyHex = PaykitWalletService.heldSecretKeyHex() else { return nil }
+            guard let secretKeyHex = heldKey(adopted) else { return nil }
             try await PaykitWalletService.askForSession(secretKeyHex: secretKeyHex)
             homeserver = .app(of: attempt)
         }

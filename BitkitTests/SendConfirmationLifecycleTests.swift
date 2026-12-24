@@ -1194,6 +1194,19 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertTrue(setup.pinChecks.isEmpty)
     }
 
+    func testAPaymentThatEndsKeepsTheAmountOfTheLinkOpenedMeanwhile() {
+        let (app, wallet) = (AppViewModel(), WalletViewModel())
+        let paid = app.sendStateGeneration
+
+        SendConfirmationView.showSentAmount(1500, of: paid, app: app, wallet: wallet)
+        XCTAssertEqual(wallet.sendAmountSats, 1500)
+
+        app.resetSendState()
+        wallet.sendAmountSats = 7000
+        SendConfirmationView.showSentAmount(1500, of: paid, app: app, wallet: wallet)
+        XCTAssertEqual(wallet.sendAmountSats, 7000)
+    }
+
     /// The sheet of the first payment is still there when a link's payment is, and for as long as it slides out.
     func testALinkOpenedWhileAFirstPaymentWaitsForSavingsIsLeftToItsOwnReview() async throws {
         for link in [Link.invoice, .lnurl] {

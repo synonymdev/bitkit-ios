@@ -2936,6 +2936,40 @@ final class PubkyProfileManagerTests: XCTestCase {
         }
     }
 
+    /// The wallet opens once the sign-in is done, so its public endpoints go on waiting for the profile.
+    @MainActor
+    func testCreateIdentityLeavesTheSetupPendingWhenOnlyTheProfileIsNotStored() async throws {
+        try await withRestoredProfileDefaults {
+            let publish = PubkyProfileManager.publishPublicEndpoints
+            defer { PubkyProfileManager.publishPublicEndpoints = publish }
+            var endpointsPublished = 0
+            PubkyProfileManager.publishPublicEndpoints = { endpointsPublished += 1 }
+            UserDefaults.standard.set(false, forKey: "pubky_profile_setup_pending")
+            let publications = ProfilePublications()
+            let manager = PubkyProfileManager(profilePublisher: { try await publications.publish($0, expectedIdentity: $1) })
+            func create(signIn: @escaping (String) async throws -> String) async throws {
+                try await manager.createIdentity(name: "Alice", bio: "", links: [], loadStoredSecretKey: { "key" }, signIn: signIn)
+            }
+
+            await XCTAssertThrowsErrorAsync { try await create { _ in throw PubkyServiceError.authFailed("sign-in") } }
+            XCTAssertFalse(manager.isProfileSetupPending, "Nobody is signed in")
+
+            await publications.hold()
+            let failing = Task { try await create { _ in ringKeyA } }
+            await publications.waitUntilHeld(1)
+            await publications.release(failing: true)
+            let failed = await failing.result
+            XCTAssertThrowsError(try failed.get())
+            XCTAssertTrue(manager.isProfileSetupPending)
+            XCTAssertTrue(PubkyProfileManager.isStoredProfileSetupPending)
+            XCTAssertEqual(endpointsPublished, 0)
+
+            try await create { _ in ringKeyA }
+            XCTAssertFalse(manager.isProfileSetupPending)
+            XCTAssertEqual(endpointsPublished, 1)
+        }
+    }
+
     @MainActor
     func testCreateIdentityPreservesUnreadTagsFromTheRestoreFormAfterRefresh() async throws {
         try await withRestoredProfileDefaults {
