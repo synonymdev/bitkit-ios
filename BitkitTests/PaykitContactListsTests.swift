@@ -160,6 +160,10 @@ final class PaykitContactListsTests: XCTestCase {
             var funded: Set<String> = []
             var asked: [String] = []
             var failsAsk = false
+            /// When the node last synced, which it does all the time while the server answers. Nil if it never did.
+            var lastSync: @Sendable (_ now: UInt64) -> UInt64? = { $0 }
+            /// Runs once, the next time that is read.
+            var duringLastSync: (@Sendable () async -> Void)?
             /// Runs once, during the next request.
             var duringAsk: (@Sendable () async -> Void)?
             var unwatched: Set<String> = []
@@ -224,6 +228,13 @@ final class PaykitContactListsTests: XCTestCase {
                     }?()
                     guard !self.update({ $0.failsAsk }) else { throw Offline() }
                     return self.update { $0.funded.contains(address) }
+                },
+                lastSync: {
+                    await self.update { state in
+                        defer { state.duringLastSync = nil }
+                        return state.duringLastSync
+                    }?()
+                    return self.update { $0.lastSync($0.now) }
                 },
                 receivedPaymentHashes: { onRail in self.update { $0.unreadHashes.contains(onRail) ? nil : $0.paid } },
                 isWatched: { address in self.update { !$0.unwatched.contains(address) } },
@@ -1073,6 +1084,66 @@ final class PaykitContactListsTests: XCTestCase {
         XCTAssertTrue(source.update { $0.asked }.contains("bcrt1qlist1"), "A clock set back doesn't put the next request off")
     }
 
+    /// The node says "no money" when the server doesn't answer, after a wait that holds up its other calls.
+    func testNoAddressIsAskedAboutWhileTheNodeDoesNotSyncAndEachOnceItDoesAgain() async throws {
+        let wallet = try makeWallet([key(1), key(2)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        for lastSync in [{ $0 - PaykitContactLists.syncMaxAgeSecs - 1 }, { _ in nil }] as [@Sendable (UInt64) -> UInt64?] {
+            source.update { $0.lastSync = lastSync }
+            await receive(lists, wallet)
+            await lists.paymentsChanged()
+        }
+        XCTAssertEqual(source.update { $0.asked }, [])
+        source.update { $0.lastSync = { $0 } }
+
+        await receive(lists, wallet)
+
+        XCTAssertEqual(source.update { $0.asked }.sorted(), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
+    func testAnAddressAskedAboutWhenTheServerJustWentAwayIsAskedAboutAgainOnceItAnswers() async throws {
+        let wallet = try makeWallet([key(1), key(2)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { [source] in
+            let syncedAt = $0.now
+            $0.lastSync = { _ in syncedAt }
+            $0.now += PaykitContactLists.syncMaxAgeSecs - 5
+            $0.duringAsk = { source.update { $0.now += 10 } }
+        }
+        await receive(lists, wallet)
+        XCTAssertEqual(source.update { $0.asked }.count, 1)
+        source.update {
+            $0.asked = []
+            $0.lastSync = { $0 }
+            $0.funded = ["bcrt1qlist1", "bcrt1qlist2"]
+        }
+
+        await receive(lists, wallet)
+
+        XCTAssertEqual(source.update { $0.asked }.sorted(), ["bcrt1qlist1", "bcrt1qlist2"])
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2", "bcrt1qlist3", "bcrt1qlist4"])
+    }
+
+    func testASyncFromBeforeTheClockWasSetBackDoesNotCount() async throws {
+        let wallet = try makeWallet([key(1)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.lastSync = { $0 + 1 } }
+        await receive(lists, wallet)
+        source.update {
+            $0.lastSync = { $0 }
+            $0.funded = ["bcrt1qlist1"]
+        }
+
+        await receive(lists, wallet)
+
+        let published = await wallet.published
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist1", "bcrt1qlist2"])
+    }
+
     func testAnAddressTheServerCouldNotBeAskedAboutIsAskedAboutAtTheNextSync() async throws {
         let wallet = try makeWallet([key(1)])
         let lists = makeLists()
@@ -1203,6 +1274,17 @@ final class PaykitContactListsTests: XCTestCase {
         await receive(lists, wallet)
 
         XCTAssertEqual(source.update { $0.asked.count }, 1)
+    }
+
+    func testAWalletThatClosesWhileTheLastSyncIsReadAsksTheServerNothing() async throws {
+        let wallet = try makeWallet([key(1), key(2)])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        source.update { $0.duringLastSync = { await lists.walletClosed() } }
+
+        await receive(lists, wallet)
+
+        XCTAssertEqual(source.update { $0.asked }, [])
     }
 
     private func waitForPublished(_ count: Int, by wallet: FakeWallet) async throws {
