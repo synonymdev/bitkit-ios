@@ -466,9 +466,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         do {
             let paying = try await payingAllowances(wallet).allowances
             guard let request = try await wallet.requestNow(id),
-                  try candidates([request], allowances: paying).first?.usable.contains(where: { $0.record == record }) == true
+                  try candidates([request], allowances: paying).first?.usable.contains(where: { $0.record == record }) == true,
+                  await openRequest() != id
             else { return false }
-            return await openRequest() != id
+            // Last, as the user can delete the contact while the rest waits for the wallet.
+            return try await wallet.admits(peer: id.payee)
         } catch {
             let reason = PaykitWalletService.describe(error)
             Logger.warn("A covered request not checked again: \(reason)", context: Self.context)

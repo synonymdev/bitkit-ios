@@ -17,6 +17,13 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             deleted.insert(peer)
         }
 
+        private var deletedNext: Data?
+
+        /// The contact is deleted while the wallet is asked for the requests the next time.
+        func deleteDuringNextRequests(peer: Data) {
+            deletedNext = peer
+        }
+
         func admits(peer: Data) async throws -> Bool {
             !deleted.contains(peer)
         }
@@ -66,6 +73,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
 
         func requests() async throws -> OneTimeRequestList {
             defer { listRead() }
+            if let deletedNext {
+                delete(peer: deletedNext)
+                self.deletedNext = nil
+            }
             return OneTimeRequestList(entries: listed, leftOut: leftOut.requests)
         }
 
@@ -817,6 +828,24 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         XCTAssertEqual(payer.payments, [])
         let covered = await service.covered(among: [waiting])
         XCTAssertEqual(covered, .init())
+    }
+
+    func testAContactDeletedWhileTheRequestIsLookedAtAgainIsntPaid() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let contact = try peer().bytes
+        try await wallet.set(allowances: [allowance()])
+        // Asked for in a pass, and once more as the payment's turn comes.
+        let service = service(canPay: { _ in
+            await wallet.deleteDuringNextRequests(peer: contact)
+            return true
+        })
+        await service.afterReceive(wallet, isReconciled: true).value
+
+        try await read([request()], by: service)
+
+        let isAdmitted = try await wallet.admits(peer: contact)
+        XCTAssertFalse(isAdmitted)
+        XCTAssertEqual(payer.payments, [])
     }
 
     func testNothingIsPaidWhileThePaymentJournalCantBeRead() async throws {
