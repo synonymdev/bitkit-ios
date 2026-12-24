@@ -1352,6 +1352,42 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(offered.payable, [1, 2], "The review shows the next endpoint instead")
     }
 
+    /// The contact can still list it, as while its phone is off.
+    func testAnInvoiceAnotherPaymentPaidIsNotOffered() throws {
+        for (paidFor, paysFor) in [("other", "this"), (nil, "this"), ("other", nil), (nil, nil)] as [(String?, String?)] {
+            let invoice = EndpointCandidate(id: 0, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1")
+
+            XCTAssertEqual(try offered([invoice, candidate(1, p2wpkh)], paysFor: paysFor, after: .paid, of: paidFor), [1])
+            XCTAssertEqual(try offered([invoice], paysFor: paysFor, after: .paid, of: paidFor), [], "Then the contact can't be paid now")
+        }
+    }
+
+    func testAnInvoiceIsOfferedUnlessAnotherPaymentPaidIt() throws {
+        let candidates = [EndpointCandidate(id: 0, identifier: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1"), candidate(1, p2wpkh)]
+
+        XCTAssertEqual(try offered(candidates, paysFor: "this", after: .paid, of: "this"), [0, 1], "Its payment says it is paid")
+        for state in [PaykitMethodAttempt.State.submitting, .failed] {
+            XCTAssertEqual(try offered(candidates, paysFor: "this", after: state, of: "other"), [0, 1])
+        }
+        XCTAssertEqual(try offered(candidates, paysFor: "this", after: .paid, of: "other", hash: "hash-2"), [0, 1])
+    }
+
+    /// What the review of a payment for `paysFor` offers once an attempt for `other` at an invoice ended as `state`.
+    private func offered(
+        _ candidates: [EndpointCandidate], paysFor: String?, after state: PaykitMethodAttempt.State, of other: String?, hash: String? = nil
+    ) throws -> [UInt32] {
+        store = PaykitMemoryJournalStore([PaykitMethodAttempt(
+            attemptId: "attempt-1", endpoint: PaykitBitcoin.lightningBolt11, payload: "lnbcrt1", amountValue: "0.000015",
+            rail: .lightning, createdAtMs: 1, state: state, paysFor: other, paymentHash: (hash ?? preimageHash).uppercased()
+        )])
+        journal = PaykitMethodJournal(store: store)
+        rails = FakeRails(journal: journal)
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.balances = (1500, 1500)
+        rails.previewed = PaykitPreview(paysFor: paysFor)
+        return try method().selectEndpoints(candidates: candidates, requestedAmount: PaykitBitcoin.amount(sats: 1500)).payable
+    }
+
     func testBeforeTheAmountIsEnteredNoEndpointIsLeftOutForTheAmountsItTakes() throws {
         let bolt11 = PaykitBitcoin.lightningBolt11
         rails.balances = (1500, 1500)

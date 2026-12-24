@@ -556,7 +556,7 @@ actor PaykitRingSignIn {
             }
             switch returned {
             case .cancelled: return .ended(.cancelled, canStillSucceed: false)
-            case .refused: return .ended(.failed, canStillSucceed: false)
+            case .refused, .labelTaken: return .ended(.failed, canStillSucceed: false)
             case .failed: return .ended(.failed, canStillSucceed: true)
             case .sent:
                 limit = min(limit, calls.now().addingTimeInterval(Self.sentLimit))

@@ -1692,6 +1692,9 @@ struct AppScene: View {
             endPaymentRequestPreparation(preparation)
             if wasCurrent, destinations == nil {
                 obstacle?.toast(in: app)
+                if obstacle == .alreadyPaid || obstacle == .unavailable {
+                    PaykitWalletRequests.shared.foundEnded()
+                }
             }
         }
         return true

@@ -306,6 +306,13 @@ extension RecurringRequest {
         subscriptionState == .activeRecurring && !isUnavailable
     }
 
+    /// As it is once the user ended it.
+    var ended: RecurringRequest {
+        var request = self
+        request.status = wasAccepted ? .cancelled : .rejected
+        return request
+    }
+
     /// The latest time the user can have accepted it, for a record that doesn't tell when that was.
     func acceptedBy(_ now: Date) -> Date {
         periods.map(\.billingPeriod.startDate).min() ?? now
@@ -313,6 +320,13 @@ extension RecurringRequest {
 }
 
 extension OneTimeRequest {
+    /// As it is once the user declined it.
+    var ended: OneTimeRequest {
+        var request = self
+        request.status = .rejected
+        return request
+    }
+
     /// The last moment a payment of it may go out, in Unix milliseconds: the earlier of its expiry and its payment deadline.
     var payableUntilMs: UInt64? {
         [proposalExpiresAtMs, paymentDeadlineMs].compactMap(\.self).min()

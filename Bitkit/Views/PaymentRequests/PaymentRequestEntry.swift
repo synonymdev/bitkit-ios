@@ -221,6 +221,7 @@ enum PaymentRequestDisplay {
         case .contactUnchecked: "wallet__payment_request_identity_unconfirmed"
         case .mayBePaid: "wallet__payment_request_needs_check"
         case .walletPaused: "subscriptions__phone_paused_description"
+        case .alreadyPaid where isRequest: "subscriptions__allowance_request_already_paid"
         case .expired where isRequest: "wallet__payment_request_expired"
         case .unavailable where isRequest: "wallet__payment_request_unavailable"
         default: otherwise
@@ -302,6 +303,7 @@ enum PaymentRequestObstacle {
             self = .waitingForDetails
         case "identity_unconfirmed", "identity_unavailable", "dispatch_unavailable": self = .contactUnchecked
         case "may_be_paid", "may_be_paid_reconcile", "payment_in_progress", "being_handled_by_other_wallet": self = .mayBePaid
+        case "already_paid": self = .alreadyPaid
         case "deadline_passed", "payment_time_outside": self = .expired
         case "no_destination", "unsupported_endpoint", "transfer", "destination", "cancelled", "rejected", "not_found", "blocked",
              "counterparty_blocked":
