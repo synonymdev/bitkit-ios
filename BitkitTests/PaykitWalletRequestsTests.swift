@@ -2290,11 +2290,21 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.doubt = doubt
         }
 
+        private var unjudged: WalletError?
+
+        /// What Paykit still has to do before it judges any payment.
+        func set(unjudged: WalletError?) {
+            self.unjudged = unjudged
+        }
+
         /// As in Paykit, refused when nothing can be paid.
         private func preview(_ options: PaymentOptions) throws -> [ShownDestination] {
             asked.append(options)
             previews.append(plans.preview)
             hadPlan = hadPlan || plans.current != nil
+            if let unjudged {
+                throw unjudged
+            }
             if let doubt, !options.confirmedRefusals.contains(where: { $0 === doubt }) {
                 throw WalletError.NeedsUser(failure: PaykitFakeFailure(code: "may_be_paid", refusal: doubt))
             }
@@ -2379,6 +2389,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let requests = try await host.incomingRequests()
         let request = try XCTUnwrap(requests.first)
         XCTAssertEqual(request.status, .held)
+        _ = try await host.incomingRequests()
+        let asked = await destinations.asked.count
+        XCTAssertEqual(asked, 1, "The lists ask once until something changes")
         XCTAssertEqual(PaymentRequestEntry.incoming(request, needsCheck: false).actionable?.id, request.id, "The user can pay or dismiss it")
         let opening = await PaymentRequestPresenter.unshown([request], shown: [])
         XCTAssertTrue(opening.isEmpty, "It doesn't open by itself")
@@ -2393,9 +2406,36 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let confirmed = await wallet.payCalls.map(\.options.confirmedRefusals)
         XCTAssertEqual(confirmed.map(\.count), [1])
         XCTAssertTrue(confirmed.first?.first === since, "Paykit gets back exactly what it said")
-        _ = try await host.incomingRequests()
-        let asked = await destinations.asked.count
-        XCTAssertEqual(asked, 3, "The list asks once, the review twice")
+    }
+
+    /// Another app of the user's may have paid it, which Paykit knows only once it listed all records and reconciled them. Until then
+    /// it judges no payment.
+    func testARequestFromBeforeTheLossIsOfferedOnlyWhilePaykitSaysThatNothingElseIsInDoubt() async throws {
+        try await wallet.set(requests: [oneTime(payee: key(1).bytes, status: .mayBePaid)])
+        let destinations = FakeDestinations([destination("btc-regtest-p2wpkh")], plans: plans)
+        let host = host(destinations: destinations)
+        let unlisted = WalletError.RetryLater(failure: PaykitFakeFailure(code: "records_unlisted"))
+        let reconciling = WalletError.RetryLater(failure: PaykitFakeFailure(code: "client_not_now"))
+        var triedElsewhere = doubtSinceLoss()
+        triedElsewhere.otherAppFailed = ["a"]
+        let steps: [(name: String, unjudged: WalletError?, doubt: PriorPaymentDoubt, isOffered: Bool)] = [
+            ("not listed", unlisted, doubtSinceLoss(), false), ("not reconciled", reconciling, doubtSinceLoss(), false),
+            ("judged", nil, doubtSinceLoss(), true), ("lost once more", unlisted, doubtSinceLoss(), false),
+            ("judged again", nil, doubtSinceLoss(), true), ("tried by another app", nil, triedElsewhere, false),
+        ]
+        for step in steps {
+            await destinations.set(unjudged: step.unjudged)
+            await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: step.doubt)))
+            // As each read of the feed does.
+            PaykitWalletReads.shared.expire()
+
+            let requests = try await host.incomingRequests()
+            XCTAssertEqual(requests.map(\.status), [step.isOffered ? .held : .mayBePaid], step.name)
+            let byHand = try? await host.destinations(of: XCTUnwrap(requests.first))
+            XCTAssertEqual(byHand?.count, step.isOffered ? 1 : nil, step.name)
+        }
+        let confirmed = await destinations.asked.filter { !$0.confirmedRefusals.isEmpty }.count
+        XCTAssertEqual(confirmed, 2, "Only the two reviews that offered it")
     }
 
     func testOnlyARequestInDoubtForTheLossAloneIsOffered() async throws {
@@ -3450,6 +3490,39 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
             try await host.handleOutcomes([.paid(attemptId: "a1", proofMessageId: nil)], wallet: wallet)
             XCTAssertEqual(reopened.all(), [])
+        }
+    }
+
+    /// The method paid, and only Paykit's record of the payment contradicts itself.
+    @MainActor
+    func testAPaymentWithADivergentRecordIsNeitherOfferedNorFailedAlsoAfterARestart() async throws {
+        let payee = try key(1).bytes
+        let request = oneTime(payee: payee)
+        await wallet.set(requests: [request])
+        await wallet.set(payments: [paymentEntry("a1", of: request.id)], outcomes: [])
+        let outcome = PaymentOutcome.recordDivergent(attemptId: "a1", record: request.record)
+        await wallet.set(payResult: PaymentResult(decision: .outcome(outcome: outcome), publicFailures: []))
+        let checks = noChecks
+        defer { try? FileManager.default.removeItem(at: checks.url) }
+        let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { _ in })
+
+        let payment = try await host(effects: effects).pay(request.id, plan: lightningPlan)
+
+        XCTAssertEqual(payment.result, .outcome(outcome))
+        XCTAssertTrue(payment.result.mayHaveGoneOut)
+        for status in [OneTimeRequestStatus.open, .beingPaidHere, .mayBePaid, .divergent, .paid] {
+            await wallet.set(requests: [oneTime(payee: payee, status: status)])
+            PaykitWalletReads.shared.expire()
+            // What a relaunched app reads.
+            let model = PaymentRequestsModel(host: host(effects: effects), checks: PaykitPaymentChecks(url: checks.url))
+            await model.load()
+
+            let id = PaykitIncomingRequest.ID(request: request.id)
+            let entry = try XCTUnwrap(model.entry(.incoming(id)), "\(status)")
+            XCTAssertEqual(entry.statusText, t("wallet__payment_request_needs_check"), "\(status)")
+            XCTAssertEqual(model.active.map(\.id), [entry.id], "\(status)")
+            XCTAssertNil(model.actionable(entry), "\(status)")
+            XCTAssertEqual(model.obstacle(toPaying: id), .mayBePaid, "\(status)")
         }
     }
 

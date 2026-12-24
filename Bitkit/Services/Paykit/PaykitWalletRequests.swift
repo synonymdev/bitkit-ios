@@ -285,9 +285,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var lastRequests = PaykitLastListed<RequestId, OneTimeRequest>(id: \.id)
     private var lastSubscriptions = PaykitLastListed<RequestId, RecurringRequest>(id: \.id)
     private var lastPayments: [PaymentEntry] = []
-    /// The requests and periods that `lossWallet` said may be paid only since the server lost the account.
-    private var beforeLoss: Set<PaykitIncomingRequest.ID> = []
-    private weak var lossWallet: AnyObject?
+    /// The requests and periods that Paykit said may be paid only since the server lost the account, until something changes: news can
+    /// show that another app of the user's paid one, or that the server lost the account once more.
+    private var beforeLoss: (changes: Int, ids: Set<PaykitIncomingRequest.ID>) = (0, [])
     private let reads = PaykitWalletReads.shared
     /// Whether the sent requests changed since the screens were last told.
     private var areOrdersUntold = false
@@ -407,7 +407,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             var shown = PaykitIncomingRequest(request, payee: payee).shown(beingPaid: beingPaid)
             shown.awaitsAutomaticPayment = covered.waiting.contains(request.id)
             return covered.hidden.contains(request.id) ? shown.shownBeingPaidAutomatically() : shown
-        }, wallet)
+        })
         // As on Bitkit 3.2, nothing of a blocked contact stays listed once it is over here. Paykit doesn't mark what a restore
         // holds as blocked.
         func listed(_ requests: [PaykitIncomingRequest]) -> [PaykitIncomingRequest] {
@@ -415,7 +415,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
         await oneTimeRead(addingPaidEndpoints(listed(oneTime)))
         let subscriptions = try await recurring
-        let periods = try await offeringBeforeLoss(periods(of: subscriptions, wallet).map { $0.shown(beingPaid: beingPaid) }, wallet)
+        let periods = try await offeringBeforeLoss(periods(of: subscriptions, wallet).map { $0.shown(beingPaid: beingPaid) })
         let all = listed(periods + oneTime)
         // With a subscription the periods have just read them.
         if subscriptions.isEmpty, all.contains(where: { $0.status == .paid }) {
@@ -425,14 +425,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// The `requests` with those as payable that may be paid only since the server lost the account. Paykit tells that without
-    /// asking anybody.
-    private func offeringBeforeLoss(
-        _ requests: [PaykitIncomingRequest], _ wallet: PaykitRequestsWallet
-    ) async -> [PaykitIncomingRequest] {
+    /// asking anybody, once it has listed all records of the user's apps and reconciled them. Until then it refuses to, and refuses
+    /// the review and the payment alike.
+    private func offeringBeforeLoss(_ requests: [PaykitIncomingRequest]) async -> [PaykitIncomingRequest] {
         guard requests.contains(where: { $0.status == .mayBePaid }), let paidFor = ownPayments(), let payer = await destinationWallet()
         else { return requests }
         let unclear = requests.filter { $0.status == .mayBePaid && !paidFor.contains($0.id.journalKey) }
-        let known = lock.withLock { lossWallet === wallet as AnyObject ? beforeLoss : [] }
+        let changes = reads.changes
+        let known = lock.withLock { beforeLoss.changes == changes ? beforeLoss.ids : [] }
         // Asked for together, as the lists are.
         let offered = await withTaskGroup(of: PaykitIncomingRequest.ID?.self) { group in
             for request in unclear {
@@ -446,11 +446,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             return await group.reduce(into: Set()) { ids, id in id.map { _ = ids.insert($0) } }
         }
         lock.withLock {
-            if lossWallet !== wallet as AnyObject {
-                beforeLoss = []
-                lossWallet = wallet as AnyObject
+            if beforeLoss.changes < changes {
+                beforeLoss = (changes, offered)
+            } else if beforeLoss.changes == changes {
+                beforeLoss.ids.formUnion(offered)
             }
-            beforeLoss.formUnion(offered)
         }
         let beingPaid = requestsBeingPaid
         return requests.map { offered.contains($0.id) ? $0.shownFromBeforeLoss().shown(beingPaid: beingPaid) : $0 }
