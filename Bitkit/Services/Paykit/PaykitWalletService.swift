@@ -223,6 +223,15 @@ final class PaykitWalletService: Sendable {
         Self.feedWaker.wake()
     }
 
+    /// Whether `failure` kept the wallet closed only because a server couldn't be reached or has to be waited for.
+    static func couldNotReach(_ failure: Error) -> Bool {
+        switch failure {
+        case WalletError.RetryLater: true
+        case let WalletError.OutcomeUnknown(failure): failure.code() == "transport_no_answer"
+        default: BackupService.isTemporaryBackupFailure(failure)
+        }
+    }
+
     /// Whether `error` proves that the identity's signer removed this app: the one place that decides it. Only `app_removed`
     /// does. `dispatch_not_current` also comes from a Dispatch set back to an older state, `gone`, a stopped report and the
     /// event `Removed` from one that lost the identity, and `left` is this app's own leave.

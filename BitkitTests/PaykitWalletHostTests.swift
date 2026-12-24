@@ -5,6 +5,7 @@ import os
 import Paykit
 import SQLite3
 import SwiftUI
+import VssRustClientFfi
 import XCTest
 
 final class PaykitWalletStoreTests: XCTestCase {
@@ -2191,6 +2192,76 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         await lifecycle.shutdown()
         await lifecycle.start()
         XCTAssertEqual(restores.events.count, 2)
+    }
+
+    /// Lifecycles whose first opening fails, one for each of `failures`, with the openings each of them records.
+    private func startsThatFail(_ failures: [Error]) async -> [(failure: Error, openings: Recorder, lifecycle: PaykitWalletLifecycle<String>)] {
+        var starts: [(failure: Error, openings: Recorder, lifecycle: PaykitWalletLifecycle<String>)] = []
+        for failure in failures {
+            let openings = Recorder()
+            let lifecycle = PaykitWalletLifecycle<String>(operations: .init(
+                open: { attempt in
+                    let name = openings.opening(attempt)
+                    openings.record(name)
+                    guard name != "wallet1" else { throw failure }
+                    return name
+                },
+                close: { _ in },
+                feed: { _, _ in },
+                removeStore: {}
+            ))
+            let answer = await lifecycle.start()
+            XCTAssertNotNil(answer, "Whoever starts it learns at once that the wallet stays closed")
+            starts.append((failure, openings, lifecycle))
+        }
+        return starts
+    }
+
+    func testAStartThatCouldntReachSomethingIsMadeAgainByItself() async {
+        let starts = await startsThatFail([
+            WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
+            PubkyError.Transport(reason: "offline"),
+            VssError.ConnectionError(errorDetails: "offline"),
+        ])
+
+        for (failure, _, lifecycle) in starts {
+            await waitUntil { await lifecycle.wallet != nil }
+            let wallet = await lifecycle.wallet
+            XCTAssertEqual(wallet, "wallet2", "\(failure)")
+            XCTAssertFalse(lifecycle.isAway)
+            await lifecycle.shutdown()
+        }
+    }
+
+    func testAStartThatIsRefusedForGoodIsNotMadeAgainByItself() async throws {
+        let starts = await startsThatFail([
+            WalletError.UpdateRequired,
+            WalletError.NotSigner,
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "certificate_refused")),
+            WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")),
+            WalletError.Storage(failure: .Corrupt),
+            WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "invalid_response")),
+        ])
+        try await Task.sleep(for: .milliseconds(1500))
+
+        for (failure, openings, lifecycle) in starts {
+            XCTAssertEqual(openings.events, ["wallet1"], "\(failure)")
+            await lifecycle.start()
+            let wallet = await lifecycle.wallet
+            XCTAssertEqual(wallet, "wallet2", "The next start still opens it")
+            await lifecycle.shutdown()
+        }
+    }
+
+    func testAFailedStartIsNotMadeAgainByItselfOffScreenOrAfterASignOut() async throws {
+        let offline = PubkyError.Transport(reason: "offline")
+        let starts = await startsThatFail([offline, offline])
+        await starts[0].lifecycle.pause()
+        await starts[1].lifecycle.shutdown(identityLeaves: true)
+        try await Task.sleep(for: .milliseconds(1500))
+
+        XCTAssertEqual(starts.map(\.openings.events), [["wallet1"], ["wallet1"]])
     }
 
     // MARK: In the background

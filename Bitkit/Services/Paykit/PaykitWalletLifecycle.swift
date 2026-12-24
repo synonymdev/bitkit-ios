@@ -67,7 +67,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
     private var isPaused = false
     private var waitingForReturn: [CheckedContinuation<Void, Never>] = []
     private let away = OSAllocatedUnfairLock(initialState: false)
-    /// Opens the wallet again after a return, and tries again while that fails.
+    /// Opens the wallet again after a return or a start that failed, and tries again while that fails.
     private var reopening: Task<Void, Never>?
     private var isOpening = false
     private var waitingForOpening: [CheckedContinuation<Void, Never>] = []
@@ -78,6 +78,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
 
     /// Answers with what kept the wallet closed, which is logged already: nil when it is open, when there is nothing to open,
     /// or when a shutdown or wipe overtook the start. In the background it opens nothing and answers only after the return.
+    /// One that couldn't reach something is made again by itself, as nothing else may tell once that can be reached.
     @discardableResult
     func start() async -> Error? {
         var attempt = currentAttempt()
@@ -88,6 +89,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             do {
                 try await run(.open(attempt))
             } catch {
+                if attempt.isCurrent, reopening == nil, PaykitWalletService.couldNotReach(error) {
+                    reopening = Task { await reopen(after: error) }
+                }
                 return error
             }
             guard let next = attempt.next else { return nil }
@@ -168,10 +172,27 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         }
     }
 
-    private func reopen() async {
+    /// After a return it tries again unless another installation signs, after a start only while something can't be reached.
+    private func reopen(after failure: Error? = nil) async {
+        defer {
+            if !Task.isCancelled {
+                reopening = nil
+            }
+        }
         let start = ContinuousClock.now
         var pause = Duration.seconds(1)
-        while !Task.isCancelled, isAway {
+        var failure = failure
+        while !Task.isCancelled {
+            if let failure {
+                let triesAgain = isAway ? !PaykitWalletService.isManagedElsewhere(failure) : PaykitWalletService.couldNotReach(failure)
+                guard triesAgain else {
+                    staysClosed()
+                    return
+                }
+                try? await Task.sleep(for: pause)
+                pause = min(pause * 2, Self.longestRetryPause)
+                guard !Task.isCancelled else { return }
+            }
             do {
                 try await run(.open(currentAttempt()))
                 if wallet != nil {
@@ -179,12 +200,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
                 }
                 return
             } catch {
-                guard !PaykitWalletService.isManagedElsewhere(error) else {
-                    staysClosed()
-                    return
-                }
-                try? await Task.sleep(for: pause)
-                pause = min(pause * 2, Self.longestRetryPause)
+                failure = error
             }
         }
     }
