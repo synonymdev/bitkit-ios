@@ -79,6 +79,8 @@ struct PaykitMethodAttempt: Codable, Equatable {
     var nodeRecordMsBefore: UInt64?
     /// The rail that admitted this attempt's send, saved just before the send goes out on it.
     var lightningSentOn: PaykitLightningRail?
+    /// Whether an on-chain attempt's rail was asked to send it, saved right before; nil in one an older version began.
+    var isOnchainSendAsked: Bool?
     /// Why the attempt failed.
     var failureReason: String?
 
