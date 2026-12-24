@@ -46,6 +46,8 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
 
     func contacts() async throws -> [PaykitContactEntry] {
         let wallet = try await openWallet()
+        // The Dispatch answers this one, and the request lists need nothing from it.
+        await PaykitScreenReads.shared.areDone()
         let changes = await lists.contactChanges
         let entries = try await Self.contacts(in: wallet.allowList())
         await lists.contactsRead(entries, of: wallet, asOf: changes)

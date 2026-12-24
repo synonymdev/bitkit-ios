@@ -1546,12 +1546,8 @@ struct AppScene: View {
 
     /// Presents a payable request nothing showed yet, with no sheet open, at each trigger: a session change, the scene
     /// coming to the foreground, the main view coming up, as after an unlock, a feed read, a new request in the list or a
-    /// sheet closing. A session with no read under its identity yet wakes the feed, so that read comes at once and presents.
-    /// Everything is read again after the wallet answers.
+    /// sheet closing. Everything is read again after the wallet answers.
     private func presentIfReady() {
-        if let session = pubkyProfile.automaticPaykitSession {
-            PaykitWalletService.sessionActivated(identity: session.publicKey)
-        }
         guard PaykitSubscriptionReminders.Tap.shared.due == nil else {
             Task { await openDueSubscriptionPayment() }
             return

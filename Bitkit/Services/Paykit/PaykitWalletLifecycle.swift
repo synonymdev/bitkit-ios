@@ -19,7 +19,7 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         /// Runs while the wallet is open; the attempt it opened in ends once a shutdown or wipe begins.
         var feed: @Sendable (Wallet, PaykitOpenAttempt) async -> Void
         var removeStore: @Sendable () throws -> Void
-        /// Called once a start's wallet is open and current.
+        /// Called once a start's wallet is open and current, before its feed runs, which lets the lists read first.
         var opened: @Sendable () -> Void = {}
         /// Awaited when a start finds nothing to open: Paykit is off, nobody is signed in, or another installation signs for
         /// the identity.
@@ -129,6 +129,20 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         attempt?.end(identityLeaves: identityLeaves, appLeaves: appLeaves)
         attempt = nil
         try await run(.close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, installed, then: body))
+    }
+
+    /// Runs `check` beside the open wallet, and shuts it down with what that throws, unless it was closed meanwhile.
+    func check(_ check: @Sendable () async throws -> Void) async -> Error? {
+        guard wallet != nil, let opened = walletAttempt else { return nil }
+        do {
+            try await check()
+            return nil
+        } catch {
+            guard opened.isCurrent else { return nil }
+            Logger.warn("Paykit wallet closes: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")
+            await shutdown()
+            return error
+        }
     }
 
     /// Shuts down, then deletes the store; throws when it could not be deleted.
@@ -299,9 +313,9 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
             wallet = opened
             walletAttempt = attempt
             comesBack(false)
+            operations.opened()
             let feed = operations.feed
             feedTask = Task.detached { await feed(opened, attempt) }
-            operations.opened()
         } catch {
             guard attempt.isCurrent else { return }
             Logger.error("Paykit wallet did not open: \(PaykitWalletService.describe(error))", context: "PaykitWalletService")

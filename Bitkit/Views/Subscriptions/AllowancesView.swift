@@ -292,7 +292,7 @@ struct AllowanceCounterpartyAvatar: View {
     let size: CGFloat
 
     var body: some View {
-        if let contact = contactsManager.contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, counterparty) }) {
+        if let contact = contactsManager.shownContact(counterparty) {
             PubkyContactAvatar(contact: contact, size: size)
         } else {
             ContactAvatarLetter(source: counterparty, size: size)

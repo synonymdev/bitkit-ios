@@ -33,6 +33,43 @@ final class ContactsManagerTests: XCTestCase {
         XCTAssertEqual(manager.contacts.map(\.displayName), ["Alice", placeholderName(bobKey)], "A failed lookup keeps the placeholder")
     }
 
+    /// The wallet lists its requests before the session is there, and for as long as there is no connection.
+    func testTheOpenWalletsContactsShowAsLastSeenUntilTheyAreListed() async throws {
+        let host = FakeContactsHost(saved: [aliceKey, bobKey])
+        let image = "pubky://alice/image"
+        let aliceKey = aliceKey
+        let first = makeManager(host: host, fetch: {
+            $0 == aliceKey ? .forDisplay(publicKey: $0, name: "Alice", imageUrl: image) : nil
+        })
+        try await first.loadContacts(for: ownerKey)
+        await first.waitForProfileRefreshForTesting()
+        XCTAssertEqual(first.shownContact(aliceKey)?.look, .init(name: "Alice", imageUrl: image))
+
+        let openWallet = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let next = makeManager(
+            host: FakeContactsHost(saved: [bobKey]), fetch: { _ in nil }, openWalletIdentity: { openWallet.withLock { $0 } }
+        )
+        XCTAssertNil(next.shownContact(aliceKey), "No wallet is open")
+        openWallet.withLock { $0 = carolKey }
+        XCTAssertNil(next.shownContact(aliceKey), "Another identity's wallet")
+        openWallet.withLock { $0 = ownerKey }
+        XCTAssertEqual(next.shownContact(aliceKey)?.look, .init(name: "Alice", imageUrl: image))
+        XCTAssertEqual(next.shownContact(String(aliceKey.dropFirst("pubky".count)))?.displayName, "Alice")
+        XCTAssertEqual(next.shownName(bobKey), placeholderName(bobKey))
+        XCTAssertNil(next.shownContact(carolKey))
+        XCTAssertEqual(next.contacts, [], "Nobody is signed in yet")
+
+        try await next.loadContacts(for: ownerKey)
+        XCTAssertNil(next.shownContact(aliceKey), "The wallet's list counts once it is there")
+
+        RememberedContacts().save(first.contacts, of: ownerKey)
+        next.reset()
+        XCTAssertEqual(next.shownContact(aliceKey)?.displayName, "Alice")
+        UserDefaults.standard.removeObject(forKey: RememberedContacts.key)
+        next.reset()
+        XCTAssertNil(next.shownContact(aliceKey), "A sign-out forgot them")
+    }
+
     func testAContactShowsTheLastNameSeenUntilItsProfileIsRead() async throws {
         let host = FakeContactsHost(saved: [aliceKey])
         let first = makeManager(host: host, lookups: HeldProfileLookups(profiles: [aliceKey: "Alice"]))
@@ -2158,6 +2195,7 @@ final class ContactsManagerTests: XCTestCase {
         clock: TestClock = TestClock(),
         identity: String = ownerKey,
         walletStarts: PaykitWalletStarts? = nil,
+        openWalletIdentity: @escaping () -> String? = { nil },
         signIn: TestSignIn? = nil,
         isPaykitUIEnabled: @escaping () -> Bool = { false },
         contactPhotos: ContactPhotos = .shared
@@ -2174,6 +2212,7 @@ final class ContactsManagerTests: XCTestCase {
             shopContactImporter: ShopContactImporter(listPage: { _, _, _ in [] }, fetchFile: { _, _ in Data() }, saveContacts: { _, _, _ in false }),
             legacyPaykitImport: LegacyPaykitImport(saved: PaykitWalletBackupStore(load: { nil }, save: { _ in })),
             walletStarts: walletStarts ?? PaykitWalletStarts(),
+            openWalletIdentity: openWalletIdentity,
             currentSignIn: { signIn.current },
             isPaykitUIEnabled: isPaykitUIEnabled
         )

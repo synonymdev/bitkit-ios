@@ -358,7 +358,7 @@ struct SubscriptionProposalSentView: View {
     @State var subscription: PaykitSubscription
 
     private var contact: PubkyContact? {
-        contactsManager.contacts.first { PubkyPublicKeyFormat.matches($0.publicKey, subscription.counterparty) }
+        contactsManager.shownContact(subscription.counterparty)
     }
 
     var body: some View {
