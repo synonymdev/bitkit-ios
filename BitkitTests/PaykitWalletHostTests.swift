@@ -3681,6 +3681,27 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual(try orders.load().map(\.status), [.requested])
     }
 
+    /// The limit for what a sign-out sends can end the rest.
+    func testASignOutKeepsWhatItDeliveredBeforeTheRestIsSent() async throws {
+        try isolatePaykitStorage()
+        let orders = PaykitSentRequestFile.live
+        try orders.save([PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1]), msgId: "m1"
+        )])
+        let wallet = FeedWallet()
+        wallet.delivery.withLock { $0 = .accepted(acceptedAtMs: 1) }
+        wallet.leftToSend.withLock { $0 = 1 }
+        wallet.holdsLastFlush = true
+
+        let leaving = Task { await PaykitWalletService.operations.identityLeaves(wallet) }
+        try await waitUntil { (try? orders.load().map(\.status)) == [.requested] }
+        wallet.releaseFlushes()
+        await leaving.value
+
+        XCTAssertEqual(wallet.flushCount, 2)
+    }
+
     func testAReceiptAPassDeliversNoLongerShowsAsBeingSent() async throws {
         try isolatePaykitStorage()
         let orders = PaykitSentRequestFile.live
@@ -4615,6 +4636,8 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
 
     /// Whether each flush lasts until `releaseFlushes`.
     var holdsFlushes = false
+    /// Whether the one that sends the last does.
+    var holdsLastFlush = false
     /// Whether what the screens read waits for `releaseReads`.
     var holdsReads = false
     let calls = OSAllocatedUnfairLock(initialState: [String]())
@@ -4800,7 +4823,7 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     override func flush() async throws -> Bool {
         flushes.withLock { $0 += 1 }
         calls.withLock { $0.append("flush") }
-        if holdsFlushes {
+        if holdsFlushes || holdsLastFlush && leftToSend.withLock({ $0 }) == 0 {
             await Task { [flushEnds] in for await _ in flushEnds.stream {} }.value
         }
         if let flushError {

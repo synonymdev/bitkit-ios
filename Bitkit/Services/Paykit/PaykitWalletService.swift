@@ -682,8 +682,10 @@ final class PaykitWalletService: Sendable {
             // Before the wallet closes, so no approval goes on for the pubky while its lists are taken back.
             openSigningWallet.withLock { $0 }?.close()
             _ = await withDeadline(listWithdrawalLimit) {
-                await PaykitContactLists.shared.withdrawAll(wallet)
-                await PaykitWalletRequests.shared.followDeliveries(wallet)
+                let followDeliveries = { @Sendable in await PaykitWalletRequests.shared.followDeliveries(wallet) }
+                // The limit can end the rest.
+                await PaykitContactLists.shared.withdrawAll(wallet, partSent: followDeliveries)
+                await followDeliveries()
             }
         },
         leaving: {
