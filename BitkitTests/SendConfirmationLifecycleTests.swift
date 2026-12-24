@@ -1161,6 +1161,46 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
     }
 
+    func testARefusedPaymentLeavesNoContactForItsInvoice() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
+        let settings = SettingsViewModel.shared
+        let pinEnabled = settings.pinEnabled
+        addTeardownBlock { @MainActor in settings.pinEnabled = pinEnabled }
+        settings.pinEnabled = false
+        settings.coinSelectionMethod = .autopilot
+        let suite = "SendConfirmationLifecycleTests.\(UUID().uuidString)"
+        let (contacts, defaults) = try (ActivityService.sentPaymentContacts, XCTUnwrap(UserDefaults(suiteName: suite)))
+        ActivityService.sentPaymentContacts = SentPaymentContacts(defaults: defaults)
+        addTeardownBlock {
+            ActivityService.sentPaymentContacts = contacts
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let hash = Data(repeating: 9, count: 32)
+        // The invoice asks for 6,007 sats, so a payment of 2,000 is refused.
+        for (sats, contact) in [(UInt64(2000), String?.none), (6007, "pubkytest")] {
+            let app = AppViewModel(sheetViewModel: SheetViewModel(), navigationViewModel: NavigationViewModel())
+            let (wallet, sheets, setup) = (ControlledSendWallet(operation: .fee), SheetViewModel(), SendConfirmationTestSetup())
+            sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
+            app.scannedLightningInvoice = LightningInvoice(
+                bolt11: "test-invoice", paymentHash: hash, amountSatoshis: 6007, timestampSeconds: 0, expirySeconds: 0,
+                isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+            )
+            app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkytest", isInitialSubscriptionPayment: true)
+            app.selectedWalletToPayFrom = .lightning
+            (wallet.sendAmountSats, wallet.selectedFeeRateSatsPerVByte) = (sats, 2)
+            (wallet.totalLightningSats, wallet.totalOnchainSats) = (1_000_000, 1_000_000)
+            setup.isPending = false
+            var path: [SendRoute] = []
+            let window = host(app: app, wallet: wallet, sheets: sheets, path: Binding(get: { path }, set: { path = $0 }), setup: setup)
+            defer { close(window) }
+
+            await eventually("the payment of \(sats) sats ends") { setup.endedRuns == 1 }
+            XCTAssertEqual(wallet.payments, contact == nil ? [] : ["test-invoice 6007"])
+            XCTAssertEqual(ActivityService.sentPaymentContacts.contact(forPaymentHash: hash.hex), contact)
+        }
+    }
+
     private func assertALinkWaitsForItsOwnSwipe(isBeingDecodedAtTheSwipe: Bool) async throws {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -1286,7 +1326,12 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                     set: { navigation?.flow.isAmountReviewRequired = $0 }
                 ),
                 amountIsRoot: navigation?.flow.rootOverride == .amount,
-                isSetupPending: isSetupPending
+                isSetupPending: isSetupPending,
+                onRunChange: { isRunning in
+                    if !isRunning {
+                        setup?.endedRuns += 1
+                    }
+                }
             )
         }
         let confirmation = SetupObservingConfirmation(setup: setup, makeConfirmation: makeConfirmation)
@@ -1440,6 +1485,7 @@ private final class SendConfirmationTestSetup {
     /// Whether the payment task was cancelled at each PIN request.
     var pinChecks: [Bool] = []
     var answerPin: () async -> Bool = { false }
+    @ObservationIgnored var endedRuns = 0
 }
 
 private struct SendConfirmationNavigationHost<Content: View>: View {
@@ -1617,6 +1663,7 @@ private final class ControlledSendWallet: WalletViewModel {
         afterListening: (@MainActor (String) -> Void)? = nil,
         onTimeout: (@MainActor (String) -> Void)? = nil
     ) async throws -> SettledLightningPayment {
+        try await recheckBeforeSubmission()
         payments.append("\(bolt11) \(sendAmountSats ?? 0)")
         throw CancellationError()
     }

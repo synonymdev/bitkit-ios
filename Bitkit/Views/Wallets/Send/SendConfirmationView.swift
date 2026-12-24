@@ -1988,13 +1988,14 @@ struct SendConfirmationView: View {
         defer { PaykitPaymentActivity.shared.end(paymentActivity) }
         isSubmittingPayment = true
         defer { isSubmittingPayment = false }
+        let paymentTerms = app.paykitPaymentTerms
         let context = app.contactPaymentContext
         let request = context?.incomingPaymentRequest
         var proofRequest: SparkContactWithdrawal.PaykitRequest?
         var markProofStarted: (() async throws -> Void)?
         do {
             // The selected conversion quote's expiry bounds the send too, as on a direct send.
-            let paymentDeadline = try request?.submissionDeadline(quoteId: app.paykitPaymentTerms?.quoteId)
+            let paymentDeadline = try request?.submissionDeadline(quoteId: paymentTerms?.quoteId)
             if let request {
                 guard let privateContext = context?.privatePaymentContext else { throw PaykitPaymentRequestError.requestUnavailable }
                 let identity = try await PaykitRouteService.startLegRequestProof(
@@ -2004,7 +2005,7 @@ struct SendConfirmationView: View {
                             paymentAppId: privateContext.paymentAppId(for: leg.endpoint.methodId),
                             paymentEndpointIdentifier: leg.endpoint.methodId,
                             kind: .onchain,
-                            paymentTerms: app.paykitPaymentTerms
+                            paymentTerms: paymentTerms
                         )
                     },
                     prepareRequest: { try await prepareIncomingPaymentRequest() },
@@ -2120,7 +2121,13 @@ struct SendConfirmationView: View {
         defer { PaykitPaymentActivity.shared.end(paymentActivity) }
         isSubmittingPayment = true
         defer { isSubmittingPayment = false }
+        // What is paid is read before the first wait, as a link opened meanwhile replaces it.
         let generation = app.sendStateGeneration
+        let walletType = app.selectedWalletToPayFrom
+        let lightningInvoice = walletType == .lightning ? app.scannedLightningInvoice : nil
+        let onchainInvoice = walletType == .onchain ? app.scannedOnchainInvoice : nil
+        let reviewedAmount = wallet.sendAmountSats
+        let paymentTerms = app.paykitPaymentTerms
         var createdMetadataPaymentId: String? = nil
         let contactPaymentContext = app.contactPaymentContext
         let contactPublicKey = contactPaymentContext?.publicKey
@@ -2148,7 +2155,7 @@ struct SendConfirmationView: View {
                     paymentAppId: paymentAppId,
                     paymentEndpointIdentifier: proof.endpointIdentifier,
                     kind: proof.kind,
-                    paymentTerms: app.paykitPaymentTerms
+                    paymentTerms: paymentTerms
                 )
                 preparedPaymentProof = (proof.endpointIdentifier, proof.kind, paymentAppId)
                 if proof.kind == .onchain {
@@ -2168,18 +2175,17 @@ struct SendConfirmationView: View {
             }
 
             if let incomingPaymentRequest, let preparedPaymentProof {
-                let lightningPaymentHash = app.selectedWalletToPayFrom == .lightning ? app.scannedLightningInvoice?.paymentHash.hex : nil
                 manualAllowanceAttemptId = try await PaykitAllowanceExecutor.shared.beginManualPayment(
                     incomingPaymentRequest,
                     paymentEndpointIdentifier: preparedPaymentProof.endpointIdentifier,
-                    paymentHash: lightningPaymentHash
+                    paymentHash: lightningInvoice?.paymentHash.hex
                 )
             }
             // The preparation above waits, and a link opened meanwhile would be paid in the request's place.
             try app.ensurePaysReviewed(of: generation)
 
-            if app.selectedWalletToPayFrom == .lightning, let invoice = app.scannedLightningInvoice {
-                let amount = wallet.sendAmountSats ?? invoice.amountSatoshis
+            if let invoice = lightningInvoice {
+                let amount = reviewedAmount ?? invoice.amountSatoshis
                 // Set the amount for other screens
                 wallet.sendAmountSats = amount
 
@@ -2196,10 +2202,6 @@ struct SendConfirmationView: View {
                 }
                 createdMetadataPaymentId = paymentHash
                 await createPreActivityMetadata(paymentId: paymentHash, paymentHash: paymentHash)
-                // Kept before the payment goes out, so a send recorded after the app was killed still names its contact.
-                if let contactPublicKey {
-                    ActivityService.sentPaymentContacts.remember(contactPublicKey, forPaymentHash: paymentHash)
-                }
 
                 // Perform the Lightning payment (10s timeout → navigate to pending for hold invoices)
                 // For invoices with a built-in amount, pass sats: nil so LDK uses the invoice's
@@ -2224,8 +2226,14 @@ struct SendConfirmationView: View {
                         try await wallet.sendWithTimeout(
                             bolt11: invoice.bolt11,
                             sats: paymentSats,
-                            paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: app.paykitPaymentTerms?.quoteId),
-                            recheckBeforeSubmission: recheckBeforeSubmission,
+                            paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: paymentTerms?.quoteId),
+                            recheckBeforeSubmission: {
+                                try await recheckBeforeSubmission()
+                                // Kept before the payment goes out, so a send recorded after the app was killed still names its contact.
+                                if let contactPublicKey {
+                                    ActivityService.sentPaymentContacts.remember(contactPublicKey, forPaymentHash: paymentHash)
+                                }
+                            },
                             afterListening: { _ in lightningPaymentSubmitted = true },
                             onTimeout: { timedOutHash in
                                 app.addPendingPaymentHash(timedOutHash, contactPaymentContext: contactPaymentContext)
@@ -2275,8 +2283,8 @@ struct SendConfirmationView: View {
                         throw error
                     }
                 }
-            } else if app.selectedWalletToPayFrom == .onchain, let invoice = app.scannedOnchainInvoice {
-                let amount = wallet.sendAmountSats ?? invoice.amountSatoshis
+            } else if let invoice = onchainInvoice {
+                let amount = reviewedAmount ?? invoice.amountSatoshis
                 wallet.sendAmountSats = amount
                 let reapproval = feeReapproval.flatMap {
                     $0.covers(address: invoice.address, amountSats: amount, feeRate: wallet.selectedFeeRateSatsPerVByte, utxos: wallet.selectedUtxos)
@@ -2335,7 +2343,7 @@ struct SendConfirmationView: View {
                             ),
                             reviewedMiningFeeSats: reviewedFeeSats,
                             reapprovedCandidateTxid: reapproval?.candidateTxid,
-                            paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: app.paykitPaymentTerms?.quoteId),
+                            paymentDeadline: incomingPaymentRequest?.submissionDeadline(quoteId: paymentTerms?.quoteId),
                             beforeBroadcastAttempt: beforeBroadcastAttempt,
                             onPreDispatchFailure: { _ in
                                 guard let incomingPaymentRequest else { return }
@@ -2442,7 +2450,7 @@ struct SendConfirmationView: View {
         } catch {
             if let incomingPaymentRequest {
                 privatePaymentListOutcome = Self.privatePaymentListOutcomeAfterFailure(
-                    currentOutcome: privatePaymentListOutcome, walletType: app.selectedWalletToPayFrom,
+                    currentOutcome: privatePaymentListOutcome, walletType: walletType,
                     onchainPaymentStarted: onchainPaymentStarted, error: error
                 )
                 if onchainPaymentStarted, privatePaymentListOutcome == .definitePreBroadcastFailure {
@@ -2546,7 +2554,7 @@ struct SendConfirmationView: View {
                 error: error,
                 retryRoute: .confirm,
                 routingCacheResetAttempted: routingCacheResetAttempted,
-                paymentRequest: app.selectedWalletToPayFrom == .lightning ? app.scannedLightningInvoice?.bolt11 : nil,
+                paymentRequest: lightningInvoice?.bolt11,
                 contactPaymentContext: contactPaymentContext
             )))
         }
