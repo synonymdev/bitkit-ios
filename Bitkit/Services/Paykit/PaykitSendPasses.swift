@@ -1,38 +1,85 @@
 import Foundation
 
-/// The passes over what waits to be sent to contacts, beside the feed and what the user does, so neither waits for one: looking up
-/// contacts who can't be reached takes seconds each.
+/// The passes over what waits to be sent to contacts, beside the feed and what the user does, so neither waits for one. Looking up
+/// contacts who can't be reached takes seconds each, so a pass starts only when something can have changed what goes out, and else
+/// after pauses that grow.
 final class PaykitSendPasses: @unchecked Sendable {
+    enum Start {
+        case asked, pauseOver
+    }
+
+    private static let firstPause: Duration = .seconds(60)
+    private static let longestPause: Duration = .seconds(5 * 60)
+
     let screenReads: PaykitScreenReads
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let lock = NSLock()
-    private var asked: AsyncStream<Void>.Continuation?
+    private var starts: AsyncStream<Start>.Continuation?
+    /// Where the last read of the feed ended. Nil when the next one asks for a pass wherever it ends.
+    private var lastRead: PaykitStoreBackup.Cursor?
 
-    init(screenReads: PaykitScreenReads = .shared) {
+    init(
+        screenReads: PaykitScreenReads = .shared,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.screenReads = screenReads
+        self.sleep = sleep
     }
 
-    /// Begins to take what `ask` asks for; `run` goes by it.
-    func start() -> AsyncStream<Void> {
+    /// Begins to take what asks for a pass; `run` goes by it.
+    func start() -> AsyncStream<Start> {
         // A pass tries all that is queued as it starts, so what is asked for during one needs only one more.
-        let (asks, asked) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        lock.withLock { self.asked = asked }
-        return asks
+        let (passes, starts) = AsyncStream<Start>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        lock.withLock {
+            self.starts = starts
+            lastRead = nil
+        }
+        return passes
     }
 
-    /// Runs one pass after the other, each when asked for, until the task is cancelled.
-    func run(_ asks: AsyncStream<Void>, _ flush: () async -> Void) async {
-        for await _ in asks {
+    /// Runs one pass after the other, each when asked for or after a pause, until the task is cancelled.
+    func run(_ passes: AsyncStream<Start>, _ flush: () async -> Void) async {
+        var pause = Self.firstPause
+        var timer: Task<Void, Never>?
+        defer { timer?.cancel() }
+        for await start in passes {
+            timer?.cancel()
+            pause = start == .asked ? Self.firstPause : min(pause * 2, Self.longestPause)
             // A flush holds the wallet, and what changed would show only after it.
             await screenReads.areDone()
             guard !Task.isCancelled else { return }
             await flush()
             guard !Task.isCancelled else { return }
+            timer = Task { [sleep, pause] in
+                guard await (try? sleep(pause)) != nil, !Task.isCancelled else { return }
+                self.start(.pauseOver)
+            }
         }
     }
 
     /// Has all that waits go out once no other pass runs. Nothing happens while no wallet follows its feed.
     func ask() {
-        lock.withLock { asked }?.yield()
+        start(.asked)
+    }
+
+    /// The feed was read up to `cursor`. What it brought can let a message go out, or left one to send.
+    func feedWasRead(to cursor: PaykitStoreBackup.Cursor) {
+        let previous = lock.withLock {
+            defer { lastRead = cursor }
+            return lastRead
+        }
+        if previous != cursor {
+            ask()
+        }
+    }
+
+    /// Something can only go out after the next read of the feed, or the last one failed.
+    func askAfterRead() {
+        lock.withLock { lastRead = nil }
+    }
+
+    private func start(_ start: Start) {
+        lock.withLock { starts }?.yield(start)
     }
 }
 

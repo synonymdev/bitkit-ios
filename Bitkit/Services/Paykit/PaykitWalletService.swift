@@ -340,8 +340,14 @@ final class PaykitWalletService: Sendable {
 
     func openAfterBackground() async {
         // Also for a wallet that stayed open.
-        PaykitPaymentResumes.shared.returned()
+        Self.returned()
         await lifecycle.resume()
+    }
+
+    /// The app came back to the front or online, where payments may have ended meanwhile and contacts can be reached again.
+    static func returned() {
+        PaykitPaymentResumes.shared.returned()
+        sendPasses.ask()
     }
 
     /// Whether `failure` kept the wallet closed because another installation signs for the identity, or removed this app. Paykit
@@ -1285,6 +1291,7 @@ final class PaykitWalletService: Sendable {
     static func callEnded(_ error: Error? = nil, isRepeated: Bool = false) {
         if let error {
             guard leavesMessage(error) else { return }
+            sendPasses.askAfterRead()
             if !isRepeated {
                 feedWaker.wake()
             }
@@ -1370,6 +1377,8 @@ final class PaykitWalletService: Sendable {
                     if !hasReconciled {
                         let finish = await finishReconciliation(wallet)
                         guard !Task.isCancelled else { return }
+                        // It only queues what it has for contacts, also when it isn't over yet.
+                        passes.askAfterRead()
                         switch finish {
                         case .done:
                             hasReconciled = true
@@ -1405,7 +1414,8 @@ final class PaykitWalletService: Sendable {
                 // An alarm raised while the app was closed, or by an `AccountEvent.alarm` this read handed over.
                 await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
                 guard !Task.isCancelled else { return }
-                passes.ask()
+                let cursor = PaykitStoreBackup.Cursor(generation: report.generation, sequence: report.sequence)
+                passes.feedWasRead(to: cursor)
                 if step == .readAgain {
                     // A listing that failed reports the same as one with more to read, so it isn't retried at once.
                     if !report.more {
@@ -1419,9 +1429,7 @@ final class PaykitWalletService: Sendable {
                     continue
                 }
                 guard !Task.isCancelled else { return }
-                try await PaykitStoreBackups.shared.received(
-                    wallet, cursor: .init(generation: report.generation, sequence: report.sequence)
-                )
+                try await PaykitStoreBackups.shared.received(wallet, cursor: cursor)
                 switch try await feedWaker.wait({ try await wallet.feedWait(seconds: feedWaitSeconds) }) {
                 case nil, .ready, .quiet, .readNow:
                     continue
@@ -1431,6 +1439,7 @@ final class PaykitWalletService: Sendable {
             } catch {
                 guard !Task.isCancelled, !PaykitWalletPause.shared.isTold(by: error) else { return }
                 Logger.warn("Paykit feed failed: \(describe(error))", context: context)
+                passes.askAfterRead()
                 if isRemoved(error), await removalEndsFeed(of: wallet) {
                     return
                 }
