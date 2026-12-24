@@ -28,6 +28,7 @@ final class PaykitContactListsTests: XCTestCase {
 
     private actor FakeWallet: PaykitListsWallet {
         private let ownIdentity: Data
+        private let ownAppId: Data
         private var kept: [Data]
         private var denied: [Data] = []
         private var waiting: [ListWaitingForEndpoints] = []
@@ -42,8 +43,9 @@ final class PaykitContactListsTests: XCTestCase {
         private(set) var published: [Published] = []
         private(set) var withdrawn: [Data] = []
 
-        init(identity: Data, contacts: [Data]) {
+        init(identity: Data, appId: Data = Data([1]), contacts: [Data]) {
             ownIdentity = identity
+            ownAppId = appId
             kept = contacts
         }
 
@@ -81,6 +83,10 @@ final class PaykitContactListsTests: XCTestCase {
 
         func identity() async throws -> Data {
             ownIdentity
+        }
+
+        func appId() async throws -> Data {
+            ownAppId
         }
 
         func allowList() async throws -> AllowList {
@@ -1779,6 +1785,28 @@ final class PaykitContactListsTests: XCTestCase {
         let published = await wallet.published
         XCTAssertEqual(published.map(\.address), ["bcrt1qlist2", "bcrt1qlist3"])
         XCTAssertNil(lists.contact(forPaymentHash: "hash1"))
+    }
+
+    func testANewAppOfTheIdentityGivesEachContactANewList() async throws {
+        let (alice, bob) = try (key(1), key(2))
+        let wallet = try makeWallet([alice, bob])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await wallet.failNextWithdrawals([Offline()])
+        await lists.contactRemoved(bob.publicKey, wallet: wallet)
+
+        // The one before was removed. Payers take nothing more from its lists.
+        let next = try FakeWallet(identity: key(99).bytes, appId: Data([2]), contacts: [alice.bytes])
+        await lists.walletClosed()
+        await receive(lists, next)
+
+        let (published, withdrawn) = await (next.published, next.withdrawn)
+        XCTAssertEqual(published.map(\.address), ["bcrt1qlist3"])
+        XCTAssertEqual(withdrawn, [], "The new app gave Bob none")
+        XCTAssertNotNil(lists.contact(forPaymentHash: "hash1"), "A payment to the earlier list is still named")
+        await receive(lists, next)
+        let publishedInAll = await next.published.count
+        XCTAssertEqual(publishedInAll, 1)
     }
 
     func testAnUnreadableFileCountsAsNoListsAndADeletedStoreForgetsThem() async throws {
