@@ -1267,6 +1267,64 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    /// The first payment only stands in for the swipe, which a test can't make.
+    func testALinkOpenedWhileASwipeIsCheckedShowsNoEarlierSendOrWarningOfItsOwn() async throws {
+        let link = LightningInvoice(
+            bolt11: "lnbcrt-link", paymentHash: Data(repeating: 9, count: 32), amountSatoshis: 7000, timestampSeconds: 0, expirySeconds: 0,
+            isExpired: false, description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        let activity = Bitkit.CoreService.shared.activity
+        let id = link.paymentHash.hex
+        try await activity.insert(.lightning(LightningActivity(
+            walletId: WalletScope.default, id: id, txType: .sent, status: .succeeded, value: 7000, fee: nil, invoice: link.bolt11,
+            message: "", timestamp: 1, preimage: nil, contact: nil, createdAt: nil, updatedAt: nil, seenAt: nil
+        )))
+        addTeardownBlock { _ = try await activity.delete(id: id) }
+
+        for isHardware in [false, true] {
+            let name = isHardware ? "while the hardware wallet's earlier send is read" : "while the fee rate loads"
+            requirePinForPayments(false)
+            let wallet = savingsWallet()
+            // The link asks for more than half of it, which warns.
+            wallet.totalLightningSats = 10000
+            let (app, setup, payment) = try (AppViewModel(), SendConfirmationTestSetup(), firstPayment())
+            let opensLink: @MainActor @Sendable () -> Void = {
+                guard app.contactPaymentContext != nil else { return }
+                app.resetSendState()
+                app.scannedLightningInvoice = link
+                app.selectedWalletToPayFrom = .lightning
+                wallet.sendAmountSats = link.amountSatoshis
+            }
+            let hwSend = HwSendCoordinator(retainedSends: HwRetainedSendService(store: AnsweringRetainedSends(whileLoading: opensLink)))
+            wallet.whileLoadingFeeRate = opensLink
+            var path: [SendRoute] = []
+            let window = hostSavingsRequest(
+                app: app, wallet: wallet, path: Binding(get: { path }, set: { path = $0 }), setup: setup, firstPayment: payment, hwSend: hwSend,
+                ownsSend: {
+                    if isHardware {
+                        hwSend.selectWallet("hw1", initialAvailableSats: 1_000_000)
+                    } else {
+                        wallet.selectedFeeRateSatsPerVByte = nil
+                    }
+                    return true
+                }
+            )
+            defer { close(window) }
+
+            setup.isPending = false
+            await fulfillment(of: [wallet.started], timeout: 3)
+            wallet.resume()
+            await waitUntil { !payment.isAutomatic }
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertNil(app.contactPaymentContext, "\(name): the link took Send over")
+            XCTAssertFalse(payment.isAutomatic, "\(name): the swipe is reset")
+            XCTAssertEqual(path, [], name)
+            XCTAssertNil(window.rootViewController?.presentedViewController, name)
+            XCTAssertEqual(wallet.paidInvoices, [], name)
+        }
+    }
+
     func testAFirstPaymentThatEndsWithoutAScreenOfItsOwnIsLeftToTheUser() async throws {
         requirePinForPayments(false)
         let wallet = savingsWallet()
@@ -1432,7 +1490,9 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         path: Binding<[SendRoute]>? = nil,
         setup: SendConfirmationTestSetup,
         firstPayment: SubscriptionFirstPayment?,
-        paykit: PaykitRequestsHost = PaykitWalletRequests.shared
+        hwSend: HwSendCoordinator? = nil,
+        paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
+        ownsSend: @escaping () -> Bool = { true }
     ) -> UIWindow {
         let (app, sheets) = (app ?? AppViewModel(), sheets ?? SheetViewModel())
         sheets.activeSheetConfiguration = SheetConfiguration(id: .send, data: nil)
@@ -1446,7 +1506,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         var shownPath: [SendRoute] = []
         return host(
             app: app, wallet: wallet, sheets: sheets, path: path ?? Binding(get: { shownPath }, set: { shownPath = $0 }), setup: setup,
-            firstPayment: firstPayment, paykit: paykit
+            hwSend: hwSend, firstPayment: firstPayment, paykit: paykit, ownsSend: ownsSend
         )
     }
 
@@ -1469,7 +1529,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         isSubmittingPayment: Binding<Bool> = .constant(false),
         hwSend: HwSendCoordinator? = nil,
         firstPayment: SubscriptionFirstPayment? = nil,
-        paykit: PaykitRequestsHost = PaykitWalletRequests.shared
+        paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
+        ownsSend: @escaping () -> Bool = { true }
     ) -> UIWindow {
         // Confirm waits for a wallet that still starts.
         wallet.nodeLifecycleState = .running
@@ -1498,7 +1559,8 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 amountIsRoot: navigation?.flow.rootOverride == .amount,
                 isSetupPending: isSetupPending,
                 firstPayment: firstPayment,
-                paykit: paykit
+                paykit: paykit,
+                ownsSend: ownsSend
             )
         }
         let confirmation = SetupObservingConfirmation(setup: setup, makeConfirmation: makeConfirmation)
@@ -1708,6 +1770,19 @@ private final class SendConfirmationTestNavigation {
     }
 }
 
+/// Holds no earlier send of a hardware wallet, and runs `whileLoading` each time one is looked for.
+private struct AnsweringRetainedSends: HwRetainedSendStoring {
+    let whileLoading: @MainActor @Sendable () -> Void
+
+    func load(walletId _: String) throws -> HwRetainedSend? {
+        DispatchQueue.main.sync { MainActor.assumeIsolated { whileLoading() } }
+        return nil
+    }
+
+    func save(_: HwRetainedSend) throws {}
+    func delete(walletId _: String) throws {}
+}
+
 @MainActor
 private final class ControlledSendWallet: WalletViewModel {
     enum Operation { case fee, manualUtxos, selection }
@@ -1730,6 +1805,7 @@ private final class ControlledSendWallet: WalletViewModel {
     private(set) var routingAmounts: [UInt64?] = []
     private(set) var paidInvoices: [String] = []
     var whileCalculatingMax: () -> Void = {}
+    var whileLoadingFeeRate: @MainActor () -> Void = {}
 
     init(operation: Operation, fails: Bool = false, failsFeeCalculation: Bool = false, suspendsResumedPreparation: Bool = false) {
         self.operation = operation
@@ -1753,6 +1829,7 @@ private final class ControlledSendWallet: WalletViewModel {
         if operation == .fee {
             try await suspend()
         }
+        whileLoadingFeeRate()
         guard !Task.isCancelled, isCurrentSend() else { throw CancellationError() }
         selectedFeeRateSatsPerVByte = 2
     }
