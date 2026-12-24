@@ -18,6 +18,8 @@ struct LnurlPayConfirm: View {
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
+    /// False once a link took Send over from this review.
+    var ownsSend: () -> Bool = { true }
 
     @State private var showWarningAlert = false
     @State private var alertContinuation: CheckedContinuation<Bool, Error>?
@@ -251,7 +253,7 @@ struct LnurlPayConfirm: View {
     }
 
     private func authorizeAndPerformPayment() async throws {
-        guard let reviewedGeneration = app.reviewedSendGeneration else { throw CancellationError() }
+        guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         // Check if we need to show warning for amounts over $100 USD
         if settings.warnWhenSendingOver100 {
             let sats: UInt64 = if let invoice = app.scannedLightningInvoice {

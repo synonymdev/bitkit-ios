@@ -33,6 +33,8 @@ struct SendConfirmationView: View {
     var onRunChange: (Bool) -> Void = { _ in }
     /// The contact payment's route and funding source are settled, so the sheet may hold a Savings route for its sync.
     var onContactRouteSettled: (WalletType) -> Void = { _ in }
+    /// False once a link took Send over from this review.
+    var ownsSend: () -> Bool = { true }
 
     @State private var showDetails = false
     @State private var routedIncomingRequestId: PaykitPaymentRequest.ID?
@@ -1136,7 +1138,7 @@ struct SendConfirmationView: View {
 
     private func submitPayment(isAutomatic: Bool = false) async throws {
         guard !isSubmittingPayment else { return }
-        guard let reviewedGeneration = app.reviewedSendGeneration else { throw CancellationError() }
+        guard let reviewedGeneration = app.reviewedSendGeneration(ownsSend: ownsSend()) else { throw CancellationError() }
         // Read now: returning from the PIN screen recalculates the fee, which would hide what this swipe approved.
         let reviewedRetainedTx = retainedOrdinarySignedTx
         guard !requiresAmountReview, preparingRequest == nil, !isRequestSetupPending, walletSwitchContext == nil,

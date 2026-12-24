@@ -1125,8 +1125,10 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         XCTAssertEqual(wallet.sendAmountSats, 7000)
     }
 
-    /// The review before the link slides out first, over the link's address and its own amount.
+    /// The review before the link stays until the link's opens, over the link's address and its own amount.
     func testAReviewThatSlidesOutForALinkTakesNoSwipe() async throws {
+        snapshotAppDefaultsDomain()
+        snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
         let (sheets, wallet) = (SheetViewModel(), WalletViewModel())
         let address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
         let link = OnChainInvoice(address: address, amountSatoshis: 5000, label: nil, message: nil, params: nil)
@@ -1147,18 +1149,27 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         app.scannedOnchainInvoice = invoice
         wallet.sendAmountSats = 2000
         sheets.showSheet(.send, data: SendConfig(view: .confirm))
-        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+        func reviewed(by sheet: SheetConfiguration) -> UUID? {
+            app.reviewedSendGeneration(ownsSend: sheet.sendState?.ownsSendState(of: app, presentationID: sheet.presentationID) == true)
+        }
+        let review = try XCTUnwrap(sheets.activeSheetConfiguration)
+        XCTAssertEqual(reviewed(by: review), app.sendStateGeneration)
 
-        try await app.handleDeepLinkData("bitcoin:\(address)?amount=0.00005")
-        PaymentNavigationHelper.openPaymentSheet(
-            app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()), settings: .shared, sheetViewModel: sheets
-        )
-        XCTAssertEqual(app.scannedOnchainInvoice?.address, address)
-        XCTAssertEqual(wallet.sendAmountSats, 2000)
-        XCTAssertNil(app.reviewedSendGeneration, "It would pay the link's address with the 2,000 sats of the review before")
+        // The second link opens while the review still slides out for the first.
+        for link in 1 ... 2 {
+            try await app.handleDeepLinkData("bitcoin:\(address)?amount=0.00005")
+            XCTAssertNil(reviewed(by: review), "Link \(link) is decoded, and its review doesn't open yet")
+            PaymentNavigationHelper.openPaymentSheet(
+                app: app, currency: CurrencyViewModel(currencyService: OfflineCurrencyService()), settings: .shared, sheetViewModel: sheets
+            )
+            XCTAssertEqual(app.scannedOnchainInvoice?.address, address)
+            XCTAssertEqual(wallet.sendAmountSats, 2000)
+            XCTAssertNil(reviewed(by: review), "It would pay the address of link \(link) with the 2,000 sats of the review before")
+        }
 
         await eventually("the link's review opens") { sheets.activeSheetConfiguration != nil }
-        XCTAssertEqual(app.reviewedSendGeneration, app.sendStateGeneration)
+        let linkReview = try XCTUnwrap(sheets.activeSheetConfiguration)
+        XCTAssertEqual(reviewed(by: linkReview), app.sendStateGeneration)
     }
 
     func testARefusedPaymentLeavesNoContactForItsInvoice() async throws {
