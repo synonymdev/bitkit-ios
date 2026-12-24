@@ -2825,6 +2825,46 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// The first read of the feed holds the wallet for seconds, and what the wallet has needs none.
+    func testTheListsShowWhatTheWalletHasBeforeTheFirstReadOfTheFeed() async throws {
+        let wallet = FeedWallet()
+        wallet.release()
+        wallet.holdsReads = true
+        let payee = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation
+        wallet.arrives(OneTimeRequest(
+            id: RequestId(payee: payee, requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
+            amount: PaykitBitcoin.amount(sats: 1500), paymentReference: "Coffee", label: nil, proposalExpiresAtMs: nil, status: .open,
+            held: nil, manualOnly: true, divergent: false, receipt: nil
+        ))
+        let requests = PaykitWalletRequests(
+            wallet: { wallet }, orders: PaykitMemorySentRequests(), journal: PaykitMethodJournal(store: PaykitMemoryJournalStore()),
+            ledger: PaykitMemoryLedger(), plans: PaykitPaymentPlans(), effects: { nil }, awaitsFirstRead: { false }
+        )
+        let screenReads = PaykitScreenReads(limit: .seconds(30))
+        let model = await PaymentRequestsModel(host: requests, screenReads: screenReads)
+        let following = Task { await model.follow() }
+        defer { following.cancel() }
+        try await waitUntil { wallet.count(of: "requests") == 1 }
+        let lifecycle = PaykitWalletLifecycle<NativeWallet>(operations: .init(
+            open: { _ in wallet },
+            close: { _ in },
+            feed: { await PaykitWalletService.runFeed($0, attempt: $1, passes: PaykitSendPasses(screenReads: screenReads)) },
+            removeStore: {},
+            opened: { NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil) }
+        ))
+
+        await lifecycle.start()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(wallet.receives, 0, "The list still reads")
+        wallet.releaseReads()
+        try await waitUntil { wallet.receives > 0 }
+
+        let listed = await model.incoming.map(\.status)
+        XCTAssertEqual(listed, [.payable])
+        await lifecycle.shutdown()
+        PaykitStoreBackups.shared.closed()
+    }
+
     /// A wallet call goes on when the task that waits for it is cancelled.
     func testAWalletClosesAsFastWhileAFlushHangs() async throws {
         for hangs in [false, true] {

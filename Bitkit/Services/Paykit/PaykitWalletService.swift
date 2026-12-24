@@ -1018,6 +1018,8 @@ final class PaykitWalletService: Sendable {
         await PaykitPublicEndpoints.shared.resume(attempt)
         guard !Task.isCancelled else { return }
         await PaykitWalletAllowances.shared.readLedgerAlarm(wallet)
+        // The lists show what the wallet has before a read of the feed holds it, for longer without a good connection.
+        await passes.screenReads.areDone()
         var hasReconciled = false
         var listingPauses = ListingPauses()
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
