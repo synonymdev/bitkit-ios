@@ -199,6 +199,8 @@ class ContactsManager: ObservableObject {
     private let deletedContacts: DeletedContacts
     private let contactEdits = ContactEdits()
     private let rememberedContacts = RememberedContacts()
+    /// Those of the open wallet's identity, read once for `shownContact`.
+    private var lastSeen: (owner: String, contacts: [String: PubkyContact])?
     /// Whose contacts the list holds, nil until the wallet told who is on it.
     private var listOwner: String?
     private let fetchFollows: @Sendable (String) async throws -> [String]
@@ -207,6 +209,7 @@ class ContactsManager: ObservableObject {
     private let currentIdentity: @Sendable () async -> String?
     private let currentDate: @Sendable () -> Date
     private let walletStarts: PaykitWalletStarts
+    private let openWalletIdentity: () -> String?
     /// The sign-in in force now, nil while none is or one is changing. The loader's one check: a load applies only while
     /// the sign-in it was asked for is still this one.
     private let currentSignIn: @MainActor () -> AnyHashable?
@@ -225,12 +228,14 @@ class ContactsManager: ObservableObject {
         legacyPaykitImport: LegacyPaykitImport? = nil,
         legacyContactsTakenOver: @escaping (String) async -> Void = { await PaykitWalletRequests.shared.legacyContactsTakenOver(for: $0) },
         walletStarts: PaykitWalletStarts? = nil,
+        openWalletIdentity: @escaping () -> String? = { PaykitWalletService.openWalletIdentity },
         currentSignIn: @escaping @MainActor () -> AnyHashable? = { "previews" },
         isPaykitUIEnabled: @escaping () -> Bool = { PaykitFeatureFlags.isUIEnabled }
     ) {
         self.currentSignIn = currentSignIn
         self.isPaykitUIEnabled = isPaykitUIEnabled
         self.walletStarts = walletStarts ?? .shared
+        self.openWalletIdentity = openWalletIdentity
         self.contactsHost = contactsHost
         self.contactPhotos = contactPhotos
         self.deletedContacts = deletedContacts
@@ -352,6 +357,7 @@ class ContactsManager: ObservableObject {
         walletReloads = 0
         endRemovalSession()
         forgetResolvedProfiles(owner: nil)
+        lastSeen = nil
         contacts = []
         isLoading = false
         hasLoaded = false
@@ -506,7 +512,7 @@ class ContactsManager: ObservableObject {
         let publicKey = request.publicKey
         useResolvedProfiles(of: publicKey)
         loadErrorMessage = nil
-        let remembered = Array(rememberedContacts.names(of: publicKey).keys)
+        let remembered = Array(rememberedContacts.contacts(of: publicKey).keys)
         if !hasLoaded, contacts.isEmpty, !remembered.isEmpty {
             // The wallet answers only once it has opened; until then the contacts last listed show.
             list(remembered, of: publicKey)
@@ -650,21 +656,40 @@ class ContactsManager: ObservableObject {
     /// Lists `publicKeys`, the contacts of `owner`, and looks up the profiles not read lately.
     private func list(_ publicKeys: [String], of owner: String) {
         let edits = contactEdits.edits(of: owner)
-        let names = rememberedContacts.names(of: owner)
-        contacts = publicKeys.map { savedContact(publicKey: $0, edits: edits, name: names[$0] ?? nil) }.sorted(by: Self.isOrderedByName)
+        let remembered = rememberedContacts.contacts(of: owner)
+        contacts = publicKeys.map { savedContact(publicKey: $0, edits: edits, lastSeen: remembered[$0]) }.sorted(by: Self.isOrderedByName)
         let now = currentDate()
         refreshContactProfiles(for: publicKeys.filter { edits[$0] == nil && resolvedProfiles[$0]?.isFresh(at: now) != true })
     }
 
-    /// `name` is the last one seen, shown until the contact's profile is read in this session.
-    private func savedContact(publicKey: String, edits: [String: PubkyContactEdit], name: String?) -> PubkyContact {
+    /// The contact to show for `publicKey` beside what the open Paykit wallet lists. The wallet opens before the session is
+    /// restored and stays open without a connection, so until `contacts` is there this is the contact as last seen. Only for
+    /// display: having `contacts` means signed in.
+    func shownContact(_ publicKey: String) -> PubkyContact? {
+        if let contact = contacts.first(where: { PubkyPublicKeyFormat.matches($0.publicKey, publicKey) }) {
+            return contact
+        }
+        guard contacts.isEmpty, !hasLoaded, let owner = openWalletIdentity() else { return nil }
+        if lastSeen?.owner != owner {
+            let edits = contactEdits.edits(of: owner)
+            let contacts = rememberedContacts.contacts(of: owner).map { savedContact(publicKey: $0.key, edits: edits, lastSeen: $0.value) }
+            lastSeen = (owner, Dictionary(contacts.map { ($0.publicKey, $0) }) { first, _ in first })
+        }
+        return lastSeen?.contacts[PubkyPublicKeyFormat.normalized(publicKey) ?? publicKey]
+    }
+
+    /// `lastSeen` shows until the contact's profile is read in this session.
+    private func savedContact(
+        publicKey: String, edits: [String: PubkyContactEdit], lastSeen: (name: String?, imageUrl: String?)?
+    ) -> PubkyContact {
         if let edit = edits[publicKey] {
             return PubkyContact(publicKey: publicKey, profile: edit.profile.toProfile(publicKey: publicKey))
         }
-        let name = name ?? legacyNames[publicKey]
+        let name = lastSeen?.name ?? legacyNames[publicKey]
         return PubkyContact(
             publicKey: publicKey,
-            profile: resolvedProfiles[publicKey]?.profile.withNameFallback(name) ?? .forDisplay(publicKey: publicKey, name: name, imageUrl: nil)
+            profile: resolvedProfiles[publicKey]?.profile.withNameFallback(name)
+                ?? .forDisplay(publicKey: publicKey, name: name, imageUrl: lastSeen?.imageUrl)
         )
     }
 
