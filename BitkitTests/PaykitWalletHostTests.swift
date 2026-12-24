@@ -1959,14 +1959,31 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             let lifecycle = makeLifecycle(recorder)
             await lifecycle.start()
 
-            await PaykitWalletService.closeOther(in: lifecycle, open: open, held: held)
+            await PaykitWalletService.closeOther(in: lifecycle, open: open, held: held, backUp: { recorder.record("back up") })
             await lifecycle.start()
 
             let wallet = await lifecycle.wallet
             XCTAssertEqual(wallet, closes ? "wallet2" : "wallet1")
             XCTAssertEqual(recorder.events.contains("identity leaves wallet1"), closes)
+            let steps = recorder.events.filter { ["back up", "close wallet1"].contains($0) }
+            XCTAssertEqual(steps, closes ? ["back up", "close wallet1"] : [], "The next one deletes its store")
             await lifecycle.shutdown()
         }
+    }
+
+    func testTheLastBackupBeforeASignOutHasAShortLimitAndIsTheOtherPhonesOnceThatTookOver() async {
+        defer { PaykitWalletPause.shared.set(false) }
+        let backups = OSAllocatedUnfairLock(initialState: 0)
+        for (isPaused, expected) in [(false, 1), (true, 1), (false, 2)] {
+            PaykitWalletPause.shared.set(isPaused)
+            await PaykitWalletService.backUpLastChanges(in: RemoteCleanup()) { backups.withLock { $0 += 1 } }
+            XCTAssertEqual(backups.withLock { $0 }, expected, "paused: \(isPaused)")
+        }
+
+        let cleanup = await RemoteCleanup(limit: .milliseconds(3100))
+        let started = ContinuousClock.now
+        await PaykitWalletService.backUpLastChanges(in: cleanup) { try? await Task.sleep(for: .seconds(20)) }
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(3), "What follows has three seconds left")
     }
 
     func testOnlyAWalletThisPhoneEnrolledForTheIdentityOpensBeforeItsSession() {

@@ -191,10 +191,11 @@ final class PaykitWalletService: Sendable {
     /// Closes the open wallet of another identity than `held`: one that opened before its session, which was never restored, while
     /// the user signed in with another pubky.
     static func closeOther(
-        in lifecycle: PaykitWalletLifecycle<some Sendable>, open: String? = openWalletIdentity, held: String? = heldIdentity()
+        in lifecycle: PaykitWalletLifecycle<some Sendable>, open: String? = openWalletIdentity, held: String? = heldIdentity(),
+        backUp: @escaping @Sendable () async -> Void = { await backUpLastChanges(in: RemoteCleanup()) }
     ) async {
         guard let open, let held, open != held else { return }
-        await lifecycle.shutdown(identityLeaves: true)
+        await lifecycle.shutdown(identityLeaves: true, teardown: { _ in await backUp() })
     }
 
     /// Closes the open wallet once its session answers that there is none for it, and answers with that.
@@ -396,6 +397,10 @@ final class PaykitWalletService: Sendable {
                     await Self.homeserverSession(of: enrollment, PubkySessionService.shared)
                 } ?? nil
             }
+        }, backUp: {
+            // The wipe backs up before anything else.
+            guard remoteCleanup == nil else { return }
+            await Self.backUpLastChanges(in: cleanup)
         }, then: {
             if identityLeaves {
                 Self.endRingSession()
@@ -407,6 +412,15 @@ final class PaykitWalletService: Sendable {
         let stoodStill = PaykitWalletPause.shared.stands
         await Self.forgetIdentityState()
         return stoodStill
+    }
+
+    /// The open wallet's last changes go into the wallet backup, as before a wipe and within the same limit, since the next
+    /// identity's sign-in deletes the store. Once another phone took over, the backup is that one's.
+    static func backUpLastChanges(
+        in cleanup: RemoteCleanup, _ backUp: @escaping @Sendable () async -> Void = { await BackupService.shared.backUpChangedPaykitStore() }
+    ) async {
+        guard !PaykitWalletPause.shared.stands else { return }
+        await cleanup.run(leaving: .seconds(3)) { _ in await backUp() }
     }
 
     /// The session goes from this phone at once, so the wallet's next opening writes through the identity's own one, which needs
@@ -445,6 +459,7 @@ final class PaykitWalletService: Sendable {
 
     /// Both at once: a sign-out waits only so long, and a wallet that closed after the slow end of a sign-in could be the one
     /// of the identity signed in next. `teardown` takes back what the identity published, so it runs only when that one leaves.
+    /// Before it `backUp` runs, unless the app leaves for good too.
     static func shutDown<Wallet: Sendable>(
         _ ringSignIn: PaykitRingSignIn,
         _ ringShops: PaykitRingShopApproval,
@@ -453,12 +468,19 @@ final class PaykitWalletService: Sendable {
         appLeaves: Bool = false,
         teardown: PaykitWalletLifecycle<Wallet>.Teardown? = nil,
         installed: @escaping PaykitWalletLifecycle<Wallet>.Installed = { nil },
+        backUp: @escaping @Sendable () async -> Void = {},
         then body: @escaping @Sendable () throws -> Void = {}
     ) async {
         async let ended: Void = ringSignIn.stop()
+        let lastCalls: PaykitWalletLifecycle<Wallet>.Teardown = { wallet in
+            if !appLeaves {
+                await backUp()
+            }
+            await teardown?(wallet)
+        }
         do {
             try await lifecycle.shutdown(
-                identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: identityLeaves ? teardown : nil, installed: installed,
+                identityLeaves: identityLeaves, appLeaves: appLeaves, teardown: identityLeaves ? lastCalls : nil, installed: installed,
                 then: body
             )
         } catch {
