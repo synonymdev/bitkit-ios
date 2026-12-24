@@ -3626,6 +3626,44 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// Nothing the delivery leaves is in the feed, so no read has to follow it.
+    func testARequestAPassDeliversNoLongerShowsAsBeingSent() async throws {
+        try isolatePaykitStorage()
+        let orders = PaykitSentRequestFile.live
+        try orders.save([PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+            requestHash: Data([1]), msgId: "m1"
+        )])
+        let told = OSAllocatedUnfairLock(initialState: 0)
+        let changes = NotificationCenter.default.addObserver(forName: PaykitWalletRequests.changedNotification, object: nil, queue: nil) { _ in
+            told.withLock { $0 += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(changes) }
+        let wallet = FeedWallet()
+        wallet.delivery.withLock { $0 = .queued(tries: 1, lastError: nil) }
+        let passes = PaykitSendPasses(screenReads: PaykitScreenReads())
+
+        try await whileTheFeedRuns(wallet, passes: passes) {
+            try await waitUntil { wallet.flushCount == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            told.withLock { $0 = 0 }
+            wallet.leftToSend.withLock { $0 = 2 }
+            passes.ask()
+            try await waitUntil { wallet.flushCount == 4 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(try orders.load().map(\.status), [.sending])
+            XCTAssertEqual(told.withLock { $0 }, 0, "No step of the pass delivered it")
+
+            wallet.delivery.withLock { $0 = .accepted(acceptedAtMs: 1) }
+            passes.ask()
+            try await waitUntil { wallet.flushCount == 5 }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(try orders.load().map(\.status), [.requested])
+            XCTAssertEqual(told.withLock { $0 }, 1)
+            XCTAssertEqual(wallet.receives, 1)
+        }
+    }
+
     func testWhatWaitsGoesOutOnTheReturnToAWalletThatStayedOpen() async throws {
         let wallet = FeedWallet()
         try await whileTheFeedRuns(wallet, passes: PaykitWalletService.sendPasses) {
@@ -4666,6 +4704,13 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
     /// The flushes held up end, and none is any more.
     func releaseFlushes() {
         flushEnds.continuation.finish()
+    }
+
+    /// What became of any message.
+    let delivery = OSAllocatedUnfairLock<MessageDelivery?>(initialState: nil)
+
+    override func messageDelivery(msgId _: String) async throws -> MessageDelivery? {
+        delivery.withLock { $0 }
     }
 
     override func identity() async throws -> Data {

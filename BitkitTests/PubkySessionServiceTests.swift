@@ -1416,19 +1416,56 @@ final class PubkySessionServiceTests: XCTestCase {
             var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
             state.appId = Data([4])
             try KeychainPaykitEnrollmentStateStore().save(state)
-            let request = PaykitSentRequest(
-                id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
-                status: .requested, appId: Data([4])
-            )
-            try PaykitSentRequestFile.live.save([request])
+            // The app of one that came back from the wallet backup isn't known.
+            let requests = [Data([4]), nil].map { appId in
+                PaykitSentRequest(
+                    id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+                    status: .requested, appId: appId
+                )
+            }
+            try PaykitSentRequestFile.live.save(requests)
             PaykitWalletPause.shared.set(isTakenOver)
 
             await PaykitWalletService.shared.deleteApp { _, _, _ in }
 
             let kept = try PaykitWalletBackupStore.keychain.current().sentRequests(of: PaykitWalletContacts.peer(identity))
-            XCTAssertEqual(kept[request.id.uuidString.lowercased()]?.object?["status"], .string(expected.rawValue), "taken over: \(isTakenOver)")
+            for request in requests {
+                XCTAssertEqual(
+                    kept[request.id.uuidString.lowercased()]?.object?["status"], .string(expected.rawValue),
+                    "taken over: \(isTakenOver), app known: \(request.appId != nil)"
+                )
+            }
             XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
         }
+    }
+
+    /// A sign-out, a wipe or the background can end the start while Paykit still tells that the app is gone.
+    func testAStartThatEndedLeavesTheRequestsOfARemovedApp() throws {
+        try isolatePaykitStorage()
+        let identity = try PubkyProfileManager.publicKeyFromSecretKey(String(repeating: "0a", count: 32))
+        var state = try PaykitEnrollmentState.fresh(identity: identity, scopes: PaykitSdkEnrollmentSteps.scopes.recordKey)
+        state.appId = Data([4])
+        try KeychainPaykitEnrollmentStateStore().save(state)
+        let request = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1500, note: "", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil,
+            status: .requested, appId: Data([4])
+        )
+        try PaykitSentRequestFile.live.save([request])
+        let reset = PaykitWalletService.StoreReset(removeStore: true, dropMarker: true)
+        let ended = PaykitOpenAttempt()
+        ended.end(identityLeaves: true)
+
+        XCTAssertThrowsError(try PaykitWalletService.clear(reset, endedApp: Data([4]), attempt: ended)) { XCTAssertTrue($0 is CancellationError) }
+
+        XCTAssertEqual(try PaykitSentRequestFile.live.load().map(\.status), [.requested])
+        XCTAssertNotNil(try KeychainPaykitEnrollmentStateStore().load())
+
+        try PaykitWalletService.clear(reset, endedApp: Data([4]), attempt: PaykitOpenAttempt())
+
+        let kept = try PaykitWalletBackupStore.keychain.current().sentRequests(of: PaykitWalletContacts.peer(identity))
+        XCTAssertEqual(kept[request.id.uuidString.lowercased()]?.object?["status"], .string("cancelled"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: Env.paykitStorage.path))
+        XCTAssertNil(try KeychainPaykitEnrollmentStateStore().load())
     }
 
     private struct RemovedBackup: Equatable {

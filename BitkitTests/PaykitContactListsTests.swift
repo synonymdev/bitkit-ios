@@ -2319,8 +2319,23 @@ final class PaykitContactListsTests: XCTestCase {
 
             await lists.withdrawAll(wallet)
             flushes = await wallet.flushes
-            XCTAssertEqual(flushes, expected, "Nothing to withdraw")
+            XCTAssertEqual(flushes, expected + [2], "Nothing to withdraw, but a payment or a request can have left something to send")
         }
+    }
+
+    /// The feed was asked to send it, and ended before it did.
+    func testLeavingSendsTheWithdrawalOfAContactRemovedJustBefore() async throws {
+        let bob = try key(2)
+        let wallet = try makeWallet([bob])
+        let lists = makeLists()
+        await receive(lists, wallet)
+        await lists.contactRemoved(bob.publicKey, wallet: wallet)
+
+        await lists.withdrawAll(wallet)
+
+        let (withdrawn, sent) = await (wallet.withdrawn, wallet.sent)
+        XCTAssertEqual(withdrawn, [bob.bytes], "Only the removal withdrew it")
+        XCTAssertEqual(sent, [bob.bytes])
     }
 
     func testAContactWhoCantBeReachedKeepsNoWithdrawalFromTheOthers() async throws {

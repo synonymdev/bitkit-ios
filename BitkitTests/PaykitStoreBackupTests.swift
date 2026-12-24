@@ -313,13 +313,14 @@ final class PaykitStoreBackupsTests: XCTestCase {
     func testThePayScreenEndsWhenItShowsHowThePaymentEnded() throws {
         let backups = launch()
         let sheets = SheetViewModel(allowsWalletWork: { true }, paykitStores: backups)
+        let sign = SendRoute.hardwareSign(.init(address: "bcrt1q", sats: 1, satsPerVbyte: nil, contact: nil, destination: nil, tags: []))
         let sent = SendRoute.success(paymentId: "id")
         let pending = SendRoute.pending(paymentHash: nil, retryRoute: .confirm, paymentRequest: nil)
         let failed = SendRoute.failure(SendFailureContext(error: CancellationError(), retryRoute: .confirm))
         for result in [sent, pending, .unclearPending, failed] {
             sheets.showSheet(.send, data: SendConfig(view: .confirm))
             let send = try XCTUnwrap(sheets.activeSheetConfiguration?.sendState)
-            send.navigationPath = [.hardwareSign]
+            send.navigationPath = [sign]
             XCTAssertTrue(backups.isPayScreenOpen)
             send.navigationPath.append(result)
             XCTAssertFalse(backups.isPayScreenOpen, "\(result)")

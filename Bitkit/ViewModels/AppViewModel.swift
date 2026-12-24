@@ -975,7 +975,9 @@ extension AppViewModel {
                 return true
             }
         }
-        return followedPayments[attemptId]?.isPaid == isPaid
+        // One shown as paid isn't told as failed any more, as for the ends left below.
+        let shown = followedPayments[attemptId]?.isPaid
+        return shown == true || shown == isPaid
     }
 
     /// Tells the ends left to a screen of Send that is gone without having shown them.

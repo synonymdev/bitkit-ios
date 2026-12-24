@@ -82,7 +82,7 @@ final class UsdtSendFailureTests: XCTestCase {
         let core = CountingUsdtWallet(noPointer: .init())
         let app = AppViewModel()
 
-        let payment = try await payRequest(in: app, core: core, sendPayment: nil)
+        let payment = try await payRequest(in: app, core: core, sendPayment: nil).firstPayment
 
         XCTAssertEqual(core.sends, 0, "The request would stay open, and could be paid again")
         XCTAssertFalse(payment.isAutomatic, "The swipe is reset")
@@ -94,16 +94,44 @@ final class UsdtSendFailureTests: XCTestCase {
 
         let payment = try await payRequest(in: app, core: CountingUsdtWallet(noPointer: .init()), whileQuoting: {
             app.contactPaymentContext = ContactPaymentContext(publicKey: "pubkyother")
-        }, sendPayment: { paid.append($0.id) })
+        }, sendPayment: { paid.append($0.id) }).firstPayment
 
         XCTAssertEqual(paid, [])
         XCTAssertFalse(payment.isAutomatic, "It waits for its own swipe")
     }
 
+    /// The review is still there until the link's own comes.
+    func testAPaymentThatEndsAfterALinkTookOverShowsAsSubmittedOnlyWhenItMayHaveGoneOut() async throws {
+        let ends: [(result: PaykitPayResult, mayHaveGoneOut: Bool)] = [
+            (.refused(code: "blocked"), false), (.outcome(.failed(attemptId: "a1", reason: "no balance")), false),
+            (.outcome(.pending(attemptId: "a1")), true), (.unknown, true),
+        ]
+        for (result, mayHaveGoneOut) in ends {
+            let app = AppViewModel()
+            let host = AnsweringHost()
+            host.answer = .success(PaykitPayment(result: result, attempt: nil))
+            host.whilePaying = { await MainActor.run { app.contactPaymentContext = nil } }
+            let effects = PaykitAppOutcomeEffects(
+                checks: PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")),
+                linkContact: { _, _ in }, notify: { _ in }, onchainSend: { _ in nil }
+            )
+
+            let end = try await payRequest(in: app, core: CountingUsdtWallet(noPointer: .init()), sendPayment: { quote in
+                let context = try XCTUnwrap(app.contactPaymentContext)
+                _ = try await PaykitSend(context: context, host: host, effects: effects)
+                    .pay(usdt: quote, isShown: { app.ownsContactPaymentContext(context) })
+            })
+
+            XCTAssertEqual(host.paid.count, 1, "\(result)")
+            XCTAssertEqual(end.isSubmitted, mayHaveGoneOut, "\(result)")
+            XCTAssertEqual(end.firstPayment.isAutomatic, mayHaveGoneOut, "The swipe is reset only when nothing was sent: \(result)")
+        }
+    }
+
     /// Has Send pay a request for 1 USDT by itself, as the first payment of a subscription, and waits for its end.
     private func payRequest(
         in app: AppViewModel, core: UsdtWallet, whileQuoting: @escaping () -> Void = {}, sendPayment: ((UsdtQuote) async throws -> Void)?
-    ) async throws -> SubscriptionFirstPayment {
+    ) async throws -> (firstPayment: SubscriptionFirstPayment, isSubmitted: Bool) {
         try XCTSkipUnless(Env.isUsdtEnabled)
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -125,15 +153,20 @@ final class UsdtSendFailureTests: XCTestCase {
                 proposalExpiresAtMs: nil, status: .open, held: nil, manualOnly: true, divergent: false, receipt: nil
             ),
             payee: "pubkycontact"
-        ))
+        ), destinations: [PaykitDestination(
+            appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: "recipient", payloadHash: Data([6]),
+            amount: PaykitUsdt.amount(units: 1_000_000)
+        )])
         app.contactPaymentContext = context
+        var isSubmitted = false
         let usdt = UsdtWalletManager(rpcUrl: "http://127.0.0.1:1", bundlerUrl: "http://127.0.0.1:1", core: core, loadCredentials: {
             ("test test test test test test test test test test test junk", nil)
         })
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = UIHostingController(
             rootView: UsdtSendView(
-                onDetails: { _ in }, initialRecipient: "recipient", initialAmount: "1", embedded: true, paymentContext: context,
+                onDetails: { _ in }, onSubmitted: { isSubmitted = true }, initialRecipient: "recipient", initialAmount: "1", embedded: true,
+                paymentContext: context,
                 quotePayment: { recipient, _, _ in
                     whileQuoting()
                     return UsdtQuote(
@@ -156,10 +189,10 @@ final class UsdtSendFailureTests: XCTestCase {
             window.rootViewController = nil
         }
         let deadline = ContinuousClock.now + .seconds(3)
-        while payment.isAutomatic, ContinuousClock.now < deadline {
+        while payment.isAutomatic, !isSubmitted, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        return payment
+        return (payment, isSubmitted)
     }
 }
 

@@ -57,7 +57,7 @@ enum SendRoute: Hashable {
     case usdtAddress(recipient: String, amount: String)
     case utxoSelection
     case confirm
-    case hardwareSign
+    case hardwareSign(HwSendSignView.ReviewedSend)
     case feeRate
     case feeCustom
     case tag
@@ -2107,11 +2107,10 @@ struct SendSheet: View {
                 onDestinationChanged: { await reviewChangedDestination($0) },
                 ownsSend: { ownsSendState }
             )
-        case .hardwareSign:
+        case let .hardwareSign(send):
             HwSendSignView(
-                navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend,
-                send: .init(app: app, wallet: wallet, tags: tagManager.selectedTagsArray),
-                onDestinationChanged: { await reviewChangedDestination($0) }
+                navigationPath: $flow.navigationPath, isSubmittingPayment: $flow.isSubmittingPayment, hwSend: hwSend, send: send,
+                isShown: { isCurrentPresentation }, onDestinationChanged: { await reviewChangedDestination($0) }
             )
         case .feeRate:
             SendFeeRate(navigationPath: $flow.navigationPath, hwSend: hwSend)
@@ -2233,13 +2232,10 @@ struct SendSheet: View {
     private func payUsdt(_ quote: UsdtQuote, context: ContactPaymentContext) async throws {
         flow.isSubmittingPayment = true
         defer { flow.isSubmittingPayment = false }
-        let send = PaykitSend(context: context)
+        let isShown = { app.ownsContactPaymentContext(context) }
         do {
-            let payment = try await send.pay(send.plan(usdt: quote), isShown: { app.ownsContactPaymentContext(context) })
-            if let payment, let failure = send.failure(payment) {
-                throw failure
-            }
-            if let attempt = payment?.attempt {
+            let payment = try await PaykitSend(context: context).pay(usdt: quote, isShown: isShown)
+            if isShown(), let attempt = payment.attempt {
                 app.followPayment(attemptId: attempt.attemptId, context: context)
             }
         } catch is PaykitDestinationChanged {

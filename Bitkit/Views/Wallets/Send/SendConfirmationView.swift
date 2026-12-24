@@ -1197,9 +1197,12 @@ struct SendConfirmationView: View {
                 // Resets the swipe, so the next one signs the fee now on screen. The consent is still held, so it does not warn again.
                 throw CancellationError()
             }
-            // The next screen signs what the app holds now.
+            // The next screen signs what the app holds now, not what a link makes of it before that screen is there.
             try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
-            navigationPath.append(.hardwareSign)
+            guard let send = HwSendSignView.ReviewedSend(app: app, wallet: wallet, tags: tagManager.selectedTagsArray) else {
+                throw CancellationError()
+            }
+            navigationPath.append(.hardwareSign(send))
         } else if let context = app.contactPaymentContext {
             do {
                 try await payContact(context, reviewedFeeSats: reviewedFeeSats)
@@ -1226,11 +1229,8 @@ struct SendConfirmationView: View {
             let plan = try await paykitPlan(send, reviewedFeeSats: reviewedFeeSats)
             Self.showSentAmount(plan.amountSats, of: generation, app: app, wallet: wallet)
             guard let payment = try await send.pay(plan, isShown: { app.ownsContactPaymentContext(context) }) else {
-                // No other screen follows, so a first payment's review has to be uncovered.
-                if firstPayment != nil {
-                    throw CancellationError()
-                }
-                return
+                // No other screen follows. Resets the swipe, and uncovers a first payment's review.
+                throw CancellationError()
             }
             if let feeSats = send.feeAboveReviewed(payment), let address = plan.destination?.value, let feeRate = plan.satsPerVbyte {
                 var sats = plan.amountSats

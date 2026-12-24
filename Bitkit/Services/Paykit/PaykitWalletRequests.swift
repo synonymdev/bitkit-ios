@@ -1500,12 +1500,13 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// Ends the open requests of an app that was removed from its identity, as nobody can pay them any more. Paykit's record of
     /// one reads requested to the identity's next app too. One paid before still shows it, and one whose send is unclear stays
-    /// for the feed to decide.
-    func appWasRemoved(_ appId: Data) {
+    /// for the feed to decide. `endsUnknown` also ends those whose app isn't known here, once the whole profile goes.
+    func appWasRemoved(_ appId: Data, endsUnknown: Bool = false) {
+        let senders: [Data?] = endsUnknown ? [appId, nil] : [appId]
         let date = now()
         do {
             try mutateOrders { orders in
-                for index in orders.indices where orders[index].appId == appId && !orders[index].isSendUnclear {
+                for index in orders.indices where senders.contains(orders[index].appId) && !orders[index].isSendUnclear {
                     orders[index].endWithItsApp(at: date)
                 }
             }
@@ -1964,6 +1965,32 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { verifiedPayments[attemptId] = payments }
     }
 
+    /// What became of the requests still being sent, as Paykit keeps it on this phone.
+    private func keptDeliveries(_ wallet: PaykitRequestsWallet) async throws -> [String: MessageDelivery] {
+        var deliveries: [String: MessageDelivery] = [:]
+        for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
+            deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
+        }
+        return deliveries
+    }
+
+    /// After a flush: a request it delivered no longer shows as being sent. The feed says nothing of a delivery, so its next read
+    /// can be long after.
+    func followDeliveries(_ wallet: PaykitRequestsWallet) async {
+        do {
+            let ended = try await keptDeliveries(wallet).mapValues(Self.status(sending:)).filter { $0.value != .sending }
+            guard !ended.isEmpty else { return }
+            try mutateOrders { orders in
+                for index in orders.indices where orders[index].status == .sending {
+                    orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
+                }
+            }
+            notifyChanged()
+        } catch {
+            Logger.warn("Paykit requests just sent not refreshed: \(PaykitWalletService.describe(error))", context: Self.context)
+        }
+    }
+
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
         // Before the records, so those are at least as new.
         let decided = try decidedCancels(wallet)
@@ -1994,10 +2021,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             }
         }
         let current = changed ? try await ownActivity(wallet).records : records
-        var deliveries: [String: MessageDelivery] = [:]
-        for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
-            deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
-        }
+        let deliveries = try await keptDeliveries(wallet)
         let verified = lock.withLock { verifiedPayments }
         let (appId, date) = try await (wallet.appId(), now())
         try mutateOrders { orders in
