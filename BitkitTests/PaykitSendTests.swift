@@ -416,6 +416,22 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testARequestIsNotCalledGoneWhenOpeningItFailed() {
+        let cases: [(error: Error, obstacle: PaymentRequestObstacle?)] = [
+            (PaykitRequestsError.walletUnavailable, .refused),
+            (WalletError.Closed, .refused),
+            (URLError(.notConnectedToInternet), .refused),
+            (WalletError.RetryLater(failure: PaykitFakeFailure(code: "identity_unavailable")), .contactUnchecked),
+            (WalletError.Permanent(failure: PaykitFakeFailure(code: "cancelled")), .unavailable),
+            (PaykitSendRefused(reason: "blocked", message: ""), .unavailable),
+            (WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")), .walletPaused),
+            (CancellationError(), nil),
+        ]
+        for (error, obstacle) in cases {
+            XCTAssertEqual(PaymentRequestObstacle(opening: error), obstacle, "\(error)")
+        }
+    }
+
     // MARK: Paying a contact without a request
 
     /// Who never sent a list may not have added this wallet back, so it isn't waited for.

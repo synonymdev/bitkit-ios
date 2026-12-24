@@ -311,6 +311,21 @@ enum PaymentRequestObstacle {
         }
     }
 
+    /// What `error` means to the user who opened a request, nil once they left. One that isn't Paykit's refusal, as while its
+    /// wallet isn't open, says nothing about the request.
+    init?(opening error: Error) {
+        if error is CancellationError {
+            return nil
+        }
+        if PaykitWalletPause.isRefusal(error) {
+            self = .walletPaused
+        } else if let refused = error as? PaykitSendRefused {
+            self.init(refusal: refused.reason)
+        } else {
+            self.init(refusal: (error as? WalletError).flatMap(PaykitWalletRequests.failure)?.code())
+        }
+    }
+
     @MainActor
     func toast(in app: AppViewModel) {
         switch self {
