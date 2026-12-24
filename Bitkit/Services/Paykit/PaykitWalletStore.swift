@@ -118,20 +118,11 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
 
     func scan(namespace: String, prefix: Data, after: Data?, limit: UInt32) throws -> [StoreEntry] {
         try lock.withLock {
-            // BLOB comparison in SQLite is memcmp, so `ORDER BY k` is ascending byte order.
-            let stmt = try prepare(
-                "SELECT k, v FROM entries WHERE ns = ?1 AND substr(k, 1, ?2) = ?3 AND (?4 IS NULL OR k > ?4) ORDER BY k LIMIT ?5"
-            )
+            let range = KeyRange(prefix: prefix, after: after)
+            let stmt = try prepare(Self.scanSql(range))
             defer { sqlite3_finalize(stmt) }
-            bind(stmt, 1, namespace)
-            sqlite3_bind_int64(stmt, 2, Int64(prefix.count))
-            bind(stmt, 3, prefix)
-            if let after {
-                bind(stmt, 4, after)
-            } else {
-                sqlite3_bind_null(stmt, 4)
-            }
-            sqlite3_bind_int64(stmt, 5, Int64(limit))
+            bind(stmt, namespace, range)
+            sqlite3_bind_int64(stmt, 4, Int64(limit))
             var entries: [StoreEntry] = []
             while true {
                 switch sqlite3_step(stmt) {
@@ -192,6 +183,46 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
 
     // MARK: - SQLite
 
+    /// The keys that start with a prefix, only those after a key when one is given. SQLite finds these bounds in the primary key,
+    /// while a condition on a function of the key makes it read every key of the namespace.
+    struct KeyRange {
+        /// The only lower bound: beside a second one SQLite would start at the prefix again for every page.
+        let lower: Data
+        let includesLower: Bool
+        /// The first key behind them, nil when every later key starts with the prefix.
+        let upper: Data?
+
+        init(prefix: Data, after: Data? = nil) {
+            if let after, !after.lexicographicallyPrecedes(prefix) {
+                (lower, includesLower) = (after, false)
+            } else {
+                (lower, includesLower) = (prefix, true)
+            }
+            var next = prefix
+            while next.last == 0xFF {
+                next.removeLast()
+            }
+            if let last = next.popLast() {
+                next.append(last + 1)
+            }
+            upper = next.isEmpty ? nil : next
+        }
+
+        /// `bind` gives it its values.
+        fileprivate var condition: String {
+            "ns = ?1 AND k \(includesLower ? ">=" : ">") ?2" + (upper == nil ? "" : " AND k < ?3")
+        }
+    }
+
+    static func scanSql(_ range: KeyRange) -> String {
+        // BLOB comparison in SQLite is memcmp, so `ORDER BY k` is ascending byte order.
+        "SELECT k, v FROM entries WHERE \(range.condition) ORDER BY k LIMIT ?4"
+    }
+
+    static func deletePrefixSql(_ range: KeyRange) -> String {
+        "DELETE FROM entries WHERE \(range.condition)"
+    }
+
     private func apply(_ write: StoreWrite, namespace: String) throws {
         let stmt: OpaquePointer?
         switch write {
@@ -205,10 +236,9 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
             bind(stmt, 1, namespace)
             bind(stmt, 2, key)
         case let .deletePrefix(prefix):
-            stmt = try prepare("DELETE FROM entries WHERE ns = ?1 AND substr(k, 1, ?2) = ?3")
-            bind(stmt, 1, namespace)
-            sqlite3_bind_int64(stmt, 2, Int64(prefix.count))
-            bind(stmt, 3, prefix)
+            let range = KeyRange(prefix: prefix)
+            stmt = try prepare(Self.deletePrefixSql(range))
+            bind(stmt, namespace, range)
         }
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw StorageError.Unavailable }
@@ -234,6 +264,14 @@ final class PaykitWalletStore: WalletStore, @unchecked Sendable {
         data.withUnsafeBytes { raw in
             // A zero-length blob still binds as a blob, never NULL.
             _ = sqlite3_bind_blob(stmt, index, raw.baseAddress ?? UnsafeRawPointer(bitPattern: 1), Int32(data.count), Self.transient)
+        }
+    }
+
+    private func bind(_ stmt: OpaquePointer?, _ namespace: String, _ range: KeyRange) {
+        bind(stmt, 1, namespace)
+        bind(stmt, 2, range.lower)
+        if let upper = range.upper {
+            bind(stmt, 3, upper)
         }
     }
 
