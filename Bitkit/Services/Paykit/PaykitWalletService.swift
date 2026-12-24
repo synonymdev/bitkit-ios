@@ -112,6 +112,7 @@ final class PaykitWalletService: Sendable {
     /// hangs takes longer.
     private static let flushLimit: Duration = .seconds(300)
     private static let feedReads = PaykitFeedReads()
+    static let lastReads = PaykitLastReads<FeedRead>()
 
     /// The identity the open wallet made its last complete feed read under, whatever the screen showed meanwhile; nil
     /// from a feed's start until its first, and while the wallet stands still, so nothing opens by itself to be paid here.
@@ -123,14 +124,6 @@ final class PaykitWalletService: Sendable {
     /// background counts as open.
     static var openWalletIdentity: String? {
         feedReads.openIdentity
-    }
-
-    /// A session for `identity` went active: with no read under it yet, the feed ends its wait and reads at once, once per
-    /// identity.
-    static func sessionActivated(identity: String) {
-        if feedReads.takeWake(identity: identity) {
-            feedWaker.wake()
-        }
     }
 
     /// The payable requests for a push wake, read by a wallet opened for the wake alone (`PaykitWalletWake`), which pays
@@ -224,11 +217,11 @@ final class PaykitWalletService: Sendable {
         }
     }
 
-    /// Opens the wallet if the sign-in didn't, and has the feed read at once. The payment method can look up the payments still open
-    /// only while the node runs.
+    /// Opens the wallet if the sign-in didn't, and has what follows a read of the feed go by the last one again: only while the node
+    /// runs can the payment method tell which payments arrived or are still open.
     func nodeStarted() async {
         await start()
-        Self.feedWaker.wake()
+        Self.lastReads.followAgain()
         PaykitPaymentResumes.shared.nodeStarted()
         PaykitAttemptLookups.shared.attemptMayHaveChanged()
     }
@@ -892,12 +885,12 @@ final class PaykitWalletService: Sendable {
     ) async {
         await withTaskGroup(of: Void.self) { beside in
             if !PaykitWalletPause.shared.stands {
-                let reads = AsyncStream<FeedRead>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let reads = lastReads.start()
                 let publications = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
                 let firstRead = AsyncStream<Void>.makeStream()
                 let asks = passes.start()
                 beside.addTask { await passes.run(asks) { await sendWaiting(wallet) } }
-                beside.addTask { await followReads(reads.stream, of: wallet) }
+                beside.addTask { await followReads(reads, of: wallet) }
                 beside.addTask { await openMethod.withLock { $0 }?.followOpenAttempts() }
                 beside.addTask {
                     for await _ in firstRead.stream {}
@@ -907,7 +900,7 @@ final class PaykitWalletService: Sendable {
                 beside.addTask { await publish(after: publications.stream, wallet, attempt: attempt) }
                 await followFeed(wallet, attempt: attempt, passes: passes) { read in
                     if let read {
-                        reads.continuation.yield(read)
+                        lastReads.ended(read)
                         firstRead.continuation.finish()
                     }
                     publications.continuation.yield(read != nil)
@@ -923,7 +916,7 @@ final class PaykitWalletService: Sendable {
     }
 
     /// A read of the feed that what follows it goes by.
-    private struct FeedRead {
+    struct FeedRead {
         let end: PaykitFeedReadEnd
         let isReconciled: Bool
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
@@ -1386,7 +1379,6 @@ final class PaykitFeedReads: @unchecked Sendable {
     private let lock = NSLock()
     private var walletIdentity: String?
     private var lastRead: String?
-    private var woken: String?
 
     var lastReadIdentity: String? {
         lock.withLock { lastRead }
@@ -1401,7 +1393,6 @@ final class PaykitFeedReads: @unchecked Sendable {
         lock.withLock {
             walletIdentity = identity
             lastRead = nil
-            woken = nil
         }
     }
 
@@ -1409,7 +1400,6 @@ final class PaykitFeedReads: @unchecked Sendable {
         lock.withLock {
             walletIdentity = nil
             lastRead = nil
-            woken = nil
         }
     }
 
@@ -1417,7 +1407,6 @@ final class PaykitFeedReads: @unchecked Sendable {
     func away() {
         lock.withLock {
             lastRead = nil
-            woken = nil
         }
     }
 
@@ -1425,13 +1414,34 @@ final class PaykitFeedReads: @unchecked Sendable {
     func read() {
         lock.withLock { lastRead = walletIdentity }
     }
+}
 
-    /// True once per identity while no read under it counted.
-    func takeWake(identity: String) -> Bool {
+/// The reads of the feed for what follows them, which can also follow the last one again.
+final class PaykitLastReads<Read: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: Read?
+    private var reads: AsyncStream<Read>.Continuation?
+
+    /// The reads of a feed that starts now, without those of an earlier one.
+    func start() -> AsyncStream<Read> {
+        let (stream, continuation) = AsyncStream<Read>.makeStream(bufferingPolicy: .bufferingNewest(1))
         lock.withLock {
-            guard !PubkyPublicKeyFormat.matches(lastRead, identity), !PubkyPublicKeyFormat.matches(woken, identity) else { return false }
-            woken = identity
-            return true
+            last = nil
+            reads = continuation
+        }
+        return stream
+    }
+
+    func ended(_ read: Read) {
+        lock.withLock { last = read }
+        followAgain()
+    }
+
+    /// Before the first read ended there is none to follow, and what follows that one is what this asks for.
+    func followAgain() {
+        lock.withLock {
+            guard let last else { return }
+            reads?.yield(last)
         }
     }
 }

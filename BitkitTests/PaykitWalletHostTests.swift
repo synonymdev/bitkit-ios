@@ -2683,6 +2683,24 @@ final class PaykitWalletServiceTests: XCTestCase {
         XCTAssertEqual([first, afterBackground, afterAClose, afterARemoval], [true, false, true, true])
     }
 
+    /// Reading the feed anew at the node's start would hold the wallet right when the user can pay.
+    func testTheLastReadOfAFeedIsFollowedAgain() async {
+        let reads = PaykitLastReads<Int>()
+        var feed = reads.start().makeAsyncIterator()
+
+        reads.followAgain()
+        reads.ended(1)
+        let first = await feed.next()
+        reads.followAgain()
+        let again = await feed.next()
+        var nextFeed = reads.start().makeAsyncIterator()
+        reads.followAgain()
+        reads.ended(2)
+        let next = await nextFeed.next()
+
+        XCTAssertEqual([first, again, next], [1, 1, 2])
+    }
+
     func testANewAppsFirstReadOfTheFeedIsKept() async throws {
         let store = KeychainPaykitEnrollmentStateStore()
         let saved = try Keychain.load(key: .paykitEnrollment)
