@@ -242,6 +242,43 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertEqual(host.paid.map(\.recipient), ["request", "request"])
     }
 
+    /// USDT's review shows itself how its payment goes on, also after a link took Send over.
+    func testAUsdtPaymentThatSentNothingIsNeverTakenForASentOne() async throws {
+        let usdt = PaykitDestination(
+            appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: "0x1111111111111111111111111111111111111111", payloadHash: Data([6]),
+            amount: PaykitUsdt.amount(units: 1_000_000)
+        )
+        let quote = UsdtQuote(
+            bridgeProvider: nil, id: "quote", recipient: usdt.payload, destination: .arbitrum, amount: 1_000_000, receivedAmount: 1_000_000,
+            maximumFee: 20, expiresAt: .max
+        )
+        let send = send(ContactPaymentContext(publicKey: "contact", destinations: [usdt]))
+
+        let unsent: [PaykitPayResult] = [.refused(code: "blocked"), .outcome(.failed(attemptId: "a1", reason: "no balance"))]
+        for result in unsent {
+            host.answer = .success(PaykitPayment(result: result, attempt: nil))
+            for isShown in [true, false] {
+                do {
+                    _ = try await send.pay(usdt: quote, isShown: { isShown })
+                    XCTFail("\(result) counts as sent, shown: \(isShown)")
+                } catch {
+                    XCTAssertEqual(error is CancellationError, !isShown, "\(result) says why only where Send still has the payment")
+                }
+            }
+        }
+
+        let sent: [PaykitPayResult] = [
+            .outcome(.paid(attemptId: "a1", proofMessageId: nil)), .outcome(.pending(attemptId: "a1")), .unknown, .mayBePaid,
+        ]
+        for result in sent {
+            host.answer = .success(PaykitPayment(result: result, attempt: nil))
+            for isShown in [true, false] {
+                let payment = try await send.pay(usdt: quote, isShown: { isShown })
+                XCTAssertEqual(payment.result, result, "It is never offered for another swipe, shown: \(isShown)")
+            }
+        }
+    }
+
     /// No screen of Send says it.
     func testAPaymentThatMayBePaidAlreadyIsToldAlsoWhileSendIsOpen() async throws {
         host.answer = .success(PaykitPayment(result: .outcome(.uncertain(attemptId: "a1")), attempt: nil))

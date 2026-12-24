@@ -115,6 +115,16 @@ struct PaykitSend {
         return payment
     }
 
+    /// Pays the reviewed USDT `quote`. Throws only when nothing was sent: why, or `CancellationError` once `isShown` says that
+    /// Send doesn't have the payment any more. The review can still be there then, and shows any other payment as submitted.
+    func pay(usdt quote: UsdtQuote, isShown: () -> Bool) async throws -> PaykitPayment {
+        let payment = try await result(of: plan(usdt: quote), isShown: isShown)
+        if let error = failure(payment) {
+            throw isShown() ? error : CancellationError()
+        }
+        return payment
+    }
+
     /// Whether the user reviews the payment again, also after its record kept changing until Paykit gave up. A contact that lists
     /// no destination any more, or whose apps send no private lists any more, is asked again too. That finds its public details,
     /// or says why it can't be paid.

@@ -2232,13 +2232,10 @@ struct SendSheet: View {
     private func payUsdt(_ quote: UsdtQuote, context: ContactPaymentContext) async throws {
         flow.isSubmittingPayment = true
         defer { flow.isSubmittingPayment = false }
-        let send = PaykitSend(context: context)
+        let isShown = { app.ownsContactPaymentContext(context) }
         do {
-            let payment = try await send.pay(send.plan(usdt: quote), isShown: { app.ownsContactPaymentContext(context) })
-            if let payment, let failure = send.failure(payment) {
-                throw failure
-            }
-            if let attempt = payment?.attempt {
+            let payment = try await PaykitSend(context: context).pay(usdt: quote, isShown: isShown)
+            if isShown(), let attempt = payment.attempt {
                 app.followPayment(attemptId: attempt.attemptId, context: context)
             }
         } catch is PaykitDestinationChanged {
