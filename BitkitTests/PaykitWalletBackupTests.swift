@@ -64,6 +64,36 @@ final class PaykitWalletBackupTests: XCTestCase {
         )
     }
 
+    func testAWipeDuringTheReadLeavesTheStoredRecordsOut() async throws {
+        let suite = "PaykitWalletBackupTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let stored = try wallet(#"{"signerIds":{"\#(identity.hex)":"04"}}"#)
+        for isWiped in [false, true] {
+            let running = OSAllocatedUnfairLock<BackupService?>(initialState: nil)
+            let service = BackupService(defaults: defaults, fetchBackup: { _ in
+                if isWiped {
+                    let service = running.withLock { $0 }
+                    service?.setWiping(true)
+                    service?.setWiping(false)
+                }
+                return stored
+            })
+            running.withLock { $0 = service }
+            defer { running.withLock { $0 = nil } }
+            saved.withLock { $0 = nil }
+
+            do {
+                try await service.addStoredPaykitRecords(to: store)
+                XCTAssertFalse(isWiped, "The read belongs to the wiped wallet")
+            } catch {
+                XCTAssertTrue(isWiped && error is CancellationError, "\(error)")
+            }
+
+            XCTAssertEqual(try store.current().signerId(of: identity), isWiped ? nil : Data([4]))
+        }
+    }
+
     func testANewSignerIdIsLaterThanTheOneItReplacesAlsoWithAClockBehind() throws {
         let replaced = try JSONDecoder().decode(
             PaykitWalletBackup.self, from: Data(#"{"signerIds":{"\#(identity.hex)":{"id":"01","at":9000}}}"#.utf8)

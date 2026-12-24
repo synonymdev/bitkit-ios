@@ -840,11 +840,13 @@ class BackupService {
     }
 
     /// Adds what another phone keeps for Paykit in the wallet backup, such as the signer ID it carries on with.
-    func addStoredPaykitRecords() async throws {
+    func addStoredPaykitRecords(to records: PaykitWalletBackupStore = .keychain) async throws {
+        let wipeGeneration = try captureWipeGeneration()
         guard let stored = try await fetchBackup(BackupCategory.wallet.rawValue),
               let paykitWallet = try? JSONDecoder().decode(WalletBackupV1.self, from: stored).paykitWallet
         else { return }
-        try PaykitWalletBackupStore.keychain.update { $0.add(paykitWallet) }
+        try requireWipeGeneration(wipeGeneration)
+        try records.update { $0.add(paykitWallet) }
     }
 
     /// Puts the open wallet's store in the stored copy, which keeps those of other identities. One that must not go there
