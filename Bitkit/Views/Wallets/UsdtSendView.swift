@@ -318,7 +318,8 @@ struct UsdtSendView: View {
             }
         }
         .task(id: "\(scenePhase == .active)-\(submitted)") {
-            guard scenePhase == .active, submitted else { return }
+            await viewUpdated()
+            guard !Task.isCancelled, scenePhase == .active, submitted else { return }
             if spendingPayment != nil {
                 await trackSpendingPayment()
                 return
@@ -377,6 +378,7 @@ struct UsdtSendView: View {
             await loadSpendingRoute()
         }
         .task(id: settings.isUsdtEnabled) {
+            await viewUpdated()
             if !embedded {
                 do { destinations = try await usdt.sendDestinations() }
                 catch { Logger.warn("Could not load USDT bridge destinations", context: "UsdtSendView") }
@@ -1385,6 +1387,12 @@ struct UsdtSendView: View {
     /// Finds the route Spending pays the recipient over on the selected network; without one, the sheet pays from USDT.
     /// A lookup that fails, as while offline, pays from USDT meanwhile and is tried again until it answers, so Spending
     /// is offered once it can pay.
+    /// A task can begin while SwiftUI still updates the view, which can miss what changes in the payment until it is done: a
+    /// payment that went out would show as being sent for good.
+    private func viewUpdated() async {
+        await Task.yield()
+    }
+
     private func loadSpendingRoute() async {
         guard !submitted else { return }
         guard canPayFromSpending, editingAmount, !recipient.isEmpty, SparkManager.shared.canSendCrossChain else {
