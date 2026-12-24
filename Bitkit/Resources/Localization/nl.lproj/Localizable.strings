@@ -652,7 +652,7 @@
 "other__contact_restart__nav_title" = "Contactbetalingen herstarten";
 "other__contact_restart__title" = "Contactbetalingen\n<accent>gestopt</accent>";
 "other__contact_restart__text" = "De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Herstart om weer contacten te betalen en verzoeken te ontvangen. Automatische betalingen blijven uit totdat u ze hervat.";
-"other__contact_restart__text_ring" = "De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Manage this pubky in Ring”.";
+"other__contact_restart__text_ring" = "De server voor uw betaalverzoeken heeft gegevens verloren. Uw geld, contacten en geschiedenis zijn veilig. Pubky Ring beheert uw pubky: open deze daar en tik op “Set up again”.";
 "other__contact_restart__continue" = "Herstarten";
 "other__contact_restart__open_ring" = "Pubky Ring openen";
 "other__contact_restart__success" = "Contactbetalingen werken weer";

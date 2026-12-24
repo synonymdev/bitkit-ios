@@ -652,7 +652,7 @@
 "other__contact_restart__nav_title" = "Kontaktzahlungen neu starten";
 "other__contact_restart__title" = "Kontaktzahlungen\n<accent>gestoppt</accent>";
 "other__contact_restart__text" = "Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Starte neu, um wieder Kontakte zu bezahlen und Anforderungen zu erhalten. Automatische Zahlungen bleiben aus, bis du sie fortsetzt.";
-"other__contact_restart__text_ring" = "Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Pubky Ring verwaltet deinen pubky: Öffne ihn dort und tippe auf „Manage this pubky in Ring“.";
+"other__contact_restart__text_ring" = "Der Server für deine Zahlungsanforderungen hat Daten verloren. Dein Geld, deine Kontakte und dein Verlauf sind sicher. Pubky Ring verwaltet deinen pubky: Öffne ihn dort und tippe auf „Set up again“.";
 "other__contact_restart__continue" = "Neu starten";
 "other__contact_restart__open_ring" = "Pubky Ring öffnen";
 "other__contact_restart__success" = "Kontaktzahlungen funktionieren wieder";

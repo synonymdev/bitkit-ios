@@ -646,7 +646,7 @@
 "other__contact_restart__nav_title" = "Restart Contact Payments";
 "other__contact_restart__title" = "Contact payments\n<accent>stopped</accent>";
 "other__contact_restart__text" = "The server for your payment requests lost data. Your money, contacts and history are safe. Restart to pay contacts and get requests again. Automatic payments stay off until you resume them.";
-"other__contact_restart__text_ring" = "The server for your payment requests lost data. Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Manage this pubky in Ring”.";
+"other__contact_restart__text_ring" = "The server for your payment requests lost data. Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Set up again”.";
 "other__contact_restart__continue" = "Restart";
 "other__contact_restart__open_ring" = "Open Pubky Ring";
 "other__contact_restart__success" = "Contact payments work again";
