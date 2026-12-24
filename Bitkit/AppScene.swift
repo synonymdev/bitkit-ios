@@ -445,7 +445,11 @@ struct AppScene: View {
                     presentIfReady()
                 }
             }
-            .onChange(of: pubkyProfile.automaticPaykitSession) { presentIfReady() }
+            .onChange(of: pubkyProfile.automaticPaykitSession, initial: true) {
+                presentIfReady()
+                PaykitAutomaticPayments.profile = pubkyProfile
+                Task { await PaykitAutomaticPayments.shared.payWaiting() }
+            }
             .onChange(of: paymentRequests.opening?.id) {
                 guard let opening = paymentRequests.opening,
                       !openPaymentRequest(opening.request, openingId: opening.id, firstPayment: opening.firstPayment)

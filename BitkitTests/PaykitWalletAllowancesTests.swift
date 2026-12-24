@@ -1140,7 +1140,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             let paid = expectation(description: name)
             let automaticPayments = PaykitAutomaticPayments(
                 wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isEnabled: { true },
-                isAppActive: { true }, canPay: { _ in canPay.withLock { $0 } },
+                isAppActive: { true }, isSignedIn: { true }, canPay: { _ in canPay.withLock { $0 } },
                 pay: { _, _, _, _ in
                     paid.fulfill()
                     return .refused(code: "payment_refused")

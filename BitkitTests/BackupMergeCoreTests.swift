@@ -73,6 +73,43 @@ final class BackupMergeCoreTests: XCTestCase {
         XCTAssertEqual(second.message, "tea")
     }
 
+    /// The node of this phone stores a payment the other phone made, but only that one knows whom it paid.
+    func testAPaymentWithoutAContactTakesTheOneAnotherPhoneBackedUp() async throws {
+        let activity = Bitkit.CoreService.shared.activity
+        let removed = "ln-removed"
+        defer { activity.setContactDetached(false, activityId: removed, walletId: WalletScope.default) }
+        try await activity.upsertList([
+            paid(lightning(id: "ln1", message: "", status: .succeeded)), paid(receipt(id: "tx1", address: "bc1q1", timestamp: 1)),
+            paid(lightning(id: "ln2", message: "", status: .succeeded), contact: "pubkyown"),
+            paid(lightning(id: removed, message: "", status: .succeeded)), paid(lightning(id: "ln3", message: "", status: .succeeded)),
+        ])
+        activity.setContactDetached(true, activityId: removed, walletId: WalletScope.default)
+        let stored = ActivityBackupV1(version: 1, createdAt: 1, activities: [
+            paid(lightning(id: "ln1", message: "", status: .pending), contact: "pubkya"),
+            paid(receipt(id: "tx1", address: "bc1q1", timestamp: 1), id: "payment", contact: "pubkyb"),
+            paid(lightning(id: "ln2", message: "", status: .succeeded), contact: "pubkyother"),
+            paid(lightning(id: removed, message: "", status: .succeeded), contact: "pubkyother"),
+            paid(lightning(id: "ln3", message: "", status: .succeeded)),
+        ], activityTags: [], closedChannels: [])
+
+        let hasChanged = try await BackupMerge.mergeActivities(stored, activity: activity)
+        let changesAgain = try await BackupMerge.mergeActivities(stored, activity: activity)
+
+        XCTAssertTrue(hasChanged)
+        XCTAssertFalse(changesAgain)
+        for (id, contact) in [("ln1", "pubkya"), ("tx1", "pubkyb"), ("ln2", "pubkyown"), (removed, nil), ("ln3", nil)] as [(String, String?)] {
+            switch try await activity.getActivity(id: id) {
+            case let .lightning(payment):
+                XCTAssertEqual(payment.contact, contact, id)
+                XCTAssertEqual(payment.status, .succeeded, id)
+            case let .onchain(payment): XCTAssertEqual(payment.contact, contact, id)
+            case nil: XCTFail("Missing \(id)")
+            }
+        }
+        let count = try await activity.get().count
+        XCTAssertEqual(count, 5)
+    }
+
     func testMetadataMergeBuildsOnTheRowsReadInTheSameStep() async throws {
         let activity = Bitkit.CoreService.shared.activity
         try await activity.upsertPreActivityMetadata([metadata(paymentId: "p1", tags: ["food"])])
@@ -1308,6 +1345,17 @@ final class BackupMergeCoreTests: XCTestCase {
             doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: nil,
             updatedAt: nil, seenAt: nil
         ))
+    }
+
+    private func paid(_ activity: Activity, id: String? = nil, contact: String? = nil) -> Activity {
+        switch activity {
+        case var .lightning(lightning):
+            (lightning.txType, lightning.id, lightning.contact) = (.sent, id ?? lightning.id, contact)
+            return .lightning(lightning)
+        case var .onchain(onchain):
+            (onchain.txType, onchain.id, onchain.contact) = (.sent, id ?? onchain.id, contact)
+            return .onchain(onchain)
+        }
     }
 
     private func lightning(id: String, message: String, status: PaymentState) -> Activity {

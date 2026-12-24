@@ -44,7 +44,7 @@ extension Activity {
         return !onchain.doesExist && onchain.txType == .sent && txIdsInBoostTxIds.contains(onchain.txId)
     }
 
-    private var contactPublicKey: String? {
+    var contactPublicKey: String? {
         switch self {
         case let .lightning(lightning):
             return lightning.contact
