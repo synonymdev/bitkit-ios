@@ -462,6 +462,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         private var resumeError: WalletError?
         private var onResume: (payments: [PaymentEntry], outcomes: [PaymentOutcome])?
+        private var changesDuringResume = false
 
         func set(resumeError: WalletError?) {
             self.resumeError = resumeError
@@ -472,6 +473,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             self.onResume = onResume
         }
 
+        /// The next resume answers without an outcome, but another call changed the payments before it.
+        func set(changedDuringResume payments: [PaymentEntry]) {
+            onResume = (payments, [])
+            changesDuringResume = true
+        }
+
         func resumePayments() async throws -> [PaymentOutcome] {
             resumes += 1
             if let resumeError {
@@ -479,6 +486,9 @@ final class PaykitWalletRequestsTests: XCTestCase {
             }
             if let onResume {
                 (paymentList, outcomes) = onResume
+            }
+            if changesDuringResume {
+                PaykitWalletReads.shared.expire()
             }
             return outcomes
         }
@@ -4721,7 +4731,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(acknowledged, [outcome])
     }
 
-    func testAResumeThatHadNothingToLearnKeepsWhatWasRead() async throws {
+    func testAResumeThatHadNothingToLearnKeepsOnlyThePaymentsRead() async throws {
         await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
         let host = host()
         _ = try await host.incomingRequests()
@@ -4734,10 +4744,18 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         await fulfillment(of: [told], timeout: 0.2)
         let reads = try await reads()
-        XCTAssertEqual(reads["requests"], 1)
-        XCTAssertEqual(reads["payments"], 1)
+        XCTAssertEqual(reads, ["requests": 2, "recurring": 2, "payments": 1, "blocked": 2])
         let resumes = await wallet.resumes
         XCTAssertEqual(resumes, 1)
+    }
+
+    func testAResumeDuringWhichSomethingChangedReadsThePaymentsAnew() async throws {
+        await wallet.set(payments: [paymentEntry("a1")], outcomes: [])
+        await wallet.set(changedDuringResume: [paymentEntry("a1"), paymentEntry("a2", stage: .paying)])
+
+        let entries = try await host().resumePayments(wallet)
+
+        XCTAssertEqual(entries.map(\.stage), [.finished, .paying])
     }
 
     func testAResumeThatFailsIsToldAndHasTheListsReadAnew() async throws {
