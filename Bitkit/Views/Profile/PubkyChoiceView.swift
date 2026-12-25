@@ -47,7 +47,7 @@ struct PubkyChoiceView: View {
     }
 
     /// The row being adopted can be tapped too: that opens Ring again for a user who closed it without an answer.
-    static func isRowEnabled(_ pubky: String, adopting: String?, hasIdentity: Bool) -> Bool {
+    nonisolated static func isRowEnabled(_ pubky: String, adopting: String?, hasIdentity: Bool) -> Bool {
         !hasIdentity && (adopting == nil || adopting == pubky)
     }
 
