@@ -1380,6 +1380,10 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             true
         }
 
+        func hasUnjudgedMessageFrom(counterparty _: Data) async throws -> Bool {
+            false
+        }
+
         func allowList() async throws -> AllowList {
             AllowList(peers: [AllowedPeer(pubky: payee, kept: true, reply: nil)], deny: [], flagged: [], inviteCodes: [])
         }

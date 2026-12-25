@@ -9,6 +9,16 @@ import XCTest
 
 final class PaykitAutomaticPaymentsTests: XCTestCase {
     private actor FakeWallet: PaykitAutomaticPaymentsWallet, PaykitContactsWallet {
+        private let hasUnjudgedMessage: @Sendable (Data) async throws -> Bool
+
+        init(hasUnjudgedMessage: @escaping @Sendable (Data) async throws -> Bool = { _ in false }) {
+            self.hasUnjudgedMessage = hasUnjudgedMessage
+        }
+
+        func hasUnjudgedMessageFrom(counterparty: Data) async throws -> Bool {
+            try await hasUnjudgedMessage(counterparty)
+        }
+
         private var views: [AllowanceView] = []
         private var listed: [OneTimeRequest] = []
         private var added: Set<Data> = []
@@ -336,7 +346,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     private func startAfresh() {
-        wallet = FakeWallet()
+        wallet = newWallet()
         store = PaykitMemoryJournalStore()
         payer = Payer(store: store)
         file = PaykitStateFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json"))
@@ -358,9 +368,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         super.tearDown()
     }
 
+    private func newWallet() -> FakeWallet {
+        FakeWallet { [unjudged, whileAskedForMessages] peer in
+            try await whileAskedForMessages.withLock { $0 }?(peer)
+            return unjudged.withLock { $0.contains(peer) }
+        }
+    }
+
     private func startOver() {
         try? FileManager.default.removeItem(at: file.url)
-        wallet = FakeWallet()
+        wallet = newWallet()
         store = PaykitMemoryJournalStore()
         payer = Payer(store: store)
     }
@@ -374,7 +391,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     ) -> PaykitAutomaticPayments {
         let (wallet, payer, told, canPay, isEnabled, isAppActive, date) = (wallet!, payer!, told, canPay, isEnabled, isAppActive, date)
         let whileAskedToPay = whileAskedToPay
-        let (isSignedIn, isStoreLost, unjudged, whileAskedForMessages) = (isSignedIn, isStoreLost, unjudged, whileAskedForMessages)
+        let (isSignedIn, isStoreLost) = (isSignedIn, isStoreLost)
         return PaykitAutomaticPayments(
             wallet: {
                 whileAskingForWallet()
@@ -394,10 +411,6 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
                 return canPay.withLock { $0 }
             },
             isStoreLost: { isStoreLost.withLock { $0 } },
-            hasUnjudgedMessage: { _, peer in
-                try await whileAskedForMessages.withLock { $0 }?(peer)
-                return unjudged.withLock { $0.contains(peer) }
-            },
             isListedDeleted: { Self.deletedContacts.contains($0, of: Self.owner) },
             pay: { request, record, sats, isDue in
                 guard await isDue() else { return nil }

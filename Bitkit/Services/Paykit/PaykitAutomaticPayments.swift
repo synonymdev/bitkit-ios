@@ -7,6 +7,8 @@ import UIKit
 protocol PaykitAutomaticPaymentsWallet: PaykitRequestReading {
     func allowances() async throws -> AllowanceList
     func admits(peer: Data) async throws -> Bool
+    /// Whether a message of the contact with this identity waits to be judged, as while its sender is looked up.
+    func hasUnjudgedMessageFrom(counterparty: Data) async throws -> Bool
     func allowList() async throws -> AllowList
     func appId() async throws -> Data
 }
@@ -141,8 +143,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private let isSignedIn: @Sendable () async -> Bool
     private let canPay: @Sendable (UInt64) async -> Bool
     private let isStoreLost: @Sendable () -> Bool
-    /// Whether a message of the contact with this identity waits to be judged, as while its sender is looked up.
-    private let hasUnjudgedMessage: @Sendable (PaykitAutomaticPaymentsWallet, Data) async throws -> Bool
     /// Whether they are on the list of contacts the user deleted.
     private let isListedDeleted: @Sendable (_ peer: Data) -> Bool
     private let pay: Pay
@@ -196,7 +196,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         isSignedIn: @escaping @Sendable () async -> Bool = { @MainActor in PaykitAutomaticPayments.isSignedIn },
         canPay: @escaping @Sendable (UInt64) async -> Bool = { @MainActor in PaykitAutomaticPayments.canPayNow($0) },
         isStoreLost: @escaping @Sendable () -> Bool = { PaykitWalletService.isStoreLost },
-        hasUnjudgedMessage: @escaping @Sendable (PaykitAutomaticPaymentsWallet, Data) async throws -> Bool = { _, _ in false },
         isListedDeleted: @escaping @Sendable (_ peer: Data) -> Bool = { peer in
             // The wallet closes, as for a sign-out, so only it can tell.
             guard let owner = PaykitWalletService.openWalletIdentity else { return true }
@@ -218,7 +217,6 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         self.isSignedIn = isSignedIn
         self.canPay = canPay
         self.isStoreLost = isStoreLost
-        self.hasUnjudgedMessage = hasUnjudgedMessage
         self.isListedDeleted = isListedDeleted
         self.pay = pay
         self.tell = tell
@@ -785,7 +783,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         var records: Set<Data> = []
         for allowance in allowances {
             do {
-                guard try await hasUnjudgedMessage(wallet, allowance.counterparty) else { continue }
+                guard try await wallet.hasUnjudgedMessageFrom(counterparty: allowance.counterparty) else { continue }
             } catch {
                 let reason = PaykitWalletService.describe(error)
                 Logger.warn("Not known whether a contact's message waits: \(reason)", context: Self.context)

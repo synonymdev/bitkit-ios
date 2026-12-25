@@ -311,6 +311,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
             return kept.union(replied).contains(peer) && !blocked.contains(peer)
         }
 
+        func hasUnjudgedMessageFrom(counterparty _: Data) async throws -> Bool {
+            false
+        }
+
         private var cancelError: WalletError?
 
         func set(cancelError: WalletError?) {
