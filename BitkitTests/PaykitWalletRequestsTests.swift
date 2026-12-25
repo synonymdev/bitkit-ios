@@ -3596,6 +3596,23 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(result, .refused(code: "destination_changed"))
     }
 
+    func testARequestThatEndedByTheLastCheckSaysHow() async throws {
+        let ends: [(RefusalKind, String, PaymentRequestObstacle)] = [
+            (.cancelled, "cancelled", .unavailable), (.rejected, "rejected", .unavailable), (.notFound, "not_found", .unavailable),
+            (.alreadyPaid, "already_paid", .alreadyPaid), (.deadlinePassed, "deadline_passed", .expired),
+        ]
+        for (kind, code, obstacle) in ends {
+            await wallet.set(payResult: refusing(
+                PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(kind, code: code)), code: "attempt_failed"
+            ))
+
+            let result = try await host().pay(requestId, plan: lightningPlan).result
+
+            XCTAssertEqual(result, .refused(code: code))
+            XCTAssertEqual(PaymentRequestObstacle(refusal: code), obstacle, code)
+        }
+    }
+
     @MainActor
     func testARateThatGivesAnotherAmountNowBringsTheReviewBackWithIt() async throws {
         let old = price(sats: 1500)
@@ -3711,7 +3728,6 @@ final class PaykitWalletRequestsTests: XCTestCase {
             (PaykitFakeRefusal(.blocked(payee: Data([7]), request: requestId, period: nil, amount: PaykitBitcoin.amount(sats: 1500))), "blocked"),
             (PaykitFakeRefusal(.heldAfterRestore(record: Data([3]))), "held_after_restore"),
             (PaykitFakeRefusal(.attemptFailed), "attempt_failed"),
-            (PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.notFound)), "attempt_failed"),
             (
                 PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.identityUnavailable, code: "identity_unavailable")),
                 "attempt_failed"

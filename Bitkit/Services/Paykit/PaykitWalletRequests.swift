@@ -1338,9 +1338,15 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if case .mayBePaid = (refusal?.attemptedFailure() ?? refusal)?.kind() {
             return .mayBePaid
         }
-        // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn.
-        if case .destination = refusal?.attemptedFailure()?.kind() {
-            return .refused(code: "destination_changed")
+        // Paykit's last check before handing the payment over found the payee's details replaced or withdrawn, or the request
+        // ended, so nothing went out.
+        if let cause = refusal?.attemptedFailure() {
+            if case .destination = cause.kind() {
+                return .refused(code: "destination_changed")
+            }
+            if endedCodes.contains(cause.code) {
+                return .refused(code: cause.code)
+            }
         }
         return .refused(code: failure.code())
     }
