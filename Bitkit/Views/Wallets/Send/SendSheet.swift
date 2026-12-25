@@ -1516,8 +1516,8 @@ struct SendSheet: View {
         if context.incomingPaymentRequest != nil {
             if let error = error as? PaykitAmountError {
                 app.toast(error)
-            } else if !app.didRejectScannedPayment {
-                PaymentRequestObstacle.unavailable.toast(in: app)
+            } else if !app.didRejectScannedPayment, let request = context.incomingPaymentRequest {
+                paymentRequests.obstacleClosingReview(of: request).toast(in: app)
             }
         } else if error != nil {
             app.toast(type: .warning, title: t("slashtags__error_pay_title"), description: t("slashtags__error_pay_not_opened_msg"))
