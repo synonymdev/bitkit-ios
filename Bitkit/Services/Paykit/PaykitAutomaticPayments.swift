@@ -162,6 +162,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var proposalsRead: Int?
     /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since.
     private var isKept: [Data: Bool] = [:]
+    /// `DeletedContacts.additions` as `isKept` was last used.
+    private var keptAsOf = 0
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
     /// Asked for the open request each time, so none stays the user's here once its sheet is gone.
     private weak var sheets: PaykitRequestSheets?
@@ -558,29 +560,43 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// The wallet saved them as a contact.
     func noteKept(_ peer: Data) {
-        lock.withLock { isKept[peer] = true }
+        withKept { $0[peer] = true }
+    }
+
+    /// Who was known as a contact is asked for again once a deletion was added, here or by another phone, as it may be theirs.
+    private func withKept<T>(_ body: (inout [Data: Bool]) -> T) -> T {
+        let additions = DeletedContacts.additions
+        return lock.withLock {
+            if keptAsOf != additions {
+                isKept = isKept.filter { !$0.value }
+                keptAsOf = additions
+            }
+            return body(&isKept)
+        }
     }
 
     /// Whether the user deleted them, though Paykit admits them again once it sent them anything; nil while only a read of the wallet
     /// can tell. The list of deleted contacts comes with the wallet backup, and an older one also has those who were saved again.
     private func isDeleted(_ peer: Data) -> Bool? {
         guard isListedDeleted(peer) else { return false }
-        return lock.withLock { isKept[peer].map { !$0 } }
+        return withKept { $0[peer].map { !$0 } }
     }
 
-    /// Reads once for each open wallet which of `peers` are its contacts. After a read that fails, their requests wait for the next
-    /// pass, and as long as Paykit has something to send again: the wallet has a contact until it sent the removal.
+    /// Reads which of `peers` are contacts of the open wallet, and again only once a deletion was added. After a read that fails,
+    /// their requests wait for the next pass, and as long as Paykit has something to send again: the wallet has a contact until it
+    /// sent the removal.
     private func readKept(_ peers: Set<Data>, _ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
         guard !lock.withLock({ keepsBatches }) else { return false }
+        let additions = DeletedContacts.additions
         do {
             let kept = try await Set(wallet.allowList().peers.filter(\.kept).map(\.pubky))
-            lock.withLock {
-                // The wallet closed meanwhile.
-                guard !Task.isCancelled else { return }
+            return withKept { isKept in
+                // The wallet closed or a deletion was added meanwhile.
+                guard !Task.isCancelled, keptAsOf == additions else { return false }
                 // What changed here meanwhile is newer than the answer.
                 isKept.merge(peers.map { ($0, kept.contains($0)) }) { changed, _ in changed }
+                return true
             }
-            return true
         } catch {
             Logger.warn("Not read who is a contact still: \(PaykitWalletService.describe(error))", context: Self.context)
             return false
