@@ -675,6 +675,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
         effects appEffects: PaykitOutcomeEffects? = nil,
         openIdentity: String? = nil,
         awaitsFirstRead: @escaping @Sendable () throws -> Bool = { false },
+        feedWasRead: @escaping @Sendable (PaykitRequestsWallet) async throws -> Void = { _ in },
         uploadIcon: @escaping @Sendable (Data, String) async throws -> String = { _, _ in throw PaykitRequestsError.walletUnavailable },
         automaticPayments: PaykitAutomaticPayments? = nil,
         openWallet: (@Sendable () async -> PaykitRequestsWallet?)? = nil,
@@ -705,6 +706,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             walletBackup: walletBackup,
             openIdentity: { openIdentity },
             awaitsFirstRead: awaitsFirstRead,
+            feedWasRead: feedWasRead,
             storeChanged: { [storeChanges] in storeChanges.withLock { $0 += 1 } },
             callFailed: { [failedCalls] _, isRepeated in failedCalls.withLock { $0.append(isRepeated) } },
             locksReaders: { locksReaders },
@@ -6303,11 +6305,54 @@ final class PaykitWalletRequestsTests: XCTestCase {
         XCTAssertEqual(reads, 23, "A feed that keeps growing is read twenty times")
 
         await wallet.set(readEnds: [.complete])
-        let isNew = try await refusedDeletion(host(awaitsFirstRead: { true }))
-        XCTAssertEqual(isNew as? PaykitRequestsError, .walletUnavailable, "What was sent doesn't show yet")
+        let new = host(awaitsFirstRead: { true }, feedWasRead: { _ in throw PaykitRequestsError.walletUnavailable })
+        let isUnkept = try await refusedDeletion(new)
+        XCTAssertEqual(isUnkept as? PaykitRequestsError, .walletUnavailable, "What was sent doesn't show yet")
         await wallet.set(catchUpError: URLError(.notConnectedToInternet))
         let offline = try await refusedDeletion(host())
         XCTAssertTrue(offline is URLError, "\(String(describing: offline))")
+    }
+
+    /// That read is as good as the feed's first, which may still wait for the screens.
+    func testTheProfileOfANewAppIsJudgedByTheDeletionsOwnRead() async throws {
+        let contact = try key(3)
+        var order = sentOrder(to: contact.publicKey)
+        (order.status, order.frequency) = (.accepted, .monthly)
+        await wallet.set(activity: [[]])
+        for sent in [[], [order]] {
+            try orders.save(sent)
+            let isAwaited = OSAllocatedUnfairLock(initialState: true)
+            let host = host(awaitsFirstRead: { isAwaited.withLock { $0 } }, feedWasRead: { [wallet] read in
+                XCTAssertTrue(read as AnyObject === wallet)
+                isAwaited.withLock { $0 = false }
+            })
+
+            let ends = try await host.activeSubscriptionEndsNow()
+
+            XCTAssertEqual(ends.count, sent.count)
+            XCTAssertFalse(isAwaited.withLock { $0 })
+        }
+    }
+
+    func testACheckNobodyWaitsForReadsNoFurther() async throws {
+        await wallet.set(activity: [[]])
+        // Paykit's calls go on when their task is canceled.
+        await wallet.set(duringCatchUp: { withUnsafeCurrentTask { $0?.cancel() } })
+        for end in [PaykitFeedReadEnd.more, .complete] {
+            await wallet.set(readEnds: [end])
+            let earlier = await wallet.calls.count
+            let isKept = OSAllocatedUnfairLock(initialState: false)
+            let host = host(awaitsFirstRead: { true }, feedWasRead: { _ in isKept.withLock { $0 = true } })
+
+            do {
+                _ = try await Task { try await host.activeSubscriptionEndsNow() }.value
+                XCTFail("Expected no answer: \(end)")
+            } catch is CancellationError {}
+
+            let reads = await wallet.calls.count - earlier
+            XCTAssertEqual(reads, 1, "A retry reads the same wallet: \(end)")
+            XCTAssertFalse(isKept.withLock { $0 })
+        }
     }
 
     func testASubscriptionTheOtherPhoneAcceptedKeepsTheProfile() async throws {

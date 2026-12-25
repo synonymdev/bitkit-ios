@@ -243,6 +243,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private let openIdentity: @Sendable () -> String?
     /// Whether the open wallet's app was just enrolled and hasn't read its feed to the end yet.
     private let awaitsFirstRead: @Sendable () throws -> Bool
+    private let feedWasRead: @Sendable (PaykitRequestsWallet) async throws -> Void
     /// Asks for a backup of Paykit's store and for a pass over what waits to be sent, for what this wallet did itself: its feed
     /// doesn't always tell.
     private let storeChanged: @Sendable () -> Void
@@ -342,6 +343,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         awaitsFirstRead: @escaping @Sendable () throws -> Bool = {
             try KeychainPaykitEnrollmentStateStore().load()?.awaitsFirstRead == true
         },
+        feedWasRead: @escaping @Sendable (PaykitRequestsWallet) async throws -> Void = {
+            try await PaykitWalletService.shared.feedWasRead(by: $0)
+        },
         storeChanged: @escaping @Sendable () -> Void = { PaykitWalletService.callEnded() },
         callFailed: @escaping @Sendable (_ error: Error, _ isRepeated: Bool) -> Void = { PaykitWalletService.callEnded($0, isRepeated: $1) },
         locksReaders: @escaping @Sendable () -> PaykitLocksReaders = { .shared },
@@ -353,6 +357,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         self.walletBackup = walletBackup
         self.openIdentity = openIdentity
         self.awaitsFirstRead = awaitsFirstRead
+        self.feedWasRead = feedWasRead
         self.storeChanged = storeChanged
         self.callFailed = callFailed
         self.locksReaders = locksReaders
@@ -524,13 +529,17 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// changed a subscription since the last one. Throws when that doesn't get to the end, or finds that another phone took over.
     func activeSubscriptionEndsNow() async throws -> [Date?] {
         let wallet = try await openWallet()
-        let end = try await readWholeFeed(wallet)
+        // Paykit's calls don't stop once nobody waits, and a retry reads the same wallet.
+        let end = try await readWholeFeed(wallet, beforeRead: { try Task.checkCancellation() })
+        try Task.checkCancellation()
         // The read that finds it out still answers.
         guard try await wallet.paused() == nil else { throw PaykitRequestsError.walletPaused }
         switch end {
         case .complete:
-            // Until then nothing the user sent shows.
-            guard try !awaitsFirstRead() else { throw PaykitRequestsError.walletUnavailable }
+            // Until a first read is noted, nothing the user sent shows. This one is as good.
+            if try awaitsFirstRead() {
+                try await feedWasRead(wallet)
+            }
             try await orderWork {
                 try await decideUnclearSends(wallet)
                 try await followOrders(wallet)
@@ -1465,8 +1474,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     /// Reads the feed until a read has nothing more to go on with, `more` when it still has after `maxFeedReads`.
-    private func readWholeFeed(_ wallet: PaykitRequestsWallet) async throws -> PaykitFeedReadEnd {
+    private func readWholeFeed(_ wallet: PaykitRequestsWallet, beforeRead: () throws -> Void = {}) async throws -> PaykitFeedReadEnd {
         for _ in 0 ..< Self.maxFeedReads {
+            try beforeRead()
             let end = try await wallet.catchUp()
             await stopEndedPayments(wallet)
             guard end == .more else { return end }

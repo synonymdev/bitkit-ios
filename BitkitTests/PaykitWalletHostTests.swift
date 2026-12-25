@@ -2591,87 +2591,150 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         }
     }
 
-    func testAProfileStaysWhileItsWalletHereCantBeOpened() async {
-        let failures: [Error] = [
+    private struct FixedMarker: PaykitEnrollmentStateStore {
+        let state: Result<PaykitEnrollmentState?, Error>
+
+        func load() throws -> PaykitEnrollmentState? {
+            try state.get()
+        }
+
+        func save(_: PaykitEnrollmentState) throws {}
+    }
+
+    private struct Unreadable: Error {}
+
+    private static let deletedPubky = "pubky" + String(repeating: "y", count: 52)
+
+    private func marker(appId: Data? = nil, removed: Data? = nil, of identity: String = deletedPubky) -> PaykitEnrollmentState {
+        PaykitEnrollmentState(
+            reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: appId, identity: identity, scopes: "s",
+            removedAppId: removed
+        )
+    }
+
+    func testAProfileStaysWhileItsWalletCantBeOpened() async {
+        let mayPass: [Error] = [
             WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport")),
             WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")),
-            PubkyError.Transport(reason: "offline"), WalletError.Storage(failure: .InUse),
-            WalletError.UpdateRequired, WalletError.NotSigner, WalletError.Storage(failure: .Corrupt),
+            PubkyError.Transport(reason: "offline"), PubkyError.AuthFailed(reason: "expired"), URLError(.notConnectedToInternet),
+            WalletError.Storage(failure: .InUse), WalletError.Storage(failure: .Corrupt), WalletError.UpdateRequired,
             WalletError.Recovery(failure: PaykitFakeFailure(code: "certificate_refused")),
+            // The signer's ID can still come with the wallet backup, and the next launch may bring it back once more.
+            WalletError.SignerRestoreRequired, PaykitSignerRestoreUsed(),
+            PubkyServiceError.identityChanged, CancellationError(),
         ]
-        func isRefused(hasWallet: Bool = true, _ start: @escaping () async -> Error?) async -> Bool {
+        // Whether a deletion is refused whose start answers so, before it or by its check.
+        func isRefused(
+            _ marker: PaykitEnrollmentState?, backup: Result<Bool, Error> = .success(false), _ start: @escaping () async -> Error?
+        ) async -> Bool {
+            let hasWallet = {
+                try await PaykitWalletService.mayHaveWallet(
+                    isPaykitOn: true, ringPubky: nil, signedIn: { (Self.deletedPubky, true) }, hasBackup: { _ in try backup.get() },
+                    store: FixedMarker(state: .success(marker))
+                )
+            }
             do {
-                try await PaykitWalletService.openBeforeProfileDeletion(hasWallet: { hasWallet }, within: .milliseconds(200), start: start)
+                try await PaykitWalletService.openBeforeProfileDeletion(hasWallet: hasWallet, within: .milliseconds(200), start: start)
+                let ends = try await PaykitWalletService.subscriptionEndsBeforeProfileDeletion(isOpen: { false }, hasWallet: hasWallet)
+                XCTAssertEqual(ends, [])
                 return false
             } catch {
                 return true
             }
         }
+        let installed = marker(appId: Data([4]))
+        let notSigner = { () async -> Error? in WalletError.NotSigner }
 
-        for failure in failures {
-            let isRefused = await (isRefused { failure }, isRefused(hasWallet: false) { failure })
-            XCTAssertTrue(isRefused.0, "Its subscriptions are told once it opens: \(failure)")
-            XCTAssertFalse(isRefused.1, "Without a wallet here there are none: \(failure)")
+        let isFreeToGo = await !isRefused(nil, notSigner)
+        XCTAssertTrue(isFreeToGo, "No opening ever gets a wallet here")
+        let isInstalledRefused = await isRefused(installed, notSigner)
+        XCTAssertTrue(isInstalledRefused, "The other signer can be the phone that uses the profile")
+        let backups: [Result<Bool, Error>] = [.success(true), .failure(Unreadable())]
+        for backup in backups {
+            let isRefused = await isRefused(nil, backup: backup, notSigner)
+            XCTAssertTrue(isRefused, "Another phone of this wallet may have an app: \(backup)")
         }
-        let isOpenRefused = await isRefused { nil }
-        XCTAssertFalse(isOpenRefused)
-        let isRefusedWithoutAnswer = await isRefused {
+        // Each goes by its own start, whatever the one before was told.
+        for failure in mayPass {
+            let isRefused = await (isRefused(installed) { failure }, isRefused(nil) { failure })
+            XCTAssertTrue(isRefused.0, "Its subscriptions are told once it opens: \(failure)")
+            XCTAssertTrue(isRefused.1, "Another phone may use the profile: \(failure)")
+        }
+        let isRefusedWithoutWallet = await isRefused(nil) { nil }
+        XCTAssertTrue(isRefusedWithoutWallet, "Nothing opened, as while a wallet restore isn't over")
+        let isRefusedWithoutAnswer = await isRefused(nil) {
             try? await Task.sleep(for: .seconds(5))
             return nil
         }
         XCTAssertTrue(isRefusedWithoutAnswer)
     }
 
-    func testOnlyTheWalletThisPhoneStillHasIsAskedBeforeADeletion() throws {
-        struct Unreadable: Error {}
-        struct Store: PaykitEnrollmentStateStore {
-            let state: Result<PaykitEnrollmentState?, Error>
-
-            func load() throws -> PaykitEnrollmentState? {
-                try state.get()
-            }
-
-            func save(_: PaykitEnrollmentState) throws {}
-        }
-        let identity = "pubky" + String(repeating: "y", count: 52)
-        func marker(appId: Data? = nil, removed: Data? = nil) -> PaykitEnrollmentState {
-            PaykitEnrollmentState(
-                reference: Data([1]), clientKey: Data([2]), authSecret: Data([3]), appId: appId, identity: identity, scopes: "s",
-                removedAppId: removed
-            )
-        }
+    func testADeletionGoesOnWithoutAWalletOnlyWhereThisPhoneCanHaveNone() async throws {
         func hasWallet(
-            _ state: PaykitEnrollmentState?, isPaykitOn: Bool = true, identity: String? = identity, isOfRing: Bool = false
-        ) throws -> Bool {
-            try PaykitWalletService.holdsWallet(
-                isPaykitOn: isPaykitOn, identity: identity, isOfRing: isOfRing, store: Store(state: .success(state))
+            _ state: PaykitEnrollmentState?, isPaykitOn: Bool = true, ringPubky: String? = nil, isKeyHere: Bool = true,
+            foundOtherSigner: Bool = false, isApprovedByRing: Bool = false
+        ) async throws -> Bool {
+            try await PaykitWalletService.mayHaveWallet(
+                isPaykitOn: isPaykitOn, ringPubky: ringPubky, signedIn: { (Self.deletedPubky, isKeyHere) },
+                foundOtherSigner: foundOtherSigner, isApprovedByRing: { $0 == Self.deletedPubky && isApprovedByRing },
+                hasBackup: { _ in false }, store: FixedMarker(state: .success(state))
             )
         }
         let (app, next) = (Data([4]), Data([5]))
-        let installed = marker(appId: app)
 
-        let cases: [(name: String, state: PaykitEnrollmentState?, ofBitkit: Bool, ofRing: Bool)] = [
+        // For a pubky made in Bitkit, Bitkit enrolls an app by itself, also after one that was removed.
+        let cases: [(name: String, state: PaykitEnrollmentState?, hadApp: Bool, ofRing: Bool)] = [
             ("never set up", nil, false, false),
             ("asked for, never installed", marker(), false, false),
-            ("installed", installed, true, true),
+            ("installed for another pubky", marker(appId: app, of: "pubky" + String(repeating: "o", count: 52)), false, false),
+            ("installed", marker(appId: app), true, true),
             ("removed", marker(appId: app, removed: app), true, false),
             ("removed, the next one asked for", marker(removed: app), true, false),
             ("removed, the next one installed", marker(appId: next, removed: app), true, true),
         ]
-        for (name, state, ofBitkit, ofRing) in cases {
-            XCTAssertEqual(try hasWallet(state), ofBitkit, "Made in Bitkit, which enrolls a new app by itself: \(name)")
-            XCTAssertEqual(try hasWallet(state, isOfRing: true), ofRing, "Managed by Pubky Ring: \(name)")
+        for (name, state, hadApp, ofRing) in cases {
+            let ofBitkit = try await hasWallet(state)
+            XCTAssertTrue(ofBitkit, "Made in Bitkit: \(name)")
+            let withOtherSigner = try await hasWallet(state, foundOtherSigner: true)
+            XCTAssertEqual(withOtherSigner, hadApp, "Another installation signs: \(name)")
+            let withoutKey = try await hasWallet(state, isKeyHere: false)
+            XCTAssertEqual(withoutKey, hadApp, "Only its session is here: \(name)")
+            let ofRingHere = try await hasWallet(state, ringPubky: Self.deletedPubky)
+            XCTAssertEqual(ofRingHere, ofRing, "Managed by Pubky Ring: \(name)")
+            let approved = try await hasWallet(state, ringPubky: Self.deletedPubky, isApprovedByRing: true)
+            XCTAssertTrue(approved, "Approved by Pubky Ring, not installed yet: \(name)")
+            let whileOff = try await hasWallet(state, isPaykitOn: false)
+            XCTAssertFalse(whileOff, "Payments are off: \(name)")
         }
-        XCTAssertFalse(try hasWallet(installed, isPaykitOn: false), "Payments are switched off")
-        XCTAssertFalse(try hasWallet(installed, identity: nil))
-        XCTAssertFalse(try hasWallet(installed, identity: "pubky" + String(repeating: "o", count: 52)))
-        XCTAssertThrowsError(try PaykitWalletService.holdsWallet(
-            isPaykitOn: true, identity: identity, store: Store(state: .failure(Unreadable()))
-        ))
+    }
+
+    /// Neither says that nobody is signed in or that no wallet is here.
+    func testADeletionWaitsForAKeyStoreThatCantBeRead() async throws {
+        let stores: [(key: Result<String?, Error>, marker: Result<PaykitEnrollmentState?, Error>)] = [
+            (.failure(Unreadable()), .success(marker(appId: Data([4])))), (.success(nil), .failure(Unreadable())),
+        ]
+        for (key, marker) in stores {
+            do {
+                _ = try await PaykitWalletService.mayHaveWallet(
+                    isPaykitOn: true, ringPubky: nil,
+                    signedIn: { try await PaykitWalletService.signedInPubky(storedKey: { try key.get() }, session: { Self.deletedPubky }) },
+                    foundOtherSigner: false, store: FixedMarker(state: marker)
+                )
+                XCTFail("Expected no answer")
+            } catch is Unreadable {}
+        }
+        let secret = String(repeating: "01", count: 32)
+        let withKey = try await PaykitWalletService.signedInPubky(storedKey: { secret }, session: { throw Unreadable() })
+        XCTAssertEqual(withKey.pubky, try PubkyProfileManager.publicKeyFromSecretKey(secret))
+        XCTAssertTrue(withKey.isKeyHere)
+        let withSession = try await PaykitWalletService.signedInPubky(storedKey: { nil }, session: { Self.deletedPubky })
+        XCTAssertEqual(withSession.pubky, Self.deletedPubky)
+        XCTAssertFalse(withSession.isKeyHere)
     }
 
     func testADeletionJudgesSubscriptionsOnlyByItsOwnRead() async throws {
         let paused = PaykitRequestsError.walletPaused
+        var events: [String] = []
         func ends(
             isOpen: Bool = true, hasWallet: Bool = true, isOfRing: Bool = false, held: [Date?] = [],
             _ readNow: @escaping () async throws -> [Date?]
@@ -2679,7 +2742,10 @@ final class PaykitWalletLifecycleTests: XCTestCase {
             do {
                 return try await .success(PaykitWalletService.subscriptionEndsBeforeProfileDeletion(
                     isOpen: { isOpen }, hasWallet: { hasWallet }, isOfRing: { isOfRing }, within: .milliseconds(200), readNow: readNow,
-                    held: { held }
+                    held: {
+                        events.append("held")
+                        return held
+                    }, wakeFeed: { events.append("wake") }
                 ))
             } catch {
                 return .failure(error)
@@ -2707,13 +2773,16 @@ final class PaykitWalletLifecycleTests: XCTestCase {
         XCTAssertEqual(refusal(isClosed), .walletUnavailable)
         let isWithoutWallet = await ends(isOpen: false, hasWallet: false) { throw paused }
         XCTAssertEqual(try isWithoutWallet.get(), [], "A pubky without a Paykit wallet")
+        XCTAssertEqual(events, [])
 
         // No read gets further once Pubky Ring removed the app. A pubky made in Bitkit gets a new one.
         let removed = WalletError.NeedsUser(failure: PaykitFakeFailure(code: "app_removed"))
         let isRemovedByRing = await ends(isOfRing: true, held: [nil]) { throw removed }
         XCTAssertEqual(try isRemovedByRing.get(), [nil], "What the wallet holds")
+        XCTAssertEqual(events, ["held"], "The feed's next read closes the wallet")
         let isRemoved = await ends { throw removed }
         XCTAssertThrowsError(try isRemoved.get()) { XCTAssertTrue(PaykitWalletService.isRemoved($0), "\($0)") }
+        XCTAssertEqual(events, ["held", "wake"], "The feed's next read enrolls the new app")
     }
 
     func testOnlyANewSignInAllowsAnotherSignerRestore() async {
@@ -4127,6 +4196,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testTheFeedNotesWhetherAReadLeftMore() async {
         for (isStopped, hasMore, isGone, isBehind) in [
             (false, false, false, false), (true, false, false, true), (false, true, false, true), (true, false, true, true),
+            (false, false, true, true),
         ] {
             let wallet = FeedWallet(isStopped: isStopped, hasMore: hasMore)
             wallet.isAccountGone = isGone
