@@ -1421,7 +1421,7 @@ final class PaykitWalletService: Sendable {
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
         let isWhole: Bool
         let keepsBatches: Bool
-        /// `PaykitAutomaticPayments.proposalsNoted` as it began.
+        /// `PaykitAutomaticPayments.proposalsEnded` as it began.
         let proposals: Int
     }
 
@@ -1617,7 +1617,7 @@ final class PaykitWalletService: Sendable {
         var listingPauses = ReadPauses()
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             let lossVersion = PaykitAccountLoss.shared.version
-            let proposals = PaykitAutomaticPayments.shared.proposalsNoted
+            let proposals = PaykitAutomaticPayments.shared.proposalsEnded
             do {
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
                 guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }

@@ -163,9 +163,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private var isAnswerDeferred = false
     /// Whether the last read of the feed left something unsent that Paykit kept, as the removal of a contact.
     private var keepsBatches = false
-    /// How often a proposal of an Allowance began or ended here, and how often it had when the last read of the feed began, nil before
-    /// the open wallet's first one. Paykit lists one whose answer was lost only after a later read.
-    private var proposals = 0
+    /// How many proposals of an Allowance began and ended here, and how many had ended when the last read of the feed began, nil
+    /// before the open wallet's first one. Paykit lists one whose answer was lost only after a later read.
+    private var proposals = (begun: 0, ended: 0)
     private var proposalsRead: Int?
     /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since. Another phone
     /// can have deleted them after that, so a payment asks the wallet again.
@@ -229,7 +229,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             reconciled = isReconciled && isCurrent ? wallet as AnyObject : nil
             isAnswerDeferred = isDeferred
             self.keepsBatches = keepsBatches
-            proposalsRead = read ?? proposals
+            proposalsRead = read ?? proposals.ended
             return startPass(wallet)
         }
     }
@@ -689,20 +689,26 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         try await noteStarts(payingAllowances(wallet), requests: wallet.requests(), listsAll: listsAll)
     }
 
-    /// As a proposal of an Allowance begins here and once it ended, however it did.
-    func noteProposal() {
-        lock.withLock { proposals += 1 }
+    /// Before a proposal of an Allowance and after it, however it ended.
+    func noteProposal(isUnderWay: Bool) {
+        lock.withLock {
+            if isUnderWay {
+                proposals.begun += 1
+            } else {
+                proposals.ended += 1
+            }
+        }
     }
 
     /// For a read of the feed that begins now, which `afterReceive` gets back with what it brought.
-    var proposalsNoted: Int {
-        lock.withLock { proposals }
+    var proposalsEnded: Int {
+        lock.withLock { proposals.ended }
     }
 
-    /// Whether the open wallet's last read of the feed settled all that was called before it, so an Allowance that isn't listed
-    /// doesn't exist.
+    /// Whether the open wallet's last read of the feed settled every proposal made here, so an Allowance that isn't listed doesn't
+    /// exist.
     private func listsAllAllowances() -> Bool {
-        lock.withLock { !keepsBatches && proposalsRead == proposals }
+        lock.withLock { !keepsBatches && !isAnswerDeferred && proposalsRead == proposals.begun }
     }
 
     /// Before a switch that may turn Allowances on: they pay only what is asked for from then on, also where nothing was read

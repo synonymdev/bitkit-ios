@@ -1143,13 +1143,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     /// The contact had accepted it before they were deleted and saved again.
     func testAnAllowanceWhoseProposalGotNoAnswerStartsAnewOnceItIsListed() async throws {
         let contact = try peer()
-        for name in ["still to be sent", "the read began before", "after a restart", "not read since"] {
+        for name in ["still to be sent", "the read began before", "under way", "behind another message", "after a restart", "not read since"] {
             startAfresh()
             let wallet = try XCTUnwrap(wallet)
             var service = service()
             await service.afterReceive(wallet, isReconciled: true).value
-            let before = service.proposalsNoted
-            service.noteProposal()
+            let before = service.proposalsEnded
+            service.noteProposal(isUnderWay: true)
+            if name != "under way" {
+                service.noteProposal(isUnderWay: false)
+            }
             var accepted = try allowance()
             accepted.acceptanceCreatedAtMs = nowMs
             pass(minutes: 10)
@@ -1161,6 +1164,8 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             switch name {
             case "still to be sent": await service.afterReceive(wallet, isReconciled: true, keepsBatches: true).value
             case "the read began before": await service.afterReceive(wallet, isReconciled: true, proposals: before).value
+            case "under way": await service.afterReceive(wallet, isReconciled: true).value
+            case "behind another message": await service.afterReceive(wallet, isReconciled: true, isDeferred: true).value
             case "after a restart": service = self.service()
             default: await service.payWaiting()?.value
             }
