@@ -1511,7 +1511,7 @@ final class PaykitWalletService: Sendable {
         /// `PaykitAutomaticPayments.goneAtMs` before it.
         let gone: [String: UInt64]
         /// `PaykitAutomaticPayments.awaitingRead` before it.
-        let awaitingRead: Set<String>
+        let awaitingRead: [String: Int]
     }
 
     /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought

@@ -195,10 +195,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Since when contacts were gone as the last read of the feed began, for the pass after it. Empty unless that read brought all there
     /// is, as Paykit can still lack an Allowance with one of them before.
     private var goneBeforeRead: [String: UInt64] = [:]
-    /// The Allowances that start anew once the feed was read, by record in hex, as they were last looked at.
-    private var heldForRead: Set<String> = []
+    /// The Allowances that start anew once the feed was read, by record in hex, as they were last looked at, each with the number of
+    /// its wait. One that stopped again since it started waits anew.
+    private var heldForRead: [String: Int] = [:]
+    private var lastWait = 0
     /// Those that were as the last read of the feed began, for the pass after it, which has them start.
-    private var heldBeforeRead: Set<String> = []
+    private var heldBeforeRead: [String: Int] = [:]
     /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since. Another phone
     /// can have deleted them after that, so a payment asks the wallet again.
     private var isKept: [Data: Bool] = [:]
@@ -258,7 +260,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     @discardableResult
     func afterReceive(
         _ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, at version: Int? = nil, end: PaykitFeedReadEnd = .complete,
-        keepsBatches: Bool = false, gone: [String: UInt64] = [:], awaitingRead: Set<String> = []
+        keepsBatches: Bool = false, gone: [String: UInt64] = [:], awaitingRead: [String: Int] = [:]
     ) -> Task<Void, Never> {
         guard !PaykitWalletPause.shared.stands else { return Task {} }
         return lock.withLock {
@@ -269,7 +271,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             goneBeforeRead = end == .complete ? gone : [:]
             // Any other end can still lack a request from before. One that is only `.unsent` doesn't: else a contact who can't be
             // reached would keep every new Allowance from starting.
-            heldBeforeRead = [.complete, .unsent].contains(end) ? awaitingRead : []
+            heldBeforeRead = [.complete, .unsent].contains(end) ? awaitingRead : [:]
             return startPass(wallet)
         }
     }
@@ -337,8 +339,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
             isAnotherPassDue = false
             reconciled = nil
             goneBeforeRead = [:]
-            heldForRead = []
-            heldBeforeRead = []
+            heldForRead = [:]
+            heldBeforeRead = [:]
             isKept.removeAll()
         }
     }
@@ -401,7 +403,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private func payRequests(_ wallet: PaykitAutomaticPaymentsWallet) async throws {
         let isReconciled = isReconciled(wallet)
         let (gone, startable) = lock.withLock {
-            defer { (goneBeforeRead, heldBeforeRead) = ([:], []) }
+            defer { (goneBeforeRead, heldBeforeRead) = ([:], [:]) }
             return (goneBeforeRead, heldBeforeRead)
         }
         // The requests first: one that arrives in between with its Allowance then waits for the next pass, instead of looking as if
@@ -427,7 +429,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         }
         guard !Task.isCancelled, !PaykitWalletPause.shared.stands else { return }
         try noteStarts(
-            &paying, requests: requests, gone: gone, startable: startable.subtracting(held), leavesOpen: lock.withLock { self.isAnswerDeferred }
+            &paying, requests: requests, gone: gone, startable: startable.filter { !held.contains($0.key) },
+            leavesOpen: lock.withLock { self.isAnswerDeferred }
         )
         let isUserHere = await isUserHere()
         let openRequest = await openRequest()
@@ -758,7 +761,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
 
     /// The Allowances that start anew once the feed was read to its end, by record in hex, for a read that begins now. `afterReceive`
     /// gets them back with what the read brought.
-    var awaitingRead: Set<String> {
+    var awaitingRead: [String: Int] {
         lock.withLock { heldForRead }
     }
 
@@ -779,11 +782,12 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// Allowance are forgotten, as nothing starts anew with them. One gone again since stays.
     ///
     /// One that starts anew does only if it is `startable`: a read of the feed that began once it was there got to the end, so what the
-    /// contact asked for before is there and stays the user's, whatever their clock says. Any other waits for such a read. Those the
-    /// contact accepted start anew too once a look before a read didn't count. With `leavesOpen` nothing starts and nothing is decided
-    /// yet, as an Allowance whose answer still waits may cover the requests.
+    /// contact asked for before is there and stays the user's, whatever their clock says. Any other waits for such a read, also one that
+    /// stopped again since: that read, which can be followed twice, says nothing of its new start. Those the contact accepted start anew
+    /// too once a look before a read didn't count. With `leavesOpen` nothing starts and nothing is decided yet, as an Allowance whose
+    /// answer still waits may cover the requests.
     private func noteStarts(
-        _ paying: inout Paying, requests: OneTimeRequestList, gone: [String: UInt64] = [:], startable: Set<String> = [], leavesOpen: Bool = false
+        _ paying: inout Paying, requests: OneTimeRequestList, gone: [String: UInt64] = [:], startable: [String: Int] = [:], leavesOpen: Bool = false
     ) throws {
         let nowMs = now().paykitMs
         var isAnyStopped = false
@@ -795,10 +799,11 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
                 isAnyStopped = true
             }
             let startingAnew = Set(paying.allowances.filter { Self.start(of: $0, in: state) == nil }.map(\.record.hex))
-            let held = leavesOpen ? startingAnew : startingAnew.subtracting(startable)
+            let held = leavesOpen ? startingAnew : startingAnew.filter { startable[$0] == nil || startable[$0] != heldForRead[$0] }
             paying.hold(held)
-            isAnyToRead = !held.isSubset(of: heldForRead)
-            heldForRead = held
+            isAnyToRead = !held.isSubset(of: heldForRead.keys)
+            lastWait += 1
+            heldForRead = held.reduce(into: [:]) { $0[$1] = heldForRead[$1] ?? lastWait }
             guard !leavesOpen else { return }
             let running = Set(paying.allowances.map(\.record.hex))
             let isHeld = { [paying] in !paying.isWhole || paying.listed.contains($0) }

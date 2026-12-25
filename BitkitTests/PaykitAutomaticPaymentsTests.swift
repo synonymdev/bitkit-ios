@@ -941,7 +941,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             await read([], by: service)
             for _ in 0 ..< reads {
                 let awaitingRead = service.awaitingRead
-                XCTAssertEqual(awaitingRead, [accepted.record.hex], "\(end)")
+                XCTAssertEqual(Array(awaitingRead.keys), [accepted.record.hex], "\(end)")
                 await service.afterReceive(
                     wallet, isReconciled: true, end: end, keepsBatches: end == .unsent, awaitingRead: awaitingRead
                 ).value
@@ -958,6 +958,67 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
             XCTAssertEqual(feedReads.withLock { $0 }, 1, "\(end): asked for once")
             startOver()
         }
+    }
+
+    /// What follows a read can follow it again, as once the node started.
+    func testAnAllowanceThatStoppedSinceAReadDoesntStartWhenThatReadIsFollowedAgain() async throws {
+        let contact = try peer()
+        for isPaused in [true, false] {
+            let service = service()
+            let accepted = try allowance()
+            try await wallet.set(allowances: [allowance(confirmationNeeded: true)])
+            await read([], by: service)
+            try await service.leaveOpenRequests(resuming: accepted.record)
+            await wallet.set(allowances: [accepted])
+            await service.payWaiting()?.value
+            let awaitingRead = service.awaitingRead
+            await read([], by: service)
+            XCTAssertEqual(service.awaitingRead, [:], "It started")
+
+            pass(minutes: 1)
+            if isPaused {
+                try await wallet.set(allowances: [allowance(confirmationNeeded: true)])
+                try await service.leaveOpenRequests(resuming: accepted.record)
+                await wallet.set(allowances: [accepted])
+            } else {
+                try await delete(contact, by: service)
+                try await save(contact, by: service)
+            }
+            pass(minutes: 1)
+            await service.payWaiting()?.value
+            await service.afterReceive(wallet, isReconciled: true, awaitingRead: awaitingRead).value
+            XCTAssertEqual(Array(service.awaitingRead.keys), [accepted.record.hex], "paused: \(isPaused)")
+            // As far ahead as a clock may be.
+            let waiting = try request(1, madeAt: nowMs + 5 * 60000)
+            await read([waiting], by: service)
+            pass(minutes: 6)
+            let newer = try request(2)
+            await read([waiting, newer], by: service)
+
+            XCTAssertEqual(payer.payments.map(\.request), [newer.id], "paused: \(isPaused)")
+            startOver()
+        }
+    }
+
+    /// Following a read again can take its place before anything followed it.
+    func testAReadThatIsFollowedAgainStillStartsWhatWaitedForIt() async throws {
+        let service = service()
+        var accepted = try allowance()
+        accepted.proposedHere = false
+        accepted.acceptanceCreatedAtMs = nowMs
+        await wallet.set(allowances: [accepted])
+        await read([], by: service)
+        let awaitingRead = service.awaitingRead
+        await service.payWaiting()?.value
+        for _ in 0 ..< 2 {
+            await service.afterReceive(wallet, isReconciled: true, awaitingRead: awaitingRead).value
+            XCTAssertEqual(service.awaitingRead, [:])
+        }
+        pass(minutes: 1)
+        let request = try request(1)
+        await read([request], by: service)
+
+        XCTAssertEqual(payer.payments.map(\.request), [request.id])
     }
 
     /// Its date alone doesn't tell, as the contact's clock can be ahead.
