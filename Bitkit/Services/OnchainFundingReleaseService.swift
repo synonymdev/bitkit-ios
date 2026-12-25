@@ -69,18 +69,17 @@ actor OnchainFundingReleaseService {
             return
         }
         guard try await wallet.onchainCandidatesNeverReachedNetwork(attempt) else { throw OnchainSendAbandonError.mayStillConfirm }
-        if attempt.releaseApproved != true {
-            attempt = try await attemptService.approveRelease(attempt)
-        }
         // No candidate is known, yet a coin is spent: by an earlier release or another transaction, including one whose ID a
         // restart or a restore lost.
         if try await wallet.originalCoinSpentElsewhere(attempt) {
-            try await finishRelease(attempt, context: context)
+            try await finishRelease(attemptService.approveRelease(attempt), context: context)
             return
         }
         let prepared = try await wallet.prepareRelease(attempt)
         guard OnchainSendAttemptService.releaseOutbids(prepared, attempt) else { throw OnchainSendAttemptError.retryConstruction }
         try await approveRelease(prepared)
+        // Not before the user's yes: a payment whose release is approved can't be sent again.
+        attempt = try await attemptService.approveRelease(attempt)
         attempt = try await attemptService.recordRelease(attempt, txid: prepared.txid)
         switch try await prepared.broadcast({}) {
         case .accepted:

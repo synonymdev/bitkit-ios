@@ -84,7 +84,8 @@ struct SendPendingScreen: View {
         if let sparkWithdrawal {
             return sparkWithdrawal.amountSats
         }
-        return onchainAttempt?.amountSats ?? wallet.sendAmountSats
+        // Bitcoin picked before USDT leaves its amount.
+        return onchainAttempt?.amountSats ?? (app.paykitUsesUsdt ? nil : wallet.sendAmountSats)
     }
 
     private var readsNodeOnchainAttempts: Bool {

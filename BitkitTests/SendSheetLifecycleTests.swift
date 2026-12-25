@@ -637,6 +637,106 @@ final class SendSheetLifecycleTests: XCTestCase {
         XCTAssertEqual(flow.hwSend?.isActive, true)
     }
 
+    /// The server of the fee rates may not answer until its time limit, and Spending needs none of them.
+    func testARequestPaidFromSpendingDoesntWaitForTheFeeRates() async throws {
+        let rates = Gate()
+        let spark = SparkStub()
+        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+        defer {
+            rates.open()
+            close(sheets, window)
+            // The service holds it weakly
+            withExtendedLifetime(spark) {}
+        }
+        connect(spark)
+        app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500)
+        app.selectedWalletToPayFrom = .lightning
+        let flow = try await openRequest(on: [(PaykitBitcoin.lightningBolt11, "invoice")], app: app, sheets: sheets)
+
+        try await waitUntil { !flow.isSetupPending }
+        XCTAssertFalse(flow.isSetupPending, "The swipe waited for the fee rates")
+        XCTAssertTrue(flow.hasValidatedAfterSync)
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
+
+        rates.open()
+        try await waitUntil { wallet.selectedFeeRateSatsPerVByte != nil }
+        XCTAssertNotNil(wallet.selectedFeeRateSatsPerVByte, "Savings can still be picked")
+        XCTAssertEqual(sheets.activeSheetConfiguration?.id, .send)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+    }
+
+    func testFeeRatesThatComeLateDontReachTheSendThatReplacedTheirs() async throws {
+        let rates = Gate()
+        let spark = SparkStub()
+        let (app, sheets, _, window, wallet) = makeHost(feeRatesAfter: rates)
+        defer {
+            rates.open()
+            close(sheets, window)
+            // The service holds it weakly
+            withExtendedLifetime(spark) {}
+        }
+        connect(spark)
+        app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500)
+        app.selectedWalletToPayFrom = .lightning
+        let flow = try await openRequest(on: [(PaykitBitcoin.lightningBolt11, "invoice")], app: app, sheets: sheets)
+        try await waitUntil { !flow.isSetupPending }
+        let load = try XCTUnwrap(flow.setupFeeRateTask)
+
+        app.resetSendState(ownerID: UUID())
+        rates.open()
+        await load.value
+
+        XCTAssertNil(wallet.selectedFeeRateSatsPerVByte)
+    }
+
+    func testARequestPaidFromSavingsWaitsForTheFeeRates() async throws {
+        let rates = Gate()
+        let (app, sheets, _, window, wallet) = try makeHost(hardware: fundedHardware(sats: 50000), feeRatesAfter: rates)
+        defer {
+            rates.open()
+            close(sheets, window)
+        }
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .onchain
+        let flow = try await openRequest(on: [("btc-regtest-p2wpkh", "bcrt1qrequest")], app: app, sheets: sheets)
+
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(flow.isSetupPending)
+        XCTAssertNotEqual(flow.hwSend?.isActive, true)
+
+        rates.open()
+        try await waitUntil { !flow.isSetupPending }
+        XCTAssertFalse(flow.isSetupPending)
+        XCTAssertNotNil(wallet.selectedFeeRateSatsPerVByte)
+        XCTAssertEqual(flow.hwSend?.isActive, true, "The hardware wallet pays what Savings can't")
+    }
+
+    /// The hardware wallet is picked by what it can pay at the fee rate.
+    func testARequestThatFallsBackToSavingsWaitsForTheFeeRates() async throws {
+        let rates = Gate()
+        let (app, sheets, _, window, _) = try makeHost(hardware: fundedHardware(sats: 50000), feeRatesAfter: rates)
+        defer {
+            rates.open()
+            close(sheets, window)
+        }
+        app.scannedLightningInvoice = Self.lightningInvoice(sats: 1500)
+        app.scannedOnchainInvoice = OnChainInvoice(address: "bcrt1qrequest", amountSatoshis: 1500, label: nil, message: nil, params: nil)
+        app.selectedWalletToPayFrom = .lightning
+        let flow = try await openRequest(
+            on: [(PaykitBitcoin.lightningBolt11, "invoice"), ("btc-regtest-p2wpkh", "bcrt1qrequest")], app: app, sheets: sheets
+        )
+
+        try await waitUntil { !flow.isSetupPending }
+        XCTAssertEqual(app.selectedWalletToPayFrom, .onchain)
+        XCTAssertTrue(flow.isFallbackFundingPending, "It could be paid from Savings before the hardware wallet was picked")
+        XCTAssertNotEqual(flow.hwSend?.isActive, true)
+
+        rates.open()
+        try await waitUntil { flow.hwSend?.isActive == true && !flow.isFallbackFundingPending }
+        XCTAssertFalse(flow.isFallbackFundingPending)
+        XCTAssertEqual(flow.hwSend?.isActive, true)
+    }
+
     func testAHeldLightningPaymentGoesOnOnceSparkIsReady() async throws {
         let node = NodeStub()
         let spark = SparkStub()
@@ -822,6 +922,22 @@ final class SendSheetLifecycleTests: XCTestCase {
         await reread.value
     }
 
+    /// Opens a request over 1500 sats, whose scan already set what pays it, in Send.
+    private func openRequest(on endpoints: [(String, String)], app: AppViewModel, sheets: SheetViewModel) async throws -> SendPresentationState {
+        app.contactPaymentContext = requestContext(sats: 1500, on: endpoints)
+        sheets.showSheet(.send, data: SendConfig(view: .confirm))
+        let flow = try XCTUnwrap(sheets.sendSheetItem?.state)
+        try await waitUntil { flow.setupTask != nil }
+        XCTAssertNotNil(flow.setupTask)
+        return flow
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0 ..< 500 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     private func close(_ sheets: SheetViewModel, _ window: UIWindow) {
         ToastWindowManager.shared.hideToast()
         sheets.hideSheet(reason: "Test cleanup")
@@ -837,10 +953,14 @@ final class SendSheetLifecycleTests: XCTestCase {
     }
 
     private static func invoice(sats: UInt64) -> BitkitCore.Scanner {
-        .lightning(invoice: LightningInvoice(
+        .lightning(invoice: lightningInvoice(sats: sats))
+    }
+
+    private static func lightningInvoice(sats: UInt64) -> LightningInvoice {
+        LightningInvoice(
             bolt11: "invoice", paymentHash: Data([1]), amountSatoshis: sats, timestampSeconds: 1, expirySeconds: 3600, isExpired: false,
             description: nil, networkType: .regtest, payeeNodeId: nil
-        ))
+        )
     }
 
     private func contactContext(_ endpoints: [(String, String)]) -> ContactPaymentContext {
@@ -876,7 +996,9 @@ final class SendSheetLifecycleTests: XCTestCase {
         return manager
     }
 
-    private func requestContext(sats: UInt64) -> ContactPaymentContext {
+    private func requestContext(
+        sats: UInt64, on endpoints: [(String, String)] = [("btc-regtest-p2wpkh", "bcrt1qrequest")]
+    ) -> ContactPaymentContext {
         let request = PaykitIncomingRequest(
             OneTimeRequest(
                 id: RequestId(payee: Data(repeating: 1, count: 32), requestHash: Data(repeating: 2, count: 32)), record: Data([3]),
@@ -885,10 +1007,11 @@ final class SendSheetLifecycleTests: XCTestCase {
             ),
             payee: "payee"
         )
-        return ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: [PaykitDestination(
-            appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1qrequest", payloadHash: Data([5]),
-            amount: PaykitBitcoin.amount(sats: sats)
-        )])
+        return ContactPaymentContext(publicKey: request.payee, incomingPaymentRequest: request, destinations: endpoints.map { endpoint, payload in
+            PaykitDestination(
+                appId: Data([4]), endpoint: endpoint, payload: payload, payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: sats)
+            )
+        })
     }
 
     func testTheSheetCantBeDraggedAwayWhileAUsdtPaymentIsBeingSent() async throws {
@@ -925,7 +1048,8 @@ final class SendSheetLifecycleTests: XCTestCase {
     }
 
     private func makeHost(
-        scanPaymentOperations: ScanPaymentOperations? = nil, hardware: HwWalletManager? = nil, tags: TagManager? = nil
+        scanPaymentOperations: ScanPaymentOperations? = nil, hardware: HwWalletManager? = nil, tags: TagManager? = nil,
+        feeRatesAfter feeRates: Gate? = nil
     ) -> (AppViewModel, SheetViewModel, ScanPromptState, UIWindow, WalletViewModel) {
         snapshotAppDefaultsDomain()
         snapshotAppGroupDefaults("home_screen_display_currency_code_v1", "home_screen_display_currency_symbol_v1")
@@ -936,7 +1060,15 @@ final class SendSheetLifecycleTests: XCTestCase {
         camera.hasPermission = true
         let sheets = SheetViewModel()
         let app = AppViewModel(sheetViewModel: sheets, navigationViewModel: NavigationViewModel(), scanPaymentOperations: scanPaymentOperations)
-        let wallet = WalletViewModel()
+        let wallet = feeRates.map { gate in
+            WalletViewModel(
+                transferService: TransferService(lightningService: .shared), sheetViewModel: SheetViewModel(),
+                feeEstimatesManager: FeeEstimatesManager(fetch: { _ in
+                    await gate.wait()
+                    return FeeRates(fast: 3, mid: 2, slow: 1)
+                })
+            )
+        } ?? WalletViewModel()
         wallet.channelCount = 0
         wallet.channels = []
         wallet.nodeLifecycleState = .running

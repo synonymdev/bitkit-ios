@@ -282,13 +282,12 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
-    /// As when another wallet of this identity paid it. The review would call it submitted, or offer it for another swipe.
-    func testAUsdtPaymentRefusedAsPaidBeforeLeavesItsReview() async throws {
-        let send = send(ContactPaymentContext(
-            publicKey: request.publicKey, incomingPaymentRequest: request.incomingPaymentRequest, destinations: [usdt]
-        ))
+    /// As when another wallet of this identity paid it, or its payee canceled it. The review would call it submitted, or offer it
+    /// for another swipe.
+    func testAUsdtPaymentOfARequestThatIsOverLeavesItsReview() async throws {
+        let send = send(usdtRequest)
 
-        for (result, messageKey) in paidBefore {
+        for (result, messageKey) in requestEnded + paidBefore {
             host.answer = .success(PaykitPayment(result: result, attempt: nil))
             for isShown in [true, false] {
                 var opened: [SendRoute] = []
@@ -307,10 +306,7 @@ final class PaykitSendTests: XCTestCase {
     }
 
     func testAnOpeningOfSendPaysUsdtOnceUnlessNothingWasSent() async throws {
-        let contact = ContactPaymentContext(publicKey: "contact", destinations: [usdt])
-        let usdtRequest = ContactPaymentContext(
-            publicKey: request.publicKey, incomingPaymentRequest: request.incomingPaymentRequest, destinations: [usdt]
-        )
+        let contact = usdtContact
         typealias Case = (context: ContactPaymentContext, answer: Result<PaykitPayment, Error>, paysAgain: Bool)
         func answered(_ result: PaykitPayResult) -> Result<PaykitPayment, Error> {
             .success(PaykitPayment(result: result, attempt: nil))
@@ -324,6 +320,7 @@ final class PaykitSendTests: XCTestCase {
             (contact, answered(.refused(code: "destination_changed")), true),
             (contact, .failure(PaykitRequestsError.walletUnavailable), true),
         ]
+        cases += requestEnded.map { (usdtRequest, answered($0.result), true) }
         cases += paidBefore.map { (usdtRequest, answered($0.result), false) }
         for (context, answer, paysAgain) in cases {
             for isShown in [true, false] {
@@ -357,6 +354,114 @@ final class PaykitSendTests: XCTestCase {
                 XCTAssertEqual(error is PaykitDestinationChanged, !isKept)
             }
             XCTAssertEqual(session.payment != nil, isKept, code)
+        }
+    }
+
+    /// Paykit can also throw why it refused, which the review would show as any other error and offer for another try.
+    func testAUsdtPaymentOfARequestThatIsOverLeavesItsReviewAlsoWhenPaykitThrows() async {
+        let doubt = PaykitFakeRefusal(.mayBePaid(doubt: nil))
+        let ends: [(failure: PaykitFakeFailure, result: PaykitPayResult, messageKey: String?, paysAgain: Bool)] = [
+            (PaykitFakeFailure(code: "deadline_passed"), .refused(code: "deadline_passed"), "wallet__payment_request_expired", true),
+            (PaykitFakeFailure(code: "cancelled"), .refused(code: "cancelled"), "wallet__payment_request_unavailable", true),
+            (
+                PaykitFakeFailure(code: "already_paid"), .refused(code: "already_paid"), "subscriptions__allowance_request_already_paid",
+                false
+            ),
+            (PaykitFakeFailure(code: "may_be_paid", refusal: doubt), .mayBePaid, nil, false),
+        ]
+        for (failure, result, messageKey, paysAgain) in ends {
+            for error in refusals(failure) {
+                for isShown in [true, false] {
+                    let session = UsdtSendSession()
+                    let paid = host.paid.count
+                    var opened: [SendRoute] = []
+                    let end = await usdtEnd(of: error, for: session, isShown: isShown) { opened.append($0) }
+
+                    XCTAssertTrue(end is CancellationError, "\(result), shown: \(isShown): \(String(describing: end))")
+                    XCTAssertEqual(opened.count, isShown ? 1 : 0, "\(result)")
+                    if let route = opened.first {
+                        checkEnd(route, of: result, messageKey: messageKey)
+                    }
+                    let next = await usdtEnd(of: error, for: session, isShown: isShown) { _ in }
+                    XCTAssertEqual(isPending(next), !paysAgain, "\(result), shown: \(isShown)")
+                    XCTAssertEqual(host.paid.count - paid, paysAgain ? 2 : 1, "\(result), shown: \(isShown)")
+                }
+            }
+        }
+    }
+
+    func testAUsdtRefusalThatPaykitThrowsSaysWhyInTheReview() async {
+        let cases = [
+            (usdtRequest, "waiting_for_list", "wallet__payment_request_waiting_for_details"),
+            (usdtRequest, "blocked", "wallet__payment_request_unavailable"),
+            (usdtContact, "identity_unavailable", "wallet__payment_request_identity_unconfirmed"),
+            (usdtContact, "blocked", "wallet__contact_pay_refused"),
+        ]
+        for (context, code, messageKey) in cases {
+            for error in refusals(PaykitFakeFailure(code: code)) {
+                let end = await usdtEnd(of: error, context: context)
+                XCTAssertEqual(end as? PaykitSendRefused, PaykitSendRefused(reason: code, message: t(messageKey)), code)
+            }
+        }
+        let paused = await usdtEnd(of: WalletError.Recovery(failure: PaykitFakeFailure(code: "paused")))
+        XCTAssertEqual((paused as? PaykitSendRefused)?.message, t("subscriptions__phone_paused_description"))
+    }
+
+    func testAUsdtPaymentIsReviewedAgainAlsoWhenPaykitThrowsThatItsDetailsChanged() async {
+        let withdrawn = PaykitFakeRefusal(.attemptFailed, underlying: PaykitFakeRefusal(.destination))
+        for failure in [
+            PaykitFakeFailure(code: "destination_changed"), PaykitFakeFailure(code: "attempt_failed", refusal: withdrawn),
+        ] {
+            for error in refusals(failure) {
+                let session = UsdtSendSession()
+                session.payment = UsdtSendPayment()
+
+                let end = await usdtEnd(of: error, for: session)
+
+                XCTAssertTrue(end is PaykitDestinationChanged, "\(failure.code()): \(String(describing: end))")
+                XCTAssertNil(session.payment)
+            }
+        }
+    }
+
+    /// Those without a code, those whose code has no words, and those that can't tell what went out, whatever their code is.
+    func testAnyOtherErrorOfAUsdtPaymentStaysInItsReview() async {
+        let unclear = PaykitFakeFailure(code: "cancelled")
+        let errors: [WalletError] = refusals(PaykitFakeFailure(code: "transport")) + [
+            .OutcomeUnknown(failure: unclear), .OutcomeUnknown(failure: PaykitFakeFailure(code: "cancelled", keptBatch: Data([1]))),
+            .Storage(failure: .Unknown), .Storage(failure: .Unavailable), .Recovery(failure: PaykitFakeFailure(code: "alarm")),
+            .InvalidInput(field: "amount"), .NotJoined, .EnrollmentUnavailable, .EnrollmentConflict, .SignerRestoreRequired, .NotSigner,
+            .UpdateRequired, .ApprovalRefused, .RandomUnavailable, .Reentrant, .PaymentMethodWithoutLookup, .RuntimeUnavailable,
+        ]
+        for (index, error) in errors.enumerated() {
+            let end = await usdtEnd(of: error)
+            XCTAssertTrue(end is WalletError, "\(index): \(String(describing: end))")
+        }
+        let closed = await usdtEnd(of: WalletError.Closed)
+        XCTAssertTrue(closed is CancellationError, "The wallet went away, which is nothing to report")
+    }
+
+    /// The review shows it as submitted.
+    func testAThrownRefusalDoesNotEndAUsdtPaymentThatTheWalletLists() async {
+        for error in refusals(PaykitFakeFailure(code: "cancelled")) {
+            let listed = await usdtEnd(of: error, listed: ["quote"])
+            XCTAssertTrue(listed is WalletError, String(describing: listed))
+            let other = await usdtEnd(of: error, listed: ["another"]) { _ in }
+            XCTAssertTrue(other is CancellationError, String(describing: other))
+        }
+    }
+
+    func testAThrownRefusalOfABitcoinPaymentIsThrownOn() async throws {
+        let send = send(request)
+        let plan = try send.plan(rail: .onchain, sats: 1500, destination: request.destination(.onchain))
+        for error in refusals(PaykitFakeFailure(code: "cancelled")) {
+            host.answer = .failure(error)
+            do {
+                _ = try await send.pay(plan, isShown: { true })
+                XCTFail("Expected the refusal")
+            } catch {
+                XCTAssertTrue(error is WalletError, "\(error)")
+            }
         }
     }
 
@@ -519,7 +624,7 @@ final class PaykitSendTests: XCTestCase {
                 }
             }
 
-            for (result, messageKey) in paidBefore {
+            for (result, messageKey) in requestEnded + paidBefore {
                 let refused = await pay(result, isShown: isShown)
                 try checkEnd(XCTUnwrap(refused.open, "\(result) shown: \(isShown)"), of: result, messageKey: messageKey)
                 XCTAssertThrowsError(try refused.result.get()) {
@@ -643,6 +748,61 @@ final class PaykitSendTests: XCTestCase {
             guard case let .failure(failure) = path().last else { return XCTFail("\(path())") }
             XCTAssertEqual(failure.incomingPaymentRequestId, request.incomingPaymentRequest?.id)
         }
+    }
+
+    func testAUsdtPaymentThatMayBePaidShowsNoBitcoinAmountOfAnEarlierChoice() async {
+        let (app, wallet) = (AppViewModel(), WalletViewModel())
+        // A source picked before USDT left it.
+        wallet.sendAmountSats = 4321
+
+        for usesUsdt in [false, true] {
+            app.paykitUsesUsdt = usesUsdt
+            let screen = SendPendingScreen(
+                paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, routingCacheResetAttempted: false, isUnclear: true,
+                navigationPath: .constant([])
+            )
+            let text = await shownText(of: screen, with: t("wallet__send_pending"), app: app, wallet: wallet)
+            XCTAssertEqual(text.contains("321"), !usesUsdt, text)
+        }
+    }
+
+    func testAFailedUsdtPaymentIsNotNamedAfterTheBitcoinWalletChosenBefore() async {
+        let app = AppViewModel()
+        app.selectedWalletToPayFrom = .lightning
+        let context = SendFailureContext(error: PaykitSendRefused(reason: "blocked", message: "No"), retryRoute: .confirm)
+
+        for usesUsdt in [false, true] {
+            app.paykitUsesUsdt = usesUsdt
+            let text = await shownText(
+                of: SendFailure(context: context) { _ in }, with: t("common__try_again"), app: app, wallet: WalletViewModel()
+            )
+            XCTAssertEqual(text.contains(t("wallet__send_error_tx_failed").lowercased()), usesUsdt, text)
+            XCTAssertEqual(SendFailure.paymentMethod(in: app), usesUsdt ? "usdt" : "lightning")
+        }
+    }
+
+    /// What `screen` shows once `known` is there.
+    private func shownText(of screen: some View, with known: String, app: AppViewModel, wallet: WalletViewModel) async -> String {
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = UIHostingController(rootView: screen
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(ActivityListViewModel())
+            .environmentObject(app)
+            .environmentObject(NavigationViewModel())
+            .environmentObject(SheetViewModel())
+            .environmentObject(wallet))
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        var text = ""
+        await eventually("\(known) is shown", pollEvery: .milliseconds(100)) {
+            text = (try? renderedText(window)) ?? ""
+            return text.contains(known.lowercased())
+        }
+        return text
     }
 
     /// Runs `body` while Send shows the pending screen of the signed payment `a1`. `path` is where Send went from there.
@@ -1079,7 +1239,15 @@ final class PaykitSendTests: XCTestCase {
 
     // MARK: Helpers
 
-    /// What Paykit answers for a request that was paid before or may have been, and the text its failure screen has for it.
+    /// What Paykit answers for a request that ended unpaid, and the text its failure screen has for it.
+    private let requestEnded: [(result: PaykitPayResult, messageKey: String?)] = [
+        (.refused(code: "deadline_passed"), "wallet__payment_request_expired"),
+        (.refused(code: "cancelled"), "wallet__payment_request_unavailable"),
+        (.refused(code: "rejected"), "wallet__payment_request_unavailable"),
+        (.refused(code: "not_found"), "wallet__payment_request_unavailable"),
+    ]
+
+    /// The same for one that was paid before or may have been.
     private let paidBefore: [(result: PaykitPayResult, messageKey: String?)] = [
         (.refused(code: "already_paid"), "subscriptions__allowance_request_already_paid"),
         (.refused(code: "being_handled_by_other_wallet"), "wallet__payment_request_needs_check"),
@@ -1097,6 +1265,43 @@ final class PaykitSendTests: XCTestCase {
         appId: Data([4]), endpoint: PaykitUsdt.identifier, payload: "0x1111111111111111111111111111111111111111", payloadHash: Data([6]),
         amount: PaykitUsdt.amount(units: 1_000_000)
     )
+
+    private var usdtContact: ContactPaymentContext {
+        ContactPaymentContext(publicKey: "contact", destinations: [usdt])
+    }
+
+    private var usdtRequest: ContactPaymentContext {
+        ContactPaymentContext(publicKey: request.publicKey, incomingPaymentRequest: request.incomingPaymentRequest, destinations: [usdt])
+    }
+
+    /// Every error with which Paykit says that it refused and sent nothing.
+    private func refusals(_ failure: WalletFailure) -> [WalletError] {
+        [.NotSent(failure: failure), .Permanent(failure: failure), .RetryLater(failure: failure), .NeedsUser(failure: failure)]
+    }
+
+    /// What the USDT review gets when Paykit throws `error`, for the request unless `context` is another one.
+    private func usdtEnd(
+        of error: Error, context: ContactPaymentContext? = nil, for session: UsdtSendSession? = nil, isShown: Bool = true,
+        listed: Set<String> = [], onOpen: (SendRoute) -> Void = { XCTFail("Opened \($0)") }
+    ) async -> Error? {
+        host.answer = .failure(error)
+        var send = send(context ?? usdtRequest)
+        send.isUsdtListed = { listed.contains($0) }
+        do {
+            let payment = try await send.pay(usdt: usdtQuote, for: session ?? UsdtSendSession(), isShown: { isShown }, onOpen: onOpen)
+            XCTFail("\(payment.result) counts as sent")
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private func isPending(_ error: Error?) -> Bool {
+        if case UsdtError.PendingTransfer? = error {
+            return true
+        }
+        return false
+    }
 
     private var usdtQuote: UsdtQuote {
         UsdtQuote(

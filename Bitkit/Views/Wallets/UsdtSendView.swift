@@ -1,5 +1,6 @@
 import BitkitCore
 import BreezSdkSpark
+import Paykit
 import PhotosUI
 import SwiftUI
 
@@ -27,6 +28,7 @@ struct UsdtSendView: View {
     @EnvironmentObject private var navigation: NavigationViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @State private var viewID = UUID()
     @State private var showingNetworks = false
     @State private var recipient = ""
     @State private var amount = ""
@@ -338,9 +340,9 @@ struct UsdtSendView: View {
         }
         .preference(key: SheetBackgroundPreferenceKey.self, value: .gray7)
         .confirmSwipeLock(swipeLock, isSubmittingPayment: session.payment != nil, onLockChange: { _ in })
-        .onAppear { usdt.isSendPresented = true }
+        .onAppear { usdt.shownSends.insert(viewID) }
         .onDisappear {
-            usdt.isSendPresented = false
+            usdt.shownSends.remove(viewID)
             preparedQuote = nil
             resolveWarning(proceed: false)
         }
@@ -1288,7 +1290,8 @@ struct UsdtSendView: View {
             false
         }
         let title = isDeadlineExpiry ? t("wallet__payment_request_expired") : t("common__error")
-        let message = if error is UsdtError {
+        // Paykit's own errors describe themselves for the log, not for the user.
+        let message = if error is UsdtError || error is WalletError {
             UsdtWalletManager.message(for: error)
         } else {
             (error as? LocalizedError)?.errorDescription ?? UsdtWalletManager.message(for: error)

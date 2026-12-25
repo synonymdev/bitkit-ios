@@ -2029,6 +2029,8 @@ final class MemoryAttemptStore: OnchainSendAttemptStoring, @unchecked Sendable {
     private var saveCount = 0
     var failLoad = false
     var failSave = false
+    /// Lets one more save through, as when the app dies right after it.
+    var failsAfterNextSave = false
 
     func load() throws -> [OnchainSendAttempt] {
         lock.lock()
@@ -2047,6 +2049,10 @@ final class MemoryAttemptStore: OnchainSendAttemptStoring, @unchecked Sendable {
         }
         saveCount += 1
         self.attempts = attempts
+        if failsAfterNextSave {
+            failsAfterNextSave = false
+            failSave = true
+        }
     }
 
     var saves: Int {

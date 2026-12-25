@@ -941,8 +941,8 @@
 "authorized_apps__disconnect_pending" = "Desconectada. Bitkit terminará de retirar su acceso por sí solo.";
 "authorized_apps__disconnect_error_title" = "No se pudo desconectar la aplicación";
 "profile__auth_error_signup_code_rejected" = "El servidor principal no ha aceptado este código de registro. Inténtelo de nuevo o use otro enlace de registro.";
-"wallet__onchain_abandon" = "Cancelar pago caducado";
-"wallet__onchain_abandon_note" = "La solicitud de este pago ya no está activa. Bitkit primero comprueba la red y después devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.";
+"wallet__onchain_abandon" = "Cancelar pago";
+"wallet__onchain_abandon_note" = "Bitkit primero comprueba la red y después devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.";
 "wallet__onchain_abandon_checking" = "Comprobando la red. Esto puede tardar hasta 30 segundos.";
 "wallet__onchain_abandon_done" = "Pago cancelado. Las monedas han vuelto a tu billetera.";
 "wallet__onchain_abandon_refused" = "Este pago aún podría llegar a la red, por lo que no se puede cancelar.";
@@ -2062,9 +2062,9 @@
 "wallet__send_error_support" = "Contactar con el servicio de asistencia";
 "subscriptions__allowances" = "Asignaciones";
 "subscriptions__allowances_empty_headline" = "Configure\n<accent>asignaciones</accent>";
-"subscriptions__allowances_paused_description" = "Tus registros de asignaciones son más antiguos que otros que este monedero ya ha usado. Las solicitudes pedirán tu aprobación hasta que reanudes.";
-"subscriptions__allowances_paused_ended_description" = "Es posible que hayas finalizado algunas asignaciones después de esta copia de seguridad. Revisa la lista antes de reanudar.";
-"subscriptions__allowances_paused_restore_description" = "Las solicitudes pedirán tu aprobación hasta que reanudes.";
+"subscriptions__allowances_paused_description" = "Sus registros de asignaciones son más antiguos que otros que este monedero ya ha usado. Las solicitudes pedirán su aprobación hasta que reanude.";
+"subscriptions__allowances_paused_ended_description" = "Es posible que haya finalizado algunas asignaciones después de esta copia de seguridad. Revise la lista antes de reanudar.";
+"subscriptions__allowances_paused_restore_description" = "Las solicitudes pedirán su aprobación hasta que reanude.";
 "subscriptions__allowances_paused_resume" = "Reanudar";
 "subscriptions__allowances_paused_title" = "Pagos automáticos en pausa";
 "subscriptions__phone_paused_title" = "Pagos en pausa en este teléfono";
