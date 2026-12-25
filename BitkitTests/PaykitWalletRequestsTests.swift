@@ -5090,7 +5090,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
     }
 
     /// The identity still lists an app that another one came in the place of here, as its store couldn't be read.
-    func testWhatAReplacedAppSentStaysOpenInTheNextAppAndWhatItWasStillSendingEnds() async throws {
+    func testWhatAReplacedAppSentStaysOpenInTheNextAppAndWhatNeverWentOutFails() async throws {
         let payer = try key(2)
         func order(_ hash: UInt8?, _ status: PaykitSentRequest.Status) -> PaykitSentRequest {
             var order = PaykitSentRequest(
@@ -5099,10 +5099,12 @@ final class PaykitWalletRequestsTests: XCTestCase {
             )
             order.requestHash = hash.map { Data([$0]) }
             order.status = status
+            order.msgId = hash.map { "message \($0)" }
             order.appId = Data([4])
             return order
         }
-        orders = PaykitMemorySentRequests([order(1, .requested), order(2, .sending), order(nil, .sending)])
+        // The app was closed before it heard that the second one went out. The fourth waited for the network.
+        orders = PaykitMemorySentRequests([order(1, .requested), order(2, .sending), order(nil, .sending), order(4, .sending)])
         wallet = FakeWallet(plans: plans, orders: orders)
         let draft = RequestDraft(
             amount: PaykitBitcoin.amount(sats: 1500),
@@ -5114,32 +5116,47 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let host = host(now: { [paidAt] in paidAt })
 
         host.appWasRemoved(Data([4]), endsSent: false)
+        host.noteRead(wallet, end: .incomplete)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.last?.status, .sending, "Its record may still come")
+        host.noteRead(wallet, end: .complete)
+        await wallet.set(deliveryDelay: .zero, closesAfterDeliveryReads: 0)
+        await host.afterReceive(wallet)
+        XCTAssertEqual(orders.saved.last?.status, .sending, "Not known whether Paykit still sends it")
+        await wallet.set(deliveryDelay: .zero)
         await host.afterReceive(wallet)
         await host.afterReceive(wallet)
 
-        XCTAssertEqual(orders.saved.map(\.status), [.requested, .cancelled, .requested])
-        XCTAssertEqual(orders.saved.map(\.requestHash), [Data([1]), Data([2]), Data([3])])
+        XCTAssertEqual(orders.saved.map(\.status), [.requested, .requested, .requested, .failed])
+        XCTAssertEqual(orders.saved.map(\.requestHash), [Data([1]), Data([2]), Data([3]), Data([4])])
 
         // The open wallet's app is 7. Without the profile nobody can pay them.
         host.appWasRemoved(Data([7]), endsUnknown: true)
-        XCTAssertEqual(orders.saved.map(\.status), [.cancelled, .cancelled, .cancelled])
+        XCTAssertEqual(orders.saved.map(\.status), [.cancelled, .cancelled, .cancelled, .failed])
     }
 
     /// Any app of the identity can go on with one that the payer has.
-    func testASubscriptionEndsWithItsAppOnlyWhenItNeverWentOutAndTheAppsStoreIsLost() {
-        orders = PaykitMemorySentRequests([PaykitSentRequest.Status.requested, .sending, .sending].enumerated().map { index, status in
-            var order = sentOrder()
-            order.frequency = .monthly
-            order.requestHash = index == 2 ? nil : Data([UInt8(index)])
-            order.status = status
-            return order
-        })
+    func testASubscriptionFailsWithItsAppsStoreOnlyWhenItNeverWentOut() async {
+        for endsSent in [true, false] {
+            orders = PaykitMemorySentRequests([PaykitSentRequest.Status.requested, .sending, .sending].enumerated().map { index, status in
+                var order = sentOrder()
+                order.frequency = .monthly
+                order.requestHash = Data([UInt8(index)])
+                order.msgId = "message \(index)"
+                order.status = status
+                return order
+            })
+            wallet = FakeWallet(plans: plans, orders: orders)
+            await wallet.set(activity: [[payee(0, hash: Data([0]), status: .requested), payee(1, hash: Data([1]), status: .requested)]])
+            let host = host()
 
-        host().appWasRemoved(Data([4]))
-        XCTAssertEqual(orders.saved.map(\.status), [.requested, .sending, .sending])
+            host.appWasRemoved(Data([4]), endsSent: endsSent)
+            XCTAssertEqual(orders.saved.map(\.status), [.requested, .sending, .sending], "ends sent: \(endsSent)")
+            host.noteRead(wallet, end: .complete)
+            await host.afterReceive(wallet)
 
-        host().appWasRemoved(Data([4]), endsSent: false)
-        XCTAssertEqual(orders.saved.map(\.status), [.requested, .cancelled, .sending], "Not known whether the last one went out")
+            XCTAssertEqual(orders.saved.map(\.status), [.requested, .requested, .failed], "ends sent: \(endsSent)")
+        }
     }
 
     /// Whether the app left isn't known when a profile is deleted without a connection. The wallet backup brings its requests back.

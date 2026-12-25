@@ -586,7 +586,7 @@ final class PaykitWalletService: Sendable {
         else { return }
         // Before the wallet backup keeps them, which doesn't say which app sent one. The phone that took over goes on with its own.
         if let appId = marker.appId, !PaykitWalletPause.shared.stands {
-            // What is still being sent goes with the store in any case.
+            // Else what went out can still be paid, maybe also what looked as if it was still being sent.
             let hasLeft = leaveAnswer.withLock { $0 } == .left
             PaykitWalletRequests.shared.appWasRemoved(appId, endsUnknown: true, endsSent: hasLeft)
         }

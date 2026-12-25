@@ -1751,18 +1751,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     /// one reads requested to the identity's next app too. One paid before still shows it, and one whose send is unclear stays
     /// for the feed to decide. `endsUnknown` also ends those whose app isn't known here, once the whole profile goes. Without
     /// `endsSent`, while its identity may still list the app, one that went out, or may have, can be paid and stays open, also for
-    /// the next app, which ends those of an app before it. A subscription ends then too if it was still being sent, as that goes with
-    /// the app's store.
+    /// the next app, which ends those of an app before it.
     func appWasRemoved(_ appId: Data, endsUnknown: Bool = false, endsSent: Bool = true) {
-        let senders: [Data?] = endsUnknown || !endsSent ? [appId, nil] : [appId]
+        let senders: [Data?] = endsUnknown ? [appId, nil] : [appId]
         let date = now()
         do {
             try mutateOrders { orders in
                 for index in orders.indices where senders.contains(orders[index].appId) {
-                    let isUnclear = orders[index].isSendUnclear
-                    if !endsSent, isUnclear || orders[index].status != .sending {
+                    if !endsSent {
                         orders[index].appId = nil
-                    } else if !isUnclear {
+                    } else if !orders[index].isSendUnclear {
                         orders[index].endWithItsApp(at: date)
                     }
                 }
@@ -2257,11 +2255,16 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         lock.withLock { verifiedPayments[attemptId] = payments }
     }
 
-    /// What became of the requests still being sent, as Paykit keeps it on this phone.
-    private func keptDeliveries(_ wallet: PaykitRequestsWallet) async throws -> [String: MessageDelivery] {
-        var deliveries: [String: MessageDelivery] = [:]
+    /// What became of the requests still being sent, as Paykit keeps it on this phone. Nil for one it keeps nothing of, as when the
+    /// store of the app that sent it was lost.
+    private func keptDeliveries(_ wallet: PaykitRequestsWallet) async throws -> [String: MessageDelivery?] {
+        var deliveries: [String: MessageDelivery?] = [:]
         for msgId in try lock.withLock({ try orders.load() }).filter({ $0.status == .sending }).compactMap(\.msgId) {
-            deliveries[msgId] = try? await wallet.messageDelivery(msgId: msgId)
+            do {
+                try await deliveries.updateValue(wallet.messageDelivery(msgId: msgId), forKey: msgId)
+            } catch {
+                Logger.debug("Paykit delivery not read: \(PaykitWalletService.describe(error))", context: Self.context)
+            }
         }
         return deliveries
     }
@@ -2277,7 +2280,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         do {
             // The close of the wallet cancels the pass, but waits for this.
             try await orderWork {
-                let ended = try await keptDeliveries(wallet).mapValues(Self.status(sending:)).filter { $0.value != .sending }
+                let ended = try await keptDeliveries(wallet).compactMapValues { $0.map(Self.status(sending:)) }.filter { $0.value != .sending }
                 try mutateOrders { orders in
                     for index in orders.indices where orders[index].status == .sending {
                         orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
@@ -2291,9 +2294,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func followOrders(_ wallet: PaykitRequestsWallet) async throws {
-        // Before the records, so those are at least as new.
+        // All before the records and what is asked below, so those are at least as new.
         let decided = try decidedCancels(wallet)
-        let records = try await ownActivity(wallet).records
+        let (reconciliation, isReadWhole) = lock.withLock { (reconciliations, isWholeRead(of: wallet)) }
+        let activity = try await ownActivity(wallet)
+        let records = activity.records
         var changed = false
         var isTold = false
         // The screens hear of a credited payment also when a step below fails.
@@ -2302,8 +2307,6 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 notifyChanged()
             }
         }
-        // Both from before the asks, as either can change while one is under way.
-        let (reconciliation, isReadWhole) = lock.withLock { (reconciliations, isWholeRead(of: wallet)) }
         for record in records where record.status == .proofReceived && !record.recurring && record.requestHash != nil
             && !isLeftUnconfirmed(record.record, reading: record, wallet)
         {
@@ -2329,7 +2332,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 Logger.warn("Paykit subscription payment not credited: \(PaykitWalletService.describe(error))", context: Self.context)
             }
         }
-        let current = changed ? try await ownActivity(wallet).records : records
+        let newest = changed ? try await ownActivity(wallet) : activity
+        let current = newest.records
         let deliveries = try await keptDeliveries(wallet)
         let verified = lock.withLock { verifiedPayments }
         let (appId, date) = try await (wallet.appId(), now())
@@ -2337,7 +2341,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             orders += Self.unlistedSubscriptions(in: current, orders: orders)
             for index in orders.indices where !sendsInFlight.contains(orders[index].id) {
                 let wasSending = orders[index].status == .sending
-                if let hash = orders[index].requestHash, let record = current.first(where: { $0.requestHash == hash }) {
+                let record = orders[index].requestHash.flatMap { hash in current.first { $0.requestHash == hash } }
+                if let record {
                     orders[index].record = record.record
                     if decided.contains(orders[index].id) {
                         orders[index].isCancelKept = nil
@@ -2355,7 +2360,14 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 }
                 // The payee's own record reads requested before the payer's inbox has the request: only its delivery says.
                 if wasSending, [.sending, .requested].contains(orders[index].status), let msgId = orders[index].msgId {
-                    orders[index].status = deliveries[msgId].map(Self.status(sending:)) ?? .sending
+                    if let delivery = deliveries[msgId] ?? nil {
+                        orders[index].status = Self.status(sending: delivery)
+                    } else if deliveries[msgId] == nil {
+                        orders[index].status = .sending
+                    } else if record == nil, isReadWhole, newest.isWhole {
+                        // Paykit keeps nothing of its message and no record, so it never went out and won't.
+                        orders[index].status = .failed
+                    }
                 }
                 // One of an app the identity had before ended with that app, also when its removal couldn't end it.
                 if let sender = orders[index].appId, sender != appId, !orders[index].isSendUnclear {

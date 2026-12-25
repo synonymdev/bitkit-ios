@@ -546,8 +546,7 @@ final class PaykitOpenAttempt: @unchecked Sendable {
 struct PaykitAttemptStateStore: PaykitEnrollmentStateStore {
     let base: PaykitEnrollmentStateStore
     let attempt: PaykitOpenAttempt
-    /// Once an app doesn't come back: the identity still lists it, so what it sent can be paid. What it was still sending never goes
-    /// out.
+    /// Once an app doesn't come back: the identity still lists it, so what it sent can be paid.
     var onReplaced: (PaykitEnrollmentState.ReplacedApp) -> Void = {
         PaykitWalletRequests.shared.appWasRemoved($0.appId, endsSent: false)
     }
