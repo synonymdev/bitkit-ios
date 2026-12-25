@@ -51,8 +51,12 @@ extension XCTestCase {
         if isKept {
             try fileManager.moveItem(at: storage, to: aside)
         }
+        // What a new approval or the end of an app leaves beside it.
+        let left = [PaykitRingWallet.pendingStorage, PaykitRingRemoval.endedStorage].filter { !fileManager.fileExists(atPath: $0.path) }
         addTeardownBlock {
-            try? fileManager.removeItem(at: storage)
+            for directory in left + [storage] {
+                try? fileManager.removeItem(at: directory)
+            }
             if isKept {
                 try fileManager.moveItem(at: aside, to: storage)
             }

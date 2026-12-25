@@ -33,6 +33,11 @@ struct PaykitEnrollmentState: Codable, Equatable {
     /// Set once a sign-out, or the app's removal, ended `ringSession`. The app stays the one Ring approved, and writes through the
     /// identity's own session.
     var ringSessionEnded: Bool?
+    /// Set once Paykit answered that another installation signs for the identity, until this one does. For a pubky linked from Pubky
+    /// Ring that is Ring, or another app it approved.
+    var isSignedElsewhere: Bool?
+    /// Set instead of `removedAppId` where Pubky Ring took back Bitkit's access to a pubky it had approved no app of Bitkit for.
+    var wasRefusedWithoutApp: Bool?
 
     struct ReplacedApp: Codable, Equatable {
         let reference: Data
@@ -44,8 +49,18 @@ struct PaykitEnrollmentState: Codable, Equatable {
         ringSession != nil || ringSessionEnded == true
     }
 
+    /// Whether Pubky Ring manages the identity, as far as this phone knows, so only its approval lets Bitkit in.
+    var isManagedByRing: Bool {
+        isRingApproved || isSignedElsewhere == true
+    }
+
+    /// Whether there is an app to go on with. One whose store can't be read may come back from the backup.
+    var hasApp: Bool {
+        appId != nil || replaced != nil
+    }
+
     var isRemoved: Bool {
-        appId != nil && removedAppId == appId
+        appId == nil ? wasRefusedWithoutApp == true : removedAppId == appId
     }
 
     static func fresh(
@@ -105,6 +120,13 @@ extension PaykitEnrollmentStateStore {
         state.replaced = nil
         try save(state)
         return true
+    }
+
+    /// Keeps who signs for the identity, as Paykit answered last.
+    func noteSigner(isElsewhere: Bool) throws {
+        guard var state = try load(), (state.isSignedElsewhere == true) != isElsewhere else { return }
+        state.isSignedElsewhere = isElsewhere ? true : nil
+        try save(state)
     }
 
     /// Forgets the session Pubky Ring granted the app, and answers with it.

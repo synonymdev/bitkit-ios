@@ -150,6 +150,22 @@ actor PaykitWalletLifecycle<Wallet: Sendable> {
         try await run(.close(identityLeaves: identityLeaves, appLeaves: appLeaves, teardown, installed, then: body))
     }
 
+    /// Shuts down as the app was removed, then runs `body`, unless `stands` says that another one took its place. Asked and put in line in
+    /// one turn, so a start of that one always comes after it.
+    func shutdown(while stands: @Sendable () -> Bool, then body: @escaping @Sendable () async -> Void) async {
+        guard stands() else { return }
+        try? await shutdown(then: body)
+    }
+
+    /// Ends the starts under way, so nothing they still do is saved, without waiting for them, unless `stands` says that another app took
+    /// the place of theirs. A shutdown has to follow.
+    func endStarts(while stands: @Sendable () -> Bool) {
+        guard stands() else { return }
+        comesBack(false)
+        attempt?.end()
+        attempt = nil
+    }
+
     /// Runs `check` beside the open wallet, and shuts it down with what that throws, unless it was closed meanwhile. Whoever asks
     /// while one runs for that wallet gets its answer.
     func check(_ check: @escaping @Sendable () async throws -> Void) async -> Error? {
