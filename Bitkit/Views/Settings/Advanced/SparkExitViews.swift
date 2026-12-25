@@ -438,6 +438,7 @@ struct SparkExitPayView: View {
             .accessibilityIdentifier("SparkExitPayCancel")
         }
         .navigationBarHidden(true)
+        .allowSwipeBack(!isStarting)
         .padding(.horizontal, 16)
         .bottomSafeAreaPadding()
         .task {
@@ -459,17 +460,11 @@ struct SparkExitPayView: View {
     private func start() {
         guard !isStarting else { return }
         isStarting = true
-        SwipeBackState.allowSwipeBack = false
         exit.fundFromSavings = false
         // Asked as the force transfer starts: the reminders are how Bitkit reaches the user when a step needs the app.
         PushNotificationManager.shared.requestPermissionIfUndecided()
         Task {
-            do {
-                try await startSparkExit(app: app, navigation: navigation)
-            } catch {
-                // Still here: swipe back again. A start that opened Progress leaves the gesture to it, which blocks it.
-                SwipeBackState.allowSwipeBack = true
-            }
+            try? await startSparkExit(app: app, navigation: navigation)
             isStarting = false
         }
     }
