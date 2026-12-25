@@ -130,14 +130,13 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
             }
             defer { denyListChanged() }
             do {
-                try await wallet.block(peer: peer)
+                try await notingRemoval(of: peer) { try await wallet.block(peer: peer) }
             } catch {
                 if isSaved {
                     await lists.removalFailed(publicKey)
                 }
                 throw error
             }
-            noteRemoval(of: peer)
             if isSaved {
                 await lists.removalEnded(publicKey)
             }
@@ -161,8 +160,7 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
                     try await wallet.removeReply(peer: peer)
                 }
                 if allowed?.kept == true {
-                    try await wallet.removeKeptPeer(peer: peer)
-                    noteRemoval(of: peer)
+                    try await notingRemoval(of: peer) { try await wallet.removeKeptPeer(peer: peer) }
                 }
                 await lists.removalEnded(publicKey)
             } catch {
@@ -177,6 +175,20 @@ struct PaykitWalletContacts: PaykitContactsHost, LegacyPaykitImportHost {
     private func noteReturn(of peer: Data, in list: AllowList) throws {
         guard list.deny.contains(peer) || !list.peers.contains(where: { $0.pubky == peer }) else { return }
         try contactGone(peer)
+    }
+
+    /// Notes that `peer` is gone once `remove` ended, also after an answer that doesn't say whether it was done: the next removal
+    /// may find nothing left to remove. For one who stayed, the Allowances only start anew.
+    private func notingRemoval(of peer: Data, _ remove: () async throws -> Void) async throws {
+        do {
+            try await remove()
+        } catch {
+            if case WalletError.OutcomeUnknown = error {
+                noteRemoval(of: peer)
+            }
+            throw error
+        }
+        noteRemoval(of: peer)
     }
 
     /// Another app of the identity can admit `peer` again. The save here notes it once more, so nothing fails without it.

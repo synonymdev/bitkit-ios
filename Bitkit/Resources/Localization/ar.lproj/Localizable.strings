@@ -566,6 +566,13 @@
 "other__connection_issue_explain" = "يبدو أنك غير متصل، جارٍ محاولة إعادة الاتصال...";
 "other__connection_back_title" = "تمت استعادة اتصال الإنترنت";
 "other__connection_back_msg" = "أعاد Bitkit الاتصال بالإنترنت بنجاح.";
+"other__contact_restart__nav_title" = "إعادة تشغيل المدفوعات لجهات الاتصال";
+"other__contact_restart__title" = "المدفوعات لجهات الاتصال\n<accent>توقفت</accent>";
+"other__contact_restart__text" = "فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. أعد التشغيل لتدفع لجهات الاتصال وتتلقى الطلبات من جديد. تبقى الدفعات التلقائية متوقفة حتى تستأنفها.";
+"other__contact_restart__text_ring" = "فقد خادم طلبات الدفع الخاصة بك بيانات. أموالك وجهات اتصالك وسجلك في أمان. يدير Pubky Ring الـ pubky الخاص بك: افتحه هناك واضغط على «Set up again».";
+"other__contact_restart__continue" = "إعادة التشغيل";
+"other__contact_restart__open_ring" = "فتح Pubky Ring";
+"other__contact_restart__success" = "عادت المدفوعات لجهات الاتصال إلى العمل";
 "other__high_balance__nav_title" = "رصيد مرتفع";
 "other__high_balance__title" = "رصيد\n<accent>مرتفع</accent>";
 "other__high_balance__text" = "<accent>رصيد محفظتك يتجاوز 500 دولار.</accent>\nلأمانك، فكر في نقل بعض مدخراتك إلى محفظة غير متصلة بالإنترنت.";
@@ -1654,6 +1661,7 @@
 "wallet__payment_request_status_paid" = "مدفوع";
 "wallet__payment_request_contact" = "جهة الاتصال";
 "wallet__payment_request_held_after_restore" = "ربما تم إلغاء هذا الطلب منذ نسختك الاحتياطية.";
+"wallet__payment_request_before_loss" = "ربما تم دفع هذا الطلب أو إلغاؤه بالفعل. تحقق قبل أن تدفع.";
 "wallet__payment_request_refused" = "لا يمكن دفع هذا الطلب الآن. لم يتم إرسال أي شيء.";
 "wallet__payment_request_identity_unconfirmed" = "لا يمكن التحقق من بيانات جهة الاتصال هذه الآن. لم يتم إرسال أي شيء. يرجى المحاولة لاحقًا.";
 "wallet__payment_request_needs_check" = "ربما تم دفع هذه الدفعة بالفعل.";
@@ -1723,6 +1731,7 @@
 "subscriptions__retry_payment" = "إعادة محاولة الدفع";
 "subscriptions__renews_date" = "يتجدد في {date}";
 "subscriptions__payment_methods" = "طرق الدفع";
+"subscriptions__payment_before_loss" = "ربما تمت هذه الدفعة بالفعل، أو تم إلغاء الاشتراك. وربما تمت دفعات لاحقة أيضًا. إذا دفعت، فسيستمر الاشتراك كما كان.";
 "subscriptions__review_and_subscribe" = "المراجعة والاشتراك";
 "subscriptions__status" = "الحالة";
 "subscriptions__subscribed" = "مشترك";
@@ -1850,7 +1859,7 @@
 "subscriptions__allowances_empty_headline" = "أعدّ\n<accent>المخصصات</accent>";
 "subscriptions__allowances_paused_description" = "سجلات الميزانيات لديك أقدم من سجلات استخدمتها هذه المحفظة من قبل. ستطلب الطلبات موافقتك حتى تستأنف.";
 "subscriptions__allowances_paused_ended_description" = "ربما أنهيت بعض الميزانيات بعد هذه النسخة الاحتياطية. تحقق من القائمة قبل أن تستأنف.";
-"subscriptions__allowances_paused_restore_description" = "تمت استعادة هذه المحفظة من نسخة احتياطية. ستطلب الطلبات موافقتك حتى تستأنف.";
+"subscriptions__allowances_paused_restore_description" = "ستطلب الطلبات موافقتك حتى تستأنف.";
 "subscriptions__allowances_paused_resume" = "استئناف";
 "subscriptions__allowances_paused_title" = "تم إيقاف الدفعات التلقائية مؤقتًا";
 "subscriptions__phone_paused_title" = "تم إيقاف الدفعات مؤقتًا على هذا الهاتف";
@@ -1880,6 +1889,7 @@
 "subscriptions__allowance_status_expired" = "منتهي الصلاحية";
 "subscriptions__allowance_status_declined" = "مرفوض";
 "subscriptions__allowance_status_conflicted" = "يحتاج إلى انتباه";
+"subscriptions__allowance_needs_new_one" = "لم يعد بإمكان Bitkit الدفع ضمن هذا المخصص. قم بإنهائه وإعداد مخصص جديد. حتى ذلك الحين، سيتطلب كل طلب موافقتك أولًا.";
 "subscriptions__allowance_status_ended" = "منتهٍ";
 "subscriptions__allowance_paid_automatically" = "تم دفع {amount} تلقائيًا";
 "subscriptions__allowance_paid_so_far" = "مدفوع تلقائيًا";

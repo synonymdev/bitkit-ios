@@ -652,6 +652,13 @@
 "other__connection_reconnect_msg" = "J\'ai perdu la connexion à Electrum, j\'essaie de me reconnecter...";
 "other__connection_back_title" = "Connexion Internet rétabli";
 "other__connection_back_msg" = "Bitkit a réussi à se reconnecter à Internet.";
+"other__contact_restart__nav_title" = "Redémarrer les paiements aux contacts";
+"other__contact_restart__title" = "Paiements aux contacts\n<accent>arrêtés</accent>";
+"other__contact_restart__text" = "Le serveur de vos demandes de paiement a perdu des données. Votre argent, vos contacts et votre historique sont en sécurité. Redémarrez pour payer à nouveau vos contacts et recevoir des demandes. Les paiements automatiques restent désactivés jusqu'à ce que vous les repreniez.";
+"other__contact_restart__text_ring" = "Le serveur de vos demandes de paiement a perdu des données. Votre argent, vos contacts et votre historique sont en sécurité. Pubky Ring gère votre pubky : ouvrez-le là-bas et touchez « Set up again ».";
+"other__contact_restart__continue" = "Redémarrer";
+"other__contact_restart__open_ring" = "Ouvrir Pubky Ring";
+"other__contact_restart__success" = "Les paiements aux contacts fonctionnent à nouveau";
 "other__high_balance__nav_title" = "Solde élevé";
 "other__high_balance__title" = "Haut\n<accent>Solde</accent>";
 "other__high_balance__text" = "<accent>Le solde de votre portefeuille dépasse 500 $.</accent>\nPour votre sécurité, envisagez de transférer une partie de votre Épargne vers un portefeuille hors ligne.";
@@ -1818,6 +1825,7 @@
 "wallet__payment_request_status_paid" = "Payée";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_held_after_restore" = "Cette demande a peut-être été annulée depuis votre sauvegarde.";
+"wallet__payment_request_before_loss" = "Cette demande a peut-être déjà été payée ou annulée. Vérifiez avant de payer.";
 "wallet__payment_request_refused" = "Cette demande ne peut pas être payée pour le moment. Rien n'a été envoyé.";
 "wallet__payment_request_identity_unconfirmed" = "Les informations de ce contact ne peuvent pas être vérifiées pour le moment. Rien n'a été envoyé. Réessayez plus tard.";
 "wallet__payment_request_needs_check" = "Ce paiement a peut-être déjà été effectué.";
@@ -1887,6 +1895,7 @@
 "subscriptions__retry_payment" = "Réessayer le paiement";
 "subscriptions__renews_date" = "Renouvellement le {date}";
 "subscriptions__payment_methods" = "Moyens de paiement";
+"subscriptions__payment_before_loss" = "Ce paiement a peut-être déjà été effectué, ou l'abonnement annulé. Des paiements ultérieurs ont peut-être aussi été effectués. Si vous payez, l'abonnement continue comme avant.";
 "subscriptions__review_and_subscribe" = "Vérifier et s'abonner";
 "subscriptions__status" = "Statut";
 "subscriptions__subscribed" = "Abonnés";
@@ -2183,7 +2192,7 @@
 "subscriptions__allowances_empty_headline" = "Configurez\n<accent>des allocations</accent>";
 "subscriptions__allowances_paused_description" = "Vos données d'allocations sont plus anciennes que celles que ce portefeuille a déjà utilisées. Les demandes attendront votre accord jusqu'à la reprise.";
 "subscriptions__allowances_paused_ended_description" = "Vous avez peut-être mis fin à certaines allocations après cette sauvegarde. Vérifiez la liste avant de reprendre.";
-"subscriptions__allowances_paused_restore_description" = "Ce portefeuille a été restauré à partir d'une sauvegarde. Les demandes attendront votre accord jusqu'à la reprise.";
+"subscriptions__allowances_paused_restore_description" = "Les demandes attendront votre accord jusqu'à la reprise.";
 "subscriptions__allowances_paused_resume" = "Reprendre";
 "subscriptions__allowances_paused_title" = "Paiements automatiques en pause";
 "subscriptions__phone_paused_title" = "Paiements en pause sur ce téléphone";
@@ -2213,6 +2222,7 @@
 "subscriptions__allowance_status_expired" = "Expirée";
 "subscriptions__allowance_status_declined" = "Refusée";
 "subscriptions__allowance_status_conflicted" = "Action requise";
+"subscriptions__allowance_needs_new_one" = "Bitkit ne peut plus payer avec cette allocation. Mettez-y fin et créez-en une nouvelle. D'ici là, chaque demande nécessite d'abord votre accord.";
 "subscriptions__allowance_status_ended" = "Terminée";
 "subscriptions__allowance_paid_automatically" = "{amount} payé automatiquement";
 "subscriptions__allowance_paid_so_far" = "Payé automatiquement";

@@ -750,6 +750,50 @@ final class PaykitSendTests: XCTestCase {
         }
     }
 
+    func testOnlyARetryMadeOnThePendingScreenEndsOnTheSentScreen() async throws {
+        let cases: [(name: String, isRetried: Bool, isSparkFunding: Bool, opensSent: Bool)] = [
+            ("retried here", true, false, true),
+            ("found again without a retry", false, false, false),
+            ("a Spark funding retried here", true, true, false),
+        ]
+        for (name, isRetried, isSparkFunding, opensSent) in cases {
+            let walletId = OnchainSendAttemptService.walletId(index: LightningService.shared.currentWalletIndex)
+            var original = OnchainSendAttempt(
+                id: UUID(), walletId: walletId, requestId: nil, orderId: nil, address: "bcrt1qoriginal", amountSats: 1000,
+                isMaxAmount: false, status: .accepted, txid: txid
+            )
+            original.sparkFunding = isSparkFunding ? true : nil
+            let store = MemoryAttemptStore()
+            try store.save([original])
+            var path: [SendRoute] = []
+            let screen = SendPendingScreen(
+                paymentHash: nil, retryRoute: .confirm, paymentRequest: nil, routingCacheResetAttempted: false,
+                attemptService: OnchainSendAttemptService(store: store, localFollowup: SentFollowup()),
+                ordinaryPendingContext: OnchainSendPendingContext(attemptId: original.id, walletId: walletId, txid: txid),
+                retrySubmission: OSAllocatedUnfairLock(initialState: isRetried),
+                navigationPath: Binding(get: { path }, set: { path = $0 })
+            )
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(ActivityListViewModel())
+            .environmentObject(AppViewModel())
+            .environmentObject(NavigationViewModel())
+            .environmentObject(SheetViewModel())
+            .environmentObject(WalletViewModel())
+            let window = UIWindow(frame: UIScreen.main.bounds)
+            window.rootViewController = UIHostingController(rootView: screen)
+            window.isHidden = false
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            await eventually("\(name): the payment is found accepted") { store.snapshot().first?.localFollowupComplete == true }
+            try await Task.sleep(for: .seconds(1))
+
+            XCTAssertEqual(path, opensSent ? [.recoveredSuccess(paymentId: txid, walletId: WalletScope.default)] : [], name)
+        }
+    }
+
     func testAUsdtPaymentThatMayBePaidShowsNoBitcoinAmountOfAnEarlierChoice() async {
         let (app, wallet) = (AppViewModel(), WalletViewModel())
         // A source picked before USDT left it.
@@ -1123,6 +1167,38 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertFalse(isOutdated(nil, state: .submitting), "It may still go out")
     }
 
+    /// A contact can take both, and what was found for bitcoin stays set once the payer picks USDT.
+    func testAFailedUsdtPaymentTellsSupportItsOwnDestination() {
+        let app = AppViewModel()
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "lnbcrt1", paymentHash: Data(), amountSatoshis: 0, timestampSeconds: 0, expirySeconds: 0, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.contactPaymentContext = ContactPaymentContext(publicKey: "contact", destinations: destinations + [usdt])
+        app.selectedWalletToPayFrom = .lightning
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), "lnbcrt1")
+
+        app.paykitUsesUsdt = true
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), usdt.payload)
+        app.contactPaymentContext = nil
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), "Unavailable")
+    }
+
+    func testAFailedPaymentToTheAddressOfAContactTellsSupportThatAddress() {
+        let app = AppViewModel()
+        app.scannedOnchainInvoice = OnChainInvoice(address: address, amountSatoshis: 0, label: nil, message: nil, params: nil)
+        app.scannedLightningInvoice = LightningInvoice(
+            bolt11: "lnbcrt1", paymentHash: Data(), amountSatoshis: 0, timestampSeconds: 0, expirySeconds: 0, isExpired: false,
+            description: nil, networkType: .regtest, payeeNodeId: nil
+        )
+        app.contactPaymentContext = contact
+
+        app.selectedWalletToPayFrom = .onchain
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), address)
+        app.selectedWalletToPayFrom = .lightning
+        XCTAssertEqual(SendFailure.supportPaymentRequest(in: app), "lnbcrt1")
+    }
+
     // MARK: Warnings
 
     /// 3.2.1's warnings: over half of the balance, over $100 when that is on, and a fee over $10 or over half of the amount.
@@ -1393,6 +1469,7 @@ final class PaykitSendTests: XCTestCase {
 final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     var answer: Result<PaykitPayment, Error> = .failure(PaykitRequestsError.walletUnavailable)
     var whilePaying: () async -> Void = {}
+    var incoming: [PaykitIncomingRequest] = []
     private(set) var paid: [(recipient: String, plan: PaykitPaymentPlan)] = []
     var contactAnswer: (_ amount: Amount, _ isPublic: Bool) throws -> [PaykitDestination] = { _, _ in [] }
     var contactAsks: [ContactAsk] = []
@@ -1444,7 +1521,7 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func incomingRequests() async throws -> [PaykitIncomingRequest] {
-        []
+        incoming
     }
 
     func decline(_: RequestId) async throws {}
@@ -1459,4 +1536,16 @@ final class AnsweringHost: PaykitRequestsHost, @unchecked Sendable {
     }
 
     func cancelSentRequest(_: UUID) async throws {}
+}
+
+private struct SentFollowup: OnchainSendLocalFollowupHandling {
+    func save(_ attempt: OnchainSendAttempt) async throws -> OnchainActivity {
+        let txid = try XCTUnwrap(attempt.txid)
+        return OnchainActivity(
+            walletId: WalletScope.default, id: txid, txType: .sent, txId: txid, value: attempt.amountSats, fee: 100, feeRate: 1,
+            address: attempt.address, confirmed: false, timestamp: 1, isBoosted: false, boostTxIds: [], isTransfer: false,
+            doesExist: true, confirmTimestamp: nil, channelId: nil, transferTxId: nil, contact: nil, createdAt: 1, updatedAt: 1,
+            seenAt: nil
+        )
+    }
 }

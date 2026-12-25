@@ -27,7 +27,8 @@ struct PaykitIncomingRequest: Identifiable {
         case declined
         case cancelled
         case expired
-        /// The payee may have canceled it since the backup this wallet was restored from.
+        /// The payee may have canceled it since the backup this wallet was restored from, or it may have been paid or canceled
+        /// before the server lost the account. The user can pay it, and the review says so.
         case held
         case blocked
         case unavailable
@@ -131,6 +132,14 @@ struct PaykitIncomingRequest: Identifiable {
         if isPayable {
             request.status = .beingPaid
         }
+        return request
+    }
+
+    /// The request as shown when only the account's loss leaves open whether it was paid.
+    func shownFromBeforeLoss() -> PaykitIncomingRequest {
+        guard status == .mayBePaid else { return self }
+        var request = self
+        request.status = .held
         return request
     }
 

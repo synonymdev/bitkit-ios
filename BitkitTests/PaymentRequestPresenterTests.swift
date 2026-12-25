@@ -73,10 +73,18 @@ final class PaymentRequestPresenterTests: XCTestCase {
             unpayable = ids
         }
 
+        /// Requests that may have been paid before the server lost the account.
+        private var fromBeforeLoss: Set<RequestId> = []
+
+        func setFromBeforeLoss(_ ids: Set<RequestId>) {
+            fromBeforeLoss = ids
+        }
+
         func destinations(of id: RequestId, held _: PaymentRefusal?, hasRates _: Bool) async throws -> [PaykitDestination] {
             guard !unpayable.contains(id) else { throw PaykitRequestsError.walletUnavailable }
             return [PaykitDestination(
-                appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1q", payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 1500)
+                appId: Data([4]), endpoint: "btc-regtest-p2wpkh", payload: "bcrt1q", payloadHash: Data([5]), amount: PaykitBitcoin.amount(sats: 1500),
+                confirmations: fromBeforeLoss.contains(id) ? [PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss()))] : []
             )]
         }
 
@@ -352,6 +360,16 @@ final class PaymentRequestPresenterTests: XCTestCase {
         await host.setUnpayable([])
         await presenter.presentIfReady(scene.live)?.value
         XCTAssertEqual(scene.shown, [otherRequest.id, request.id])
+    }
+
+    func testARequestPaidOnlyOverAWarningWaitsInTheListAndHoldsUpNoOther() async {
+        let host = FakeHost(answers: [[request, otherRequest]])
+        await host.setFromBeforeLoss([request.requestId])
+        let scene = readyScene()
+
+        await makePresenter(host).presentIfReady(scene.live)?.value
+
+        XCTAssertEqual(scene.shown, [otherRequest.id])
     }
 
     func testAFeedReadDuringAForegroundCheckDropsNothing() async {

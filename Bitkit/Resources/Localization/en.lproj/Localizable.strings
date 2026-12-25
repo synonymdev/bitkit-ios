@@ -643,6 +643,13 @@
 "other__connection_reconnect_msg" = "Lost connection to Electrum, trying to reconnect...";
 "other__connection_back_title" = "Internet Connection Restored";
 "other__connection_back_msg" = "Bitkit successfully reconnected to the Internet.";
+"other__contact_restart__nav_title" = "Restart Contact Payments";
+"other__contact_restart__title" = "Contact payments\n<accent>stopped</accent>";
+"other__contact_restart__text" = "The server for your payment requests lost data. Your money, contacts and history are safe. Restart to pay contacts and get requests again. Automatic payments stay off until you resume them.";
+"other__contact_restart__text_ring" = "The server for your payment requests lost data. Your money, contacts and history are safe. Pubky Ring manages your pubky: open it there and tap “Set up again”.";
+"other__contact_restart__continue" = "Restart";
+"other__contact_restart__open_ring" = "Open Pubky Ring";
+"other__contact_restart__success" = "Contact payments work again";
 "other__high_balance__nav_title" = "High Balance";
 "other__high_balance__title" = "High\n<accent>Balance</accent>";
 "other__high_balance__text" = "<accent>Your wallet balance exceeds $500.</accent>\nFor your security, consider moving some of your savings to an offline wallet.";
@@ -1811,6 +1818,7 @@
 "wallet__payment_request_status_paid" = "Paid";
 "wallet__payment_request_contact" = "Contact";
 "wallet__payment_request_held_after_restore" = "This may have been canceled since your backup.";
+"wallet__payment_request_before_loss" = "This may already be paid or canceled. Check before you pay.";
 "wallet__payment_request_refused" = "This request can't be paid right now. Nothing was sent.";
 "wallet__payment_request_identity_unconfirmed" = "Can't check this contact's details now. Nothing was sent. Try again later.";
 "wallet__payment_request_needs_check" = "This payment may already have been paid.";
@@ -1879,6 +1887,7 @@
 "subscriptions__retry_payment" = "Retry Payment";
 "subscriptions__renews_date" = "Renews {date}";
 "subscriptions__payment_methods" = "Payment methods";
+"subscriptions__payment_before_loss" = "This payment may already have been made, or the subscription canceled. Later payments may have been made too. If you pay, the subscription goes on as before.";
 "subscriptions__review_and_subscribe" = "Review & Subscribe";
 "subscriptions__status" = "Status";
 "subscriptions__subscribed" = "Subscribed";
@@ -2028,7 +2037,7 @@
 "subscriptions__allowances_empty_headline" = "Set up\n<accent>allowances</accent>";
 "subscriptions__allowances_paused_description" = "Your allowance records are older than ones this wallet has already used. Requests ask for your approval until you resume.";
 "subscriptions__allowances_paused_ended_description" = "You may have ended some allowances after this backup. Check the list before you resume.";
-"subscriptions__allowances_paused_restore_description" = "This wallet was restored from a backup. Requests ask for your approval until you resume.";
+"subscriptions__allowances_paused_restore_description" = "Requests ask for your approval until you resume.";
 "subscriptions__allowances_paused_resume" = "Resume";
 "subscriptions__allowances_paused_title" = "Automatic payments paused";
 "subscriptions__phone_paused_title" = "Payments paused on this phone";
@@ -2058,6 +2067,7 @@
 "subscriptions__allowance_status_expired" = "Expired";
 "subscriptions__allowance_status_declined" = "Declined";
 "subscriptions__allowance_status_conflicted" = "Needs attention";
+"subscriptions__allowance_needs_new_one" = "Bitkit can no longer pay with this allowance. End it and set up a new one. Until then, every request asks you first.";
 "subscriptions__allowance_status_ended" = "Ended";
 "subscriptions__allowance_paid_automatically" = "{amount} paid automatically";
 "subscriptions__allowance_paid_so_far" = "Paid automatically";

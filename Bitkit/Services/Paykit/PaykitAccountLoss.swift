@@ -1,0 +1,166 @@
+import Combine
+import Foundation
+import os
+import Paykit
+
+/// Whether the server of this phone's Paykit wallet lost its account for good. Paykit then reads and pays nothing until the
+/// account starts again, which only the user's tap does, see `PaykitWalletService.startAccountAgain`.
+final class PaykitAccountLoss: Sendable {
+    static let shared = PaykitAccountLoss()
+
+    static let changedNotification = Notification.Name("PaykitAccountLossChanged")
+    /// One publisher for all, as `PaykitWalletAllowances.eventPublisher`.
+    static let changedPublisher: AnyPublisher<Void, Never> = NotificationCenter.default.publisher(for: changedNotification)
+        .map { _ in }.receive(on: RunLoop.main).eraseToAnyPublisher()
+
+    /// With the loss as Paykit told it, or nil where the server doesn't even know the account any more.
+    enum State: Equatable {
+        case none
+        case lost(AccountLoss?)
+        /// Pubky Ring manages the pubky, so the account starts again there.
+        case inRing(AccountLoss?)
+        /// The account is being started again.
+        case running(AccountLoss?)
+
+        var isRunning: Bool {
+            if case .running = self {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Goes with the store, as another wallet has to reconcile the account itself.
+    struct Reconciled: PaykitStoredState {
+        var generation: UInt64 = 0
+    }
+
+    /// The generation of an account that never started again.
+    static let firstGeneration: UInt64 = 1
+
+    private static let askedKey = "paykitAccountLossAsked"
+
+    private let defaults: @Sendable () -> UserDefaults
+    private let reconciledFile: PaykitStateFile<Reconciled>
+    private let current = OSAllocatedUnfairLock(initialState: (state: State.none, version: 0))
+
+    init(
+        defaults: @escaping @Sendable () -> UserDefaults = { .standard },
+        reconciledFile: PaykitStateFile<Reconciled> = PaykitStateFile(
+            url: Env.paykitStorage.appendingPathComponent("account-loss-reconciled.json")
+        )
+    ) {
+        self.defaults = defaults
+        self.reconciledFile = reconciledFile
+    }
+
+    /// Stays as it is while the wallet is closed, as `PaykitWalletPause.stands` does.
+    var state: State {
+        current.withLock { $0.state }
+    }
+
+    /// Rises with each change that a start or another identity makes, so an answer from before it doesn't count any more.
+    var version: Int {
+        current.withLock { $0.version }
+    }
+
+    // MARK: Reads of the feed
+
+    /// What a read of the feed that began at `version` found. Nothing it finds ends a start that runs.
+    func found(_ state: State, at version: Int) {
+        change { current in
+            guard current.version == version, !current.state.isRunning else { return }
+            // Paykit already refused to start this one again here.
+            if case let .inRing(loss) = current.state, state == .lost(loss) {
+                return
+            }
+            current.state = state
+        }
+    }
+
+    // MARK: Start
+
+    /// Begins the one start that runs at a time. There is none to begin while nothing is lost or Ring manages the pubky.
+    func begin() -> (loss: AccountLoss?, version: Int)? {
+        change { current in
+            guard case let .lost(loss) = current.state else { return nil }
+            current = (.running(loss), current.version + 1)
+            return (loss, current.version)
+        }
+    }
+
+    /// The start begun at `version` ended. False where the identity left meanwhile, as nothing of the start counts any more then.
+    @discardableResult
+    func ended(_ state: State, at version: Int) -> Bool {
+        change { current in
+            guard current.version == version else { return false }
+            current = (state, version + 1)
+            return true
+        }
+    }
+
+    /// The identity left.
+    func reset() {
+        defaults().removeObject(forKey: Self.askedKey)
+        change { $0 = (.none, $0.version + 1) }
+    }
+
+    private func change<T>(_ body: (inout (state: State, version: Int)) -> T) -> T {
+        let (result, isChanged) = current.withLockUnchecked { current in
+            let earlier = current.state
+            let result = body(&current)
+            return (result, current.state != earlier)
+        }
+        if isChanged {
+            // What may be paid from before a loss goes by this too, and a read of the feed that failed changes nothing else.
+            PaykitWalletReads.shared.expire()
+            NotificationCenter.default.post(name: Self.changedNotification, object: nil)
+            NotificationCenter.default.post(name: PaykitWalletRequests.changedNotification, object: nil)
+        }
+        return result
+    }
+
+    // MARK: Requests from before the loss
+
+    /// Whether all records of the account were listed and reconciled here since it started again at `generation`. Until then
+    /// another app of the user's may have paid a request from before the loss, or tried to, and only a record still to come says so.
+    func isReconciled(since generation: UInt64) -> Bool {
+        state == .none && generation <= reconciledGeneration
+    }
+
+    /// The last generation at which the account was reconciled; 0 before that, also when that can't be read.
+    var reconciledGeneration: UInt64 {
+        (try? reconciledFile.load())?.generation ?? 0
+    }
+
+    /// All records of the account were listed at `generation`, and reconciled after that.
+    func accountWasReconciled(at generation: UInt64) {
+        guard generation > max(Self.firstGeneration, reconciledGeneration) else { return }
+        do {
+            try reconciledFile.save(Reconciled(generation: generation))
+        } catch {
+            Logger.warn("Not kept that a Paykit account that started again was reconciled: \(error)", context: "PaykitAccountLoss")
+        }
+    }
+
+    // MARK: Asking the user
+
+    /// Whether to ask the user by itself, once for each loss. Without one from Paykit a server that was set up from nothing can
+    /// answer the same, so then only the settings offer the start.
+    var asksUser: Bool {
+        askedMark.map { $0 != defaults().string(forKey: Self.askedKey) } ?? false
+    }
+
+    func userWasAsked() {
+        if let askedMark {
+            defaults().set(askedMark, forKey: Self.askedKey)
+        }
+    }
+
+    private var askedMark: String? {
+        switch state {
+        case let .lost(loss?), let .inRing(loss?): "\(loss.dispatchOrigin) \(loss.generation)"
+        case .none, .lost, .inRing, .running: nil
+        }
+    }
+}

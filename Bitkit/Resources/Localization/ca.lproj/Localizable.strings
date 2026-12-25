@@ -622,6 +622,13 @@
 "other__connection_reconnect_msg" = "Pèrdua de connexió amb Electrum, intentant tornar a connectar...";
 "other__connection_back_title" = "Connexió a Internet restaurada";
 "other__connection_back_msg" = "Bitkit s\'ha reconnectat amb èxit a Internet.";
+"other__contact_restart__nav_title" = "Reinicia els pagaments a contactes";
+"other__contact_restart__title" = "Pagaments a contactes\n<accent>aturats</accent>";
+"other__contact_restart__text" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Reinicia per tornar a pagar als contactes i rebre sol·licituds. Els pagaments automàtics continuaran desactivats fins que els reprenguis.";
+"other__contact_restart__text_ring" = "El servidor de les teves sol·licituds de pagament ha perdut dades. Els teus diners, els teus contactes i el teu historial estan segurs. Pubky Ring gestiona el teu pubky: obre'l allà i toca «Set up again».";
+"other__contact_restart__continue" = "Reinicia";
+"other__contact_restart__open_ring" = "Obre Pubky Ring";
+"other__contact_restart__success" = "Els pagaments a contactes tornen a funcionar";
 "other__high_balance__nav_title" = "Saldo alt";
 "other__high_balance__title" = "Saldo\n<accent>alt</accent>";
 "other__high_balance__text" = "<accent>El saldo de la teva cartera supera els 500 $.</accent>\nPer a la teva seguretat, considera moure part dels teus estalvis a una cartera fora de línia.";
@@ -1685,6 +1692,7 @@
 "wallet__payment_request_status_paid" = "Pagada";
 "wallet__payment_request_contact" = "Contacte";
 "wallet__payment_request_held_after_restore" = "Pot ser que s'hagi cancel·lat després de la teva còpia de seguretat.";
+"wallet__payment_request_before_loss" = "Pot ser que ja s'hagi pagat o cancel·lat. Comprova-ho abans de pagar.";
 "wallet__payment_request_refused" = "Ara mateix no es pot pagar aquesta sol·licitud. No s'ha enviat res.";
 "wallet__payment_request_identity_unconfirmed" = "Ara mateix no es poden comprovar les dades d'aquest contacte. No s'ha enviat res. Torna-ho a provar més tard.";
 "wallet__payment_request_needs_check" = "Pot ser que aquest pagament ja s'hagi fet.";
@@ -1754,6 +1762,7 @@
 "subscriptions__retry_payment" = "Reintentar el pagament";
 "subscriptions__renews_date" = "Es renova el {date}";
 "subscriptions__payment_methods" = "Mètodes de pagament";
+"subscriptions__payment_before_loss" = "Pot ser que aquest pagament ja s'hagi fet o que la subscripció s'hagi cancel·lat. Pot ser que també s'hagin fet pagaments posteriors. Si pagues, la subscripció continua com abans.";
 "subscriptions__review_and_subscribe" = "Revisar i subscriure's";
 "subscriptions__status" = "Estat";
 "subscriptions__subscribed" = "Subscrit";
@@ -2034,7 +2043,7 @@
 "subscriptions__allowances_empty_headline" = "Configura\n<accent>assignacions</accent>";
 "subscriptions__allowances_paused_description" = "Els teus registres d'assignacions són més antics que altres que aquest moneder ja ha fet servir. Les sol·licituds demanaran la teva aprovació fins que reprenguis.";
 "subscriptions__allowances_paused_ended_description" = "És possible que hagis finalitzat algunes assignacions després d'aquesta còpia de seguretat. Revisa la llista abans de reprendre.";
-"subscriptions__allowances_paused_restore_description" = "Aquest moneder s'ha restaurat a partir d'una còpia de seguretat. Les sol·licituds demanaran la teva aprovació fins que reprenguis.";
+"subscriptions__allowances_paused_restore_description" = "Les sol·licituds demanaran la teva aprovació fins que reprenguis.";
 "subscriptions__allowances_paused_resume" = "Reprèn";
 "subscriptions__allowances_paused_title" = "Pagaments automàtics en pausa";
 "subscriptions__phone_paused_title" = "Pagaments en pausa en aquest telèfon";
@@ -2064,6 +2073,7 @@
 "subscriptions__allowance_status_expired" = "Caducada";
 "subscriptions__allowance_status_declined" = "Rebutjada";
 "subscriptions__allowance_status_conflicted" = "Requereix atenció";
+"subscriptions__allowance_needs_new_one" = "Bitkit ja no pot pagar amb aquesta assignació. Finalitza-la i configura'n una de nova. Fins llavors, cada sol·licitud et demanarà confirmació abans.";
 "subscriptions__allowance_status_ended" = "Finalitzada";
 "subscriptions__allowance_paid_automatically" = "{amount} pagat automàticament";
 "subscriptions__allowance_paid_so_far" = "Pagat automàticament";

@@ -627,6 +627,13 @@
 "other__connection_issue_explain" = "Parece que está desligado, a tentar voltar a ligar...";
 "other__connection_back_title" = "Conexão com a Internet Restaurada.";
 "other__connection_back_msg" = "Bitkit se reconectou com sucesso.";
+"other__contact_restart__nav_title" = "Reiniciar pagamentos a contatos";
+"other__contact_restart__title" = "Pagamentos a contatos\n<accent>parados</accent>";
+"other__contact_restart__text" = "O servidor dos seus pedidos de pagamento perdeu dados. O seu dinheiro, os seus contatos e o seu histórico estão seguros. Reinicie para voltar a pagar a contatos e receber pedidos. Os pagamentos automáticos ficam desativados até os retomar.";
+"other__contact_restart__text_ring" = "O servidor dos seus pedidos de pagamento perdeu dados. O seu dinheiro, os seus contatos e o seu histórico estão seguros. O Pubky Ring gere o seu pubky: abra-o lá e toque em “Set up again”.";
+"other__contact_restart__continue" = "Reiniciar";
+"other__contact_restart__open_ring" = "Abrir o Pubky Ring";
+"other__contact_restart__success" = "Os pagamentos a contatos voltaram a funcionar";
 "other__high_balance__nav_title" = "Saldo Alto";
 "other__high_balance__title" = "Alto\n<accent>Saldo de Gastos</accent>";
 "other__high_balance__text" = "<accent>O saldo de sua carteira ultrapassa US$ 500.</accent>\nPara sua segurança, considere transferir parte de suas economias para uma carteira offline.";
@@ -1513,6 +1520,7 @@
 "wallet__payment_request_status_paid" = "Pago";
 "wallet__payment_request_contact" = "Contato";
 "wallet__payment_request_held_after_restore" = "Isto pode ter sido cancelado depois da sua cópia de segurança.";
+"wallet__payment_request_before_loss" = "Isto pode já ter sido pago ou cancelado. Verifique antes de pagar.";
 "wallet__payment_request_refused" = "Este pedido não pode ser pago agora. Nada foi enviado.";
 "wallet__payment_request_identity_unconfirmed" = "Não é possível verificar os dados deste contacto agora. Nada foi enviado. Tente novamente mais tarde.";
 "wallet__payment_request_needs_check" = "Este pagamento pode já ter sido feito.";
@@ -1582,6 +1590,7 @@
 "subscriptions__retry_payment" = "Repetir pagamento";
 "subscriptions__renews_date" = "Renova a {date}";
 "subscriptions__payment_methods" = "Métodos de pagamento";
+"subscriptions__payment_before_loss" = "Este pagamento pode já ter sido feito, ou a subscrição cancelada. Pagamentos posteriores também podem já ter sido feitos. Se pagar, a subscrição continua como antes.";
 "subscriptions__review_and_subscribe" = "Rever e subscrever";
 "subscriptions__status" = "Status";
 "subscriptions__subscribed" = "Subscritas";
@@ -1830,7 +1839,7 @@
 "subscriptions__allowances_empty_headline" = "Configure\n<accent>pré-aprovações</accent>";
 "subscriptions__allowances_paused_description" = "Os registos das suas mesadas são mais antigos do que outros que esta carteira já usou. Os pedidos vão pedir a sua aprovação até retomar.";
 "subscriptions__allowances_paused_ended_description" = "Pode ter terminado algumas mesadas depois deste backup. Verifique a lista antes de retomar.";
-"subscriptions__allowances_paused_restore_description" = "Esta carteira foi restaurada a partir de um backup. Os pedidos vão pedir a sua aprovação até retomar.";
+"subscriptions__allowances_paused_restore_description" = "Os pedidos vão pedir a sua aprovação até retomar.";
 "subscriptions__allowances_paused_resume" = "Retomar";
 "subscriptions__allowances_paused_title" = "Pagamentos automáticos em pausa";
 "subscriptions__phone_paused_title" = "Pagamentos em pausa neste telefone";
@@ -1860,6 +1869,7 @@
 "subscriptions__allowance_status_expired" = "Expirada";
 "subscriptions__allowance_status_declined" = "Recusada";
 "subscriptions__allowance_status_conflicted" = "Requer atenção";
+"subscriptions__allowance_needs_new_one" = "A Bitkit já não pode pagar com esta pré-aprovação. Termine-a e configure uma nova. Até lá, cada pedido pede primeiro a sua confirmação.";
 "subscriptions__allowance_status_ended" = "Terminada";
 "subscriptions__allowance_paid_automatically" = "{amount} pago automaticamente";
 "subscriptions__allowance_paid_so_far" = "Pago automaticamente";
