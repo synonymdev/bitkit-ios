@@ -1473,7 +1473,11 @@ final class SendConfirmationLifecycleTests: XCTestCase {
 
             XCTAssertTrue(isConfirmed)
             let signed = path.compactMap { route in
-                if case let .hardwareSign(send) = route { send.address } else { nil }
+                if case let .hardwareSign(send) = route {
+                    send.address
+                } else {
+                    nil
+                }
             }
             XCTAssertEqual(signed, opensLink ? [] : [realAddress])
             XCTAssertEqual(path.count, signed.count)
