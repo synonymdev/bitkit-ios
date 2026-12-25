@@ -312,11 +312,13 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     /// The user confirmed the counterparty, the limits and that this wallet pays under them. One that may have been sent
     /// ends like one that was: sent again, two would pay up to twice the limits. The list shows it once the feed has it.
-    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+    /// Returns its record, or nil for one that may have been sent.
+    @discardableResult
+    func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws -> Data? {
         try await pendingChanges.run { try await proposeNow(to: publicKey, terms: terms, limits: limits) }
     }
 
-    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
+    private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws -> Data? {
         let peer = try PaykitWalletContacts.peer(publicKey)
         let wallet = try await openWallet()
         let identity = identity()
@@ -330,7 +332,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             await showRead(wallet)
             storeChanged()
             notifyChanged()
-            return
+            return nil
         }
         storeChanged()
         do {
@@ -342,6 +344,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             Logger.warn("Allowance limits not kept: \(PaykitWalletService.describe(error))", context: Self.context)
         }
         notifyChanged()
+        return sent.record
     }
 
     /// Returns once neither a proposal nor the user's answer to an Allowance is under way: they still write after their call.

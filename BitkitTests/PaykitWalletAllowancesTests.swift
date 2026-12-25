@@ -409,7 +409,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
 
         let kept = try walletBackup.current().allowanceLimits(of: identity)
         XCTAssertEqual(kept, ["01": Self.limits], "Written before a wipe clears them, and not into the next wallet's backup")
-        try await proposing.value
+        _ = try await proposing.value
     }
 
     func testAClosingWalletWaitsForEachAnswerToAnAllowanceUnderWay() async throws {
@@ -523,6 +523,29 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     }
 
     @MainActor
+    func testAProposalThatIsBeingAnsweredIsNotCalledGone() async throws {
+        snapshotAppDefaultsDomain()
+        let (window, model) = try await reviewProposal()
+        defer { close(window) }
+        await model.load()
+        // By the sheet that was open before.
+        let (go, goOn) = AsyncStream<Void>.makeStream()
+        let (underWay, record) = (model.underWay, Data([1]))
+        let answering = Task { @MainActor in
+            try await underWay.run(.accept, on: .allowance(record)) { for await _ in go {} }
+        }
+        await Task.yield()
+        await wallet.set(views: [])
+        await model.load()
+
+        try await assertReview(window, shows: ["decline"], hides: ["not available"], "being accepted")
+
+        goOn.finish()
+        try await answering.value
+        try await assertReview(window, shows: ["not available right now", "close"], hides: ["decline"], "accepted")
+    }
+
+    @MainActor
     func testAProposalStaysToBeAnsweredWhileTheAllowancesCantBeRead() async throws {
         snapshotAppDefaultsDomain()
         for error in [WalletError.Closed, .RetryLater(failure: PaykitFakeFailure(code: "busy"))] {
@@ -546,7 +569,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         if goneBefore {
             await wallet.set(views: [])
         }
-        let model = PaykitAllowancesModel(host: host())
+        let model = PaykitAllowancesModel(host: host(), underWay: PaykitActionsUnderWay())
         let review = AllowanceReviewView(model: model, entry: proposal) {}
             .environmentObject(AppViewModel())
             .environmentObject(ContactsManager())
@@ -644,16 +667,82 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     func testAnAllowanceThatMayHaveBeenSentIsNotSentAgainAndShowsOnceItWas() async throws {
         await wallet.failProposals(with: WalletError.OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
         try await wallet.set(viewsAfterCatchUp: [view(1, status: .proposed)])
-        let model = PaykitAllowancesModel(host: host())
+        let (underWay, contact) = try (PaykitActionsUnderWay(), counterparty().publicKey)
+        let model = PaykitAllowancesModel(host: host(), underWay: underWay)
 
         // It ends without an error, which would leave the sheet open to be saved again.
-        try await model.propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits)
+        try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+        XCTAssertEqual(underWay.action(on: .contact(contact)), .propose, "Nothing says yet whether it went out")
 
         let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
         XCTAssertEqual(proposals, 1)
         XCTAssertEqual(calls, ["catchUp"])
         XCTAssertEqual(shownReads.withLock { $0 }, 1, "What the read brought for the requests shows, and stops the payments it ended")
         XCTAssertEqual(model.entries.map(\.record), [Data([1])])
+    }
+
+    @MainActor
+    func testAContactGetsNoSecondAllowanceBeforeTheFirstIsListed() async throws {
+        let (underWay, contact) = try (PaykitActionsUnderWay(), counterparty().publicKey)
+        await wallet.set(proposalDelay: .milliseconds(200))
+        let host = host()
+        func assertNoSecond(_ name: String) async throws {
+            do {
+                // From a sheet opened again.
+                try await PaykitAllowancesModel(host: host, underWay: underWay).propose(to: contact, terms: Self.terms, limits: Self.limits)
+                XCTFail("\(name): two would pay up to twice the limits")
+            } catch is CancellationError {}
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 1, name)
+        }
+
+        let first = Task { @MainActor in
+            try await PaykitAllowancesModel(host: host, underWay: underWay).propose(to: contact, terms: Self.terms, limits: Self.limits)
+        }
+        while await wallet.proposals.isEmpty {
+            await Task.yield()
+        }
+        try await assertNoSecond("under way")
+        try await first.value
+        try await assertNoSecond("kept")
+
+        underWay.feedWasRead(since: .now)
+        XCTAssertNil(underWay.action(on: .contact(contact)))
+        try await wallet.set(views: [view(1, status: .proposed)])
+        try await PaykitAllowancesModel(host: host, underWay: underWay).propose(to: contact, terms: Self.terms, limits: Self.limits)
+        XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed")
+    }
+
+    @MainActor
+    func testAnAnswerIsUnderWayUntilTheListShowsIt() async throws {
+        let (ask, offer) = try (view(1, status: .proposed, proposedHere: false), view(2, role: .allowee, status: .proposed, proposedHere: false))
+        try await wallet.set(views: [ask, offer, view(3)])
+        let (host, underWay) = (host(), PaykitActionsUnderWay())
+        let model = PaykitAllowancesModel(host: host, underWay: underWay)
+        await model.load()
+        let (asked, offered, accepted) = try (
+            XCTUnwrap(model.entry(id: Data([1]))), XCTUnwrap(model.entry(id: Data([2]))), XCTUnwrap(model.entry(id: Data([3])))
+        )
+
+        try await model.accept(offered)
+        XCTAssertNil(underWay.action(on: .allowance(offered.record)), "It reads as accepted")
+        try await model.accept(asked)
+        XCTAssertEqual(underWay.action(on: .allowance(asked.record)), .accept)
+        try await model.end(accepted)
+        XCTAssertEqual(underWay.action(on: .allowance(accepted.record)), .end)
+        for answer in [model.accept, model.reject, model.end] {
+            for allowance in [asked, accepted] {
+                do {
+                    try await answer(allowance)
+                    XCTFail("Nothing says yet how it ends")
+                } catch is CancellationError {}
+            }
+        }
+
+        let calls = await wallet.calls
+        XCTAssertEqual(calls, ["accept 02", "acceptExecutable 01 true", "end 03"])
+        underWay.feedWasRead(since: .now)
+        try await model.reject(asked)
     }
 
     func testAnAllowanceThatWasNotSentReportsWhy() async throws {

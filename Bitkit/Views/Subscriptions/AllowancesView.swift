@@ -7,8 +7,8 @@ final class PaykitAllowancesModel {
     private(set) var entries: [PaykitAllowance] = []
     /// The automatic payments that are paused, or nil while they run.
     private(set) var paused: PaykitPausedPayments?
-    /// An action the user started, which its sheet waits for.
-    private(set) var isWorking = false
+    /// Automatic payments are being resumed.
+    private(set) var isResuming = false
     /// Whether an empty list means that there is nothing. Until then, also while the wallet opens, the screens load.
     var hasLoaded: Bool {
         listRead != .unread && !walletStarts.isOpening
@@ -18,13 +18,17 @@ final class PaykitAllowancesModel {
     /// Whether `entries` are the wallet's, as last read. Without it nothing says that an Allowance is gone.
     private var hasEntries = false
 
+    let underWay: PaykitActionsUnderWay
     private let host: PaykitWalletAllowances
     private let walletStarts: PaykitWalletStarts
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
 
-    init(host: PaykitWalletAllowances = .shared, walletStarts: PaykitWalletStarts? = nil) {
+    init(
+        host: PaykitWalletAllowances = .shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil
+    ) {
         self.host = host
+        self.underWay = underWay ?? .shared
         self.walletStarts = walletStarts ?? .shared
     }
 
@@ -69,41 +73,62 @@ final class PaykitAllowancesModel {
     }
 
     func propose(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws {
-        try await working { try await self.host.propose(to: publicKey, terms: terms, limits: limits) }
+        try await change(.propose, on: .contact(publicKey)) {
+            try await host.propose(to: publicKey, terms: terms, limits: limits)
+        } isListed: { record in
+            record.map { entry(id: $0) != nil } ?? false
+        }
     }
 
     func accept(_ allowance: PaykitAllowance) async throws {
-        try await working { try await self.host.accept(allowance) }
+        try await change(.accept, on: .allowance(allowance.record)) { try await host.accept(allowance) } isListed: { isGone(allowance) }
     }
 
     func reject(_ allowance: PaykitAllowance) async throws {
-        try await working { try await self.host.reject(allowance) }
+        try await change(.decline, on: .allowance(allowance.record)) { try await host.reject(allowance) } isListed: { isGone(allowance) }
     }
 
     func end(_ allowance: PaykitAllowance) async throws {
-        try await working { try await self.host.end(allowance) }
+        try await change(.end, on: .allowance(allowance.record)) {
+            try await host.end(allowance)
+        } isListed: {
+            hasEntries && entry(id: allowance.id)?.canEnd != true
+        }
     }
 
     /// The user's yes to what they saw as `paused`.
     func resumeAutomaticPayments(_ paused: PaykitPausedPayments) async throws {
-        try await working { try await self.host.resumeAutomaticPayments(paused) }
-    }
-
-    func markProposalPresented(_ allowance: PaykitAllowance) {
-        host.markProposalPresented(allowance)
-    }
-
-    private func working(_ operation: () async throws -> Void) async throws {
-        isWorking = true
-        defer { isWorking = false }
+        isResuming = true
+        defer { isResuming = false }
         do {
-            try await operation()
+            try await host.resumeAutomaticPayments(paused)
         } catch {
             // Part of it may have gone through, such as one Allowance of several resumed.
             await load()
             throw error
         }
         await load()
+    }
+
+    func markProposalPresented(_ allowance: PaykitAllowance) {
+        host.markProposalPresented(allowance)
+    }
+
+    /// Makes `call` and loads the list again, which says whether it shows that already.
+    private func change<T>(
+        _ action: PaykitActionsUnderWay.Action, on subject: PaykitActionsUnderWay.Subject, _ call: () async throws -> T,
+        isListed: (T) -> Bool
+    ) async throws {
+        do {
+            _ = try await underWay.run(action, on: subject, call) { answer in
+                await load()
+                return isListed(answer)
+            }
+        } catch {
+            // What the user saw may have changed. They read the error first, as the list can wait for another call.
+            Task { await load() }
+            throw error
+        }
     }
 }
 
@@ -189,7 +214,7 @@ private struct AllowancesPausedNotice: View {
                     title: t("subscriptions__allowances_paused_resume"),
                     variant: .secondary,
                     size: .small,
-                    isLoading: model.isWorking
+                    isLoading: model.isResuming
                 ) {
                     await resume()
                 }
@@ -539,12 +564,17 @@ struct SetAllowanceView: View {
     let model: PaykitAllowancesModel
     let contact: PubkyContact
     let onBack: () -> Void
-    let onSaved: () -> Void
 
     @State private var perPaymentIndex = 1
     @State private var monthlyIndex = 2
-    @State private var isSaving = false
+    /// From the tap on, so that another one doesn't ask for Face ID again.
+    @State private var isConfirming = false
     @State private var isShown = false
+
+    /// Also one that a sheet closed since then saved.
+    private var isSaving: Bool {
+        model.underWay.action(on: .contact(contact.publicKey)) != nil
+    }
 
     private var perPaymentUsd: Decimal {
         PaykitAllowanceLimits.perPaymentStopsUsd[perPaymentIndex]
@@ -556,7 +586,7 @@ struct SetAllowanceView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: t("subscriptions__allowance_set_title"), showBackButton: !isSaving, onBack: onBack)
+            SheetHeader(title: t("subscriptions__allowance_set_title"), showBackButton: true, onBack: onBack)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -602,7 +632,7 @@ struct SetAllowanceView: View {
                 .padding(.bottom, 16)
             }
 
-            CustomButton(title: t("subscriptions__allowance_save"), isLoading: isSaving) {
+            CustomButton(title: t("subscriptions__allowance_save"), isLoading: isConfirming || isSaving) {
                 await save()
             }
             .accessibilityIdentifier("AllowanceSave")
@@ -617,9 +647,9 @@ struct SetAllowanceView: View {
     }
 
     private func save() async {
-        guard !isSaving else { return }
-        isSaving = true
-        defer { isSaving = false }
+        guard !isConfirming else { return }
+        isConfirming = true
+        defer { isConfirming = false }
         guard let perPaymentSats = currency.convert(fiatAmount: NSDecimalNumber(decimal: perPaymentUsd).doubleValue, from: "USD"),
               let monthlySats = currency.convert(fiatAmount: NSDecimalNumber(decimal: monthlyUsd).doubleValue, from: "USD")
         else {
@@ -634,7 +664,6 @@ struct SetAllowanceView: View {
         guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
         do {
             try await model.propose(to: contact.publicKey, terms: terms, limits: limits)
-            onSaved()
         } catch {
             // A wipe or sign-out ended it: nothing to report.
             guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
@@ -766,15 +795,18 @@ struct AllowanceReviewView: View {
 
     let model: PaykitAllowancesModel
     let entry: PaykitAllowance
+    /// Whether the user's answer went through, while the sheet closes.
+    var isAnswered = false
     let onClose: () -> Void
 
-    private enum Answer {
-        case accept, decline
-    }
-
-    /// Kept once it was given, while the sheet closes.
-    @State private var answering: Answer?
+    /// From the tap on "Accept" on, so that another one doesn't ask for Face ID again.
+    @State private var isConfirming = false
     @State private var isShown = false
+
+    /// Also from a sheet closed since then.
+    private var answering: PaykitActionsUnderWay.Action? {
+        model.underWay.action(on: .allowance(entry.record))
+    }
 
     private var counterpartyName: String {
         contactsManager.nameInText(entry.counterparty)
@@ -785,7 +817,7 @@ struct AllowanceReviewView: View {
             SheetHeader(title: t("subscriptions__allowance_title"))
 
             // The user's own answer is no reason to say that the proposal is gone.
-            if answering == nil, model.isGone(entry) {
+            if answering == nil, !isAnswered, model.isGone(entry) {
                 unavailable
             } else {
                 proposal
@@ -848,18 +880,18 @@ struct AllowanceReviewView: View {
                 CustomButton(
                     title: t("subscriptions__allowance_decline"),
                     variant: .secondary,
-                    isDisabled: answering != nil,
+                    isDisabled: isConfirming || answering != nil || isAnswered,
                     isLoading: answering == .decline
                 ) {
-                    await respond(.decline)
+                    await respond(accepts: false)
                 }
                 .accessibilityIdentifier("AllowanceDecline")
                 CustomButton(
                     title: t("subscriptions__allowance_accept"),
-                    isDisabled: answering != nil,
-                    isLoading: answering == .accept
+                    isDisabled: isConfirming || answering != nil || isAnswered,
+                    isLoading: isConfirming || answering == .accept
                 ) {
-                    await respond(.accept)
+                    await respond(accepts: true)
                 }
                 .accessibilityIdentifier("AllowanceAccept")
             }
@@ -873,32 +905,23 @@ struct AllowanceReviewView: View {
             : t("subscriptions__allowance_offer_explanation", variables: ["name": counterpartyName])
     }
 
-    private func respond(_ answer: Answer) async {
-        guard answering == nil else { return }
-        answering = answer
-        var isAnswered = false
-        defer {
-            if !isAnswered {
-                answering = nil
-            }
-        }
+    private func respond(accepts: Bool) async {
         // Accepting as the payer grants spending power, like a payment.
-        if answer == .accept, entry.isAllower {
+        if accepts, entry.isAllower {
+            guard !isConfirming else { return }
+            isConfirming = true
+            defer { isConfirming = false }
             let identity = PaykitWalletService.openWalletIdentity
             guard await authorization.authorize(settings: settings) else { return }
             // A sheet closed, or a wallet that changed, during Face ID or the PIN grants nothing.
             guard isShown, PaykitWalletService.openWalletIdentity == identity else { return }
         }
         do {
-            switch answer {
-            case .accept:
+            if accepts {
                 try await model.accept(entry)
-                PushNotificationManager.shared.requestPermissionIfUndecided()
-            case .decline:
+            } else {
                 try await model.reject(entry)
             }
-            isAnswered = true
-            onClose()
         } catch {
             // A wipe or sign-out ended it: nothing to report.
             guard !PaykitRequestsError.isQuietEnd(error, isShown: true) else { return }
@@ -917,9 +940,7 @@ struct AllowanceDetailView: View {
 
     let model: PaykitAllowancesModel
     let entry: PaykitAllowance
-    let onEnded: () -> Void
 
-    @State private var isEnding = false
     @State private var isShown = false
 
     private var current: PaykitAllowance {
@@ -959,7 +980,7 @@ struct AllowanceDetailView: View {
                 SwipeButton(
                     title: current.isAwaitingAnswer ? t("subscriptions__allowance_swipe_withdraw") : t("subscriptions__allowance_swipe_end"),
                     accentColor: .purpleAccent,
-                    isLoading: isEnding
+                    isLoading: model.underWay.action(on: .allowance(entry.record)) != nil
                 ) {
                     try await end()
                 }
@@ -975,9 +996,6 @@ struct AllowanceDetailView: View {
     }
 
     private func end() async throws {
-        guard !isEnding else { throw CancellationError() }
-        isEnding = true
-        defer { isEnding = false }
         // What the user reviewed, not a reload that landed during the PIN check.
         let reviewed = current
         if reviewed.isAllower {
@@ -988,7 +1006,6 @@ struct AllowanceDetailView: View {
         }
         do {
             try await model.end(reviewed)
-            onEnded()
         } catch {
             if !PaykitRequestsError.isQuietEnd(error, isShown: true) {
                 app.toast(error)

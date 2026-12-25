@@ -1023,6 +1023,7 @@ final class PaykitWalletService: Sendable {
         PaykitWalletRequests.shared.storeRemoved()
         PaykitWalletAllowances.shared.reset()
         PaykitAutomaticPayments.shared.reset()
+        Task { @MainActor in PaykitActionsUnderWay.shared.reset() }
     }
 
     private static func remove(_ directory: URL) throws {

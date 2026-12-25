@@ -35,13 +35,17 @@ final class SubscriptionsModel {
 
     private var listRead = PaykitListRead.unread
 
+    let underWay: PaykitActionsUnderWay
     private let host: PaykitRequestsHost
     private let walletStarts: PaykitWalletStarts
     /// The latest load; an older one that ends later keeps its result to itself.
     private var loads = 0
 
-    init(host: PaykitRequestsHost = PaykitWalletRequests.shared, walletStarts: PaykitWalletStarts? = nil) {
+    init(
+        host: PaykitRequestsHost = PaykitWalletRequests.shared, underWay: PaykitActionsUnderWay? = nil, walletStarts: PaykitWalletStarts? = nil
+    ) {
         self.host = host
+        self.underWay = underWay ?? .shared
         self.walletStarts = walletStarts ?? .shared
     }
 
@@ -75,6 +79,17 @@ final class SubscriptionsModel {
     /// runs then or Paykit kept the acceptance. It approves a payment of the amount its review showed, and no other.
     func accept(_ proposal: PaykitSubscription) async throws -> PaykitSubscriptionAcceptance<PaykitFirstPayment> {
         guard case let .incoming(request) = proposal.id else { throw PaykitRequestsError.unknownRequest }
+        return try await underWay.run(.accept, on: .subscription(proposal.id)) {
+            try await acceptNow(proposal, request: request)
+        } isListed: { acceptance in
+            guard case .sent = acceptance else { return false }
+            return true
+        }
+    }
+
+    private func acceptNow(
+        _ proposal: PaykitSubscription, request: RequestId
+    ) async throws -> PaykitSubscriptionAcceptance<PaykitFirstPayment> {
         guard case let .sent(approved) = try await host.acceptSubscription(request, isHoldShown: proposal.isHeld) else { return .kept }
         let accepted = try await host.subscriptions()
         guard accepted.contains(where: { $0.id == proposal.id && $0.lifecycleState == .activeRecurring && !$0.isUnavailable }) else {
@@ -88,10 +103,13 @@ final class SubscriptionsModel {
     }
 
     /// Ends a subscription the user pays, or deletes one the user created. The other side is told and no later period is due.
+    /// The list shows it as ended from then on, also while Paykit keeps that.
     func cancel(_ subscription: PaykitSubscription) async throws {
-        switch subscription.id {
-        case let .incoming(request): try await host.endSubscription(request)
-        case let .sent(order): try await host.cancelSentRequest(order)
+        try await underWay.run(.end, on: .subscription(subscription.id)) {
+            switch subscription.id {
+            case let .incoming(request): try await host.endSubscription(request)
+            case let .sent(order): try await host.cancelSentRequest(order)
+            }
         }
     }
 }
@@ -702,8 +720,10 @@ struct SubscriptionSheet: View {
     @State private var model = SubscriptionsModel()
     @State private var allowances = PaykitAllowancesModel()
     @State private var now = Date()
-    @State private var isCanceling = false
+    /// This sheet's own acceptance, until it shows how that went.
     @State private var isAccepting = false
+    /// What it asks for went through, so it closes.
+    @State private var isAnswered = false
     @State private var creationDraft = PaykitSubscriptionDraft.empty
     @State private var selectedCreationTarget: PaykitPaymentRequestTarget?
     @State private var proposalSend: PaykitRequestSend?
@@ -761,13 +781,12 @@ struct SubscriptionSheet: View {
                 SetAllowanceView(
                     model: allowances,
                     contact: contact,
-                    onBack: { route = .allowanceContact },
-                    onSaved: { close(reason: "Allowance proposed") }
+                    onBack: { route = .allowanceContact }
                 )
             case let .allowanceReview(entry):
-                AllowanceReviewView(model: allowances, entry: entry) { close(reason: "Allowance review closed") }
+                AllowanceReviewView(model: allowances, entry: entry, isAnswered: isAnswered) { close(reason: "Allowance review closed") }
             case let .allowanceDetail(entry):
-                AllowanceDetailView(model: allowances, entry: entry) { close(reason: "Allowance ended") }
+                AllowanceDetailView(model: allowances, entry: entry)
             }
         }
         .task(id: route) {
@@ -788,9 +807,28 @@ struct SubscriptionSheet: View {
         .onReceive(PaykitWalletRequests.changedPublisher) {
             Task { await closeEndedReview() }
         }
-        .interactiveDismissDisabled(isCanceling || isAccepting || allowances.isWorking)
+        .onReceive(model.underWay.wentThrough) { done in
+            // Its own acceptance goes on to say so.
+            guard done.subject == subject(of: route), !isAccepting, !isAnswered else { return }
+            isAnswered = true
+            if case .allowance = done.subject, done.action == .accept {
+                PushNotificationManager.shared.requestPermissionIfUndecided()
+            }
+            close(reason: "What it asks for went through")
+        }
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
+        }
+    }
+
+    /// What `route` asks the user about, also while they read its details.
+    private func subject(of route: SubscriptionSheetItem.Route) -> PaykitActionsUnderWay.Subject? {
+        switch route {
+        case let .review(subscription), let .cancel(subscription): .subscription(subscription.id)
+        case let .allowanceSet(contact): .contact(contact.publicKey)
+        case let .allowanceReview(entry), let .allowanceDetail(entry): .allowance(entry.record)
+        case .details: previousRoute.flatMap(subject)
+        case .create, .createAmount, .createRecipient, .proposalSent, .success, .allowanceContact: nil
         }
     }
 
@@ -814,7 +852,7 @@ struct SubscriptionSheet: View {
         SubscriptionReviewContent(
             subscription: subscription,
             now: now,
-            isLoading: isAccepting,
+            isLoading: isAccepting || model.underWay.action(on: .subscription(subscription.id)) != nil,
             onDetails: {
                 guard !isAccepting else { return }
                 previousRoute = route
@@ -835,8 +873,10 @@ struct SubscriptionSheet: View {
         guard !isAccepting else { throw CancellationError() }
         isAccepting = true
         defer { isAccepting = false }
-        guard case let .sent(due) = try await model.accept(subscription) else {
-            // Nothing says yet that the subscription runs, so its proposal stays in the list.
+        guard case let .sent(due) = try await model.accept(subscription),
+              sheets.activeSheetConfiguration?.presentationID == config.presentationID
+        else {
+            // The user left, or nothing says yet that the subscription runs, so its proposal stays in the list.
             close(reason: "Subscription acceptance kept")
             return
         }
@@ -931,14 +971,10 @@ struct SubscriptionSheet: View {
                     ? t("subscriptions__swipe_to_delete")
                     : t("subscriptions__swipe_to_cancel"),
                 accentColor: .brandAccent,
-                isLoading: isCanceling
+                isLoading: model.underWay.action(on: .subscription(subscription.id)) != nil
             ) {
-                guard !isCanceling else { throw CancellationError() }
-                isCanceling = true
-                defer { isCanceling = false }
                 do {
                     try await model.cancel(subscription)
-                    sheets.hideSheetIfActive(presentationID: config.presentationID, reason: "Subscription canceled")
                 } catch {
                     Self.report(error, app: app, close: close)
                     throw error

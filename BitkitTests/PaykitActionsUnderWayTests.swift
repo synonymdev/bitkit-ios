@@ -1,0 +1,189 @@
+@testable import Bitkit
+import Combine
+import Foundation
+import SwiftUI
+import XCTest
+
+@MainActor
+final class PaykitActionsUnderWayTests: XCTestCase {
+    private typealias Subject = PaykitActionsUnderWay.Subject
+
+    private struct Refused: Error {}
+
+    /// A call to Paykit whose server doesn't answer until the test does.
+    @MainActor
+    private final class HangingCall {
+        private(set) var count = 0
+        private var answers: [CheckedContinuation<Void, Error>] = []
+
+        func make() async throws {
+            count += 1
+            try await withCheckedThrowingContinuation { answers.append($0) }
+        }
+
+        func answer(_ result: Result<Void, Error> = .success(())) {
+            answers.removeFirst().resume(with: result)
+        }
+
+        func waitForCall(_ number: Int = 1) async {
+            while count < number {
+                await Task.yield()
+            }
+        }
+    }
+
+    private lazy var underWay = PaykitActionsUnderWay()
+    private lazy var call = HangingCall()
+    private let subjects: [Subject] = [.subscription(.sent(UUID())), .allowance(Data([1])), .contact("a")]
+
+    private func start(_ action: PaykitActionsUnderWay.Action, on subject: Subject) -> Task<Void, Error> {
+        let (underWay, call) = (underWay, call)
+        return Task { try await underWay.run(action, on: subject) { try await call.make() } }
+    }
+
+    func testASecondTapOnTheSameMakesNoCallWhileTheFirstHangs() async throws {
+        for (index, subject) in subjects.enumerated() {
+            let first = start(.accept, on: subject)
+            await call.waitForCall(index + 1)
+            XCTAssertEqual(underWay.action(on: subject), .accept)
+
+            // Also from a sheet opened again, and with another answer.
+            for action in [PaykitActionsUnderWay.Action.accept, .decline, .end, .propose] {
+                do {
+                    try await underWay.run(action, on: subject) { XCTFail("\(action) after an acceptance of \(subject)") }
+                    XCTFail("Nothing went through")
+                } catch is CancellationError {}
+            }
+            var others = 0
+            try await underWay.run(.accept, on: .contact("b")) { others += 1 }
+            XCTAssertEqual(others, 1, "Another one can go on")
+
+            call.answer()
+            try await first.value
+            XCTAssertNil(underWay.action(on: subject))
+        }
+    }
+
+    func testARefusedCallCanBeMadeAgain() async throws {
+        for (index, subject) in subjects.enumerated() {
+            let first = start(.accept, on: subject)
+            await call.waitForCall(2 * index + 1)
+            XCTAssertEqual(underWay.action(on: subject), .accept)
+            call.answer(.failure(Refused()))
+            do {
+                try await first.value
+                XCTFail("The user hears why")
+            } catch is Refused {}
+            XCTAssertNil(underWay.action(on: subject))
+
+            let again = start(.decline, on: subject)
+            await call.waitForCall(2 * index + 2)
+            XCTAssertEqual(underWay.action(on: subject), .decline)
+            call.answer()
+            try await again.value
+        }
+    }
+
+    func testWhatTheListDoesntShowYetIsUnderWayUntilAReadOfTheWholeFeedThatBeganAfterIt() async throws {
+        var told: [Subject] = []
+        let telling = underWay.wentThrough.sink { told.append($0.subject) }
+        defer { telling.cancel() }
+        for subject in subjects {
+            told = []
+            let before = ContinuousClock.now
+            let first = start(.propose, on: subject)
+            await call.waitForCall()
+            underWay.feedWasRead(since: .now)
+            XCTAssertEqual(underWay.action(on: subject), .propose, "A read says nothing of a call that hangs")
+            call.answer(.failure(Refused()))
+            _ = try? await first.value
+
+            try await underWay.run(.propose, on: subject) {} isListed: { false }
+            XCTAssertEqual(told, [subject], "Its sheet closes at once")
+            underWay.feedWasRead(since: before)
+            XCTAssertEqual(underWay.action(on: subject), .propose)
+
+            underWay.feedWasRead(since: .now)
+            XCTAssertNil(underWay.action(on: subject))
+            XCTAssertEqual(told, [subject, subject], "A sheet opened again meanwhile closes too")
+            call = HangingCall()
+        }
+    }
+
+    func testAnActionFromBeforeASignOutTouchesNoneAfterIt() async throws {
+        var told = 0
+        let telling = underWay.wentThrough.sink { _ in told += 1 }
+        defer { telling.cancel() }
+        let subject = Subject.allowance(Data([1]))
+        let earlier = start(.accept, on: subject)
+        await call.waitForCall()
+
+        underWay.reset()
+        XCTAssertNil(underWay.action(on: subject))
+        let later = start(.decline, on: subject)
+        await call.waitForCall(2)
+        call.answer()
+        try await earlier.value
+
+        XCTAssertEqual(underWay.action(on: subject), .decline)
+        XCTAssertEqual(told, 0)
+        call.answer()
+        try await later.value
+        XCTAssertGreaterThan(told, 0)
+    }
+
+    // MARK: Sheet
+
+    func testASheetClosesOnceWhatItShowsWentThroughAndNoOtherSheetDoes() async throws {
+        let contact = PubkyContact(publicKey: "pubky\(UUID().uuidString)", profile: .placeholder(publicKey: "pubkya"))
+        var created = PaykitSentRequest(
+            id: UUID(), payer: "a", sats: 1, note: "Gym", createdAt: Date(), expiresAt: nil, invoice: nil, address: nil
+        )
+        created.frequency = .monthly
+        let subscription = try XCTUnwrap(PaykitSubscription(created))
+        let shown: [(SubscriptionSheetItem.Route, Subject)] = [
+            (.allowanceSet(contact), .contact(contact.publicKey)), (.cancel(subscription), .subscription(subscription.id)),
+        ]
+        for (route, subject) in shown {
+            let (sheets, window) = try showSheet(route)
+            defer { hide(window) }
+
+            try await PaykitActionsUnderWay.shared.run(.propose, on: .contact("another")) {}
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertTrue(sheets.isAnySheetOpen, "It asks about something else")
+
+            try await PaykitActionsUnderWay.shared.run(.propose, on: subject) {}
+            try await waitUntil { !sheets.isAnySheetOpen }
+        }
+    }
+
+    private func showSheet(_ route: SubscriptionSheetItem.Route) throws -> (SheetViewModel, UIWindow) {
+        let sheets = SheetViewModel()
+        sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
+        let sheet = try SubscriptionSheet(config: XCTUnwrap(sheets.subscriptionSheetItem))
+            .environmentObject(AppViewModel())
+            .environmentObject(sheets)
+            .environmentObject(ContactsManager())
+            .environmentObject(SettingsViewModel.shared)
+            .environmentObject(CurrencyViewModel(currencyService: OfflineCurrencyService()))
+            .environment(PaymentRequestsModel())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = UIHostingController(rootView: sheet)
+        window.makeKeyAndVisible()
+        window.rootViewController?.view.layoutIfNeeded()
+        return (sheets, window)
+    }
+
+    private func hide(_ window: UIWindow) {
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+
+    private func waitUntil(_ condition: () -> Bool, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("Still open", line: line) }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}
