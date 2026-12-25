@@ -352,6 +352,23 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         XCTAssertEqual(ended + declined, [], "A subscription is never canceled by dismissing its payment")
     }
 
+    func testASubscriptionThatHadEndedSaysSoAndClosesItsSheetAsNoOtherFailureDoes() {
+        defer { ToastWindowManager.shared.hideToast() }
+        for (error, description, isClosed) in [
+            (PaykitRequestsError.requestUnavailable, "wallet__payment_request_unavailable", true),
+            (PaykitRequestsError.requestExpired, "wallet__payment_request_expired", true),
+            (WalletError.RetryLater(failure: PaykitFakeFailure(code: "conflict")), "other__try_again", false),
+        ] as [(Error, String, Bool)] {
+            ToastWindowManager.shared.hideToast()
+            var closes = 0
+
+            SubscriptionSheet.report(error, app: AppViewModel()) { _ in closes += 1 }
+
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.description, t(description))
+            XCTAssertEqual(closes, isClosed ? 1 : 0, description)
+        }
+    }
+
     func testAProposalWhoseDeliveryFailedDoesNotReadAsSent() {
         let sent = SubscriptionProposalSentView.content(for: .sent)
         XCTAssertEqual(LocalizationHelper.inEnglish { t(sent.title) }, "Sent")
