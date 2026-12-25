@@ -1628,6 +1628,31 @@ final class PaykitRingSignInTests: XCTestCase {
         XCTAssertFalse(world.hasPendingStore)
     }
 
+    func testASignOutDeletesASignInThatCouldNotBeDeletedAtFirst() async {
+        world.installFailures = [WalletError.Storage(failure: .Unavailable)]
+        world.ring = { [world] url in world.approve(url) }
+        var calls = world.calls()
+        let deleteState = calls.deleteState
+        var fails = false
+        calls.deleteState = {
+            guard !fails else {
+                fails = false
+                throw KeychainError.failedToDelete
+            }
+            try deleteState()
+        }
+        let signIn = PaykitRingSignIn(calls: calls)
+        _ = await signIn.signIn(pubky: Self.pubky)
+        XCTAssertNotNil(world.saved)
+        fails = true
+
+        await signIn.stop()
+
+        XCTAssertFalse(fails)
+        XCTAssertNil(world.saved)
+        XCTAssertEqual(world.revoked, ["session-s1"])
+    }
+
     func testASignOutWhileTheRequestIsMadeStopsIt() async {
         var calls = world.calls()
         let startGrant = calls.startGrant

@@ -298,6 +298,10 @@ actor PaykitRingSignIn {
             }
         }
         if self.starts == starts {
+            // Once more, where it couldn't be deleted before the wait.
+            if let state, loadState()?.reference == state.reference {
+                deleteState()
+            }
             discardStore()
         }
     }

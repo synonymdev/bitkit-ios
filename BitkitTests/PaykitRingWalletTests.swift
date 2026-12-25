@@ -327,6 +327,9 @@ final class PaykitRingWalletTests: XCTestCase {
             try calls.deleteState()
             let isIn = try await signIn.bringStore(of: XCTUnwrap(store.load()), attempt: PaykitOpenAttempt())
             XCTAssertTrue(isIn)
+            XCTAssertFalse(fileManager.fileExists(atPath: pending.path))
+            XCTAssertNil(try store.load()?.awaitsStore)
+            XCTAssertEqual(try PaykitMethodJournalFile.live.load(), [unfinished])
         }
         let cannotForget: (PaykitRingSignIn) async throws -> Void = { _ in
             var stuck = calls
