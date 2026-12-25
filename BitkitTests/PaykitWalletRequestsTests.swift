@@ -8088,6 +8088,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
             isDeleted.withLock { $0 = false }
             date.withLock { $0 += 60 }
             await automatic.afterReceive(wallet, isReconciled: true).value
+            await automatic.afterReceive(wallet, isReconciled: true, awaitingRead: automatic.awaitingRead).value
             let next = request(first + 4)
             await wallet.set(requests: [old[1], since, next])
             await automatic.afterReceive(wallet, isReconciled: true).value

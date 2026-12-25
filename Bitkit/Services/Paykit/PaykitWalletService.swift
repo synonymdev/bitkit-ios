@@ -1510,6 +1510,8 @@ final class PaykitWalletService: Sendable {
         let keepsBatches: Bool
         /// `PaykitAutomaticPayments.goneAtMs` before it.
         let gone: [String: UInt64]
+        /// `PaykitAutomaticPayments.awaitingRead` before it.
+        let awaitingRead: Set<String>
     }
 
     /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought
@@ -1527,7 +1529,7 @@ final class PaykitWalletService: Sendable {
                 // The account can be lost since that read, or have started again.
                 PaykitAutomaticPayments.shared.afterReceive(
                     wallet, isReconciled: read.isReconciled, at: read.reconciliationVersion, end: read.end,
-                    keepsBatches: read.keepsBatches, gone: read.gone
+                    keepsBatches: read.keepsBatches, gone: read.gone, awaitingRead: read.awaitingRead
                 )
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
@@ -1629,6 +1631,11 @@ final class PaykitWalletService: Sendable {
         }
     }
 
+    /// Has the feed read without waiting for something new.
+    static func readFeedNow() {
+        feedWaker.wake()
+    }
+
     /// After each call that can leave a message for a contact, which Paykit only queues: backs up its store and has the message sent.
     /// One that failed can have left one too. The next read of the feed finishes that before it can go out, and nothing makes the
     /// call again before.
@@ -1709,6 +1716,7 @@ final class PaykitWalletService: Sendable {
         while !Task.isCancelled, !PaykitWalletPause.shared.stands {
             let lossVersion = PaykitAccountLoss.shared.version
             let gone = PaykitAutomaticPayments.shared.goneAtMs
+            let awaitingRead = PaykitAutomaticPayments.shared.awaitingRead
             let contactChanges = await PaykitContactLists.shared.contactChanges
             do {
                 let report = try await PaykitWalletRequests.shared.reading(wallet) { try await wallet.readFeed() }
@@ -1771,7 +1779,7 @@ final class PaykitWalletService: Sendable {
                     wasRead(FeedRead(
                         end: end, generation: report.generation, isReconciled: isReconciled,
                         reconciliationVersion: PaykitAutomaticPayments.shared.reconciliationVersion, isWhole: step == .waitForMore,
-                        keepsBatches: report.keepsBatches, gone: gone
+                        keepsBatches: report.keepsBatches, gone: gone, awaitingRead: awaitingRead
                     ))
                 } else {
                     wasRead(nil)

@@ -1309,43 +1309,24 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         XCTAssertEqual(try file.load().manualRequests, [])
     }
 
-    func testAnAllowanceAcceptedWhileAMessageOfItsContactWaitsStartsAnew() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
-        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
-        let proposed = try view(1, status: .proposed, proposedHere: false)
-        let paying = try OneTimeWallet(views: [proposed], payee: counterparty().bytes, hasUnjudgedMessage: true)
-        let host = PaykitWalletAllowances(
-            wallet: { [wallet] in wallet }, state: stateFile,
-            automaticPayments: PaykitAutomaticPayments(
-                wallet: { paying }, file: file, journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
-            ),
-            tell: { _ in }, storeChanged: {}
-        )
-
-        try await host.accept(XCTUnwrap(PaykitAllowance(proposed)))
-
-        XCTAssertEqual(try file.load().stoppedAllowances, [Data([1]).hex])
-    }
-
     func testAnAllowanceStartsAnewOnceItIsResumed() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("automatic-\(UUID().uuidString).json")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         let resumed = try OneTimeWallet(views: [view(1), view(2)], payee: counterparty().bytes)
         let file = PaykitStateFile<PaykitAutomaticPaymentState>(url: url)
         try file.mutate { $0.startedAtMs = [Data([1]).hex: 1, Data([2]).hex: 1] }
+        let automaticPayments = PaykitAutomaticPayments(
+            wallet: { resumed }, file: file, journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
+        )
         let host = PaykitWalletAllowances(
-            wallet: { [wallet] in wallet }, state: stateFile,
-            automaticPayments: PaykitAutomaticPayments(
-                wallet: { resumed }, file: file, journal: PaykitMethodJournal(store: journalStore), isListedDeleted: { _ in false }
-            ),
-            tell: { _ in }, storeChanged: {}
+            wallet: { [wallet] in wallet }, state: stateFile, automaticPayments: automaticPayments, tell: { _ in }, storeChanged: {}
         )
         try await wallet.set(views: [view(1, confirmationNeeded: true), view(2)])
         await wallet.set(resumes: [Data([1]): resumeOffer(1)])
 
         let before = Date().paykitMs
         try await resume(host)
+        await automaticPayments.afterReceive(resumed, isReconciled: true, awaitingRead: automaticPayments.awaitingRead).value
 
         let startedAtMs = try file.load().startedAtMs
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(startedAtMs[Data([1]).hex]), before)
@@ -1380,13 +1361,11 @@ final class PaykitWalletAllowancesTests: XCTestCase {
     private final class OneTimeWallet: PaykitAutomaticPaymentsWallet, @unchecked Sendable {
         private let views: [AllowanceView]
         private let payee: Data
-        private let hasUnjudgedMessage: Bool
         let failsReads = OSAllocatedUnfairLock(initialState: false)
 
-        init(views: [AllowanceView] = [], payee: Data = Data(repeating: 1, count: 32), hasUnjudgedMessage: Bool = false) {
+        init(views: [AllowanceView] = [], payee: Data = Data(repeating: 1, count: 32)) {
             self.views = views
             self.payee = payee
-            self.hasUnjudgedMessage = hasUnjudgedMessage
         }
 
         func allowances() async throws -> AllowanceList {
@@ -1402,7 +1381,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         }
 
         func hasUnjudgedMessageFrom(counterparty _: Data) async throws -> Bool {
-            hasUnjudgedMessage
+            false
         }
 
         func allowList() async throws -> AllowList {
