@@ -175,7 +175,7 @@ final class SparkExitManager {
 
     nonisolated static func shownEarlierAddresses(_ entries: [SparkExitEarlierAddress], record: SparkExitRecord?) -> [SparkExitEarlierAddress] {
         guard let record, record.showsResult, let current = record.funding.first?.address else { return entries }
-        return entries.filter { $0.address != current }
+        return entries.filter { !OnchainAddress.isSame($0.address, current) }
     }
 
     private var earlierAddressStore: SparkExitEarlierAddressStore {
@@ -435,6 +435,11 @@ final class SparkExitManager {
         return (txid, false)
     }
 
+    /// Whether the journal's `attempt` is the payment the user saw `refused`, and still is refused.
+    nonisolated static func isStillRefused(_ attempt: OnchainSendAttempt, refused: OnchainSendAttempt) -> Bool {
+        attempt.id == refused.id && OnchainAddress.isSame(attempt.address, refused.address) && attempt.status == .rejected
+    }
+
     func retrySavingsPayment() async throws {
         // Under the ticks' lock from the check to the saved txid, as the start's payment: a cancel either ends the exit
         // before savings pays again or finds the payment and refuses.
@@ -465,8 +470,7 @@ final class SparkExitManager {
         do {
             paidAgain = try await Self.payRefusedAgain(refused, record: current, fundingSeenSats: fundingSeenSats) { context in
                 try await attempts.retrySamePayment(using: LightningService.shared, context: context) { attempt, _ in
-                    guard attempt.id == refused.id, attempt.address == refused.address, attempt.status == .rejected
-                    else { throw OnchainSendAttemptError.unresolved }
+                    guard Self.isStillRefused(attempt, refused: refused) else { throw OnchainSendAttemptError.unresolved }
                     // Funding from another wallet may have reached the address while the payment was prepared.
                     try await SparkExitFundingRelease.authorizePayAgain(attempt, exit: exit, chain: chain)
                 }
@@ -779,7 +783,7 @@ final class SparkExitManager {
         guard canKeepSavingsSend(record), let address = record.funding.first?.address else { return nil }
         let started = record.savingsSendStarted
         // The journal's attempt from before the started payment is never it.
-        let own = attempt.flatMap { $0.address == address && $0.id.uuidString != started?.earlierAttemptId ? $0 : nil }
+        let own = attempt.flatMap { OnchainAddress.isSame($0.address, address) && $0.id.uuidString != started?.earlierAttemptId ? $0 : nil }
         let isNoAnswer = own?.status == .pending || own?.status == .unknown
         if let own, let txid = own.txid, own.status == .accepted || (started != nil && isNoAnswer) {
             var paid = record
