@@ -1501,6 +1501,16 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// Their requests can wait for a while without showing, and are the user's to pay now.
+    func testTheListsLearnThatAContactIsDeleted() async throws {
+        let service = try await service(paying: [allowance()])
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+
+        try await delete(peer(), by: service)
+
+        await fulfillment(of: [told], timeout: 5)
+    }
+
     func testSomeoneDeletedBeforeARestoreIsntPaid() async throws {
         let contact = try peer()
         listFromBackup(contact)
@@ -1509,8 +1519,10 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let handBacks = OSAllocatedUnfairLock(initialState: 0)
         let presenter = PaykitAutomaticPayments.handBacks.sink { handBacks.withLock { $0 += 1 } }
         defer { presenter.cancel() }
+        let told = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
         let service = try await service(paying: [allowance()])
         XCTAssertEqual(handBacks.withLock { $0 }, 1, "Their requests waited for the answer")
+        await fulfillment(of: [told], timeout: 5)
 
         pass(minutes: 1)
         let since = try request()

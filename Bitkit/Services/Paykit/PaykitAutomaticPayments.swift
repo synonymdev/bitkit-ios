@@ -356,7 +356,7 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         if !paying.unclear.isEmpty, await readKept(paying.unclear, wallet) {
             paying = try await payingAllowances(wallet)
             // What a deleted contact asks for is the user's to pay, and waited for the answer.
-            Self.handBacks.send()
+            Self.notifyHandedBack()
         }
         if try startsAny(of: paying) {
             // What is there as an Allowance starts stays the user's, also what a read still under way has brought by now.
@@ -580,6 +580,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     func noteGone(_ peer: Data) throws {
         let nowMs = now().paykitMs
         lock.withLock { isKept[peer] = false }
+        // No Allowance holds back what they ask for any more.
+        defer { Self.notifyRequestsChanged() }
         try mutateState { $0.goneAtMs = ($0.goneAtMs ?? [:]).merging([peer.hex: nowMs]) { $1 } }
     }
 
