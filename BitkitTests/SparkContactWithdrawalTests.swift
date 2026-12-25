@@ -7,6 +7,7 @@ import XCTest
 @MainActor
 final class SparkContactWithdrawalTests: XCTestCase {
     private let address = "bcrt1q6rhpng9evdsfnn833a4f4vej0asu6dk5srld6x"
+    private let legacyAddress = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
 
     override func setUp() async throws {
         try await super.setUp()
@@ -36,6 +37,14 @@ final class SparkContactWithdrawalTests: XCTestCase {
         pending.paymentId = "sent"
         XCTAssertNil(SparkManager.matchingWithdrawal(pending, in: [other, earlier]), "Once Spark returned the attempt, only that payment settles it")
         XCTAssertEqual(SparkManager.matchingWithdrawal(pending, in: [earlier, sent])?.id, "sent")
+    }
+
+    func testListedWithdrawalsCompareAddressesAsEverywhere() {
+        let listed = [payment(id: "segwit", timestamp: 1), payment(id: "legacy", to: legacyAddress, timestamp: 1)]
+
+        XCTAssertEqual(SparkManager.withdrawalIds(to: address.uppercased(), amountSats: 20000, in: listed), ["segwit"])
+        XCTAssertEqual(SparkManager.withdrawalIds(to: legacyAddress, amountSats: 20000, in: listed), ["legacy"])
+        XCTAssertEqual(SparkManager.withdrawalIds(to: legacyAddress.lowercased(), amountSats: 20000, in: listed), [])
     }
 
     func testAWithdrawalSparkListsWithoutDetailsIsMatchedByItsKeyAndKeptOpen() {
@@ -414,6 +423,15 @@ final class SparkContactWithdrawalTests: XCTestCase {
 
         let isKnown = await SparkManager.shared.hasWithdrawn(to: address)
         XCTAssertEqual(isKnown, true)
+    }
+
+    func testKnownWithdrawalsCompareAddressesAsEverywhere() async throws {
+        try await readList([payment(id: "segwit", timestamp: 1), payment(id: "legacy", to: legacyAddress, timestamp: 1)])
+
+        for (other, isKnown) in [(address.uppercased(), true), (legacyAddress, true), (legacyAddress.lowercased(), nil)] as [(String, Bool?)] {
+            let hasWithdrawn = await SparkManager.shared.hasWithdrawn(to: other)
+            XCTAssertEqual(hasWithdrawn, isKnown, other)
+        }
     }
 
     func testAListWhoseWithdrawalsCantBeKeptCountsAsNotRead() async {

@@ -218,8 +218,8 @@ struct PaykitSentRequest: Codable, Identifiable, Hashable {
     /// The payer of the sent requests with these on-chain `addresses`, all paid by one transaction, which shows them as
     /// its contact. nil when it pays requests of more than one payer.
     static func payer(forAddresses addresses: [String], in orders: [PaykitSentRequest]) -> String? {
-        let paid = Set(addresses.map { $0.lowercased() })
-        let payers = Set(orders.filter { $0.address.map { paid.contains($0.lowercased()) } == true }.map(\.payer))
+        let paid = Set(addresses.map(OnchainAddress.comparable))
+        let payers = Set(orders.filter { $0.address.map { paid.contains(OnchainAddress.comparable($0)) } == true }.map(\.payer))
         return payers.count == 1 ? payers.first : nil
     }
 

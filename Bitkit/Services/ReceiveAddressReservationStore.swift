@@ -594,20 +594,14 @@ actor ReceiveAddressReservationStore {
     /// more than one did, as two phones on one wallet can give one address to two contacts before their records join.
     func contact(forAddresses addresses: [String]) async -> String? {
         await fillInAddresses()
-        let paid = Set(addresses.map(Self.comparable))
+        let paid = Set(addresses.map(OnchainAddress.comparable))
         let paidEntries = ledger.contactAssignmentHistory.values.joined().filter { entry in
-            entry.address.map { paid.contains(Self.comparable($0)) } == true
+            entry.address.map { paid.contains(OnchainAddress.comparable($0)) } == true
         }
         let contacts = ledger.contactAssignmentHistory.filter { _, given in
             given.contains { entry in paidEntries.contains { $0.isSameAddress(as: entry) } }
         }
         return contacts.count == 1 ? contacts.keys.first : nil
-    }
-
-    /// Case says nothing in a SegWit address, but tells apart two of the older types.
-    private static func comparable(_ address: String) -> String {
-        let lowercased = address.lowercased()
-        return ["bc1", "tb1", "bcrt1"].contains(where: lowercased.hasPrefix) ? lowercased : address
     }
 
     /// Works out the addresses 3.2 kept only the index of, once each. One the node can't give now, such as one of a type it

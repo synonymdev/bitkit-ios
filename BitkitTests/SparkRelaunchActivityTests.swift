@@ -138,6 +138,15 @@ final class SparkRelaunchActivityTests: XCTestCase {
         XCTAssertNil(PaykitSentRequest.payer(forAddresses: ["bcrt1qother"], in: [order]), "Only the request sent with that address names its payer")
     }
 
+    func testRequestsCompareAddressesAsEverywhere() {
+        let payer = "pubky" + String(repeating: "y", count: 52)
+        let legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+        let orders = [onchainOrder(payer: payer, address: legacy)]
+
+        XCTAssertEqual(PaykitSentRequest.payer(forAddresses: [legacy], in: orders), payer)
+        XCTAssertNil(PaykitSentRequest.payer(forAddresses: [legacy.lowercased()], in: orders))
+    }
+
     func testOneTransactionPayingRequestsOfTwoPayersNamesNeither() {
         let payer = "pubky" + String(repeating: "y", count: 52)
         let other = "pubky" + String(repeating: "o", count: 52)

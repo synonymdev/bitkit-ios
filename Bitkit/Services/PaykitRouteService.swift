@@ -44,6 +44,16 @@ enum PaykitRouteService {
         case savings
     }
 
+    typealias Router = (PaykitRouteUi, UInt64, Source, UInt64, UInt64) async throws -> PaykitRoute
+
+    static let router: Router = {
+        try await route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
+    }
+
+    /// How long a payment on screen waits for its route: as long as the transfer's Confirm waits for Spark's fee, whose
+    /// quote can take minutes and has no limit of its own.
+    static let screenTimeout: TimeInterval = 180
+
     /// Spark can carry a leg while it is ready and holds a sendable balance.
     @MainActor
     static var canRouteThroughSpark: Bool {
@@ -165,6 +175,21 @@ enum PaykitRouteService {
         return sparkBalanceSats >= amountSats ? true : nil
     }
 
+    /// The answer of `ask`, or an error once `deadline` passes without one. A late answer is dropped.
+    static func answer(by deadline: Date, _ ask: @escaping () async throws -> PaykitRoute) async throws -> PaykitRoute {
+        let secondsLeft = deadline.timeIntervalSinceNow
+        guard secondsLeft > 0 else { throw PaykitRouteTimedOut() }
+        let answer = await SparkManager.firstOf(timeout: secondsLeft) { () -> Result<PaykitRoute, Error> in
+            do {
+                return try await .success(ask())
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard let answer else { throw PaykitRouteTimedOut() }
+        return try answer.get()
+    }
+
     /// What the router may spend over Lightning from `source`: Spending's whole max.
     static func lightningSpendableSats(source: Source, maxSendLightningSats: Int) -> UInt64 {
         source == .spending ? UInt64(max(0, maxSendLightningSats)) : 0
@@ -178,6 +203,9 @@ enum PaykitRouteService {
 
 /// Only a Spark leg could pay, but an earlier contact withdrawal's journal is still open.
 struct SparkWithdrawalSettling: Error {}
+
+/// The router gave no answer in the time a payment on screen waits for one.
+struct PaykitRouteTimedOut: Error {}
 
 /// What the wallet can pay a contact from now, and what it still waits for after a start.
 struct PaykitRouteWallet: Equatable {
@@ -338,6 +366,7 @@ extension AppViewModel {
 
     /// Asks the router for a payment that is on screen, and says that there is no way to pay only once the wallet has started
     /// and still has none, or `isWaitOver`. A payment that `wasRefused` before is refused again without a second message.
+    /// The router has `timeout` for its answer, however often it is asked here.
     func routeContactPaymentOnScreen(
         _ route: PaykitRouteUi,
         amountSats: UInt64,
@@ -347,11 +376,11 @@ extension AppViewModel {
         refreshBalances: () async -> Void,
         isWaitOver: Bool = false,
         wasRefused: Bool = false,
-        router: (PaykitRouteUi, UInt64, PaykitRouteService.Source, UInt64, UInt64) async throws -> PaykitRoute = {
-            try await PaykitRouteService.route($0, amountSats: $1, source: $2, lightningSpendableSats: $3, onchainSpendableSats: $4)
-        },
+        timeout: TimeInterval = PaykitRouteService.screenTimeout,
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         decodeEndpoint: (String) async throws -> BitkitCore.Scanner = { try await decode(invoice: $0) }
     ) async -> PaykitRouteOutcome {
+        let deadline = Date().addingTimeInterval(timeout)
         func ask(_ wallet: PaykitRouteWallet, holdsRefusal: Bool) async -> PaykitRouteOutcome {
             await routeContactPayment(
                 route,
@@ -363,7 +392,11 @@ extension AppViewModel {
                 onchainSpendableSats: source == .savings ? UInt64(max(0, wallet.spendableOnchainSats)) : 0,
                 request: request,
                 holdsRefusal: holdsRefusal,
-                router: router,
+                router: { route, amountSats, source, lightningSats, onchainSats in
+                    try await PaykitRouteService.answer(by: deadline) {
+                        try await router(route, amountSats, source, lightningSats, onchainSats)
+                    }
+                },
                 decodeEndpoint: decodeEndpoint
             )
         }
