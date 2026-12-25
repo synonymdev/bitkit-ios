@@ -4120,6 +4120,33 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    /// As after a server that was wrong for a moment. Nothing started again, so the reconciliation from before still counts.
+    func testAutomaticPaymentsGoOnWithTheNextReadThatFindsTheAccountAsBefore() async throws {
+        try isolateLoss()
+        let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil("opened") { automatic.isReconciled(wallet) }
+
+            wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
+            wallet.endWait()
+            try await waitUntil("unknown to the server") { !automatic.isReconciled(wallet) }
+            wallet.receiveError = nil
+            PaykitWalletService.returned()
+            try await waitUntil("known again") { automatic.isReconciled(wallet) }
+
+            wallet.isStopped = true
+            wallet.loss = Self.loss
+            wallet.endWait()
+            try await waitUntil("lost") { !automatic.isReconciled(wallet) }
+            wallet.isStopped = false
+            wallet.loss = nil
+            PaykitWalletService.returned()
+            try await waitUntil("not lost") { automatic.isReconciled(wallet) }
+
+            XCTAssertEqual(wallet.count(of: "finish reconciliation"), 1)
+        }
+    }
+
     private func requestFromBeforeTheLoss() -> OneTimeRequest {
         OneTimeRequest(
             id: RequestId(payee: Curve25519.Signing.PrivateKey().publicKey.rawRepresentation, requestHash: Data(repeating: 2, count: 32)),
