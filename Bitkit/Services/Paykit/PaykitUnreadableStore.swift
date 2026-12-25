@@ -78,6 +78,7 @@ enum PaykitUnreadableStore {
         else { return nil }
         var next = try PaykitEnrollmentState.fresh(identity: identity, scopes: scopes)
         next.replaced = .init(reference: old.reference, appId: appId)
+        next.isSignedElsewhere = old.isManagedByRing ? true : nil
         // Before the store moves, so an app that is closed meanwhile goes on with it at its next start.
         try marker.save(next)
         hasReplaced.withLock { $0 = true }
@@ -96,13 +97,24 @@ enum PaykitUnreadableStore {
             try fileManager.createDirectory(at: ended, withIntermediateDirectories: true)
             try fileManager.moveItem(at: storage, to: old)
         }
-        try fileManager.createDirectory(at: storage, withIntermediateDirectories: true)
-        for file in PaykitRingRemoval.ownFiles + [PaykitWalletStore.lastBackupUrl(in: storage).lastPathComponent] {
-            let (source, copy) = (old.appendingPathComponent(file), storage.appendingPathComponent(file))
+        try handOn(from: old, to: storage, also: [PaykitWalletStore.lastBackupUrl(in: storage).lastPathComponent])
+    }
+
+    /// Copies what Bitkit itself keeps beside the store in `old` to that of the pubky's next app, so a payment made before is still known,
+    /// and one that wasn't finished stays one to check. A file that is there already stays, unless `replacesCopies`: where the new app
+    /// has not opened yet, it can only be one that a call cut short left.
+    static func handOn(from old: URL, to next: URL, also files: [String] = [], replacesCopies: Bool = false) throws {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: next, withIntermediateDirectories: true)
+        for file in PaykitRingRemoval.ownFiles + files {
+            let (source, copy) = (old.appendingPathComponent(file), next.appendingPathComponent(file))
+            if replacesCopies, fileManager.fileExists(atPath: copy.path) {
+                try fileManager.removeItem(at: copy)
+            }
             guard fileManager.fileExists(atPath: source.path), !fileManager.fileExists(atPath: copy.path) else { continue }
             try fileManager.copyItem(at: source, to: copy)
         }
-        try keepUnfinishedPayments(in: storage)
+        try keepUnfinishedPayments(in: next)
     }
 
     /// Paykit knows nothing of the old app's payments and can list their requests as open again. So a payment whose end Paykit never

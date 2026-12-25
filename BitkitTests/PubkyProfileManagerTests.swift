@@ -1451,15 +1451,35 @@ final class PubkyProfileManagerTests: XCTestCase {
         try await withRingIdentity { _, _ in
             let manager = PubkyProfileManager()
 
-            await manager.initialize { .removedByRing }
+            await manager.initialize { .removedByRing(isNew: false) }
 
             XCTAssertFalse(manager.sessionRestorationFailed)
             XCTAssertNil(manager.publicKey)
             XCTAssertTrue(manager.isRemovedByRing)
             XCTAssertTrue(manager.isProfileSignInPending)
             var attempts = 0
-            await manager.retrySessionRestoration(sleep: { _ in attempts += 1 }, hasStoredIdentity: { true }, initializeSession: { .removedByRing })
+            await manager.retrySessionRestoration(
+                sleep: { _ in attempts += 1 },
+                hasStoredIdentity: { true },
+                initializeSession: { .removedByRing(isNew: false) }
+            )
             XCTAssertEqual(attempts, 0, "Only the user connects it again")
+        }
+    }
+
+    @MainActor
+    func testARestoreThatFindsTheAccessTakenBackTellsOnce() async throws {
+        try await withRingIdentity { _, _ in
+            let manager = PubkyProfileManager()
+
+            await manager.initialize { .removedByRing(isNew: true) }
+
+            XCTAssertTrue(manager.sessionRestorationFailed, "The toast of a failed restore")
+            XCTAssertNil(manager.publicKey)
+            XCTAssertTrue(manager.isRemovedByRing)
+            manager.sessionRestorationFailed = false
+            await manager.disconnectRemovedIdentity(isRemoved: { _ in true }, endSession: { XCTFail("There is no session any more") })
+            XCTAssertFalse(manager.sessionRestorationFailed)
         }
     }
 
@@ -1471,7 +1491,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         let adopted = try await PubkyProfileManager().signInWithRingIdentity(
             pubky: profile.publicKey,
             isRequestOpen: { _ in false },
-            isRemoved: { $0 == profile.publicKey },
+            needsApproval: { $0 == profile.publicKey },
             askRing: { _ in
                 steps.append("ask")
                 return .signedIn
@@ -1491,7 +1511,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         try await withRingIdentity { _, publicKey in
             let manager = PubkyProfileManager()
             try await manager.reconnectRemovedIdentity(visit: PaykitOpenAttempt()) { _ in XCTFail("Ring removed nothing") }
-            await manager.initialize { .removedByRing }
+            await manager.initialize { .removedByRing(isNew: false) }
             var asked: [String] = []
 
             try await manager.reconnectRemovedIdentity(visit: PaykitOpenAttempt()) { asked.append($0) }
@@ -2355,7 +2375,13 @@ final class PubkyProfileManagerTests: XCTestCase {
     @MainActor
     func testARetryAsksRingOnlyWhileAnotherInstallationSignsForItsPubky() async {
         let savedReference = AdoptedPubkyReference.current
-        defer { AdoptedPubkyReference.current = savedReference }
+        let savedRenew = PubkyProfileManager.renewSession
+        defer {
+            AdoptedPubkyReference.current = savedReference
+            PubkyProfileManager.renewSession = savedRenew
+        }
+        var renewals = 0
+        PubkyProfileManager.renewSession = { _ in renewals += 1 }
         let key = String(repeating: "y", count: 52)
         func retry(_ failure: Error?, isRing: Bool = true, ending: PaykitRingSignIn.Ending = .signedIn) async -> ([String], Error?) {
             AdoptedPubkyReference.current = isRing ? (SharedPubkyKeychain.ringSourceApp, key) : nil
@@ -2399,6 +2425,7 @@ final class PubkyProfileManagerTests: XCTestCase {
         XCTAssertTrue(cancelled.1 is CancellationError, "Nothing to show")
         let failed = await retry(WalletError.NotSigner, ending: .failed)
         XCTAssertTrue(failed.1 is PaykitRingSignIn.Failed)
+        XCTAssertEqual(renewals, 2, "Only once Ring approved Bitkit, which leaves no session stored")
     }
 
     @MainActor
@@ -2496,10 +2523,12 @@ final class PubkyProfileManagerTests: XCTestCase {
     /// Ring answered after a retry whose wait had ended: Bitkit was closed, or the user left Contacts.
     @MainActor
     func testAnApprovalForThePubkySignedInOpensItsWallet() async throws {
-        let savedStart = PubkyProfileManager.startPaykitWallet
-        defer { PubkyProfileManager.startPaykitWallet = savedStart }
+        let (savedStart, savedRenew) = (PubkyProfileManager.startPaykitWallet, PubkyProfileManager.renewSession)
+        defer { (PubkyProfileManager.startPaykitWallet, PubkyProfileManager.renewSession) = (savedStart, savedRenew) }
         var starts = 0
+        var renewed: [String] = []
         PubkyProfileManager.startPaykitWallet = { starts += 1 }
+        PubkyProfileManager.renewSession = { renewed.append($0) }
         let pubky = "pubky" + String(repeating: "y", count: 52)
         let manager = PubkyProfileManager()
         manager.isInitialized = true
@@ -2516,6 +2545,7 @@ final class PubkyProfileManagerTests: XCTestCase {
             XCTFail("A failure must reach the user")
         } catch is PaykitRingSignIn.Failed {}
         XCTAssertEqual(starts, 1)
+        XCTAssertEqual(renewed, [pubky])
     }
 
     @MainActor
@@ -2792,6 +2822,42 @@ final class PubkyProfileManagerTests: XCTestCase {
         await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) { .restored(publicKey: "existing-identity") }
         XCTAssertEqual(manager.publicKey, "existing-identity")
         XCTAssertEqual(manager.authState, .authenticated)
+    }
+
+    /// A tap on Try Again while Bitkit restores the session by itself, which found no proof that Ring took back its access.
+    @MainActor
+    func testATapAsksAlsoWhileAnAutomaticRestoreRuns() async {
+        for isRestored in [false, true] {
+            let manager = RecoveryProfileManager()
+            let started = expectation(description: "recovery started")
+            let (stream, continuation) = AsyncStream<Void>.makeStream()
+            let recovery = Task {
+                await manager.restoreSessionIfNeeded(hasStoredIdentity: { true }) {
+                    started.fulfill()
+                    for await _ in stream {}
+                    return isRestored ? .restored(publicKey: "existing-identity") : .restorationFailed
+                }
+            }
+            await fulfillment(of: [started], timeout: 2)
+            let asked = expectation(description: "the tap asks")
+            asked.isInverted = isRestored
+            let tapped = expectation(description: "tapped")
+            let tap = Task {
+                tapped.fulfill()
+                await manager.restoreSessionOnTap(hasStoredIdentity: { true }) {
+                    asked.fulfill()
+                    return .removedByRing(isNew: false)
+                }
+            }
+            await fulfillment(of: [tapped], timeout: 2)
+            continuation.finish()
+            await recovery.value
+            await tap.value
+
+            await fulfillment(of: [asked], timeout: isRestored ? 0.1 : 2)
+            XCTAssertEqual(manager.isRemovedByRing, !isRestored)
+            XCTAssertEqual(manager.publicKey, isRestored ? "existing-identity" : nil)
+        }
     }
 
     @MainActor

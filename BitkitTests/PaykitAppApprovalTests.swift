@@ -943,6 +943,30 @@ final class PaykitAppApprovalTests: XCTestCase {
         }
     }
 
+    func testEveryAnswerThatTellsWhoSignsIsNoted() async {
+        let host = FakeAppHost()
+        host.periodicWorkErrors = [.RuntimeUnavailable]
+        _ = await approval(host).resume()
+        XCTAssertNil(host.isSignedElsewhere, "It can't tell")
+
+        host.periodicWorkErrors = [.NotSigner]
+        _ = await approval(host).resume()
+        XCTAssertEqual(host.isSignedElsewhere, true)
+
+        host.periodicWorkErrors = [.RuntimeUnavailable]
+        _ = await approval(host).resume()
+        XCTAssertEqual(host.isSignedElsewhere, true)
+
+        host.periodicWorkErrors = [.SignerRestoreRequired]
+        _ = await approval(host).resume()
+        XCTAssertEqual(host.isSignedElsewhere, false, "Signs here again after the repair")
+
+        let other = FakeAppHost()
+        other.resumeErrors = [WalletError.NotSigner]
+        _ = await approval(other).resume()
+        XCTAssertEqual(other.isSignedElsewhere, true)
+    }
+
     func testAnApprovalResumedBeforeTheRepairFailedStillCounts() async {
         let host = FakeAppHost()
         host.periodicWorkErrors = [.SignerRestoreRequired]
@@ -1162,6 +1186,8 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
     var isStartBusyOnce = false
     private(set) var startedLosses: [AccountLoss?] = []
     private(set) var keptSignerIds: [Data] = []
+    /// Who signs, as noted last.
+    private(set) var isSignedElsewhere: Bool?
     var resumed: [ResumedAppApproval] = []
     var apps: [AppSummaryView] = []
     var appsErrors: [Error] = []
@@ -1219,7 +1245,8 @@ final class FakeAppHost: PaykitAppApprovalHost, @unchecked Sendable {
                             self.isStartBusyOnce = false
                             throw WalletError.Storage(failure: .InUse)
                         }
-                    }
+                    },
+                    noteSigner: { self.isSignedElsewhere = $0 }
                 ),
                 sign: { try await self.sign($0, $1) }, revokeStore: {}
             )

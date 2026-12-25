@@ -21,4 +21,12 @@ final class PubkyKeyDerivationTests: XCTestCase {
             XCTAssertTrue(PubkyPublicKeyFormat.matches(derived, publicKey), "\(derived) for \(mnemonic)")
         }
     }
+
+    /// The App ID of the Dispatch spec's vectors.
+    func testAnAppsRecordIsNamedAsTheDispatchNamesIt() {
+        XCTAssertEqual(
+            PubkySessionService.recordCapabilities(of: "94ebee99fe3e6ba1737c59820a288a33".hexaData),
+            "/pub/pubky-dispatch/v1/apps/1ui67gx683i4nh5hmgbywkrkgc.json:rw"
+        )
+    }
 }

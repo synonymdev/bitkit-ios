@@ -36,6 +36,8 @@ final class PaykitSigningWallet: Sendable {
         var keepId: @Sendable (Data) async throws -> Void
         /// Starts the identity's account again at a server that lost it.
         var startAccountAgain: @Sendable (_ identitySecret: Data, AccountLoss?) async throws -> Void
+        /// Keeps whether another installation signs for the identity.
+        var noteSigner: @Sendable (_ isElsewhere: Bool) throws -> Void
     }
 
     /// Without a connection a call can take minutes.
@@ -113,6 +115,14 @@ final class PaykitSigningWallet: Sendable {
             try await signerCare?.keepId(signerId)
         } catch {
             Logger.warn("The ID of the Paykit signer not kept: \(PaykitWalletService.describe(error))", context: "PaykitSigningWallet")
+        }
+    }
+
+    func noteSigner(isElsewhere: Bool) {
+        do {
+            try signerCare?.noteSigner(isElsewhere)
+        } catch {
+            Logger.warn("Who signs for the Paykit identity not kept: \(PaykitWalletService.describe(error))", context: "PaykitSigningWallet")
         }
     }
 
@@ -579,6 +589,11 @@ struct PaykitAppApproval: Sendable {
         if let error = resumed.periodicWorkError {
             Logger.warn("Paykit signer work stopped: \(PaykitWalletService.describe(error))", context: Self.context)
             signer.wallet.progress.resumeSoon()
+            if PaykitWalletService.isManagedElsewhere(error) {
+                signer.wallet.noteSigner(isElsewhere: true)
+            }
+        } else {
+            signer.wallet.noteSigner(isElsewhere: false)
         }
         for approval in resumed.approvals {
             Logger.info("Resumed an app's approval: \(approval.outcome)", context: Self.context)
@@ -630,11 +645,16 @@ struct PaykitAppApproval: Sendable {
             try await waitingForSigner { try await signer.wallet.run { try await call($0, identitySecret) } }
         }
         do {
-            return try await run(call)
-        } catch WalletError.SignerRestoreRequired {
-            try await restoreSigner(signer)
-            guard let again else { return try await run(call) }
-            return try await run(again)
+            do {
+                return try await run(call)
+            } catch WalletError.SignerRestoreRequired {
+                try await restoreSigner(signer)
+                guard let again else { return try await run(call) }
+                return try await run(again)
+            }
+        } catch where PaykitWalletService.isManagedElsewhere(error) {
+            signer.wallet.noteSigner(isElsewhere: true)
+            throw error
         }
     }
 

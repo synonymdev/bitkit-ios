@@ -135,6 +135,8 @@ extension PaykitRingSignInCalls {
                 try await enrollment().acceptApproval(reference: reference, identity: pubkyPublicKeyToBytes(value: pubky), claim: claim)
             },
             mayTakeWallet: { try PaykitRingWallet.mayTakeWallet(for: $0) },
+            isStanding: { try await PubkySessionService.shared.isRingSessionStanding($0, appId: $1) },
+            keepEnd: { try await PaykitWalletService.keepEndedApproval(for: $0) },
             isInstalled: { try PaykitRingWallet.isInstalled($0, session: $1, marker: KeychainPaykitEnrollmentStateStore().load()) },
             install: { state, session in
                 let pending = PaykitRingWallet.pendingStorage
@@ -167,12 +169,21 @@ extension PaykitRingSignInCalls {
             loadState: { try Keychain.load(key: .paykitRingSignIn).map { try JSONDecoder().decode(PaykitRingSignInState.self, from: $0) } },
             saveState: { try Keychain.upsert(key: .paykitRingSignIn, data: JSONEncoder().encode($0)) },
             deleteState: { try Keychain.delete(key: .paykitRingSignIn) },
-            saveEnrollment: {
-                // The store `adoptStore` replaces next holds the records of whoever the marker still names.
-                PaykitWalletService.keepBackedUpRecords()
+            saveEnrollment: { next in
                 let marker = KeychainPaykitEnrollmentStateStore()
-                try PaykitRingRemoval.setStoreAside(of: marker.load(), for: ($0.identity, PaykitRingWallet.pendingStorage))
-                try marker.save($0)
+                let old = try marker.load()
+                // It names the new app already where Bitkit was closed before the new store moved in.
+                if old?.reference != next.reference {
+                    if let old {
+                        PaykitWalletService.keepSentRequests(of: old, replacedBy: next)
+                    }
+                    // The store `adoptStore` replaces next holds the records of whoever the marker still names.
+                    PaykitWalletService.keepBackedUpRecords()
+                    try PaykitRingRemoval.setStoreAside(of: old, for: (next.identity, PaykitRingWallet.pendingStorage))
+                    // Before the marker names the new app: that the homeserver ended this session would say nothing about that one.
+                    try Keychain.delete(key: .paykitSession)
+                }
+                try marker.save(next)
             }
         )
     }
