@@ -543,9 +543,12 @@ struct SendConfirmationView: View {
                 isReviewPrepared = !isAwaitingRoute && isTopScreen
             }
             .onChange(of: isReviewSettled, initial: true) { _, isSettled in
-                guard isSettled, let firstPayment else { return }
+                // A payment to an LNURL goes out on that one's own screen.
+                guard isSettled, navigationPath.last != .lnurlPayConfirm, let firstPayment else { return }
                 // The PIN screen cancels this view's own tasks.
-                Task { await firstPayment.pay(if: firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped) }
+                Task {
+                    await firstPayment.pay(if: isTopScreen && firstPayment.pays(app.contactPaymentContext) && paysWithoutReview, paySwiped)
+                }
             }
             .onChange(of: wallet.hasSavingsHistory) { _, hasHistory in
                 // A first sync ever also sets hasSyncedOnchainSinceStart, which refreshes below
@@ -1750,7 +1753,9 @@ struct SendConfirmationView: View {
                    savingsSendableSats: savingsSendableSats(),
                    amountSats: amountSats,
                    offersSparkLeg: route.offersSparkLeg
-               )
+               ),
+               // The user can have picked another source meanwhile.
+               !hasSwitchedSource, app.selectedWalletToPayFrom == .onchain, !hwSend.isActive
             {
                 skipNextSourceReroute = true
                 app.selectedWalletToPayFrom = .lightning
