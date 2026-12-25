@@ -373,15 +373,28 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// user didn't see listed. Paykit can have kept it before the app started again or the user signed in again, and nothing here
     /// knows of it until the wallet read its feed.
     private func keptAllowance(for publicKey: String, besides known: [Data], _ wallet: PaykitAllowancesWallet) async throws -> Data? {
-        var end = PaykitFeedReadEnd.more
-        for _ in 0 ..< PaykitWalletRequests.maxFeedReads where end == .more {
-            end = try await wallet.catchUp()
+        var failure: Error?
+        do {
+            var end = PaykitFeedReadEnd.more
+            for _ in 0 ..< PaykitWalletRequests.maxFeedReads where end == .more {
+                end = try await wallet.catchUp()
+            }
+        } catch {
+            failure = error
         }
         await showRead(wallet)
-        guard wasReadWhole(wallet) else { throw PaykitAllowanceError.unavailable }
-        return try await allowances().first {
+        // Also in what came before a read that failed or stopped: the list shows it from then on, so the next time it would be known.
+        let kept = try await allowances().first {
             $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !known.contains($0.record)
-        }?.record
+        }
+        if let kept {
+            return kept.record
+        }
+        if let failure {
+            throw failure
+        }
+        guard wasReadWhole(wallet) else { throw PaykitAllowanceError.unavailable }
+        return nil
     }
 
     /// Whether a proposal that failed can go out all the same. Paykit can't tell of a store that failed whether it kept the proposal
