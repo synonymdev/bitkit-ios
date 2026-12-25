@@ -1406,7 +1406,7 @@ class ActivityService {
         }
 
         let currentWalletAddress = UserDefaults.standard.string(forKey: "onchainAddress") ?? ""
-        let selectedAddressType = LDKNode.AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
+        let selectedAddressType = AddressType.fromStorage(UserDefaults.standard.string(forKey: "selectedAddressType"))
 
         return try await addressSearchCoordinator.runAddressSearch(
             details: details,
@@ -2543,7 +2543,7 @@ actor AddressSearchCoordinator {
         details: BitkitCore.TransactionDetails,
         value: UInt64,
         currentWalletAddress: String,
-        selectedAddressType: LDKNode.AddressType
+        selectedAddressType: AddressType
     ) async throws -> String? {
         if isSearching {
             await withCheckedContinuation { waitQueue.append($0) }
@@ -2566,7 +2566,7 @@ actor AddressSearchCoordinator {
         details: BitkitCore.TransactionDetails,
         value: UInt64,
         currentWalletAddress: String,
-        selectedAddressType: LDKNode.AddressType
+        selectedAddressType: AddressType
     ) async throws -> String? {
         let batchSize: UInt32 = 200
         let searchWindow: UInt32 = 1000
@@ -2588,13 +2588,13 @@ actor AddressSearchCoordinator {
             return currentWalletAddress
         }
 
-        let addressTypesToSearch = LDKNode.AddressType.prioritized(selected: selectedAddressType)
+        let addressTypesToSearch = AddressType.prioritized(selected: selectedAddressType)
 
         let keychains: [(isChange: Bool, keychain: LDKNode.KeychainKind)] = [
             (false, .external),
             (true, .internal),
         ]
-        var primaryAccounts = addressTypesToSearch.map { LDKNode.OnchainWalletAccount(addressType: $0, accountIndex: 0) }
+        var primaryAccounts = addressTypesToSearch.map { LDKNode.OnchainWalletAccount(addressType: $0.ldk, accountIndex: 0) }
         let companionAccounts: [LDKNode.OnchainWalletAccount]
         do {
             let accounts = try await listAccounts()
@@ -2602,7 +2602,8 @@ actor AddressSearchCoordinator {
                 accounts.contains { $0.accountIndex == 0 && $0.addressType == primary.addressType }
             }
             companionAccounts = accounts.filter { $0.accountIndex > 0 }.sorted {
-                ($0.accountIndex, $0.addressType.stringValue) < ($1.accountIndex, $1.addressType.stringValue)
+                let (left, right) = (AddressType(ldk: $0.addressType).stringValue, AddressType(ldk: $1.addressType).stringValue)
+                return ($0.accountIndex, left) < ($1.accountIndex, right)
             }
         } catch {
             Logger.warn("Failed to list wallet accounts for address search: \(error)", context: "CoreService.AddressSearch")
@@ -2616,7 +2617,7 @@ actor AddressSearchCoordinator {
         }
 
         for (account, isChange, keychain) in searches {
-            let addressType = account.addressType
+            let addressType = AddressType(ldk: account.addressType)
             let baseKey = isChange
                 ? "addressSearch_lastUsedChangeIndex_\(addressType.stringValue)"
                 : "addressSearch_lastUsedReceiveIndex_\(addressType.stringValue)"
@@ -2938,7 +2939,7 @@ class UtilityService {
 
             // Create the correct derivation path based on address type and network
             let coinType = Env.network == .bitcoin ? "0" : "1"
-            let addressType = LDKNode.AddressType.fromStorage(addressTypeString)
+            let addressType = AddressType.fromStorage(addressTypeString)
             let derivationPath = addressType.derivationPath(coinType: coinType)
 
             let response = try deriveBitcoinAddresses(

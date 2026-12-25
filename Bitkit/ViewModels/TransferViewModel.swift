@@ -455,7 +455,7 @@ class TransferViewModel: ObservableObject {
         let walletId = OnchainSendAttemptService.walletId(index: lightningService.currentWalletIndex)
         let attempts = OnchainSendAttemptService.shared
         let result = try await attempts.send(
-            using: lightningService,
+            using: LdkOnchainBackend.shared,
             address: address,
             amountSats: amountSats,
             satsPerVbyte: satsPerVbyte,
@@ -480,7 +480,7 @@ class TransferViewModel: ObservableObject {
 
     /// The txid of an accepted funding. A rejected or unknown one is kept and broadcast again, so it is unresolved, not
     /// failed, and is never swiped a second time.
-    static func fundedTxid(_ result: OnchainSendResult) throws -> String {
+    static func fundedTxid(_ result: OnchainSendOutcome) throws -> String {
         switch result {
         case let .accepted(txid):
             return txid

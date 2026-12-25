@@ -25,7 +25,7 @@ struct AddressViewer: View {
     @State private var isLoading = false
     @State private var isLoadingBalances = false
     @State private var selectedAddressKind: AddressKind = .receiving
-    @State private var selectedScriptType: LDKNode.AddressType = .nativeSegwit
+    @State private var selectedScriptType: AddressType = .nativeSegwit
     @State private var searchText = ""
     @State private var selectedAddress: String = ""
     @State private var showScrollToTop = false
@@ -33,7 +33,7 @@ struct AddressViewer: View {
     private let initialLoadCount: UInt32 = 20
     private let loadMoreCount: UInt32 = 20
     private let walletIndex = 0
-    private let scriptTypes: [LDKNode.AddressType] = LDKNode.AddressType.allAddressTypes
+    private let scriptTypes: [AddressType] = AddressType.allAddressTypes
 
     private var addressKindTabItems: [TabItem<AddressKind>] {
         [

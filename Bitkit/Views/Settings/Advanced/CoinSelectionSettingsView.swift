@@ -12,7 +12,7 @@ extension CoinSelectionMethod {
     }
 }
 
-extension CoinSelectionAlgorithm {
+extension OnchainCoinSelection {
     var localizedTitle: String {
         switch self {
         case .branchAndBound:
@@ -50,7 +50,7 @@ extension CoinSelectionAlgorithm {
     }
 
     /// Only return supported algorithms from the test
-    static var supportedAlgorithms: [CoinSelectionAlgorithm] {
+    static var supportedAlgorithms: [OnchainCoinSelection] {
         return [.branchAndBound, .largestFirst, .oldestFirst, .singleRandomDraw]
     }
 }
@@ -80,7 +80,7 @@ struct CoinSelectionMethodOption: View {
 }
 
 struct CoinSelectionAlgorithmOption: View {
-    let algorithm: CoinSelectionAlgorithm
+    let algorithm: OnchainCoinSelection
     let isSelected: Bool
     let onTap: () -> Void
 
@@ -146,7 +146,7 @@ struct CoinSelectionSettingsView: View {
                             SettingsSectionHeader(t("settings__adv__cs_auto_mode"))
 
                             VStack(spacing: 0) {
-                                ForEach(CoinSelectionAlgorithm.supportedAlgorithms, id: \.self) { algorithm in
+                                ForEach(OnchainCoinSelection.supportedAlgorithms, id: \.self) { algorithm in
                                     VStack {
                                         CoinSelectionAlgorithmOption(
                                             algorithm: algorithm,

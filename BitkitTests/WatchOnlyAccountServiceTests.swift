@@ -1078,7 +1078,7 @@ final class WatchOnlyAccountServiceTests: XCTestCase {
         accountIndex: UInt32,
         xpub: String,
         walletIndex: Int = 0,
-        addressType: String = LDKNode.AddressType.nativeSegwit.stringValue,
+        addressType: String = AddressType.nativeSegwit.stringValue,
         isTrackingEnabled: Bool = true,
         setupState: WatchOnlyAccountSetupState = .pendingDelivery,
         id: UUID = UUID(),
@@ -1123,7 +1123,7 @@ private final class FakeWatchOnlyAccountNode: WatchOnlyAccountNodeHandling {
     private(set) var reconciliationManagedSnapshots: [[WatchOnlyAccountRecord]] = []
     private(set) var trackedAccountIndexes: Set<UInt32> = []
 
-    func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType _: LDKNode.AddressType) async throws -> String {
+    func exportWatchOnlyAccountXpub(accountIndex: UInt32, addressType _: AddressType) async throws -> String {
         exportedAccountIndexes.append(accountIndex)
         if creationDelayNanoseconds > 0 {
             try await Task.sleep(nanoseconds: creationDelayNanoseconds)
@@ -1137,7 +1137,7 @@ private final class FakeWatchOnlyAccountNode: WatchOnlyAccountNodeHandling {
 
     func setWatchOnlyAccountTracking(
         accountIndex: UInt32,
-        addressType _: LDKNode.AddressType,
+        addressType _: AddressType,
         xpub _: String,
         enabled: Bool
     ) async throws {

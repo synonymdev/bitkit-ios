@@ -31,15 +31,19 @@ actor PrivatePaykitAddressReservationStore {
     static let legacyPublicAddressesKey = "publicPaykitLegacyAddresses"
 
     struct AddressOperations {
-        var next: (LDKNode.AddressType, @escaping @Sendable () -> Bool) async throws -> LightningService.AddressDerivationInfo
-        var resolve: (LDKNode.AddressType, UInt32) async throws -> String
-        var reveal: (LDKNode.AddressType, UInt32, @escaping @Sendable () -> Bool) async throws -> Void
+        var next: (AddressType, @escaping @Sendable () -> Bool) async throws -> OnchainAddress
+        var resolve: (AddressType, UInt32) async throws -> String
+        var reveal: (AddressType, UInt32, @escaping @Sendable () -> Bool) async throws -> Void
         var isUsed: (String) async throws -> Bool
 
         static let live = AddressOperations(
-            next: { try await LightningService.shared.newAddressInfoForType($0, isCurrent: $1) },
-            resolve: { try await LightningService.shared.addressInfoForType($0, atIndex: $1).address },
-            reveal: { try await LightningService.shared.revealReceiveAddresses(to: $1, forType: $0, isCurrent: $2) },
+            next: { try await LdkOnchainBackend.shared.newAddress(account: OnchainAccount(addressType: $0), isCurrent: $1) },
+            resolve: {
+                try await LdkOnchainBackend.shared.addressAt(account: OnchainAccount(addressType: $0), keychain: .receive, index: $1).address
+            },
+            reveal: {
+                try await LdkOnchainBackend.shared.revealReceiveAddresses(account: OnchainAccount(addressType: $0), toIndex: $1, isCurrent: $2)
+            },
             isUsed: { try await CoreService.shared.utility.isAddressUsed(address: $0) }
         )
     }
@@ -206,7 +210,7 @@ actor PrivatePaykitAddressReservationStore {
     private func contactPublicKey(for address: String, assignments: [(publicKey: String, assignment: StoredAssignment)]) async throws -> String? {
         guard !address.isEmpty else { return nil }
         for (publicKey, assignment) in assignments {
-            guard let addressType = LDKNode.AddressType.from(string: assignment.addressType),
+            guard let addressType = AddressType.from(string: assignment.addressType),
                   addressType.matchesAddressFormat(address, network: Env.network)
             else { continue }
             if try await self.address(for: addressType, receiveIndex: assignment.receiveIndex) == address {
@@ -220,7 +224,7 @@ actor PrivatePaykitAddressReservationStore {
         guard !address.isEmpty else { return nil }
 
         for (assignmentKey, assignment) in ledger.contactAssignments {
-            guard let addressType = LDKNode.AddressType.from(string: assignment.addressType),
+            guard let addressType = AddressType.from(string: assignment.addressType),
                   addressType.matchesAddressFormat(address, network: Env.network),
                   let reservedAddress = try? await self.address(for: addressType, receiveIndex: assignment.receiveIndex),
                   reservedAddress == address
@@ -270,7 +274,7 @@ actor PrivatePaykitAddressReservationStore {
             let key = try Self.normalizedPublicKey(publicKey)
             let revision = publicAssignmentRevision.withLock { $0 }
             if let assignment = ledger.publicAssignments?[key],
-               let addressType = LDKNode.AddressType.from(string: assignment.addressType),
+               let addressType = AddressType.from(string: assignment.addressType),
                isAddressTypeMonitored(addressType)
             {
                 let address = try await address(for: addressType, receiveIndex: assignment.receiveIndex)
@@ -279,7 +283,7 @@ actor PrivatePaykitAddressReservationStore {
                 }
             }
 
-            let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
+            let addressType = AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
             let receiveAddress = reusableOnchainAddress
             try await prepareReusableReceive(addressType: addressType)
             var info = try await nextAvailableAddressInfo(addressType: addressType)
@@ -311,16 +315,16 @@ actor PrivatePaykitAddressReservationStore {
     func needsPublicAddressRotation(for publicKey: String) async throws -> Bool {
         let key = try Self.normalizedPublicKey(publicKey)
         guard let assignment = ledger.publicAssignments?[key],
-              let addressType = LDKNode.AddressType.from(string: assignment.addressType)
+              let addressType = AddressType.from(string: assignment.addressType)
         else { return false }
         guard isAddressTypeMonitored(addressType) else { return true }
         let address = try await address(for: addressType, receiveIndex: assignment.receiveIndex)
         return try await operations.isUsed(address)
     }
 
-    private func reservedAddressDetails(forAssignmentKey assignmentKey: String) async throws -> (address: String, addressType: LDKNode.AddressType)? {
+    private func reservedAddressDetails(forAssignmentKey assignmentKey: String) async throws -> (address: String, addressType: AddressType)? {
         guard let assignment = ledger.contactAssignments[assignmentKey],
-              let addressType = LDKNode.AddressType.from(string: assignment.addressType)
+              let addressType = AddressType.from(string: assignment.addressType)
         else { return nil }
 
         let address = try await address(for: addressType, receiveIndex: assignment.receiveIndex)
@@ -362,7 +366,7 @@ actor PrivatePaykitAddressReservationStore {
         var publicKeys: [String] = []
 
         for (assignmentKey, assignment) in ledger.contactAssignments {
-            guard let addressType = LDKNode.AddressType.from(string: assignment.addressType),
+            guard let addressType = AddressType.from(string: assignment.addressType),
                   let address = try? await address(for: addressType, receiveIndex: assignment.receiveIndex)
             else { continue }
 
@@ -385,7 +389,7 @@ actor PrivatePaykitAddressReservationStore {
 
     func reconcileReservedIndexesWithLdk() async {
         for (addressTypeString, highestReserved) in highestReservedReceiveIndexByAddressType() {
-            guard let addressType = LDKNode.AddressType.from(string: addressTypeString), isAddressTypeMonitored(addressType) else { continue }
+            guard let addressType = AddressType.from(string: addressTypeString), isAddressTypeMonitored(addressType) else { continue }
 
             do {
                 try await reconcileAddressTypeWithLdk(addressType, highestReserved: highestReserved)
@@ -398,14 +402,14 @@ actor PrivatePaykitAddressReservationStore {
     }
 
     func nextNonReservedReceiveAddress(
-        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+        addressType: AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws -> String {
         try await prepareReusableReceive(addressType: addressType, isCurrent: isCurrent)
         let addressInfo = try await nextAvailableAddressInfo(addressType: addressType, isCurrent: isCurrent)
         return addressInfo.address
     }
 
-    func isUnavailableForReusableReceive(address: String, addressType: LDKNode.AddressType) async -> Bool {
+    func isUnavailableForReusableReceive(address: String, addressType: AddressType) async -> Bool {
         if legacyPublicAddressesSnapshot()?.contains(address) == true {
             return true
         }
@@ -432,7 +436,7 @@ actor PrivatePaykitAddressReservationStore {
         }
 
         for addressTypeString in highestReservedReceiveIndexByAddressType().keys {
-            guard let addressType = LDKNode.AddressType.from(string: addressTypeString),
+            guard let addressType = AddressType.from(string: addressTypeString),
                   await isUnavailableForReusableReceive(address: address, addressType: addressType)
             else { continue }
 
@@ -443,7 +447,7 @@ actor PrivatePaykitAddressReservationStore {
     }
 
     private func prepareReusableReceive(
-        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+        addressType: AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
         try checkAddressAllocation(isCurrent: isCurrent)
         if let highestReserved = highestReservedReceiveIndexByAddressType()[addressType.stringValue] {
@@ -458,7 +462,7 @@ actor PrivatePaykitAddressReservationStore {
         guard isCurrent() else { throw CancellationError() }
     }
 
-    private func isUnavailableForReusableReceive(receiveIndex: UInt32, addressType: LDKNode.AddressType) -> Bool {
+    private func isUnavailableForReusableReceive(receiveIndex: UInt32, addressType: AddressType) -> Bool {
         let addressTypeKey = addressType.stringValue
         let reservedIndexes = ledger.reservedReceiveIndexesByAddressType[addressTypeKey] ?? []
         if reservedIndexes.contains(receiveIndex) {
@@ -564,7 +568,7 @@ actor PrivatePaykitAddressReservationStore {
 
     private func allocateAddress(forAssignmentKey assignmentKey: String) async throws -> String {
         try requireReadableLedger()
-        let addressType = LDKNode.AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
+        let addressType = AddressType.fromStorage(defaults.string(forKey: "selectedAddressType"))
         let addressTypeKey = addressType.stringValue
 
         try await prepareReusableReceive(addressType: addressType)
@@ -590,13 +594,13 @@ actor PrivatePaykitAddressReservationStore {
         return addressInfo.address
     }
 
-    private func reserve(_ index: UInt32, addressType: LDKNode.AddressType) {
+    private func reserve(_ index: UInt32, addressType: AddressType) {
         ledger.reservedReceiveIndexesByAddressType[addressType.stringValue, default: []].insert(index)
     }
 
     private func nextAvailableAddressInfo(
-        addressType: LDKNode.AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
-    ) async throws -> LightningService.AddressDerivationInfo {
+        addressType: AddressType, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> OnchainAddress {
         try checkAddressAllocation(isCurrent: isCurrent)
         var info = try await operations.next(addressType, isCurrent)
         try checkAddressAllocation(isCurrent: isCurrent)
@@ -628,12 +632,12 @@ actor PrivatePaykitAddressReservationStore {
     // MARK: - LDK Address Index APIs
 
     private func reconcileAddressTypeWithLdk(
-        _ addressType: LDKNode.AddressType, highestReserved: UInt32, isCurrent: @escaping @Sendable () -> Bool = { true }
+        _ addressType: AddressType, highestReserved: UInt32, isCurrent: @escaping @Sendable () -> Bool = { true }
     ) async throws {
         try await operations.reveal(addressType, highestReserved, isCurrent)
     }
 
-    private func address(for addressType: LDKNode.AddressType, receiveIndex: UInt32) async throws -> String {
+    private func address(for addressType: AddressType, receiveIndex: UInt32) async throws -> String {
         try await operations.resolve(addressType, receiveIndex)
     }
 
@@ -654,7 +658,7 @@ actor PrivatePaykitAddressReservationStore {
         defaults.string(forKey: "onchainAddress") ?? ""
     }
 
-    private func ensureReusableOnchainAddress(afterReserving reservedAddress: String, addressType: LDKNode.AddressType) async {
+    private func ensureReusableOnchainAddress(afterReserving reservedAddress: String, addressType: AddressType) async {
         let currentAddress = reusableOnchainAddress
         let currentIsUnavailable = await isUnavailableForReusableReceive(address: currentAddress)
         if !currentAddress.isEmpty, currentAddress != reservedAddress, !currentIsUnavailable {
@@ -681,7 +685,7 @@ actor PrivatePaykitAddressReservationStore {
 
     // MARK: - Address Type Monitoring
 
-    private func isAddressTypeMonitored(_ addressType: LDKNode.AddressType) -> Bool {
+    private func isAddressTypeMonitored(_ addressType: AddressType) -> Bool {
         let state = LightningService.addressTypeStateFromUserDefaults(defaults)
         return addressType == state.selectedType || state.monitoredTypes.contains(addressType)
     }

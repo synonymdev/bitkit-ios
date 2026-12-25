@@ -14,7 +14,7 @@ extension LDKNode.Network {
     }
 }
 
-extension LDKNode.AddressType {
+extension AddressType {
     /// The Jade script variant of this address type, as used to verify an address on the device.
     var jadeVariant: JadeAddressVariant {
         switch self {
