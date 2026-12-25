@@ -515,14 +515,17 @@ struct PaykitWalletOpening<Steps: PaykitEnrollmentSteps> {
             }
         }
         await flow.steps.close(wallet)
-        let endedApp = try flow.stateStore.load()?.appId
+        let ended = try flow.stateStore.load()
+        let endedApp = ended?.appId
         if isRemoved, !isSignerBack, let endedApp, let adopted, try await keepsRemoval(endedApp, adopted) {
             throw PaykitRingRemoval.RemovedByRing()
         }
         Logger.warn("The restored Paykit app is no longer one of its identity, enrolling a new one", context: "PaykitWalletService")
+        // The signer's records go with the store, so the next app's approval restores the signer by the ID the backup has. If that isn't
+        // the one this opening went by, it can be another phone's, and that restore stays the one of the launch.
+        let isKept = try isSignerBack || flow.signerIds.load() == ended?.restoredSignerId
         try removeStore(endedApp)
-        // The signer this opening brought back went with the store.
-        return try await enroll(isSignerBack ? flow.restoringKeptSigner : restoringSigner)
+        return try await enroll(isKept ? flow.restoringKeptSigner : restoringSigner)
     }
 
     /// Keeps Paykit's answer that Pubky Ring, or another app it approved, signs for the identity, so only its approval lets Bitkit in.

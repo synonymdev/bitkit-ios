@@ -1112,6 +1112,8 @@ final class PaykitEnrollmentFlowTests: XCTestCase {
             ("left, its signer", false, .restoreSigner, noAnswer, false, [.stopped, .stopped, .left]),
             ("left, the approval", false, .approve, offline, false, [.stopped, .left, .stopped, .left]),
             ("left, the next app's signer", false, .restoreSigner, noAnswer, true, [.stopped, .left, .stopped, .left]),
+            ("left before, the next app's signer", false, .restoreSigner, noAnswer, true, [.left]),
+            ("removed from a pubky made in Bitkit, the next app's signer", false, .restoreSigner, noAnswer, true, [.removed]),
         ]
         for (name, isFromRing, step, error, isStoreRemoved, feed) in cases {
             let steps = FakeSteps()
