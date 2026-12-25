@@ -1727,6 +1727,7 @@
 "wallet__activity_invoice_comment" = "Komentář";
 "wallet__activity_invoice" = "Faktura";
 "wallet__activity_all" = "Veškerá aktivita";
+"wallet__activity_error_load_failed" = "Nepodařilo se načíst aktivitu";
 "wallet__activity_tabs__all" = "Vše";
 "wallet__activity_tabs__sent" = "Posláno";
 "wallet__activity_tabs__received" = "Přijmuto";

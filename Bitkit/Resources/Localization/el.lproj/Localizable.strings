@@ -1475,6 +1475,7 @@
 "wallet__activity_boosted_rbf" = "ΕΝΙΣΧΥΜΕΝΗ ΣΥΝΑΛΛΑΓΗ {num} (RBF)";
 "wallet__activity_boost_fee" = "Τέλος Ενίσχυσης";
 "wallet__activity_boost_fee_description" = "Ενίσχυση εισερχόμενης συναλλαγής";
+"wallet__activity_error_load_failed" = "Αποτυχία φόρτωσης δραστηριότητας";
 "wallet__activity_explorer" = "Άνοιγμα Block Explorer";
 "wallet__activity_successful" = "Επιτυχής";
 "wallet__activity_invoice_note" = "Σημείωση τιμολογίου";

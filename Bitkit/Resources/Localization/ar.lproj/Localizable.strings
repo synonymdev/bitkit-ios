@@ -1854,6 +1854,7 @@
 "wallet__activity_payment" = "الدفع";
 "wallet__activity_status" = "الحالة";
 "wallet__activity_date" = "التاريخ";
+"wallet__activity_error_load_failed" = "فشل تحميل النشاط";
 "wallet__activity_time" = "الوقت";
 "subscriptions__allowances" = "المخصصات";
 "subscriptions__allowances_empty_headline" = "أعدّ\n<accent>المخصصات</accent>";

@@ -1607,6 +1607,7 @@
 "wallet__activity_invoice_comment" = "Comentari";
 "wallet__activity_invoice" = "Factura";
 "wallet__activity_all" = "Tota l\'activitat";
+"wallet__activity_error_load_failed" = "Error en carregar l'activitat";
 "wallet__activity_tabs__all" = "Tots";
 "wallet__activity_tabs__sent" = "Enviat";
 "wallet__activity_tabs__received" = "Rebut";
