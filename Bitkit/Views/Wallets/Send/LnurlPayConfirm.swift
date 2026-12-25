@@ -18,6 +18,7 @@ struct LnurlPayConfirm: View {
     var isSetupPending = false
     var firstPayment: SubscriptionFirstPayment?
     var paykit: PaykitRequestsHost = PaykitWalletRequests.shared
+    var biometrics = PaymentBiometrics()
     /// Tells the sheet when a running swipe holds this screen, so its drag waits too.
     var onLockChange: (Bool) -> Void = { _ in }
     var onRunChange: (Bool) -> Void = { _ in }
@@ -237,8 +238,8 @@ struct LnurlPayConfirm: View {
 
         // Check if authentication is required for payments
         if settings.requirePinForPayments && settings.pinEnabled {
-            if settings.useBiometrics && BiometricAuth.isAvailable {
-                let result = await BiometricAuth.authenticate()
+            if settings.useBiometrics && biometrics.isAvailable() {
+                let result = await biometrics.authenticate()
                 try app.ensurePaysReviewed(reviewedDestination, of: reviewedGeneration)
                 switch result {
                 case .success:
