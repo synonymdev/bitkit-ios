@@ -3944,7 +3944,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     private static let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: .dataLost)
 
     func testAReadThatStoppedAsTheServerLostTheAccountTellsSo() async throws {
-        defer { PaykitAccountLoss.shared.reset() }
+        try isolateLoss()
         for reason in [AccountLossReason.dataLost, .dataContradicts] {
             PaykitAccountLoss.shared.reset()
             let loss = AccountLoss(dispatchOrigin: "https://dispatch.example", generation: 1, reason: reason)
@@ -3958,8 +3958,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testAServerThatDoesntKnowTheAccountAnyMoreTellsOfALossToo() async throws {
-        defer { PaykitAccountLoss.shared.reset() }
-        PaykitAccountLoss.shared.reset()
+        try isolateLoss()
         let wallet = FeedWallet()
         wallet.receiveError = WalletError.Permanent(failure: PaykitFakeFailure(code: "dispatch_not_found"))
 
@@ -3969,10 +3968,8 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testNeitherAHealthyAccountNorAnOutageNorAPauseTellsOfALoss() async throws {
-        defer {
-            PaykitAccountLoss.shared.reset()
-            PaykitWalletPause.shared.set(false)
-        }
+        try isolateLoss()
+        defer { PaykitWalletPause.shared.set(false) }
         let offline = WalletError.RetryLater(failure: PaykitFakeFailure(code: "unreachable"))
         let paused = WalletError.Recovery(failure: PaykitFakeFailure(code: "paused"))
         // A read that stops at a pause ends the feed before it would ask, as one another phone took over has nothing to start.
@@ -4017,8 +4014,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     func testALossShowsUntilAReadWorksAgain() async throws {
-        defer { PaykitAccountLoss.shared.reset() }
-        PaykitAccountLoss.shared.reset()
+        try isolateLoss()
         PaykitAccountLoss.shared.found(.lost(Self.loss), at: PaykitAccountLoss.shared.version)
         let offline = FeedWallet()
         offline.receiveError = URLError(.notConnectedToInternet)
@@ -4052,8 +4048,7 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     /// Until then no payment is made by itself, and what was on its way when the loss came is settled, never sent again.
     func testAnAccountThatStartedAgainIsReadAtOnceAndReconcilesAnew() async throws {
-        defer { PaykitAccountLoss.shared.reset() }
-        PaykitAccountLoss.shared.reset()
+        try isolateLoss()
         let wallet = FeedWallet()
         try await whileTheFeedRuns(wallet) {
             try await waitUntil { wallet.count(of: "finish reconciliation") == 1 }
@@ -4119,7 +4114,9 @@ final class PaykitWalletServiceTests: XCTestCase {
         return [request.isPayable, byHand != nil]
     }
 
+    /// First what each reset below removes, so it is put back last.
     private func isolateLoss() throws {
+        snapshotAppDefaults("paykitAccountLossAsked")
         try isolatePaykitStorage()
         PaykitAccountLoss.shared.reset()
         addTeardownBlock { PaykitAccountLoss.shared.reset() }
