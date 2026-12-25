@@ -113,6 +113,29 @@ final class PaykitWalletContactsTests: XCTestCase {
         try await saving.value
     }
 
+    /// It could note the contact in a file that a wipe removed meanwhile.
+    func testAWalletThatClosesWaitsForAContactBeingSaved() async throws {
+        let wallet = ListsWallet()
+        let (contacts, contact) = try (contacts(wallet), key(3))
+        let keeping = expectation(description: "The contact is being kept")
+        await wallet.holdNextKeep { keeping.fulfill() }
+        let saving = Task { try await contacts.saveContact(publicKey: contact.publicKey) }
+        await fulfillment(of: [keeping], timeout: 5)
+
+        let isKept = OSAllocatedUnfairLock(initialState: false)
+        let closing = Task {
+            await PaykitWalletService.drain(contacts: contacts)
+            return isKept.withLock { $0 }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        isKept.withLock { $0 = true }
+        await wallet.releaseKeep()
+
+        let waited = await closing.value
+        XCTAssertTrue(waited)
+        try await saving.value
+    }
+
     func testSaveKeepsThePeerThenUnblocksOnlyADeniedOne() async throws {
         let denied = try key(1)
         let other = try key(2)
