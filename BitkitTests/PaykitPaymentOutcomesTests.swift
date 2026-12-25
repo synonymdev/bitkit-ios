@@ -258,6 +258,32 @@ final class PaykitPaymentOutcomesTests: XCTestCase {
         XCTAssertEqual(notices.notices, [.paidAutomatically(counterparty: payee, sats: 1500)])
     }
 
+    /// The restore itself tells nothing, and a payment to a contact has no request that could.
+    func testAPaymentARestoreBroughtBackIsLeftToItsRequestToTell() async throws {
+        let raw = try BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "05", count: 32))
+        let payee = try BitkitCore.pubkyPublicKeyToBytes(value: BitkitCore.normalizePubkyPublicKey(value: raw))
+        let cases: [(isRestored: Bool, requestHash: Data?, told: [PaykitAppOutcomeEffects.Notice])] = [
+            (true, Data([1]), []), (true, nil, [.needsCheck]), (false, Data([1]), [.needsCheck]),
+        ]
+
+        for (isRestored, requestHash, told) in cases {
+            let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json"))
+            let notices = NoticeRecorder()
+            let effects = PaykitAppOutcomeEffects(checks: checks, linkContact: { _, _ in }, notify: { notices.record($0) })
+            let payment = PaymentEntry(
+                attemptId: "a1", attempt: PaykitFakeDoubtfulAttempt("a1"), obligation: Data([1]), payee: payee, requestHash: requestHash,
+                period: nil, allowance: nil, amount: PaykitBitcoin.amount(sats: 1500), endpoint: PaykitBitcoin.lightningBolt11,
+                stage: .finished, commitPending: false, restored: isRestored, paidByMethod: false, recordHeld: false, paid: nil, rate: nil,
+                receipt: nil
+            )
+
+            try await effects.apply(.uncertain(attemptId: "a1"), payment: payment, attempt: nil, isShown: false)
+
+            XCTAssertEqual(notices.notices, told, "restored \(isRestored), request \(requestHash != nil)")
+            XCTAssertEqual(checks.all().map(\.requestHash), [requestHash], "The request shows the check either way")
+        }
+    }
+
     func testAnUnreadableChecksFileIsNeverWrittenOver() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

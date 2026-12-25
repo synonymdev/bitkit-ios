@@ -39,8 +39,12 @@ final class FeeEstimatesManager: ObservableObject {
     func getEstimates(refresh: Bool = false) async -> FeeRates? {
         if refresh, let prepared {
             self.prepared = nil
-            if now().timeIntervalSince(prepared.at) < Self.preparedLifetime, let rates = await prepared.rates.value {
-                return rates
+            if now().timeIntervalSince(prepared.at) < Self.preparedLifetime {
+                let rates = await prepared.rates.value
+                // One that took this long to fail ran into its time limit, which asking again would only wait for once more
+                if rates != nil || now().timeIntervalSince(prepared.at) >= Self.preparedLifetime {
+                    return rates
+                }
             }
         }
         return await load(refresh: refresh)

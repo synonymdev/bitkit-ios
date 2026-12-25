@@ -9,6 +9,8 @@ final class FeeEstimatesManagerTests: XCTestCase {
     private var fetches: [Bool] = []
     private var failures = 0
     private var fetchDelay = Duration.zero
+    /// How long, in seconds, a fetch takes by the manager's clock.
+    private var fetchTime: TimeInterval = 0
     private var date = Date(timeIntervalSince1970: 1_800_000_000)
 
     private lazy var manager = FeeEstimatesManager(
@@ -16,6 +18,7 @@ final class FeeEstimatesManagerTests: XCTestCase {
             fetches.append(refresh)
             let count = UInt32(fetches.count)
             try await Task.sleep(for: fetchDelay)
+            date += fetchTime
             if failures > 0 {
                 failures -= 1
                 throw FetchError()
@@ -73,5 +76,20 @@ final class FeeEstimatesManagerTests: XCTestCase {
         let failed = await manager.getEstimates(refresh: true)
         XCTAssertNil(failed, "The kept rates are read then")
         XCTAssertEqual(fetches, [true, true, true, true])
+    }
+
+    /// Asking a server that doesn't answer once more would only wait for its time limit twice.
+    func testPreparedRatesThatRanIntoTheirTimeLimitAreNotAskedForAgain() async {
+        failures = 1
+        fetchDelay = .milliseconds(50)
+        fetchTime = 30
+        manager.prepareRefresh()
+
+        let rates = await manager.getEstimates(refresh: true)
+        XCTAssertNil(rates, "The kept rates are read then")
+        XCTAssertEqual(fetches, [true])
+
+        let next = await manager.getEstimates(refresh: true)
+        XCTAssertEqual(next?.mid, 2, "A later refresh asks again")
     }
 }
