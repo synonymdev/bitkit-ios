@@ -31,6 +31,8 @@ struct PaykitSend {
     var attempts: OnchainSendAttemptService = .shared
     var effects = PaykitAppOutcomeEffects.live
     var rails: PaykitPaymentRails = PaykitLivePaymentRails.shared
+    /// Whether the USDT wallet lists a transfer of the quote with this ID.
+    var isUsdtListed: @MainActor (String) -> Bool = { id in BackupService.shared.usdtWallet?.transfers.contains { $0.id == id } == true }
 
     /// The reviewed `sats` at the endpoint the review showed, which was asked for exactly that amount.
     func plan(rail: PaykitMethodAttempt.Rail, sats: UInt64, destination: PaykitDestination?) throws -> PaykitPaymentPlan {
@@ -95,8 +97,13 @@ struct PaykitSend {
                 try await host.payContact(context.publicKey, plan: plan)
             }
         } catch {
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown()) else { throw CancellationError() }
-            throw error
+            if let refused = usdtRefusal(error, of: plan) {
+                payment = refused
+            } else if PaykitRequestsError.isQuietEnd(error, isShown: isShown()) {
+                throw CancellationError()
+            } else {
+                throw error
+            }
         }
         if case let .refused(code) = payment.result, isDestinationChanged(code) {
             guard isShown() else { throw CancellationError() }
@@ -113,6 +120,18 @@ struct PaykitSend {
             await effects.notify(notice)
         }
         return payment
+    }
+
+    /// Paykit can throw why it refused a payment instead of returning it. For USDT, whose review stays open on any error, both end
+    /// the same when Bitkit has words for the reason. Nil for every other error, and once the wallet lists the transfer.
+    private func usdtRefusal(_ error: Error, of plan: PaykitPaymentPlan) -> PaykitPayment? {
+        guard let quoteId = plan.usdtQuoteId, !isUsdtListed(quoteId),
+              let result = (error as? WalletError).flatMap(PaykitWalletRequests.refusal)
+        else { return nil }
+        if case let .refused(code) = result, PaymentRequestObstacle(refusal: code) == .refused, !isDestinationChanged(code) {
+            return nil
+        }
+        return PaykitPayment(result: result, attempt: nil)
     }
 
     /// Pays the reviewed USDT `quote`. Throws only when nothing was sent: why, or `CancellationError` once `isShown` says that
