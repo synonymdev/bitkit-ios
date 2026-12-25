@@ -236,8 +236,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     static let notAdmittedCode = "dispatch_not_admitted"
     private static let cancelledCode = "cancelled"
     private static let expiredCode = "deadline_passed"
-    /// Refusals of a request that has ended, as on another device or at its payee, or that Paykit has no more.
-    private static let endedCodes: Set = [cancelledCode, "rejected", "already_paid", expiredCode, "not_found"]
+    /// Refusals of a request that is no longer available: canceled or declined, as on another device or at its payee, or one that
+    /// Paykit has no more.
+    static let unavailableCodes: Set = [cancelledCode, "rejected", "not_found"]
+    /// Those of a request that has ended, which also one does that was paid or expired.
+    private static let endedCodes = unavailableCodes.union(["already_paid", expiredCode])
     /// Paykit's codes for a credit it can't tell to be safe, which only a shop operator should confirm.
     private static let unconfirmedCreditCodes: Set = ["maybe_credited", "settlement_bucket_full"]
 

@@ -195,7 +195,7 @@ struct PaykitSend {
     private func isDestinationChanged(_ code: String) -> Bool {
         let isRequest = context.incomingPaymentRequest != nil
         return ["destination_changed", "public_endpoint_changed", "conflict"].contains(code)
-            || (isRequest ? ["cancelled", "rejected", "not_found"] : ["no_destination", "no_private_lists"]).contains(code)
+            || (isRequest ? PaykitWalletRequests.unavailableCodes : ["no_destination", "no_private_lists"]).contains(code)
     }
 
     /// The mining fee the payment takes, when it sent nothing because that is more than the user reviewed.
