@@ -4237,9 +4237,32 @@ final class PaykitWalletServiceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(wallet.count(of: "resume allowance"), 0)
 
+            // The feed pauses after a read that failed.
+            let receives = wallet.receives
+            wallet.receiveError = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+            wallet.endWait()
+            try await waitUntil { wallet.receives > receives }
+
             wallet.endReconcile()
             try await waitUntil("at once") { wallet.count(of: "resume allowance") == 1 }
             XCTAssertTrue(PaykitAccountLoss.shared.isReconciled(since: 2))
+        }
+    }
+
+    func testTheReconciliationSinceTheLossWaitsNoLongerThanAPaymentScreenIsOpen() async throws {
+        try isolateLoss()
+        PaykitStoreBackups.shared.isPayScreenOpen = true
+        let wallet = walletSinceLoss()
+        wallet.holdsReconcile = false
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            // The first wait ends at once, for the request.
+            try await waitUntil { wallet.receives == 2 }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.count(of: "reconcile"), 0)
+
+            PaykitStoreBackups.shared.isPayScreenOpen = false
+            try await waitUntil("at once") { PaykitAccountLoss.shared.isReconciled(since: 2) }
+            XCTAssertEqual(wallet.receives, 2)
         }
     }
 
