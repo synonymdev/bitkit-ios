@@ -46,8 +46,17 @@ final class PaykitWalletContactsTests: XCTestCase {
             calls.append(.keep(peer))
         }
 
+        private var removalError: Error?
+
+        func set(removalError: Error) {
+            self.removalError = removalError
+        }
+
         func removeKeptPeer(peer: Data) async throws {
             calls.append(.removeKept(peer))
+            if let removalError {
+                throw removalError
+            }
         }
 
         func removeReply(peer: Data) async throws {
@@ -56,6 +65,9 @@ final class PaykitWalletContactsTests: XCTestCase {
 
         func block(peer: Data) async throws {
             calls.append(.block(peer))
+            if let removalError {
+                throw removalError
+            }
         }
 
         private var unblockError: Error?
@@ -111,6 +123,56 @@ final class PaykitWalletContactsTests: XCTestCase {
         let calls = await wallet.calls
         XCTAssertTrue(calls.contains(.keep(contact.bytes)))
         try await saving.value
+    }
+
+    /// It could note the contact in a file that a wipe removed meanwhile.
+    func testAWalletThatClosesWaitsForAContactBeingSaved() async throws {
+        let wallet = ListsWallet()
+        let (contacts, contact) = try (contacts(wallet), key(3))
+        let keeping = expectation(description: "The contact is being kept")
+        await wallet.holdNextKeep { keeping.fulfill() }
+        let saving = Task { try await contacts.saveContact(publicKey: contact.publicKey) }
+        await fulfillment(of: [keeping], timeout: 5)
+
+        let isKept = OSAllocatedUnfairLock(initialState: false)
+        let closing = Task {
+            await PaykitWalletService.drain(contacts: contacts)
+            return isKept.withLock { $0 }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        isKept.withLock { $0 = true }
+        await wallet.releaseKeep()
+
+        let waited = await closing.value
+        XCTAssertTrue(waited)
+        try await saving.value
+    }
+
+    /// Paykit may have removed them all the same, and a second removal finds nothing left to remove.
+    func testARemovalWithoutAnAnswerIsNotedAndARefusedOneIsNot() async throws {
+        let (removed, blocked) = try (key(1), key(2))
+        let wallet = FakeWallet(peers: [removed, blocked].map { AllowedPeer(pubky: $0.bytes, kept: true, reply: nil) })
+        let gone = OSAllocatedUnfairLock(initialState: [Data]())
+        let contacts = PaykitWalletContacts(
+            wallet: { wallet }, subscriptionEnds: { _ in [] }, contactGone: { peer in gone.withLock { $0.append(peer) } }
+        )
+        func removeBoth(failing error: WalletError) async {
+            await wallet.set(removalError: error)
+            do {
+                try await contacts.removeContact(publicKey: removed.publicKey)
+                XCTFail("The removal failed")
+            } catch {}
+            do {
+                try await contacts.blockContact(publicKey: blocked.publicKey, evenIfSaved: { true }, isStillCurrent: { true })
+                XCTFail("The block failed")
+            } catch {}
+        }
+
+        await removeBoth(failing: .RetryLater(failure: PaykitFakeFailure(code: "transport_offline")))
+        XCTAssertEqual(gone.withLock { $0 }, [])
+
+        await removeBoth(failing: .OutcomeUnknown(failure: PaykitFakeFailure(code: "transport_no_answer")))
+        XCTAssertEqual(gone.withLock { $0 }, [removed.bytes, blocked.bytes])
     }
 
     func testSaveKeepsThePeerThenUnblocksOnlyADeniedOne() async throws {

@@ -2018,6 +2018,7 @@ final class SparkManager: ChannelFreeLightningRail {
             else { return }
             if !SparkCrossChain.mayHaveDelivered(payment) {
                 UsdtSendAttempts.shared.release(crossChainSendID)
+                crossChainSendID = nil
             }
             // Its outcome was unknown when it was sent, so the next payment to its recipient is held once, unless it failed.
             if current.isOutcomeSeen != true, SparkCrossChain.mayHaveDelivered(payment) {
@@ -2036,6 +2037,7 @@ final class SparkManager: ChannelFreeLightningRail {
             Logger.info("Closed a cross-chain send Spark never listed", context: "SparkManager")
             Self.pendingCrossChainSend = nil
             UsdtSendAttempts.shared.release(crossChainSendID)
+            crossChainSendID = nil
         case .wait:
             break
         }
