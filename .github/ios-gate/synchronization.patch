@@ -103,11 +103,38 @@ index ba2bdba..6637a34 100644
 
  /**
 diff --git a/test/helpers/gate-actions.ts b/test/helpers/gate-actions.ts
-index cc15972..777fee0 100644
+index cc15972..ff26aab 100644
 --- a/test/helpers/gate-actions.ts
 +++ b/test/helpers/gate-actions.ts
-@@ -154,17 +154,19 @@ export async function rejectGateContinue(toast: string) {
-   await tapAndExpect({ id: 'ContinueAmount' }, { appeared: [{ id: toast }] });
+@@ -128,15 +128,14 @@ export async function enterGateAmount(amountSats: number, toast?: string) {
+   const digits = String(amountSats);
+   for (let index = 0; index < digits.length; index++) {
+     const lastRejected = Boolean(toast) && index === digits.length - 1;
+     const accepted = digits.slice(0, lastRejected ? index : index + 1);
+-    await tapAndExpect(
+-      { id: `N${digits[index]}` },
+-      {
+-        ...(lastRejected ? { appeared: [{ id: toast! }] } : {}),
+-        all: [{ textWithin: { id: 'SendNumberField', text: formatSats(Number(accepted)) } }],
+-      }
+-    );
++    const target = { id: `N${digits[index]}` };
++    const outcome: Outcome = {
++      ...(lastRejected ? { appeared: [{ id: toast! }] } : {}),
++      all: [{ textWithin: { id: 'SendNumberField', text: formatSats(Number(accepted)) } }],
++    };
++    await tapWithFeedback(target, outcome);
+   }
+   if (toast) await waitAndExpect({ all: [{ hidden: { id: toast } }] });
+ }
+
+@@ -150,21 +149,25 @@ export async function confirmGateAction(outcome: Outcome) {
+   } else await confirm();
+ }
+
+ export async function rejectGateContinue(toast: string) {
+-  await tapAndExpect({ id: 'ContinueAmount' }, { appeared: [{ id: toast }] });
++  await tapWithFeedback({ id: 'ContinueAmount' }, { appeared: [{ id: toast }] });
    await waitAndExpect({ all: [{ hidden: { id: toast } }] });
  }
 
@@ -115,13 +142,16 @@ index cc15972..777fee0 100644
  export async function authenticateGateLnurl() {
 -  const target = { id: 'LnurlAuthContinue' };
 -  const outcome = { appeared: [{ text: 'Signed In' }], timeout: 30_000 };
+-  if (!driver.isIOS) {
 +  await tapForTransientFeedback('LnurlAuthContinue', 'Signed In');
 +}
 +
 +export async function tapForTransientFeedback(id: string, text: string) {
-+  const target = { id };
-+  const outcome = { appeared: [{ text }], timeout: 30_000 };
-   if (!driver.isIOS) {
++  await tapWithFeedback({ id }, { appeared: [{ text }], timeout: 30_000 });
++}
++
++async function tapWithFeedback(target: { id: string }, outcome: Outcome) {
++  if (!driver.isIOS || !outcome.appeared?.length) {
      await tapAndExpect(target, outcome);
      return;
    }
@@ -130,6 +160,75 @@ index cc15972..777fee0 100644
    await withIosTransientFeedback(() => tapAndExpect(target, outcome));
  }
 
+diff --git a/test/helpers/setup.ts b/test/helpers/setup.ts
+index d746c46..610020f 100644
+--- a/test/helpers/setup.ts
++++ b/test/helpers/setup.ts
+@@ -67,9 +67,9 @@ async function installAppGrantingPermissions(appPath: string) {
+
+ /**
+  * Uninstalls and reinstalls the app (like Detox `launchApp({ delete: true })`)
+  */
+-export async function reinstallApp() {
++export async function reinstallApp({ fixedRegtestFees = false } = {}) {
+   console.info('→ Reinstalling app...');
+   const appId = getAppId();
+   const appPath = getAppPath();
+
+@@ -77,9 +77,17 @@ export async function reinstallApp() {
+   await driver.removeApp(appId);
+   resetBootedIOSKeychain();
+   await installAppGrantingPermissions(appPath);
+   grantIOSCameraPermission(appId);
+-  await driver.activateApp(appId);
++  if (driver.isIOS && fixedRegtestFees) {
++    await driver.execute('mobile: launchApp', {
++      bundleId: appId,
++      arguments: ['-devOverrideFeeEstimates', 'YES'],
++      environment: { E2E_LOCAL_HOST: process.env.E2E_LOCAL_HOST ?? '127.0.0.1' },
++    });
++  } else {
++    await driver.activateApp(appId);
++  }
+ }
+
+ export function getRnAppPath(): string {
+   const appFileName = driver.isIOS ? 'bitkit_rn_regtest_ios.app' : 'bitkit_rn_regtest.apk';
+diff --git a/test/specs/boost.e2e.ts b/test/specs/boost.e2e.ts
+index 69b56e5..768799f 100644
+--- a/test/specs/boost.e2e.ts
++++ b/test/specs/boost.e2e.ts
+@@ -31,9 +31,9 @@ describe('@boost @ios_gate - Boost', () => {
+     electrum?.stop();
+   });
+
+   beforeEach(async () => {
+-    await reinstallApp();
++    await reinstallApp({ fixedRegtestFees: true });
+     await completeOnboarding();
+   });
+
+   ciIt('@boost_1 - Can do CPFP', async () => {
+@@ -54,8 +54,9 @@ describe('@boost @ios_gate - Boost', () => {
+
+     // boost
+     await tapAndExpect({ id: 'BoostButton' }, { all: [{ visible: { id: 'CPFPBoost' } }] });
+     await elementById('CPFPBoost').waitForDisplayed();
++    await waitAndExpect({ all: [{ enabled: { id: 'CustomFeeButton', value: true } }] });
+     await tap('CustomFeeButton');
+     await tap('Plus');
+     await tap('Minus');
+     await tap('RecommendedFeeButton');
+@@ -173,8 +174,9 @@ describe('@boost @ios_gate - Boost', () => {
+
+     // boost
+     await tapAndExpect({ id: 'BoostButton' }, { all: [{ visible: { id: 'RBFBoost' } }] });
+     await elementById('RBFBoost').waitForDisplayed();
++    await waitAndExpect({ all: [{ enabled: { id: 'CustomFeeButton', value: true } }] });
+     await tap('CustomFeeButton');
+     await tap('Plus');
+     await tap('Minus');
+     await tap('RecommendedFeeButton');
 diff --git a/test/specs/lnurl.e2e.ts b/test/specs/lnurl.e2e.ts
 index bcd2553..03f0c0f 100644
 --- a/test/specs/lnurl.e2e.ts
@@ -209,7 +308,7 @@ index bcd2553..03f0c0f 100644
            'ActivitySpending',
            spendingBalanceLabelSats(Number(balanceMsats / 1000n))
 diff --git a/test/specs/send.e2e.ts b/test/specs/send.e2e.ts
-index 90b04eb..0fc5bf4 100644
+index 90b04eb..bfa246b 100644
 --- a/test/specs/send.e2e.ts
 +++ b/test/specs/send.e2e.ts
 @@ -3,8 +3,9 @@ import {
@@ -232,7 +331,24 @@ index 90b04eb..0fc5bf4 100644
    sleep,
    swipeFullScreen,
    multiTap,
-@@ -129,9 +131,9 @@ describe('@send - Send', () => {
+@@ -48,8 +50,16 @@ import { ensureLocalFunds, getBitcoinRpc, mineBlocks } from '../helpers/regtest'
+ import { openSettings } from '../helpers/navigation';
+
+ describe('@send - Send', () => {
+   let electrum: { waitForSync: any; stop: any };
++  let previousMotion: { waitForIdleTimeout: number; animationCoolOffTimeout: number } | undefined;
++
++  afterEach(async () => {
++    if (previousMotion) {
++      await driver.updateSettings(previousMotion);
++      previousMotion = undefined;
++    }
++  });
+
+   before(async () => {
+     await ensureLocalFunds();
+     electrum = await initElectrum();
+@@ -129,9 +139,9 @@ describe('@send - Send', () => {
        await sleep(1000);
        receive = await getReceiveAddress('lightning');
      }
@@ -243,7 +359,25 @@ index 90b04eb..0fc5bf4 100644
      // const dec = await lnd.decodePayReq({ payReq: receive });
      // console.info(JSON.stringify(dec, null, 2));
      const response = await lnd.sendPaymentSync({ paymentRequest: receive, amt: '10000' });
-@@ -303,13 +305,11 @@ describe('@send - Send', () => {
+@@ -144,8 +154,17 @@ describe('@send - Send', () => {
+     const totalBalance = await elementByIdWithin('TotalBalance-primary', 'MoneyText');
+     await expect(totalBalance).toHaveText('110 000'); // 100k onchain + 10k lightning
+     await expectSpendingBalanceText('10 000');
+
++    if (driver.isIOS) {
++      const { waitForIdleTimeout, animationCoolOffTimeout } = await driver.getSettings();
++      if (typeof waitForIdleTimeout !== 'number' || typeof animationCoolOffTimeout !== 'number') {
++        throw new Error('Cannot restore XCUITest motion settings');
++      }
++      previousMotion = { waitForIdleTimeout, animationCoolOffTimeout };
++      await driver.updateSettings({ waitForIdleTimeout: 0.3, animationCoolOffTimeout: 0 });
++    }
++
+     // try to send amount over balance and verify you cannot continue
+     console.info('Trying to send ln amount over balance...');
+     const { paymentRequest: invoice0 } = await lnd.addInvoice({});
+     console.info({ invoice0 });
+@@ -303,13 +322,11 @@ describe('@send - Send', () => {
 
      await enterGateAddress(unified5, { acceptCameraPermission: false });
      // max amount (lightning)
@@ -258,7 +392,7 @@ index 90b04eb..0fc5bf4 100644
      // max amount (onchain)
      await selectSendFundingSource('Savings');
      await tap('AvailableAmount');
-@@ -379,9 +379,9 @@ describe('@send - Send', () => {
+@@ -379,9 +396,9 @@ describe('@send - Send', () => {
      while (spendingSats < aboveCapSats + 2_000) {
        await mineBlocks(1);
        await electrum?.waitForSync();
@@ -269,7 +403,7 @@ index 90b04eb..0fc5bf4 100644
        if (funding.paymentError) throw new Error(`Lightning top-up failed: ${funding.paymentError}`);
        await acknowledgeReceivedPayment();
        spendingSats += 10_000;
-@@ -454,9 +454,9 @@ describe('@send - Send', () => {
+@@ -454,9 +471,9 @@ describe('@send - Send', () => {
        await sleep(1000);
        receive = await getReceiveAddress('lightning');
      }
