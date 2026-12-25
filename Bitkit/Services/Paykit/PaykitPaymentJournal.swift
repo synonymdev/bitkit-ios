@@ -276,13 +276,18 @@ final class PaykitMethodJournal: @unchecked Sendable {
         return try attempts().allSatisfy { !Self.isSameHash($0.paymentHash, hash) || ($0.lightningSendOrder ?? 0) <= order }
     }
 
-    /// Saves `attempt` unless one with its ID is saved already; returns the saved one.
-    func begin(_ attempt: PaykitMethodAttempt) throws -> (attempt: PaykitMethodAttempt, isNew: Bool) {
+    /// Saves `attempt` unless one with its ID is saved already; returns the saved one. Saves none, and throws
+    /// `PaykitRailCancellation.Stopped`, once its wallet closed: a payment can outlast its wallet, and the journal be the next
+    /// one's by then.
+    func begin(
+        _ attempt: PaykitMethodAttempt, isWalletOpen: () -> Bool = { true }
+    ) throws -> (attempt: PaykitMethodAttempt, isNew: Bool) {
         let begun = try lock.withLock {
             var attempts = try store.load()
             if let saved = attempts.first(where: { $0.attemptId == attempt.attemptId }) {
                 return (attempt: saved, isNew: false)
             }
+            guard isWalletOpen() else { throw PaykitRailCancellation.Stopped() }
             attempts.append(attempt)
             try store.save(attempts)
             return (attempt: attempt, isNew: true)

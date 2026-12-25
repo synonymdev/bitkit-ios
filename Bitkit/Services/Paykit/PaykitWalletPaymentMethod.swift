@@ -641,9 +641,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         fresh.tags = plan?.tags
         fresh.signedTransaction = plan?.signedTransaction
         fresh.isOnchainSendAsked = rail == .onchain ? false : nil
-        if plan != nil {
-            rails.began(attemptId: payment.attemptId)
-        }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
         defer {
@@ -651,12 +648,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 endPaying(payment.attemptId)
             }
         }
-        let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
-        do {
-            begun = try journal.begin(fresh)
-        } catch {
-            throw MethodError.NotSubmitted(reason: "journal unavailable")
-        }
+        let begun = try begin(fresh, paysPlan: plan != nil)
         guard begun.isNew else {
             // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
             endPaying(payment.attemptId)
@@ -674,6 +666,23 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
             case .usdt: throw MethodError.NotSubmitted(reason: "unsupported endpoint")
             }
         }
+    }
+
+    /// Saves the attempt while the wallet is open. The staged plan counts as begun only from then on: a payment whose attempt
+    /// isn't saved sends nothing, so it mustn't read as one that may have gone out.
+    private func begin(_ fresh: PaykitMethodAttempt, paysPlan: Bool) throws -> (attempt: PaykitMethodAttempt, isNew: Bool) {
+        let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
+        do {
+            begun = try journal.begin(fresh, isWalletOpen: isWalletOpen)
+        } catch {
+            throw MethodError.NotSubmitted(
+                reason: PaykitRailCancellation.stoppedBeforeDispatch(error) ? "cancelled" : "journal unavailable"
+            )
+        }
+        if paysPlan {
+            rails.began(attemptId: fresh.attemptId)
+        }
+        return begun
     }
 
     /// Runs a payment that is handed over only while `request` can be paid and the wallet is open.
@@ -835,7 +844,6 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
         )
         if plan?.usdtUnits == units {
             fresh.paysFor = plan?.paysFor
-            rails.began(attemptId: payment.attemptId)
         }
         beginPaying(payment.attemptId)
         var isMarkedPaying = true
@@ -844,12 +852,7 @@ final class PaykitWalletPaymentMethod: PaymentMethod, @unchecked Sendable {
                 endPaying(payment.attemptId)
             }
         }
-        let begun: (attempt: PaykitMethodAttempt, isNew: Bool)
-        do {
-            begun = try journal.begin(fresh)
-        } catch {
-            throw MethodError.NotSubmitted(reason: "journal unavailable")
-        }
+        let begun = try begin(fresh, paysPlan: plan?.usdtUnits == units)
         guard begun.isNew else {
             // This call sends nothing, so its own mark mustn't keep an attempt that never sent open.
             endPaying(payment.attemptId)

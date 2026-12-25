@@ -1041,9 +1041,9 @@ final class PaykitLivePaymentRails: PaykitPaymentRails, @unchecked Sendable {
 
     private func persist(_ attemptId: String, _ send: PaykitRailOnchainSend) throws {
         do {
-            try sends.save(attemptId, send)
+            try sends.save(attemptId, send, isWalletOpen: PaykitRailCancellation.isWalletOpen)
         } catch {
-            throw PaykitRailError.notSent("send record unavailable")
+            throw PaykitRailError.notSent(PaykitRailCancellation.stoppedBeforeDispatch(error) ? "cancelled" : "send record unavailable")
         }
     }
 }
@@ -1155,10 +1155,13 @@ final class PaykitRailOnchainSends: @unchecked Sendable {
         }
     }
 
-    /// Refuses to write over a record it can't read, which would drop every other attempt's send.
-    func save(_ attemptId: String, _ send: PaykitRailOnchainSend) throws {
+    /// Refuses to write over a record it can't read, which would drop every other attempt's send. Saves nothing, and throws
+    /// `PaykitRailCancellation.Stopped`, once the payment's wallet closed: a send can outlast it, and the record be the next
+    /// wallet's by then.
+    func save(_ attemptId: String, _ send: PaykitRailOnchainSend, isWalletOpen: () -> Bool = { true }) throws {
         try lock.withLock {
             var sends = try load()
+            guard isWalletOpen() else { throw PaykitRailCancellation.Stopped() }
             sends[attemptId] = send
             try store(sends)
         }

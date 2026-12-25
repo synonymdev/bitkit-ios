@@ -1767,6 +1767,34 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
         XCTAssertEqual(outcome, .paid(proofJson: PaykitBitcoin.Proof.lightning(preimage: preimage).json, paidAtMs: 42))
     }
 
+    /// By then the journal can be the next wallet's.
+    func testAPaymentWhoseWalletClosedBeforeItBeganIsNeitherSavedNorTakenAsBegun() async {
+        let usdt = FakeUsdt()
+        rails.setHash(preimageHash, for: "lnbcrt1")
+        rails.onchainResult = .success(txid)
+        let bitcoin = PaykitBitcoin.amount(sats: 1500)
+        let payments: [(plan: PaykitPaymentPlan, endpoint: String, payload: String, amount: Amount)] = [
+            (PaykitPaymentPlan(rail: .lightning, amountSats: 1500), PaykitBitcoin.lightningBolt11, "lnbcrt1", bitcoin),
+            (PaykitPaymentPlan(rail: .onchain, amountSats: 1500, satsPerVbyte: 3, savingsFeeCapSats: 500), p2wpkh, address, bitcoin),
+            (.usdt(units: 1_000_000, feeCap: 20), PaykitUsdt.identifier, usdtAddress, PaykitUsdt.amount(units: 1_000_000)),
+        ]
+        for (plan, endpoint, payload, amount) in payments {
+            rails.plan = plan
+            let subject = PaykitWalletPaymentMethod(rails: rails, usdt: usdt, journal: journal, now: { 1000 }, isWalletOpen: { false })
+
+            let refusal = await methodError {
+                try await subject.pay(payment: MethodPayment(
+                    endpoint: endpoint, payload: payload, amount: amount, attemptId: "attempt-1", paymentReference: nil
+                ))
+            }
+
+            XCTAssertEqual(refusal, .NotSubmitted(reason: "cancelled"), endpoint)
+            XCTAssertEqual(store.history, [], endpoint)
+            XCTAssertEqual(rails.begun, [], "\(endpoint): it can't have gone out, so it doesn't read as pending")
+        }
+        XCTAssertEqual(rails.lightningSends.count + rails.onchainSends.count + usdt.sent.count, 0)
+    }
+
     func testAnUnansweredLightningSendIsUnknownAndStaysOpenUntilItSettles() async throws {
         rails.setHash(preimageHash, for: "lnbcrt1")
         rails.lightningSendError = Unanswered()
@@ -3594,6 +3622,7 @@ final class PaykitWalletPaymentMethodTests: XCTestCase {
             XCTAssertEqual(error as? MethodError, .Unknown(reason: "journal unavailable"))
         }
         XCTAssertTrue(rails.lightningSends.isEmpty)
+        XCTAssertEqual(rails.begun, [])
     }
 
     func testJournalFileRoundTripsItsAttempts() throws {

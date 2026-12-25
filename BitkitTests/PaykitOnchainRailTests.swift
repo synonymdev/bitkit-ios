@@ -88,13 +88,39 @@ final class PaykitOnchainRailTests: XCTestCase {
 
     func testAPaymentThatEndsWhileItsBroadcastIsQueuedIsNotMade() async {
         for end in PaykitPaymentEnd.allCases {
-            await end.afterOneCheck {
+            await end.afterOneCheck(isRecorded: true) {
                 await assertNotSent("cancelled") { _ = try await self.send(PaykitSavingsChoice(coins: [self.coin])) }
             }
 
             XCTAssertEqual(node.broadcasts, 0, "\(end)")
             XCTAssertEqual(journal.snapshot().count, 0, "\(end): it holds back no later payment")
         }
+    }
+
+    /// By then the record can be the next wallet's.
+    func testASendWhoseWalletClosedIsNotRecorded() async throws {
+        let swaps = FakeSwaps(address: address, sats: 1500, sends: sends)
+        let sends: [(String, () async throws -> String)] = [
+            ("savings", { try await self.send(PaykitSavingsChoice(coins: [self.coin])) }),
+            ("signed", { try await self.broadcast(.paying([(self.address, 1500)])) }),
+            ("swap", { try await self.swap(swaps) }),
+        ]
+        for (name, send) in sends {
+            await PaykitRailCancellation.$isWalletOpen.withValue({ false }) {
+                await assertNotSent("cancelled", isRecorded: false) { _ = try await send() }
+            }
+            XCTAssertNil(defaults.object(forKey: PaykitRailOnchainSends.key), name)
+        }
+        XCTAssertEqual(node.broadcasts, 0)
+        XCTAssertTrue(chain.broadcasts.isEmpty)
+        XCTAssertEqual(swaps.steps, [])
+
+        await PaykitPaymentEnd.walletCloses.afterOneCheck {
+            await assertNotSent("cancelled", isRecorded: false) { _ = try await self.swap(swaps) }
+        }
+        XCTAssertEqual(swaps.steps, ["quote", "commit"], "It closed before the swap's hold invoice was paid")
+        let status = try await rails(swaps).onchainSend(attemptId: "attempt-1")
+        XCTAssertEqual(status, .unsent)
     }
 
     func testNothingLeavesSavingsWhileAnEarlierPaymentIsOpen() async throws {
@@ -1052,7 +1078,7 @@ final class PaykitOnchainRailTests: XCTestCase {
         XCTAssertEqual(crashed, .unsent, "The transaction is noted right before it is broadcast")
 
         for end in PaykitPaymentEnd.allCases {
-            await end.afterOneCheck {
+            await end.afterOneCheck(isRecorded: true) {
                 await assertNotSent("cancelled") { _ = try await self.broadcast(signed) }
             }
             XCTAssertTrue(chain.broadcasts.isEmpty, "\(end)")
