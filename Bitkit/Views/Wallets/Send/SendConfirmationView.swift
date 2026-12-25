@@ -1184,7 +1184,7 @@ struct SendConfirmationView: View {
             return
         }
 
-        if try await showEarlierSendIfRepeat() {
+        if try await showEarlierSendIfRepeat(of: reviewedGeneration) {
             return
         }
 
@@ -1224,6 +1224,7 @@ struct SendConfirmationView: View {
         if settings.requirePinForPayments && settings.pinEnabled {
             if settings.useBiometrics && BiometricAuth.isAvailable {
                 let result = await BiometricAuth.authenticate()
+                try app.ensurePaysReviewed(of: reviewedGeneration)
                 switch result {
                 case .success:
                     break
@@ -1261,6 +1262,7 @@ struct SendConfirmationView: View {
             } else {
                 nil
             }
+            try app.ensurePaysReviewed(of: reviewedGeneration)
             if Self.mustReviewCurrentFeeBeforeSigning(
                 reviewedRetainedTx: reviewedRetainedTx, rebroadcastTx: rebroadcastTx, consentedToNewSignature: consentedToNewSignature
             ) {
@@ -1356,7 +1358,7 @@ struct SendConfirmationView: View {
         return .uncertain
     }
 
-    private func showEarlierSendIfRepeat() async throws -> Bool {
+    private func showEarlierSendIfRepeat(of reviewedGeneration: UUID) async throws -> Bool {
         // A contact's payment keeps its request, proof and route steps, so only a plain invoice is decided here.
         guard app.selectedWalletToPayFrom == .lightning, app.contactPaymentContext == nil, app.paykitSwapRoute == nil,
               app.paykitRoute?.serviceLeg == nil, let invoice = app.scannedLightningInvoice else { return false }
@@ -1372,6 +1374,7 @@ struct SendConfirmationView: View {
         }
         // Leaving Confirm or a changed payment while reading stops this swipe.
         guard !visit.isLeft, swipedPayment == swipe else { throw CancellationError() }
+        try app.ensurePaysReviewed(of: reviewedGeneration)
         do {
             guard let earlierSentSats = try Self.earlierLightningSendSats(earlierSend, bolt11: invoice.bolt11) else { return false }
             Logger.info("Showed the earlier send of '\(paymentHash)' for paying it again", context: "SendConfirmationView")
