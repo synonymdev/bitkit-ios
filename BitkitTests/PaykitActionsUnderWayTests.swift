@@ -167,6 +167,26 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         }
     }
 
+    func testOnlyAnOpenSheetAsksAboutNotifications() async throws {
+        let allowance = try allowance()
+        for isOpen in [true, false] {
+            var asked = 0
+            let (sheets, window) = try showSheet(.allowanceReview(allowance)) { asked += 1 }
+            defer { hide(window) }
+            try await Task.sleep(for: .milliseconds(100))
+            if !isOpen {
+                // It still slides out.
+                sheets.hideSheet(reason: "test")
+            }
+
+            try await PaykitActionsUnderWay.shared.run(.accept, on: .allowance(allowance.record)) {}
+            try await Task.sleep(for: .milliseconds(100))
+
+            XCTAssertEqual(asked, isOpen ? 1 : 0)
+            XCTAssertFalse(sheets.isAnySheetOpen)
+        }
+    }
+
     private func allowance() throws -> PaykitAllowance {
         try XCTUnwrap(PaykitAllowance(AllowanceView(
             record: Data([1]), counterparty: PaykitTestIdentity.payee, role: .allower, proposedHere: false,
@@ -174,10 +194,12 @@ final class PaykitActionsUnderWayTests: XCTestCase {
         )))
     }
 
-    private func showSheet(_ route: SubscriptionSheetItem.Route) throws -> (SheetViewModel, UIWindow) {
+    private func showSheet(
+        _ route: SubscriptionSheetItem.Route, askAboutNotifications: @escaping () -> Void = {}
+    ) throws -> (SheetViewModel, UIWindow) {
         let sheets = SheetViewModel()
         sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: route))
-        let sheet = try SubscriptionSheet(config: XCTUnwrap(sheets.subscriptionSheetItem))
+        let sheet = try SubscriptionSheet(config: XCTUnwrap(sheets.subscriptionSheetItem), askAboutNotifications: askAboutNotifications)
             .environmentObject(AppViewModel())
             .environmentObject(sheets)
             .environmentObject(ContactsManager())

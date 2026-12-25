@@ -728,6 +728,7 @@ struct SubscriptionSheet: View {
     @Environment(PaymentRequestsModel.self) private var paymentRequests
 
     let config: SubscriptionSheetItem
+    private let askAboutNotifications: () -> Void
 
     @State private var route: SubscriptionSheetItem.Route
     @State private var previousRoute: SubscriptionSheetItem.Route?
@@ -742,8 +743,12 @@ struct SubscriptionSheet: View {
     @State private var selectedCreationTarget: PaykitPaymentRequestTarget?
     @State private var proposalSend: PaykitRequestSend?
 
-    init(config: SubscriptionSheetItem) {
+    init(
+        config: SubscriptionSheetItem,
+        askAboutNotifications: @escaping () -> Void = { PushNotificationManager.shared.requestPermissionIfUndecided() }
+    ) {
         self.config = config
+        self.askAboutNotifications = askAboutNotifications
         _route = State(initialValue: config.route)
         _previousRoute = State(initialValue: nil)
     }
@@ -775,7 +780,12 @@ struct SubscriptionSheet: View {
                     selectedTarget: $selectedCreationTarget,
                     proposalSend: $proposalSend,
                     onBack: { route = .create },
-                    onSent: { route = .proposalSent($0) }
+                    onSent: { subscription in
+                        // It is sent all the same once the user left.
+                        guard isOpen else { return }
+                        askAboutNotifications()
+                        route = .proposalSent(subscription)
+                    }
                 )
             case let .proposalSent(subscription):
                 SubscriptionProposalSentView(subscription: subscription)
@@ -825,14 +835,19 @@ struct SubscriptionSheet: View {
             // Its own acceptance goes on to say so.
             guard asks(route, for: done), !isAccepting, !isAnswered else { return }
             isAnswered = true
-            if case .allowance = done.subject, done.action == .accept {
-                PushNotificationManager.shared.requestPermissionIfUndecided()
+            if isOpen, case .allowance = done.subject, done.action == .accept {
+                askAboutNotifications()
             }
             close(reason: "What it asks for went through")
         }
         .onReceive(PaykitWalletAllowances.changedPublisher) {
             Task { await allowances.load() }
         }
+    }
+
+    /// Whether the user is still in this sheet, which can be sliding out.
+    private var isOpen: Bool {
+        sheets.activeSheetConfiguration?.presentationID == config.presentationID
     }
 
     /// Whether `done` is what `route` asks the user for, also while they read its details.
@@ -891,9 +906,7 @@ struct SubscriptionSheet: View {
         guard !isAccepting else { throw CancellationError() }
         isAccepting = true
         defer { isAccepting = false }
-        guard case let .sent(due) = try await model.accept(subscription),
-              sheets.activeSheetConfiguration?.presentationID == config.presentationID
-        else {
+        guard case let .sent(due) = try await model.accept(subscription), isOpen else {
             // The user left, or nothing says yet that the subscription runs, so its proposal stays in the list.
             close(reason: "Subscription acceptance kept")
             return
