@@ -43,6 +43,22 @@ final class UsdtSendFailureTests: XCTestCase {
         XCTAssertEqual(failure.message, RequestFailure.unavailable.errorDescription)
     }
 
+    /// Its own description is `WalletError(<redacted>)`.
+    func testAPaykitErrorWithoutWordsIsShownAsAFailedConnection() {
+        let failure = PaykitFakeFailure(code: "transport")
+        let errors: [WalletError] = [
+            .NotSent(failure: failure), .Permanent(failure: failure), .RetryLater(failure: failure), .NeedsUser(failure: failure),
+            .OutcomeUnknown(failure: failure), .Recovery(failure: failure), .Storage(failure: .Unknown), .NotJoined,
+        ]
+        for error in errors {
+            for status in [nil, UsdtTransferStatus.pending] {
+                let shown = UsdtSendView.submissionFailure(for: error, transferStatus: status)
+                XCTAssertEqual(shown.title, t("common__error"))
+                XCTAssertEqual(shown.message, t("usdt__error_network"))
+            }
+        }
+    }
+
     func testBackupFailureDoesNotMaskLaterProgressOrTerminalStatus() {
         let failure = UsdtSendView.submissionFailure(for: UsdtError.BackupUnavailable, transferStatus: .pending)
 

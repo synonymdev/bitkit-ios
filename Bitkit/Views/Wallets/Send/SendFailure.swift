@@ -106,7 +106,8 @@ struct SendFailure: View {
         }
         switch context.retryRoute {
         case .confirm:
-            return app.selectedWalletToPayFrom == .lightning ? t("wallet__send_instant_failed") : t("wallet__send_error_tx_failed")
+            let isLightning = !app.paykitUsesUsdt && app.selectedWalletToPayFrom == .lightning
+            return t(isLightning ? "wallet__send_instant_failed" : "wallet__send_error_tx_failed")
         case .amount, .quickpay, .lnurlPayConfirm:
             return t("wallet__send_instant_failed")
         }
@@ -210,12 +211,17 @@ struct SendFailure: View {
         navigation.navigate(.reportIssue(ReportIssuePrefill(message: supportMessage())))
     }
 
+    /// The Bitcoin wallet picked before USDT stays selected.
+    static func paymentMethod(in app: AppViewModel) -> String {
+        app.paykitUsesUsdt ? "usdt" : "\(app.selectedWalletToPayFrom)"
+    }
+
     private func supportMessage() -> String {
         return """
         I need help with a failed send payment.
 
         Failure type: \(context.failureType)
-        Payment method: \(app.selectedWalletToPayFrom)
+        Payment method: \(Self.paymentMethod(in: app))
         Routing cache reset attempted: \(context.routingCacheResetAttempted ? "Yes" : "No")
 
         Payment request: \(context.paymentRequest ?? supportPaymentRequest())

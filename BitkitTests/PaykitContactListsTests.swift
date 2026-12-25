@@ -331,8 +331,9 @@ final class PaykitContactListsTests: XCTestCase {
     private var file: URL!
     private let source = FakeSources()
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        try isolatePaykitStorage()
         file = FileManager.default.temporaryDirectory.appendingPathComponent("contact-lists-\(UUID().uuidString).json")
     }
 

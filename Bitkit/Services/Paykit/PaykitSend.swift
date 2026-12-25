@@ -31,6 +31,8 @@ struct PaykitSend {
     var attempts: OnchainSendAttemptService = .shared
     var effects = PaykitAppOutcomeEffects.live
     var rails: PaykitPaymentRails = PaykitLivePaymentRails.shared
+    /// Whether the USDT wallet lists a transfer of the quote with this ID.
+    var isUsdtListed: @MainActor (String) -> Bool = { id in BackupService.shared.usdtWallet?.transfers.contains { $0.id == id } == true }
 
     /// The reviewed `sats` at the endpoint the review showed, which was asked for exactly that amount.
     func plan(rail: PaykitMethodAttempt.Rail, sats: UInt64, destination: PaykitDestination?) throws -> PaykitPaymentPlan {
@@ -95,8 +97,13 @@ struct PaykitSend {
                 try await host.payContact(context.publicKey, plan: plan)
             }
         } catch {
-            guard !PaykitRequestsError.isQuietEnd(error, isShown: isShown()) else { throw CancellationError() }
-            throw error
+            if let refused = usdtRefusal(error, of: plan) {
+                payment = refused
+            } else if PaykitRequestsError.isQuietEnd(error, isShown: isShown()) {
+                throw CancellationError()
+            } else {
+                throw error
+            }
         }
         if case let .refused(code) = payment.result, isDestinationChanged(code) {
             guard isShown() else { throw CancellationError() }
@@ -115,9 +122,21 @@ struct PaykitSend {
         return payment
     }
 
+    /// Paykit can throw why it refused a payment instead of returning it. For USDT, whose review stays open on any error, both end
+    /// the same when Bitkit has words for the reason. Nil for every other error, and once the wallet lists the transfer.
+    private func usdtRefusal(_ error: Error, of plan: PaykitPaymentPlan) -> PaykitPayment? {
+        guard let quoteId = plan.usdtQuoteId, !isUsdtListed(quoteId),
+              let result = (error as? WalletError).flatMap(PaykitWalletRequests.refusal)
+        else { return nil }
+        if case let .refused(code) = result, PaymentRequestObstacle(refusal: code) == .refused, !isDestinationChanged(code) {
+            return nil
+        }
+        return PaykitPayment(result: result, attempt: nil)
+    }
+
     /// Pays the reviewed USDT `quote`. Throws only when nothing was sent: why, or `CancellationError` once `isShown` says that
     /// Send doesn't have the payment any more. The review can still be there then, and shows any other payment as submitted.
-    /// One refused as paid before ends in `CancellationError` too, after `onOpen` got the screen that says it.
+    /// One refused as its request is over ends in `CancellationError` too, after `onOpen` got the screen that says why.
     ///
     /// The sheet opening `session` pays once (see `UsdtSendAttempts`): another payment for it is refused as pending, unless the
     /// first one surely sent nothing.
@@ -136,7 +155,10 @@ struct PaykitSend {
             }
             throw error
         }
-        if isPaidBefore(payment) {
+        if isRequestOver(payment) {
+            if !isPaidBefore(payment) {
+                UsdtSendAttempts.shared.release(session.id)
+            }
             if isShown() {
                 await onOpen(route(after: payment))
             }
@@ -149,9 +171,16 @@ struct PaykitSend {
         return payment
     }
 
-    /// Whether Paykit refused `payment` because the request was paid before or may have been, as by another wallet of this
-    /// identity. Nothing was sent, and the review doesn't offer it for another swipe.
-    func isPaidBefore(_ payment: PaykitPayment) -> Bool {
+    /// Whether Paykit refused `payment` because the request expired, ended, or was paid before or may have been. Nothing was
+    /// sent, and the review doesn't offer it for another try.
+    func isRequestOver(_ payment: PaykitPayment) -> Bool {
+        guard !isPaidBefore(payment) else { return true }
+        guard context.incomingPaymentRequest != nil, case let .refused(code) = payment.result else { return false }
+        return PaymentRequestObstacle(refusal: code) == .expired || ["cancelled", "rejected", "not_found"].contains(code)
+    }
+
+    /// As by another wallet of this identity.
+    private func isPaidBefore(_ payment: PaykitPayment) -> Bool {
         switch payment.result {
         case .mayBePaid: true
         case let .refused(code):
