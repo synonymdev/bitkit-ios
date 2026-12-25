@@ -152,7 +152,8 @@ struct SubscriptionsView: View {
     }
 
     private var overview: some View {
-        LazyVStack(alignment: .leading, spacing: 32) {
+        // Not lazy: while something like VoiceOver reads the elements, a lazy stack can lay itself out without end.
+        VStack(alignment: .leading, spacing: 32) {
             metrics
             section(t("subscriptions__proposals"), subscriptions: proposals)
             section(t("subscriptions__active"), subscriptions: active)

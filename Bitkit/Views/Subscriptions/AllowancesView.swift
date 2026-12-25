@@ -25,7 +25,8 @@ struct AllowancesTab: View {
 
     private var list: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
-            LazyVStack(spacing: 12) {
+            // Not lazy: while something like VoiceOver reads the elements, a lazy stack can lay itself out without end.
+            VStack(spacing: 12) {
                 if allowances.isAutomaticPaymentPaused {
                     pausedNotice
                 }
