@@ -21,3 +21,14 @@ diff --git a/scripts/local-backend b/scripts/local-backend
 -      --config /local/ldk-alice.toml --base-url localhost:3536 get-payment-details "$2" |
 +    ldk-server-cli --config "$LOCAL_DIR/ldk-alice.toml" get-payment-details "$2" |
        jq -e '.payment | {amount_msat, direction, status}'
+diff --git a/test/specs/spark.e2e.ts b/test/specs/spark.e2e.ts
+--- a/test/specs/spark.e2e.ts
++++ b/test/specs/spark.e2e.ts
+@@ -382,6 +382,7 @@ describeSpark('Spark on local regtest', () => {
+     );
+     await tap('SpendingConfirmLater');
++    await elementById('GRAB').waitForEnabled({ timeout: 90_000 });
+     await dragOnElement('GRAB', 'right', 0.95);
+
+     const deposit = await waitForSparkChainTransaction(
+       () => sparkChain<SparkTransaction[]>(`/address/${depositAddress}/txs/mempool`),

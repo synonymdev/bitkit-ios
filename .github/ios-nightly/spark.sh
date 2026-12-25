@@ -75,3 +75,5 @@ start lnurl env BREEZ_LNURL_NETWORK=regtest BREEZ_LNURL_SPARK_CONFIG="$LOCAL_DIR
   --ssp-auth-seed="$LNURL_AUTH_SEED" --max-registrations-per-day=0
 start funder "$scripts/funder.sh"
 "$scripts/ready.sh"
+curl -fsS --max-time 5 "$SPARK_LOCAL_CHAIN_URL/v1/fees/recommended" |
+  jq -e '[.fastestFee, .halfHourFee, .hourFee, .economyFee, .minimumFee] | all(. == 1)'
