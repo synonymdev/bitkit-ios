@@ -1131,6 +1131,39 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         }
     }
 
+    func testAPaymentFromSpendingWaitsForItsRouteAndFee() async throws {
+        requirePinForPayments()
+        let wallet = ControlledSendWallet(operation: .fee)
+        wallet.spendableOnchainBalanceSats = 0
+        wallet.totalLightningSats = 100_000
+        let app = AppViewModel()
+        let setup = SendConfirmationTestSetup()
+        let router = HeldRouter()
+        let window = try hostSavingsRequest(app: app, wallet: wallet, setup: setup, firstPayment: firstPayment(), router: router.route)
+        defer { close(window) }
+        let endpoint = PaykitEndpoint(methodId: "btc-regtest-p2wpkh", value: realAddress)
+        app.paykitRoute = PaykitRouteUi(endpoints: [endpoint], offersSparkLeg: true)
+        setup.isPending = false
+        await waitUntil { router.asks == 1 }
+        XCTAssertEqual(router.asks, 1)
+        XCTAssertEqual(app.selectedWalletToPayFrom, .lightning)
+
+        // The review is prepared again while the first answer is still to come.
+        setup.isPending = true
+        try await Task.sleep(for: .milliseconds(100))
+        setup.isPending = false
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(setup.pinChecks.isEmpty, "There is no way to pay and no fee to approve yet")
+
+        router.answer(.success(.service(leg: ServiceRouteLeg(
+            service: SparkManager.routeService, endpoint: endpoint, delivered: .sats(2500), debit: .sats(2800), atomicity: "trusted",
+            validUntilUnix: UInt64(Date().timeIntervalSince1970) + 600
+        ))))
+        await waitUntil { !setup.pinChecks.isEmpty }
+        XCTAssertEqual(setup.pinChecks, [false])
+        XCTAssertEqual(app.paykitRoute?.totalFeeSat, 300)
+    }
+
     func testAFirstPaymentThatPaysAnLnurlFromTheStartIsLeftToTheLnurlsScreen() async throws {
         requirePinForPayments()
         let wallet = ControlledSendWallet(operation: .fee)
@@ -1707,6 +1740,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
         biometrics: PaymentBiometrics = PaymentBiometrics(),
         onDestinationChanged: @escaping (ContactPaymentContext) async -> Void = { _ in },
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         ownsSend: @escaping () -> Bool = { true }
     ) -> UIWindow {
         let (app, sheets) = (app ?? AppViewModel(), sheets ?? SheetViewModel())
@@ -1722,7 +1756,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         return host(
             app: app, wallet: wallet, sheets: sheets, path: path ?? Binding(get: { shownPath }, set: { shownPath = $0 }), setup: setup,
             isSubmittingPayment: isSubmittingPayment, hwSend: hwSend, firstPayment: firstPayment, paykit: paykit,
-            biometrics: biometrics, onDestinationChanged: onDestinationChanged, ownsSend: ownsSend
+            biometrics: biometrics, onDestinationChanged: onDestinationChanged, router: router, ownsSend: ownsSend
         )
     }
 
@@ -1748,6 +1782,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
         paykit: PaykitRequestsHost = PaykitWalletRequests.shared,
         biometrics: PaymentBiometrics = PaymentBiometrics(),
         onDestinationChanged: @escaping (ContactPaymentContext) async -> Void = { _ in },
+        router: @escaping PaykitRouteService.Router = PaykitRouteService.router,
         ownsSend: @escaping () -> Bool = { true }
     ) -> UIWindow {
         // Confirm waits for a wallet that still starts.
@@ -1780,6 +1815,7 @@ final class SendConfirmationLifecycleTests: XCTestCase {
                 paykit: paykit,
                 biometrics: biometrics,
                 onDestinationChanged: onDestinationChanged,
+                router: router,
                 ownsSend: ownsSend
             )
         }

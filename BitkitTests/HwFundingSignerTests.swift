@@ -852,6 +852,61 @@ final class HwFundingSignerTests: XCTestCase {
         XCTAssertNil(unreadable)
     }
 
+    func testARetainedSendComparesAddressesAsEverywhere() async throws {
+        let legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+        for (address, other, isSame) in [("bc1qtest", "BC1QTEST", true), (legacy, legacy.lowercased(), false)] {
+            let funding = MockHwFunding()
+            let service = HwRetainedSendService.inMemory()
+            let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
+            funding.broadcastError = Failure.unknown
+            await failSend(coordinator, address: address)
+            let reopened = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting(), retainedSends: service)
+
+            for coordinator in [coordinator, reopened] {
+                let isRetained = await coordinator.hasRetainedSend(walletId: "jade:wallet", address: other, sats: 42000)
+                XCTAssertEqual(isRetained, isSame, other)
+                let status = await coordinator.retainedSendStatus(address: other, sats: 42000)
+                XCTAssertEqual(status, isSame ? .retry(funding.signedTx) : .blocking, other)
+            }
+
+            if isSame {
+                funding.broadcastError = nil
+                try await send(coordinator, address: other)
+                assertSingleSignature(funding, broadcasts: 2)
+            }
+        }
+    }
+
+    func testAConsentComparesAddressesAsEverywhere() async {
+        let legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+        for (address, other, isSame) in [("bc1qother", "BC1QOTHER", true), (legacy, legacy.lowercased(), false)] {
+            let funding = MockHwFunding()
+            let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
+            funding.broadcastError = Failure.unknown
+            await failSend(coordinator)
+
+            coordinator.consentToNewSignature(address: address, sats: 42000)
+
+            let status = await coordinator.retainedSendStatus(address: other, sats: 42000)
+            XCTAssertEqual(status, isSame ? .none : .blocking, other)
+        }
+    }
+
+    func testAComposedPreviewComparesAddressesAsEverywhere() async throws {
+        let legacy = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"
+        for (address, other, isSame) in [("bc1qtest", "BC1QTEST", true), (legacy, legacy.lowercased(), false)] {
+            let funding = MockHwFunding()
+            let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
+            let manager = HwWalletManager()
+
+            for address in [address, other] {
+                _ = try await coordinator.preparePreview(manager: manager, address: address, sats: 42000, satsPerVByte: 2)
+            }
+
+            XCTAssertEqual(funding.estimateCalls.count, isSame ? 1 : 2, other)
+        }
+    }
+
     func testRetainedRetrySatsIsNilAfterARefusedRetry() async {
         let funding = MockHwFunding()
         let coordinator = makeCoordinator(walletId: "jade:wallet", funding: funding, connecting: MockHwConnecting())
