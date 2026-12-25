@@ -1,7 +1,8 @@
 diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
+index 8b0f1e7..818bc0f 100644
 --- a/test/helpers/outcome.ts
 +++ b/test/helpers/outcome.ts
-@@ -184,7 +184,10 @@
+@@ -184,7 +184,10 @@ export async function actAndExpect(
              for (const target of outcome.anyVisible ?? []) {
                observed[label(target)] = false;
                observed[label(target)] = await element(target).isDisplayed();
@@ -13,10 +14,63 @@ diff --git a/test/helpers/outcome.ts b/test/helpers/outcome.ts
              }
              let allPassed = true;
              for (const condition of outcome.all ?? []) {
+@@ -362,14 +365,19 @@ export async function typeAndExpect(
+     async () => {
+       const current = elementById(id);
+       await withMoveToSparkIntroRecovery(() => current.waitForDisplayed());
+-      await current.clearValue();
++      const checkBeforeClear = driver.isIOS && verifyClear && id === 'RecipientInput';
++      let cleared = !checkBeforeClear;
++      if (cleared) await current.clearValue();
+       if (verifyClear) {
+         let emptySeen = false;
++        let firstRead = checkBeforeClear;
+         let actual: unknown;
+         await browser.waitUntil(
+           async () => {
+-            const input = elementById(id);
+-            if (!(await input.isDisplayed())) {
++            const input = firstRead ? current : elementById(id);
++            const alreadyVisible = firstRead;
++            firstRead = false;
++            if (!alreadyVisible && !(await input.isDisplayed())) {
+               emptySeen = false;
+               return false;
+             }
+@@ -377,6 +385,10 @@ export async function typeAndExpect(
+             actual = await input.getAttribute(driver.isAndroid ? 'text' : 'value');
+             if (actual !== '' && actual !== null) {
+               emptySeen = false;
++              if (!cleared) {
++                cleared = true;
++                await input.clearValue();
++              }
+               return false;
+             }
+             const stable = emptySeen;
+@@ -399,7 +411,16 @@ export async function typeAndExpect(
+ }
+
+ export async function dismissKeyboardAndExpect() {
+-  await actAndExpect('confirm keyboard input', confirmInputOnKeyboard, {
++  const dismiss = async () => {
++    if (!driver.isIOS) return confirmInputOnKeyboard();
++    if (!(await driver.isKeyboardShown())) return;
++    const key = $(
++      '-ios class chain:**/XCUIElementTypeKeyboard/**/XCUIElementTypeButton[`label IN[c] {"return", "done", "go"} AND visible == 1`]'
++    );
++    if (await key.isDisplayed()) await key.click();
++    else await confirmInputOnKeyboard();
++  };
++  await actAndExpect('confirm keyboard input', dismiss, {
+     all: [{ keyboardShown: false }],
+   });
+ }
 diff --git a/wdio.conf.ts b/wdio.conf.ts
+index e0c3636..f65b8af 100644
 --- a/wdio.conf.ts
 +++ b/wdio.conf.ts
-@@ -113,8 +113,7 @@
+@@ -113,8 +113,7 @@ export const config: WebdriverIO.Config = {
        : {
            platformName: 'iOS',
            'appium:automationName': 'XCUITest',

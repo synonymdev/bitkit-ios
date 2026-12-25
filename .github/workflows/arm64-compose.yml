@@ -192,25 +192,6 @@ jobs:
           path: ${{ runner.temp }}/regtest/bin/electrs
           key: ${{ steps.electrs.outputs.cache-primary-key }}
 
-      - name: Monitor macOS resources every 15 seconds
-        id: monitor
-        run: |
-          mkdir -p "$RUNNER_TEMP/resources"
-          top -l 0 -s 15 -n 15 -o cpu -stats pid,command,cpu,mem \
-            > "$RUNNER_TEMP/resources/top.log" 2>&1 < /dev/null &
-          echo "top_pid=$!" >> "$GITHUB_OUTPUT"
-          (
-            set +e
-            while true; do
-              date -u '+%Y-%m-%dT%H:%M:%SZ'
-              sysctl vm.swapusage kern.memorystatus_vm_pressure_level
-              vm_stat
-              ps -axo pid,pcpu,rss,comm | awk 'NR == 1 || /bitcoind|electrs|lnd$|Simulator|simulator|launchd_sim|SpringBoard|WebDriverAgent|Bitkit|firmware-emu|node$/'
-              sleep 15
-            done
-          ) > "$RUNNER_TEMP/resources/host.log" 2>&1 < /dev/null &
-          echo "host_pid=$!" >> "$GITHUB_OUTPUT"
-
       - name: Start Bitkit regtest and check Electrum, LND credentials and wallet balance
         id: backend
         timeout-minutes: 25
@@ -288,17 +269,23 @@ jobs:
           ./ci_run_ios.sh --mochaOpts.grep '@ios_gate' 2>&1 | tee "$RUNNER_TEMP/ios-gate.log"
           grep -E '(^|[^0-9])13 passing ' "$RUNNER_TEMP/ios-gate.log"
 
-      - name: Stop resource monitoring
-        if: always() && steps.monitor.outcome == 'success'
-        env:
-          TOP_PID: ${{ steps.monitor.outputs.top_pid }}
-          HOST_PID: ${{ steps.monitor.outputs.host_pid }}
+      - name: Capture macOS resources on failure
+        if: failure()
+        timeout-minutes: 1
+        continue-on-error: true
         run: |
-          kill "$TOP_PID" "$HOST_PID" 2>/dev/null || true
-          tail -n 50 "$RUNNER_TEMP/resources/host.log"
+          mkdir -p "$RUNNER_TEMP/resources"
+          {
+            date -u
+            df -h
+            sysctl vm.swapusage kern.memorystatus_vm_pressure_level || true
+            vm_stat
+            ps -axo pid,pcpu,rss,comm
+          } | tee "$RUNNER_TEMP/resources/host.log"
+          top -l 2 -s 1 -n 15 -o cpu -stats pid,command,cpu,mem > "$RUNNER_TEMP/resources/top.log"
 
-      - name: Upload resource samples
-        if: always() && steps.monitor.outcome == 'success'
+      - name: Upload failure snapshot
+        if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: hosted-arm64-resources
@@ -319,8 +306,6 @@ jobs:
         run: |
           tail -50 "$RUNNER_TEMP/native-trezor/"*.log || true
           tail -n 30 "$RUNNER_TEMP/regtest/logs/"*.log || true
-          df -h
-          vm_stat
 
       - name: Stop native Trezor
         if: always() && steps.gate.outcome != 'skipped'
