@@ -4121,6 +4121,8 @@ final class PaykitWalletServiceTests: XCTestCase {
 
     private func isolateLoss() throws {
         try isolatePaykitStorage()
+        // No reconciliation runs while a pay screen is open, and a test before can leave one open.
+        PaykitStoreBackups.shared.isPayScreenOpen = false
         PaykitAccountLoss.shared.reset()
         addTeardownBlock { PaykitAccountLoss.shared.reset() }
     }
