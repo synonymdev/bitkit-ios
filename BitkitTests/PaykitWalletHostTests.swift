@@ -4416,6 +4416,18 @@ final class PaykitWalletServiceTests: XCTestCase {
         }
     }
 
+    func testAReadAskedForWhileNoFeedRanIsTheFirstOfTheNextFeed() async throws {
+        PaykitWalletService.readFeedNow()
+        let wallet = FeedWallet()
+
+        try await whileTheFeedRuns(wallet) {
+            try await waitUntil { wallet.receives == 1 }
+            try await Task.sleep(for: .milliseconds(300))
+
+            XCTAssertEqual(wallet.receives, 1)
+        }
+    }
+
     /// A stopped node can't say whether the public invoice was paid, so that is asked for once it runs.
     func testAStartedNodeBringsThePublicEndpointsUpToDateWithoutAReadOfTheFeed() async throws {
         let wallet = FeedWallet()

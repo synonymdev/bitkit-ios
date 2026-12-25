@@ -1513,6 +1513,8 @@ final class PaykitWalletService: Sendable {
     ) async {
         await withTaskGroup(of: Void.self) { beside in
             if !PaykitWalletPause.shared.stands {
+                // Its first read brings what was asked for while no feed ran.
+                feedWaker.reset()
                 let reads = lastReads.start()
                 let publishable = publications.start()
                 let firstRead = AsyncStream<Void>.makeStream()

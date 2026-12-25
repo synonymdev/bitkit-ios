@@ -68,7 +68,9 @@ final class PaykitActionsUnderWay {
         wentThrough.send((action, subject))
         guard await isListed(answer) else {
             // The read that the call had asked for can have begun before `sentAt`, and the next one comes up to a minute later.
-            readFeed()
+            if underWay[subject]?.id == started.id {
+                readFeed()
+            }
             return answer
         }
         if end(started, on: subject) {
