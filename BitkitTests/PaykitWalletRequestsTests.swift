@@ -235,6 +235,11 @@ final class PaykitWalletRequestsTests: XCTestCase {
             PaykitWalletReads.shared.expire()
         }
 
+        /// As `changesUntold(requests:)`, for a subscription.
+        func changesUntold(recurring: [RecurringRequest]) {
+            self.recurring = recurring
+        }
+
         private var heldRecurring: [CheckedContinuation<Void, Never>]?
 
         /// The recurring requests read from now on wait until `releaseRecurring`.
@@ -6438,6 +6443,34 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let calls = await wallet.periodCalls
         XCTAssertEqual(calls.count, 2, "Each Pay asks Paykit once")
         XCTAssertTrue(calls.allSatisfy(\.call.options.confirmedRefusals.isEmpty))
+    }
+
+    /// As when the payee's cancellation is judged only with the payment.
+    func testASubscriptionCanceledBeforeItsFirstPaymentIsRefusedItAndIsntActiveAnyMore() async throws {
+        let payee = try key(3).bytes
+        let start = Date().paykitMs - dayMs / 2
+        await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: start)])
+        let host = host()
+        let checks = PaykitPaymentChecks(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let model = await PaymentRequestsModel(host: host, checks: checks, isWalletPaused: { false })
+        await model.load()
+        let listed = await model.incoming
+        let due = try XCTUnwrap(listed.first)
+        let isPayable = await model.obstacle(toPaying: due.id) == nil
+        XCTAssertTrue(isPayable)
+        await wallet.set(payResult: PaymentResult(
+            decision: .error(error: .Permanent(failure: PaykitFakeFailure(code: "cancelled"))), publicFailures: []
+        ))
+        let cancelled = recurring(status: .cancelled, payee: payee, startsAt: start)
+        await wallet.set(beforePaying: { [wallet] in await wallet?.changesUntold(recurring: [cancelled]) })
+
+        let result = try await host.pay(due, plan: lightningPlan).result
+
+        XCTAssertEqual(result, .refused(code: "cancelled"))
+        let subscriptions = try await host.subscriptions()
+        XCTAssertEqual(subscriptions.map { $0.isActive(at: Date()) }, [false])
+        await model.load()
+        guard case .unavailable = await model.obstacle(toPaying: due.id) else { return XCTFail("The payment can be made again") }
     }
 
     func testAPeriodsPaymentThatHadBegunIsKeptAsPendingWhateverTheErrorSays() async throws {

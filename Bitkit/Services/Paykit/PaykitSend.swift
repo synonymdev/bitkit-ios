@@ -87,7 +87,7 @@ struct PaykitSend {
 
     /// Pays `plan`. `isShown` tells whether the screen that pays is still there to show the end; without it the app says it
     /// instead. Throws only when nothing was sent, and `PaykitDestinationChanged` when that is because the payee's details are
-    /// others than those reviewed.
+    /// others than those reviewed, or the request ended.
     func result(of plan: PaykitPaymentPlan, isShown: () -> Bool) async throws -> PaykitPayment {
         let payment: PaykitPayment
         do {
@@ -136,7 +136,7 @@ struct PaykitSend {
 
     /// Pays the reviewed USDT `quote`. Throws only when nothing was sent: why, or `CancellationError` once `isShown` says that
     /// Send doesn't have the payment any more. The review can still be there then, and shows any other payment as submitted.
-    /// One refused as its request is over ends in `CancellationError` too, after `onOpen` got the screen that says why.
+    /// One refused as its request expired or was paid ends in `CancellationError` too, after `onOpen` got the screen that says why.
     ///
     /// The sheet opening `session` pays once (see `UsdtSendAttempts`): another payment for it is refused as pending, unless the
     /// first one surely sent nothing.
@@ -171,12 +171,12 @@ struct PaykitSend {
         return payment
     }
 
-    /// Whether Paykit refused `payment` because the request expired, ended, or was paid before or may have been. Nothing was
-    /// sent, and the review doesn't offer it for another try.
+    /// Whether Paykit refused `payment` because the request expired, or was paid before or may have been. Nothing was sent, and the
+    /// review doesn't offer it for another try.
     func isRequestOver(_ payment: PaykitPayment) -> Bool {
         guard !isPaidBefore(payment) else { return true }
         guard context.incomingPaymentRequest != nil, case let .refused(code) = payment.result else { return false }
-        return PaymentRequestObstacle(refusal: code) == .expired || ["cancelled", "rejected", "not_found"].contains(code)
+        return PaymentRequestObstacle(refusal: code) == .expired
     }
 
     /// As by another wallet of this identity.
@@ -191,10 +191,11 @@ struct PaykitSend {
 
     /// Whether the user reviews the payment again, also after its record kept changing until Paykit gave up. A contact that lists
     /// no destination any more, or whose apps send no private lists any more, is asked again too. That finds its public details,
-    /// or says why it can't be paid.
+    /// or says why it can't be paid. So is a request that ended, whose review then closes and says so.
     private func isDestinationChanged(_ code: String) -> Bool {
-        ["destination_changed", "public_endpoint_changed", "conflict"].contains(code)
-            || ["no_destination", "no_private_lists"].contains(code) && context.incomingPaymentRequest == nil
+        let isRequest = context.incomingPaymentRequest != nil
+        return ["destination_changed", "public_endpoint_changed", "conflict"].contains(code)
+            || (isRequest ? ["cancelled", "rejected", "not_found"] : ["no_destination", "no_private_lists"]).contains(code)
     }
 
     /// The mining fee the payment takes, when it sent nothing because that is more than the user reviewed.

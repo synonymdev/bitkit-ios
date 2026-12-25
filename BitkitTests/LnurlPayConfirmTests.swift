@@ -158,6 +158,7 @@ final class LnurlPayConfirmTests: XCTestCase {
         let endings: [(name: String, answer: Result<PaykitPayment, Error>, isScreenGone: Bool)] = [
             ("The wallet closed", .failure(WalletError.Closed), false),
             ("Another payment has the screen", .success(PaykitPayment(result: .refused(code: "destination_changed"), attempt: nil)), true),
+            ("The payee canceled the request", .success(PaykitPayment(result: .refused(code: "cancelled"), attempt: nil)), false),
         ]
         for (name, answer, isScreenGone) in endings {
             let app = AppViewModel()

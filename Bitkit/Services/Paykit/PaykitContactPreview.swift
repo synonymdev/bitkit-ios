@@ -3,7 +3,7 @@ import Foundation
 import Paykit
 
 /// The payee's details are no longer the ones the user reviewed, so Paykit paid nothing. The review is shown again with the
-/// new ones, and only another approval pays.
+/// new ones, and only another approval pays. Also when the request ended meanwhile: its review closes and says so.
 struct PaykitDestinationChanged: Error, Equatable {}
 
 @MainActor
