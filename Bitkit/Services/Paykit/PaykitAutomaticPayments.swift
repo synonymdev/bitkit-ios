@@ -84,6 +84,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     ]
     /// How long a request that waits for that stays out of the user's lists.
     static let hiddenWait: TimeInterval = 60
+    /// How far ahead a contact's clock may be, as Paykit allows for when it tells what they made before a block.
+    private static let clockToleranceMs: UInt64 = 5 * 60 * 1000
 
     private struct Candidate {
         let request: OneTimeRequest
@@ -648,7 +650,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
         let record = allowance.record.hex
         guard !state.stoppedAllowances.contains(record), let start = state.startedAtMs[record] ?? allowance.acceptanceCreatedAtMs
         else { return nil }
-        if let goneAtMs = state.goneAtMs?[allowance.counterparty.hex], start <= goneAtMs {
+        // The acceptance has the time of the contact's clock, also once it was noted as the start.
+        let aheadMs = start == allowance.acceptanceCreatedAtMs ? clockToleranceMs : 0
+        if let goneAtMs = state.goneAtMs?[allowance.counterparty.hex], start <= goneAtMs + aheadMs {
             return nil
         }
         return max(start, state.enabledAtMs)
