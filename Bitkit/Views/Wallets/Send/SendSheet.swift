@@ -2502,7 +2502,7 @@ struct HardwareSendProbe: Equatable {
 
     /// The same send to the same funds, whatever fee rate it was previewed at.
     func isSameSend(as other: HardwareSendProbe) -> Bool {
-        address == other.address && amountSats == other.amountSats && hardwareFunding == other.hardwareFunding
+        OnchainAddress.isSame(address, other.address) && amountSats == other.amountSats && hardwareFunding == other.hardwareFunding
     }
 }
 

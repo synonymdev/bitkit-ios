@@ -118,9 +118,11 @@ final class OnchainActivitySyncTests: XCTestCase {
                 try BitkitCore.isAddressUsed(address: publicAddress)
             }
             let publicAddressUsed = try await utility.isAddressUsed(address: publicAddress)
+            let sameAddressUsed = try await utility.isAddressUsed(address: publicAddress.uppercased())
             let unrelatedAddressUsed = try await utility.isAddressUsed(address: unrelatedAddress)
             XCTAssertFalse(selectedAsActivityAddress)
             XCTAssertTrue(publicAddressUsed)
+            XCTAssertTrue(sameAddressUsed)
             XCTAssertFalse(unrelatedAddressUsed)
         }
     }

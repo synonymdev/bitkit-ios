@@ -213,13 +213,14 @@ actor ReceiveAddressReservationStore {
     private func giveUpUnsentAddresses(reservedIn ceilings: [String: UInt32], orAmong addresses: [String]) {
         guard let unsent = ledger.unsentAddresses, !unsent.isEmpty else { return }
         let isGivenUp = { (entry: PaykitGivenAddress) in
-            guard let address = entry.address, unsent.contains(address) else { return false }
-            return addresses.contains(address) || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
+            guard let address = entry.address, unsent.contains(where: { OnchainAddress.isSame($0, address) }) else { return false }
+            return addresses.contains { OnchainAddress.isSame($0, address) } || ceilings[entry.addressType].map { entry.receiveIndex <= $0 } == true
         }
         let history = ledger.contactAssignmentHistory
         let givenUp = history.values.joined().filter(isGivenUp).compactMap(\.address)
-        ledger.unsentAddresses = unsent.subtracting(givenUp)
-        ledger.unsentRequestAddresses?.subtract(givenUp)
+        let isKept = { (address: String) in !givenUp.contains { OnchainAddress.isSame($0, address) } }
+        ledger.unsentAddresses = unsent.filter(isKept)
+        ledger.unsentRequestAddresses = ledger.unsentRequestAddresses?.filter(isKept)
         givenUp.forEach { requestAddressBackups.removeValue(forKey: $0)?.cancel() }
         ledger.contactAssignmentHistory = history.mapValues { $0.filter { !isGivenUp($0) } }.filter { !$0.value.isEmpty }
     }
@@ -334,7 +335,7 @@ actor ReceiveAddressReservationStore {
         var info = try await derive(addressType, isCurrent)
         try check(started, isCurrent)
         while true {
-            if legacyPublicAddressesSnapshot()?.contains(info.address) == true {
+            if wasPublic(info.address) {
                 reserve(info.index, addressType: addressType)
                 persist()
                 Self.walletBackupDataChangedSubject.send()
@@ -366,7 +367,7 @@ actor ReceiveAddressReservationStore {
         let started = walletEpoch.withLock { $0 }
         let current: @Sendable () -> Bool = { [walletEpoch] in walletEpoch.withLock { $0 } == started && isCurrent() }
         var info = try await nextNonReserved(addressType: addressType, isCurrent: current, derive: operations.derive)
-        while info.address == reusableOnchainAddress {
+        while OnchainAddress.isSame(info.address, reusableOnchainAddress) {
             let previousIndex = info.index
             info = try await nextNonReserved(addressType: addressType, isCurrent: current, derive: operations.derive)
             guard info.index > previousIndex else { throw AppError(message: "Unable to advance reserved payment address", debugMessage: nil) }
@@ -570,8 +571,9 @@ actor ReceiveAddressReservationStore {
     /// backup holds it, that phone counts it among its own, and only a contact who got it there too tells.
     func isHeld(_ address: String, onlyBy contact: String, isBackedUp: Bool) -> Bool {
         guard let contact = PubkyPublicKeyFormat.normalized(contact),
-              let given = ledger.contactAssignmentHistory[contact]?.last(where: { $0.address == address }),
-              legacyPublicAddressesSnapshot()?.contains(address) != true
+              let given = ledger.contactAssignmentHistory[contact]?
+                  .last(where: { $0.address.map { OnchainAddress.isSame($0, address) } == true }),
+              !wasPublic(address)
         else { return false }
         let isAnothersToo = ledger.contactAssignmentHistory.contains { holder, addresses in
             holder != contact && addresses.contains { $0.isSameAddress(as: given) }
@@ -584,7 +586,8 @@ actor ReceiveAddressReservationStore {
     /// as they may have got it whatever becomes of the send.
     func startSending(_ address: String, to contact: String, isBackedUp: Bool) -> Bool {
         guard isHeld(address, onlyBy: contact, isBackedUp: isBackedUp) else { return false }
-        if ledger.unsentAddresses?.remove(address) != nil {
+        if let unsent = ledger.unsentAddresses?.first(where: { OnchainAddress.isSame($0, address) }) {
+            ledger.unsentAddresses?.remove(unsent)
             persist()
         }
         return true
@@ -689,13 +692,18 @@ actor ReceiveAddressReservationStore {
     }
 
     private func canPublish(_ info: LightningService.AddressDerivationInfo, addressType: LDKNode.AddressType) -> Bool {
-        info.address != reusableOnchainAddress && legacyPublicAddressesSnapshot()?.contains(info.address) != true
+        !OnchainAddress.isSame(info.address, reusableOnchainAddress) && !wasPublic(info.address)
             && !isReserved(receiveIndex: info.index, addressType: addressType)
+    }
+
+    /// Whether an earlier version published `address` for everyone.
+    private func wasPublic(_ address: String) -> Bool {
+        legacyPublicAddressesSnapshot()?.contains { OnchainAddress.isSame($0, address) } == true
     }
 
     func isUnavailableForReusableReceive(address: String) async -> Bool {
         guard !address.isEmpty else { return false }
-        if legacyPublicAddressesSnapshot()?.contains(address) == true {
+        if wasPublic(address) {
             return true
         }
 
@@ -706,7 +714,7 @@ actor ReceiveAddressReservationStore {
 
             // An address a contact got is kept as text, so it is compared without being worked out again.
             let given = givenAddresses(ofType: addressTypeString)
-            if given.values.contains(address) {
+            if given.values.contains(where: { OnchainAddress.isSame($0, address) }) {
                 return true
             }
 
@@ -741,7 +749,7 @@ actor ReceiveAddressReservationStore {
     /// a caller cancelled at any point, or an index that can't be resolved, never lets the address count as free.
     private func isReserved(_ address: String, _ addressType: LDKNode.AddressType, _ receiveIndex: UInt32) async -> Bool {
         guard !Task.isCancelled, let resolved = try? await operations.resolve(addressType, receiveIndex) else { return true }
-        return Task.isCancelled || resolved == address
+        return Task.isCancelled || OnchainAddress.isSame(resolved, address)
     }
 
     /// A clear or restore since `started`, a cancelled task or a caller no longer current stops the allocation.

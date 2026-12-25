@@ -787,6 +787,22 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertEqual(held, [false, true, false])
     }
 
+    func testAGivenOrPublishedAddressIsComparedAsEverywhere() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        let addresses = try await giveThree(to: bob, by: store).map { $0.uppercased() }
+        var held = await areHeld(addresses, by: bob, in: store, isBackedUp: true)
+        XCTAssertEqual(held, [true, true, true])
+
+        await store.mergeBackup([:], legacyPublicAddresses: [addresses[2]])
+
+        held = await areHeld(addresses.map { $0.lowercased() }, by: bob, in: store, isBackedUp: true)
+        XCTAssertEqual(held, [true, true, false])
+        for address in addresses {
+            let isUnavailable = await store.isUnavailableForReusableReceive(address: address)
+            XCTAssertTrue(isUnavailable, address)
+        }
+    }
+
     func testABackedUpAddressIsTheContactsAloneUntilTheOtherPhoneGaveItToAnother() async throws {
         let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
         let addresses = try await giveThree(to: bob, by: store)
@@ -856,6 +872,19 @@ final class ReceiveAddressReservationStoreTests: XCTestCase {
         XCTAssertNil(holder)
         let highest = await store.backupSnapshot()
         XCTAssertEqual(highest, ["nativeSegwit": 1], "No address becomes free again")
+    }
+
+    func testAnAddressWhoseListNeverWentOutIsComparedAsEverywhere() async throws {
+        let store = try ReceiveAddressReservationStore(defaults: makeIsolatedDefaults(), operations: AddressWallet().operations)
+        let unsent = try await store.newAddress(for: bob, addressType: .nativeSegwit, isForList: true)
+        let sent = try await store.newAddress(for: bob, addressType: .nativeSegwit, isForList: true)
+        let isSending = await store.startSending(sent.uppercased(), to: bob, isBackedUp: false)
+        XCTAssertTrue(isSending)
+
+        await store.mergeBackup([:], legacyPublicAddresses: [unsent.uppercased(), sent.uppercased()])
+
+        let given = await store.givenAddressesSnapshot()
+        XCTAssertEqual(given, [bob: [PaykitGivenAddress(addressType: "nativeSegwit", receiveIndex: 1, address: sent)]])
     }
 
     private func giveThree(to contact: String, by store: ReceiveAddressReservationStore) async throws -> [String] {

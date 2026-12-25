@@ -254,16 +254,17 @@ final class SparkManager: ChannelFreeLightningRail {
     nonisolated static func firstOf<T: Sendable>(timeout: TimeInterval, _ operation: @escaping @Sendable () async -> T) async -> T? {
         await withCheckedContinuation { continuation in
             let resumed = SparkFirstResume()
+            let timer = Task {
+                try? await Task.sleep(nanoseconds: UInt64(max(0, timeout) * 1_000_000_000))
+                if resumed.claim() {
+                    continuation.resume(returning: nil)
+                }
+            }
             Task {
                 let value = await operation()
                 if resumed.claim() {
                     continuation.resume(returning: value)
-                }
-            }
-            Task {
-                try? await Task.sleep(nanoseconds: UInt64(max(0, timeout) * 1_000_000_000))
-                if resumed.claim() {
-                    continuation.resume(returning: nil)
+                    timer.cancel()
                 }
             }
         }

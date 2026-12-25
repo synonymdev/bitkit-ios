@@ -101,6 +101,24 @@ final class PaykitColdStartRouteTests: XCTestCase {
         XCTAssertNil(app.paykitRoute?.serviceLeg, "A late answer changes nothing")
     }
 
+    func testAChannelThatIsStillOfflineDoesNotStartTheWaitForTheRouterAnew() async {
+        for wasRefused in [false, true] {
+            ToastWindowManager.shared.hideToast()
+            let app = sendingApp()
+            let wallet = wallet(hasUsableChannels: false)
+            let router = HeldRouter()
+
+            let outcome = await SparkManager.firstOf(timeout: 3) {
+                await self.route(app, wallet: { wallet }, wasRefused: wasRefused, timeout: 0.05, router: router.route)
+            }
+
+            XCTAssertEqual(outcome, .refused, "Refused before: \(wasRefused)")
+            XCTAssertEqual(ToastWindowManager.shared.currentToast?.accessibilityIdentifier, wasRefused ? nil : "PaykitRouteNoneToast")
+            XCTAssertEqual(router.asks, 1)
+            router.answer(.failure(CancellationError()))
+        }
+    }
+
     func testARouterThatFailsIsAskedOnceMoreAndThenThePaymentIsRefused() async {
         let app = sendingApp()
         var asks = 0
