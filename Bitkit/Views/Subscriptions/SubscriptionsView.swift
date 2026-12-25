@@ -304,8 +304,9 @@ struct SubscriptionsView: View {
                 }
                 .accessibilityIdentifier("SubscriptionCreate")
             } else if selectedTab == .allowances {
+                // Taken with the list as it is drawn, as it can load again before the tap is handled.
+                let seen = allowances.entries.map(\.record)
                 CustomButton(title: t("subscriptions__allowance_add")) {
-                    let seen = allowances.entries.map(\.record)
                     sheets.showSheet(.subscription, data: SubscriptionSheetItem(route: .allowanceContact, seenAllowances: seen))
                 }
                 .accessibilityIdentifier("AllowanceAdd")

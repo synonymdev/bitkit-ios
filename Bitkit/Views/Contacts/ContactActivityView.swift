@@ -102,7 +102,12 @@ struct ContactActivityView: View {
     private var errorContent: some View {
         VStack(spacing: 16) {
             Spacer()
-            BodyMText(t("contacts__error_loading"))
+            BodyMText(t("wallet__activity_error_load_failed"))
+            CustomButton(title: t("common__retry"), variant: .secondary, size: .small) {
+                reloads += 1
+            }
+            .fixedSize()
+            .accessibilityIdentifier("ContactActivityRetry")
             Spacer()
         }
         .padding(.horizontal, 16)
@@ -168,7 +173,7 @@ struct ContactActivityView: View {
             } else {
                 hasError = false
             }
-            app.toast(type: .error, title: t("contacts__error_loading"), description: error.localizedDescription)
+            app.toast(type: .error, title: t("wallet__activity_error_load_failed"))
         }
     }
 }

@@ -240,8 +240,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     /// Has the requests show what a read of the feed brought, which can end a payment being prepared.
     private let showRead: @Sendable (PaykitAllowancesWallet) async -> Void
-    /// Whether a read of the feed got to its end since the wallet opened.
-    private let wasReadWhole: @Sendable (PaykitAllowancesWallet) -> Bool
+    /// Whether a read of the feed got to its end since the wallet opened, and if given one that began after `since`.
+    private let wasReadWhole: @Sendable (_ wallet: PaykitAllowancesWallet, _ since: ContinuousClock.Instant?) -> Bool
     private let isAway: @Sendable () -> Bool
     private let reads = PaykitWalletReads.shared
     private let lock = NSLock()
@@ -252,6 +252,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private var resumedIn: [Data: UInt64] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
     private var lastShown: (identity: Data?, allowances: [PaykitAllowance]) = (nil, [])
+    /// When a proposal last ended that may have been sent. The wallet can lack it until a read that began later got to the end.
+    private var mayHaveSentAt: ContinuousClock.Instant?
     private let pendingChanges = PaykitPendingWork()
 
     init(
@@ -271,7 +273,9 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard let wallet = wallet as? NativeWallet else { return }
             await PaykitWalletRequests.shared.showRead(of: wallet)
         },
-        wasReadWhole: @escaping @Sendable (PaykitAllowancesWallet) -> Bool = { PaykitWalletRequests.shared.wasReadWhole($0) },
+        wasReadWhole: @escaping @Sendable (_ wallet: PaykitAllowancesWallet, _ since: ContinuousClock.Instant?) -> Bool = {
+            PaykitWalletRequests.shared.wasReadWhole($0, since: $1)
+        },
         isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
         self.isAway = isAway
@@ -356,6 +360,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
         } catch where Self.mayGoOut(error) {
             Logger.warn("An Allowance may have been sent: \(PaykitWalletService.describe(error))", context: Self.context)
+            lock.withLock { mayHaveSentAt = .now }
             _ = try? await wallet.catchUp()
             await showRead(wallet)
             storeChanged()
@@ -380,7 +385,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     /// in again, and then nothing here knows of it until the wallet read its feed.
     private func unseenAllowance(for publicKey: String, besides seen: [Data], _ wallet: PaykitAllowancesWallet) async throws -> Data? {
         var failure: Error?
-        if !wasReadWhole(wallet) {
+        let sentAt = lock.withLock { mayHaveSentAt }
+        if !wasReadWhole(wallet, sentAt) {
             do {
                 var end = PaykitFeedReadEnd.more
                 for _ in 0 ..< PaykitWalletRequests.maxFeedReads where end == .more {
@@ -391,6 +397,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             }
             await showRead(wallet)
         }
+        // Asked before the list is read, which can lack what a read that ends later brings.
+        let wasReadWhole = wasReadWhole(wallet, sentAt)
         let (allowances, isWhole) = try await read(wallet)
         // Also in what came before a read that failed or stopped.
         let unseen = allowances.first {
@@ -402,7 +410,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         if let failure {
             throw failure
         }
-        guard isWhole, wasReadWhole(wallet) else { throw PaykitAllowanceError.unavailable }
+        guard isWhole, wasReadWhole else { throw PaykitAllowanceError.unavailable }
         return nil
     }
 

@@ -339,8 +339,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var reconciliations = 0
     /// The last read of the feed, by the feed itself or right before a payment.
     private var lastRead: FeedRead?
-    /// The wallet whose feed was read to its end since it opened.
+    /// The wallet whose feed was read to its end since it opened, and when the last such read began.
     private weak var readWallet: AnyObject?
+    private var readStart = ContinuousClock.now
     /// How many reads of a wallet's feed are under way.
     private var readsUnderWay: [ObjectIdentifier: Int] = [:]
 
@@ -1863,7 +1864,7 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             lock.withLock { keptCancels.subtract(cancelled) }
         }
         if report.showsWhatWasDone {
-            lock.withLock { readWallet = wallet as AnyObject }
+            lock.withLock { (readWallet, readStart) = (wallet as AnyObject, start) }
         }
         await stopEndedPayments(wallet)
         // Also in a read that leaves more of the feed, as what was kept goes out before it.
@@ -1885,9 +1886,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Whether a read of the feed got to its end since `wallet` opened.
-    func wasReadWhole(_ wallet: Any) -> Bool {
-        lock.withLock { readWallet === wallet as AnyObject }
+    /// Whether a read of the feed got to its end since `wallet` opened, and if given one that began after `since`.
+    func wasReadWhole(_ wallet: Any, since: ContinuousClock.Instant? = nil) -> Bool {
+        lock.withLock { readWallet === wallet as AnyObject && since.map { $0 <= readStart } ?? true }
     }
 
     /// Whether the last read got to the end of the feed. The caller holds `lock`.
@@ -2364,9 +2365,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             // The close of the wallet cancels the pass, but waits for this.
             try await orderWork {
                 let ended = try await keptDeliveries(wallet).compactMapValues { $0.map(Self.status(sending:)) }.filter { $0.value != .sending }
-                try mutateOrders { orders in
-                    for index in orders.indices where orders[index].status == .sending {
-                        orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
+                if !ended.isEmpty {
+                    try mutateOrders { orders in
+                        for index in orders.indices where orders[index].status == .sending {
+                            orders[index].status = orders[index].msgId.flatMap { ended[$0] } ?? .sending
+                        }
                     }
                 }
                 try await followReceipts(wallet)

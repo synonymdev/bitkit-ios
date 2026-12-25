@@ -1624,6 +1624,7 @@
 "wallet__activity_invoice_comment" = "Comentario";
 "wallet__activity_invoice" = "Factura";
 "wallet__activity_all" = "Toda la actividad";
+"wallet__activity_error_load_failed" = "Error al cargar actividad";
 "wallet__activity_tabs__all" = "Todas";
 "wallet__activity_tabs__sent" = "Enviado";
 "wallet__activity_tabs__received" = "Recibido";
