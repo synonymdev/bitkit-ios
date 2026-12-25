@@ -1138,7 +1138,9 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         await host.afterReceive(wallet)
         XCTAssertEqual(storeChanges.withLock { $0 }, 0, "The feed's own news moves its cursor")
 
-        try await asks("propose") { try await host.propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits) }
+        try await asks("propose") {
+            try await host.propose(to: counterparty().publicKey, terms: Self.terms, limits: Self.limits, besides: [Data([1])])
+        }
         try await asks("accept") { try await host.accept(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false)))) }
         try await asks("reject") { try await host.reject(XCTUnwrap(PaykitAllowance(view(1, status: .proposed, proposedHere: false)))) }
         try await asks("end") { try await host.end(XCTUnwrap(PaykitAllowance(view(1)))) }
@@ -1445,7 +1447,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         let (host, payer) = try (host(), counterparty().publicKey)
         let changes: [(name: String, failed: [Bool], make: () async throws -> Void)] = [
             // Its end is looked up in a read of its own.
-            ("propose", [], { try await host.propose(to: payer, terms: Self.terms, limits: Self.limits) }),
+            ("propose", [], { try await host.propose(to: payer, terms: Self.terms, limits: Self.limits, besides: [Data([1])]) }),
             ("accept to pay", [false], { try await host.accept(paying) }),
             ("accept an offer", [false], { try await host.accept(offered) }),
             ("decline", [false], { try await host.reject(paying) }),
