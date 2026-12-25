@@ -154,6 +154,8 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     private weak var reconciled: AnyObject?
     /// Whether a message waits in the feed that may be the answer to an Allowance.
     private var isAnswerDeferred = false
+    /// Whether the last read of the feed left something unsent that Paykit kept, as the removal of a contact.
+    private var keepsBatches = false
     /// Whether the open wallet has them as a contact, by their identity: as it was read once, or changed here since.
     private var isKept: [Data: Bool] = [:]
     private var lastAllowances = PaykitLastListed<Data, AllowanceView>(id: \.record)
@@ -202,11 +204,14 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     /// After each `receive` that reached the end of the feed. It runs beside the feed, which a payment that takes long
     /// would hold up. One pass at a time, and none once another phone took over.
     @discardableResult
-    func afterReceive(_ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, isDeferred: Bool = false) -> Task<Void, Never> {
+    func afterReceive(
+        _ wallet: PaykitAutomaticPaymentsWallet, isReconciled: Bool, isDeferred: Bool = false, keepsBatches: Bool = false
+    ) -> Task<Void, Never> {
         guard !PaykitWalletPause.shared.stands else { return Task {} }
         return lock.withLock {
             reconciled = isReconciled ? wallet as AnyObject : nil
             isAnswerDeferred = isDeferred
+            self.keepsBatches = keepsBatches
             return startPass(wallet)
         }
     }
@@ -556,8 +561,9 @@ final class PaykitAutomaticPayments: @unchecked Sendable {
     }
 
     /// Reads once for each open wallet which of `peers` are its contacts. After a read that fails, their requests wait for the next
-    /// pass.
+    /// pass, and as long as Paykit has something to send again: the wallet has a contact until it sent the removal.
     private func readKept(_ peers: Set<Data>, _ wallet: PaykitAutomaticPaymentsWallet) async -> Bool {
+        guard !lock.withLock({ keepsBatches }) else { return false }
         do {
             let kept = try await Set(wallet.allowList().peers.filter(\.kept).map(\.pubky))
             lock.withLock {

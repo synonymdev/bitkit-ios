@@ -1242,6 +1242,39 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         }
     }
 
+    /// The app ended before the removal was sent, and the next wallet has them as a contact until it is.
+    func testAContactWhoseRemovalWaitsToBeSentIsntPaidAfterARestart() async throws {
+        let contact = try peer()
+        for isRemoved in [true, false] {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            _ = try await service(paying: [allowance()])
+            listedDeleted.withLock { $0 = [contact.bytes] }
+            let service = service()
+            let request = try request()
+            await wallet.set(requests: [request])
+            for _ in 1 ... 2 {
+                await service.afterReceive(wallet, isReconciled: true, keepsBatches: true).value
+            }
+            XCTAssertEqual(payer.payments, [])
+            let covered = await service.covered(among: [request])
+            XCTAssertEqual(covered.waiting, [request.id])
+            var reads = await wallet.allowListReads
+            XCTAssertEqual(reads, 0, "It can't tell yet")
+
+            if isRemoved {
+                await wallet.delete(peer: contact.bytes)
+                await wallet.grantReply(to: contact.bytes)
+            }
+            for _ in 1 ... 2 {
+                await service.afterReceive(wallet, isReconciled: true).value
+            }
+            XCTAssertEqual(payer.payments.map(\.request), isRemoved ? [] : [request.id], "removed: \(isRemoved)")
+            reads = await wallet.allowListReads
+            XCTAssertEqual(reads, 1)
+        }
+    }
+
     func testSomeoneDeletedBeforeARestoreIsntPaid() async throws {
         let contact = try peer()
         listedDeleted.withLock { $0 = [contact.bytes] }

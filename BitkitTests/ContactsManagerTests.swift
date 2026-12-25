@@ -1796,6 +1796,18 @@ final class ContactsManagerTests: XCTestCase {
         try await manager.deleteAllContacts()
         XCTAssertTrue(deleted.contains(bobKey, of: ownerKey))
 
+        await host.failSaves(of: [aliceKey, bobKey])
+        do {
+            try await manager.addContact(publicKey: aliceKey, existingProfile: makeContact(publicKey: aliceKey).profile)
+            XCTFail("The wallet didn't save Alice")
+        } catch {}
+        do {
+            try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
+            XCTFail("The wallet didn't save Bob")
+        } catch {}
+        XCTAssertEqual(deleted.all, [ownerKey: [aliceKey, bobKey].sorted()])
+
+        await host.failSaves(of: [])
         try await manager.addContact(publicKey: aliceKey, existingProfile: makeContact(publicKey: aliceKey).profile)
         try await manager.importContacts(contacts: [makeContact(publicKey: bobKey)])
         XCTAssertFalse(deleted.contains(aliceKey, of: ownerKey))

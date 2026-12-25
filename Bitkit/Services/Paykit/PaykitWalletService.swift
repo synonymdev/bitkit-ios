@@ -1307,6 +1307,7 @@ final class PaykitWalletService: Sendable {
         let isReconciled: Bool
         /// Nothing more waits behind an event the feed stopped at, which could cancel a request.
         let isWhole: Bool
+        let keepsBatches: Bool
     }
 
     /// All that acts on what a read brought and can wait for the network. It runs beside the feed, so neither what a read brought
@@ -1321,7 +1322,9 @@ final class PaykitWalletService: Sendable {
             )
             guard !Task.isCancelled else { return }
             if read.isWhole {
-                PaykitAutomaticPayments.shared.afterReceive(wallet, isReconciled: read.isReconciled, isDeferred: read.end == .deferred)
+                PaykitAutomaticPayments.shared.afterReceive(
+                    wallet, isReconciled: read.isReconciled, isDeferred: read.end == .deferred, keepsBatches: read.keepsBatches
+                )
             }
             await PaykitSubscriptionReminders.refresh { try? await PaykitWalletRequests.shared.subscriptions() }
             guard !Task.isCancelled else { return }
@@ -1554,7 +1557,8 @@ final class PaykitWalletService: Sendable {
                     NotificationCenter.default.post(name: feedReadNotification, object: nil)
                     let isReconciled = reconciledGeneration == report.generation
                     wasRead(FeedRead(
-                        end: end, generation: report.generation, isReconciled: isReconciled, isWhole: step == .waitForMore
+                        end: end, generation: report.generation, isReconciled: isReconciled, isWhole: step == .waitForMore,
+                        keepsBatches: report.keepsBatches
                     ))
                 } else {
                     wasRead(nil)

@@ -74,15 +74,21 @@ extension NativeWallet: PaykitRequestsWallet {
     }
 }
 
-extension PaykitFeedReadEnd {
-    init(_ report: WalletReceiveReport) {
-        let keepsBatches = report.events.contains {
+extension WalletReceiveReport {
+    /// Whether the read couldn't send all that Paykit kept from earlier calls, so what they were to change may still change.
+    var keepsBatches: Bool {
+        events.contains {
             if case .delivery(.keptBatchesWaiting) = $0.data {
                 true
             } else {
                 false
             }
         }
+    }
+}
+
+extension PaykitFeedReadEnd {
+    init(_ report: WalletReceiveReport) {
         let isDeferred = report.events.contains {
             if case .inbox(.protocolDeferred) = $0.data {
                 true
@@ -97,7 +103,7 @@ extension PaykitFeedReadEnd {
             .stopped
         } else if report.more {
             .more
-        } else if report.recordsUnlisted != nil || keepsBatches || report.scopeKeysAwaited || isHeldBack {
+        } else if report.recordsUnlisted != nil || report.keepsBatches || report.scopeKeysAwaited || isHeldBack {
             .incomplete
         } else {
             isDeferred ? .deferred : .complete
