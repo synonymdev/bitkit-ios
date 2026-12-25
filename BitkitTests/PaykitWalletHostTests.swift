@@ -4066,8 +4066,8 @@ final class PaykitWalletServiceTests: XCTestCase {
     }
 
     /// A wallet whose account started again at `generation`, with a request from before that.
-    private func walletSinceLoss(generation: UInt64 = 2) -> FeedWallet {
-        let wallet = FeedWallet()
+    private func walletSinceLoss(generation: UInt64 = 2, allowance: AllowanceView? = nil) -> FeedWallet {
+        let wallet = FeedWallet(allowance: allowance)
         wallet.generation = generation
         wallet.holdsReconcile = true
         wallet.doubt = PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss(generation: generation)))
@@ -4115,6 +4115,29 @@ final class PaykitWalletServiceTests: XCTestCase {
             wallet.endWait()
             try await waitUntil { wallet.receives > receives }
             XCTAssertEqual(wallet.count(of: "reconcile"), 1, "Once for each start of the account")
+        }
+    }
+
+    /// Paykit can answer for good only once it knows what was paid under it.
+    func testAnAllowanceFromBeforeTheLossIsAskedAboutOnlyOnceTheAccountIsReconciled() async throws {
+        try isolateLoss()
+        addTeardownBlock { PaykitWalletAllowances.shared.reset() }
+        let wallet = walletSinceLoss(allowance: AllowanceView(
+            record: Data([1]), counterparty: Data(repeating: 1, count: 32), role: .allower,
+            terms: PaykitWalletAllowances.terms(perPaymentSats: 5000, monthlySats: 50000), status: .accepted, consented: true
+        ))
+        try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
+            try await waitUntil { wallet.count(of: "reconcile") == 1 }
+            let reads = wallet.allowanceReads
+            wallet.endWait()
+            try await waitUntil { wallet.allowanceReads > reads }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(wallet.count(of: "resume allowance"), 0)
+
+            wallet.endReconcile()
+            try await waitUntil { PaykitAccountLoss.shared.isReconciled(since: 2) }
+            wallet.endWait()
+            try await waitUntil { wallet.count(of: "resume allowance") == 1 }
         }
     }
 
@@ -5191,12 +5214,17 @@ private final class FeedWallet: NativeWallet, @unchecked Sendable {
         return Data(repeating: 1, count: 16)
     }
 
+    override func admits(peer _: Data) async throws -> Bool {
+        false
+    }
+
     override func allowances() async throws -> AllowanceList {
         listings.withLock { $0 += 1 }
         return AllowanceList(entries: allowance.map { [$0] } ?? [], leftOut: 0)
     }
 
     override func resumeAllowanceExecutor(record _: Data) async throws {
+        calls.withLock { $0.append("resume allowance") }
         allowanceResumes.fulfill()
         await waitForRelease()
     }
