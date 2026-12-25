@@ -46,7 +46,8 @@ final class PaykitSendPasses: @unchecked Sendable {
     /// Runs a pass when asked for or after a pause, until the task is cancelled. One that takes long, as it waits for a contact who
     /// can't be reached, goes on beside the next, which has what others wait for.
     func run(_ passes: AsyncStream<Start>, _ flush: @escaping @Sendable () async -> Void) async {
-        await withTaskGroup(of: Void.self) { running in
+        // It lasts as long as the feed, so it keeps nothing of a pass that ended.
+        await withDiscardingTaskGroup { running in
             var pause = Self.firstPause
             var timer: Task<Void, Never>?
             defer { timer?.cancel() }
