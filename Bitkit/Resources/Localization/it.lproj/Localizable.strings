@@ -646,6 +646,13 @@
 "other__connection_reconnect_msg" = "Connessione con Electrum persa, tentativo di riconnessione...";
 "other__connection_back_title" = "Connessione Internet ripristinata";
 "other__connection_back_msg" = "Bitkit si è ricollegato correttamente a Internet.";
+"other__contact_restart__nav_title" = "Riavvia i pagamenti ai contatti";
+"other__contact_restart__title" = "Pagamenti ai contatti\n<accent>interrotti</accent>";
+"other__contact_restart__text" = "Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Riavvia per pagare di nuovo i contatti e ricevere richieste. I pagamenti automatici restano disattivati finché non li riprendi.";
+"other__contact_restart__text_ring" = "Il server delle tue richieste di pagamento ha perso dei dati. Il tuo denaro, i tuoi contatti e la tua cronologia sono al sicuro. Pubky Ring gestisce il tuo pubky: aprilo lì e tocca “Set up again”.";
+"other__contact_restart__continue" = "Riavvia";
+"other__contact_restart__open_ring" = "Apri Pubky Ring";
+"other__contact_restart__success" = "I pagamenti ai contatti funzionano di nuovo";
 "other__high_balance__nav_title" = "Saldo Elevato";
 "other__high_balance__title" = "Saldo\n<accent>elevato</accent>";
 "other__high_balance__text" = "<accent>Il saldo del tuo portafoglio supera $ 500.</accent>\nPer la tua sicurezza, valuta la possibilità di spostare parte dei tuoi risparmi su un portafoglio offline.";
@@ -1781,6 +1788,7 @@
 "wallet__payment_request_status_paid" = "Pagata";
 "wallet__payment_request_contact" = "Contatto";
 "wallet__payment_request_held_after_restore" = "Potrebbe essere stata annullata dopo il tuo backup.";
+"wallet__payment_request_before_loss" = "Questa richiesta potrebbe essere già stata pagata o annullata. Controlla prima di pagare.";
 "wallet__payment_request_refused" = "Questa richiesta non può essere pagata in questo momento. Non è stato inviato nulla.";
 "wallet__payment_request_identity_unconfirmed" = "I dati di questo contatto non possono essere verificati al momento. Non è stato inviato nulla. Riprova più tardi.";
 "wallet__payment_request_needs_check" = "Questo pagamento potrebbe essere già stato effettuato.";
@@ -1850,6 +1858,7 @@
 "subscriptions__retry_payment" = "Riprova Pagamento";
 "subscriptions__renews_date" = "Si rinnova il {date}";
 "subscriptions__payment_methods" = "Metodi di pagamento";
+"subscriptions__payment_before_loss" = "Questo pagamento potrebbe essere già stato effettuato, o l'abbonamento annullato. Potrebbero essere già stati effettuati anche pagamenti successivi. Se paghi, l'abbonamento continua come prima.";
 "subscriptions__review_and_subscribe" = "Controlla e Abbonati";
 "subscriptions__status" = "Stato";
 "subscriptions__subscribed" = "Abbonato";
@@ -2143,7 +2152,7 @@
 "subscriptions__allowances_empty_headline" = "Imposta\n<accent>i plafond</accent>";
 "subscriptions__allowances_paused_description" = "I dati dei tuoi budget sono più vecchi di quelli che questo wallet ha già usato. Le richieste chiederanno la tua approvazione finché non riprendi.";
 "subscriptions__allowances_paused_ended_description" = "Potresti aver terminato alcuni budget dopo questo backup. Controlla l'elenco prima di riprendere.";
-"subscriptions__allowances_paused_restore_description" = "Questo wallet è stato ripristinato da un backup. Le richieste chiederanno la tua approvazione finché non riprendi.";
+"subscriptions__allowances_paused_restore_description" = "Le richieste chiederanno la tua approvazione finché non riprendi.";
 "subscriptions__allowances_paused_resume" = "Riprendi";
 "subscriptions__allowances_paused_title" = "Pagamenti automatici in pausa";
 "subscriptions__phone_paused_title" = "Pagamenti in pausa su questo telefono";
@@ -2173,6 +2182,7 @@
 "subscriptions__allowance_status_expired" = "Scaduto";
 "subscriptions__allowance_status_declined" = "Rifiutato";
 "subscriptions__allowance_status_conflicted" = "Richiede attenzione";
+"subscriptions__allowance_needs_new_one" = "Bitkit non può più pagare con questo plafond. Terminalo e impostane uno nuovo. Fino ad allora, ogni richiesta ti chiederà prima conferma.";
 "subscriptions__allowance_status_ended" = "Terminato";
 "subscriptions__allowance_paid_automatically" = "{amount} pagati automaticamente";
 "subscriptions__allowance_paid_so_far" = "Pagato automaticamente";

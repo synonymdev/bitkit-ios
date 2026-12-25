@@ -28,12 +28,14 @@ extension WalletHost: PaykitAppApprovalHost {}
 final class PaykitSigningWallet: Sendable {
     typealias Sign = @Sendable (_ label: String, _ fields: [Data]) async throws -> SignedStatement
 
-    /// The signer whose records on this phone Paykit finds damaged.
+    /// What the signer on this phone may need.
     struct SignerCare: Sendable {
-        /// Restores it, once per start.
+        /// Restores it where Paykit finds its records damaged, once per start.
         var restore: @Sendable (_ identitySecret: Data) async throws -> Void
         /// Keeps the ID it signs by, which can have changed in a restore whose answer was lost.
         var keepId: @Sendable (Data) async throws -> Void
+        /// Starts the identity's account again at a server that lost it.
+        var startAccountAgain: @Sendable (_ identitySecret: Data, AccountLoss?) async throws -> Void
     }
 
     /// Without a connection a call can take minutes.
@@ -98,6 +100,12 @@ final class PaykitSigningWallet: Sendable {
     func restoreSigner(identitySecret: Data) async throws {
         guard let signerCare else { throw WalletError.SignerRestoreRequired }
         try await run { _ in try await signerCare.restore(identitySecret) }
+    }
+
+    /// Only the user's tap calls it.
+    func startAccountAgain(identitySecret: Data, _ loss: AccountLoss?) async throws {
+        guard let signerCare else { throw WalletError.NotSigner }
+        try await run { _ in try await signerCare.startAccountAgain(identitySecret, loss) }
     }
 
     func keepSignerId(_ signerId: Data) async {
@@ -633,6 +641,14 @@ struct PaykitAppApproval: Sendable {
         var identitySecret = signer.secretKeyHex.hexaData
         defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
         try await waitingForSigner { try await signer.wallet.restoreSigner(identitySecret: identitySecret) }
+    }
+
+    /// Starts the identity's account again at a server that lost it, see `PaykitWalletService.startAccountAgain`.
+    func startAccountAgain(_ loss: AccountLoss?) async throws {
+        let signer = try await open()
+        var identitySecret = signer.secretKeyHex.hexaData
+        defer { identitySecret.resetBytes(in: 0 ..< identitySecret.count) }
+        try await waitingForSigner { try await signer.wallet.startAccountAgain(identitySecret: identitySecret, loss) }
     }
 
     /// The signer does one call at a time and answers `InUse` while another one runs. It hasn't started then, so the call is made

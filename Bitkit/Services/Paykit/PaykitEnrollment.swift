@@ -18,6 +18,8 @@ protocol PaykitEnrollmentSteps {
     ) async throws -> SelfEnrollmentApproval
     /// Carries on as the signer `signerId` names, and answers with the ID to keep from then on.
     func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner
+    /// Starts the identity's account again at the server that lost it, and carries on as the signer `signerId` names.
+    func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner
     func accept(reference: Data, identity: Data, claim: Data) async throws
     func complete(reference: Data) async throws -> Wallet
     func load(appId: Data) async throws -> Wallet
@@ -79,6 +81,10 @@ struct PaykitSdkEnrollmentSteps: PaykitEnrollmentSteps {
 
     func restoreOwnSigner(identitySecret: Data, signerId: Data) async throws -> LocalSigner {
         try await host.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
+    }
+
+    func startAccountAgain(identitySecret: Data, signerId: Data, dispatchOrigin: String, loss: AccountLoss?) async throws -> LocalSigner {
+        try await host.startAccountAgain(identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss)
     }
 
     func accept(reference: Data, identity: Data, claim: Data) async throws {
@@ -233,17 +239,20 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
     ) async throws -> Data {
         let restoredId = try await restoringSigner {
             let signer = try await steps.restoreOwnSigner(identitySecret: identitySecret, signerId: signerId)
-            if !signer.cutOff.isEmpty || signer.recordsReplaced {
-                // Each has to connect again. Bitkit's own app does so by itself, once its feed tells that it was removed.
-                Logger.warn(
-                    "Paykit signer restored, apps cut off: \(signer.cutOff.count), records replaced: \(signer.recordsReplaced)",
-                    context: "PaykitWalletService"
-                )
-            }
+            Self.logLosses(of: signer)
             return signer.signerId
         }
         try signerIds.save(restoredId)
         return restoredId
+    }
+
+    private static func logLosses(of signer: LocalSigner) {
+        guard !signer.cutOff.isEmpty || signer.recordsReplaced else { return }
+        // Each has to connect again. Bitkit's own app does so by itself, once its feed tells that it was removed.
+        Logger.warn(
+            "Paykit signer restored, apps cut off: \(signer.cutOff.count), records replaced: \(signer.recordsReplaced)",
+            context: "PaykitWalletService"
+        )
     }
 
     /// Restores the signer whose records on this phone are damaged. One a restored wallet still brings back is the one its
@@ -257,6 +266,22 @@ struct PaykitEnrollmentFlow<Steps: PaykitEnrollmentSteps> {
         }
         guard let signerId = try signerIds.load() else { throw WalletError.SignerRestoreRequired }
         _ = try await restoreSigner(signerId, identitySecret: identitySecret, restoringSigner: restoringSigner)
+    }
+
+    /// Starts the account again and keeps the ID it signs by from now on, also for a restore that isn't finished. Without the ID it
+    /// signed by before, Paykit would take signing over from another installation.
+    func startAccountAgain(identitySecret: Data, dispatchOrigin: String, loss: AccountLoss?) async throws {
+        let state = try savedState()
+        guard let signerId = try state?.restoredSignerId ?? signerIds.load() else { throw WalletError.SignerRestoreRequired }
+        let signer = try await steps.startAccountAgain(
+            identitySecret: identitySecret, signerId: signerId, dispatchOrigin: dispatchOrigin, loss: loss
+        )
+        Self.logLosses(of: signer)
+        try signerIds.save(signer.signerId)
+        if var state, state.restoredSignerId != nil {
+            state.restoredSignerId = signer.signerId
+            try stateStore.save(state)
+        }
     }
 
     private func save(_ state: PaykitEnrollmentState, opened wallet: Steps.Wallet) async throws {

@@ -5,6 +5,8 @@ enum PaykitRingLink {
     private static let returnScheme = "bitkit"
     private static let returnHost = "paykit-ring"
     private static let authPrefix = "pubkyauth://"
+    /// Only opens Ring.
+    static let app = URL(string: "pubkyring://")
 
     /// Ring's link for `authUrl`, for `pubky` only. A link may name that pubky already, once: Ring refuses one named twice.
     /// All three return links are always there: without the one for errors Ring answers a refusal as if the user had cancelled.

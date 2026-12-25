@@ -96,6 +96,8 @@ final class PaymentRequestPresenter {
             let destinations = try? await host.destinations(of: request)
             guard !Task.isCancelled, live.session() == session else { return }
             guard let destinations, !destinations.isEmpty else { continue }
+            // It waits in the list as well: only here does Paykit tell that a subscription's payment may already be made.
+            guard request.warningKeys(payingAt: destinations).isEmpty else { continue }
             guard live.isReady() else { return }
             return live.present(request, destinations)
         }
