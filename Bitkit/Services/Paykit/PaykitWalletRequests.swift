@@ -681,8 +681,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     }
 
     @discardableResult
-    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitApprovedPeriod? {
-        let approved: PaykitApprovedPeriod? = try await orderWork {
+    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
+        let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = try await orderWork {
             let wallet = try await openWallet()
             let proposal = try? await wallet.recurringRequestNow(id)
             let held = isHoldShown ? proposal?.held : nil
@@ -693,9 +693,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                         id: id, options: held.map { AcceptOptions(possiblyCancelledConfirmed: $0, blockedConfirmed: nil) }
                     )
                 }
-                // Paykit pays no period while the acceptance hasn't left this device.
                 if case .kept = sent.delivery {
-                    return nil
+                    return .kept
                 }
             } catch let error as WalletError {
                 switch Self.failure(of: error)?.code() {
@@ -709,12 +708,12 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 default: throw error
                 }
             }
-            return due
+            return .sent(due)
         }
         notifyChanged()
         // Not awaited: they ask the wallet, which can be sending.
         Task { await refreshReminders() }
-        return approved
+        return acceptance
     }
 
     /// The period that accepting `proposal` makes due, asked for before the acceptance so that this approves its payment too:

@@ -2905,10 +2905,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         await destinations.set(doubt: PaykitFakeRefusal(.mayBePaid(doubt: .sinceLoss())))
         let host = host(destinations: destinations)
 
-        let approved = try await host
+        let acceptance = try await host
             .acceptSubscription(RequestId(payee: payee, requestHash: requestId.requestHash), isHoldShown: false)
 
-        XCTAssertNil(approved)
+        guard case .sent(nil) = acceptance else { return XCTFail("It went out, and nothing is approved") }
         let accepted = await wallet.accepted.count
         XCTAssertEqual(accepted, 1)
         await wallet.set(recurring: [recurring(status: .subscribed, payee: payee, startsAt: Date().paykitMs - dayMs / 2)])
@@ -7005,7 +7005,8 @@ final class PaykitWalletRequestsTests: XCTestCase {
             acceptedBefore.withLock { $0.append(count) }
         })
 
-        let approved = try await host(destinations: destinations).acceptSubscription(id, isHoldShown: true)
+        guard case let .sent(approved) = try await host(destinations: destinations).acceptSubscription(id, isHoldShown: true)
+        else { return XCTFail("It went out") }
 
         let (periods, asked, accepted) = await (destinations.periods, destinations.asked, wallet.accepted.count)
         XCTAssertEqual(approved?.period, BillingPeriod(startsAt: start, endsAt: start + dayMs))
@@ -7021,21 +7022,36 @@ final class PaykitWalletRequestsTests: XCTestCase {
         let id = RequestId(payee: payee, requestHash: requestId.requestHash)
         let now = Date().paykitMs
         let known = [destination(PaykitBitcoin.lightningBolt11)]
-        let cases: [(String, UInt64, [PaykitDestination], MessageDelivery)] = [
-            ("The first period hasn't started", now + dayMs, known, .accepted(acceptedAtMs: 1)),
-            ("Where it goes comes after the acceptance", now - 1000, [], .accepted(acceptedAtMs: 1)),
-            ("The acceptance hasn't left this device", now - 1000, known, .kept(batchId: Data([1]))),
+        let cases: [(String, UInt64, [PaykitDestination])] = [
+            ("The first period hasn't started", now + dayMs, known),
+            ("Where it goes comes after the acceptance", now - 1000, []),
         ]
-        for (index, (name, start, shown, delivery)) in cases.enumerated() {
+        for (index, (name, start, shown)) in cases.enumerated() {
             await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: start)])
-            await wallet.set(acceptDelivery: delivery)
 
-            let approved = try await host(destinations: FakeDestinations(shown, plans: plans)).acceptSubscription(id, isHoldShown: false)
+            let acceptance = try await host(destinations: FakeDestinations(shown, plans: plans)).acceptSubscription(id, isHoldShown: false)
 
-            XCTAssertNil(approved, name)
+            guard case .sent(nil) = acceptance else { return XCTFail(name) }
             let accepted = await wallet.accepted.count
             XCTAssertEqual(accepted, index + 1, "\(name): the user subscribed all the same")
         }
+    }
+
+    /// Its request reads as open until the server took the acceptance.
+    func testAnAcceptanceThatPaykitKeepsIsToldAsKept() async throws {
+        let payee = try key(3).bytes
+        let id = RequestId(payee: payee, requestHash: requestId.requestHash)
+        await wallet.set(recurring: [recurring(status: .open, payee: payee, startsAt: Date().paykitMs - 1000)])
+        await wallet.set(acceptDelivery: .kept(batchId: Data([1])))
+        let host = host(destinations: FakeDestinations([destination(PaykitBitcoin.lightningBolt11)], plans: plans))
+        let proposals = try await host.subscriptions()
+
+        guard case .kept = try await SubscriptionsModel(host: host).accept(XCTUnwrap(proposals.first)) else {
+            return XCTFail("It hasn't left this device")
+        }
+
+        let accepted = await wallet.accepted.map(\.id)
+        XCTAssertEqual(accepted, [id])
     }
 
     func testAHeldProposalIsAcceptedAsHeldOnlyWhenTheReviewSaidSo() async throws {

@@ -314,6 +314,13 @@ struct PaykitApprovedPeriod {
     let destinations: [PaykitDestination]
 }
 
+/// How accepting a subscription went, with what it makes due at once.
+enum PaykitSubscriptionAcceptance<Due> {
+    case sent(Due?)
+    /// Paykit sends it once its server answers. Until then the wallet lists the proposal as before, and nothing is due.
+    case kept
+}
+
 /// The first payment of a subscription the user just accepted.
 struct PaykitFirstPayment {
     let subscription: PaykitSubscription
@@ -379,7 +386,7 @@ protocol PaykitRequestsHost: Sendable {
     /// the user saw that the contact may have canceled it. Gives the period that can be paid now, unless Paykit tells only
     /// later where it goes.
     @discardableResult
-    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitApprovedPeriod?
+    func acceptSubscription(_ id: RequestId, isHoldShown: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod>
     /// Refuses a request.
     func decline(_ id: RequestId) async throws
     /// Ends a subscription the user pays, so no later period is due.
@@ -465,7 +472,7 @@ extension PaykitRequestsHost {
         throw PaykitRequestsError.walletUnavailable
     }
 
-    func acceptSubscription(_: RequestId, isHoldShown _: Bool) async throws -> PaykitApprovedPeriod? {
+    func acceptSubscription(_: RequestId, isHoldShown _: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
         throw PaykitRequestsError.walletUnavailable
     }
 

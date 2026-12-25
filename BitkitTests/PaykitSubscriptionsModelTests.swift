@@ -13,7 +13,7 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         private var answers: [[PaykitSubscription]]
         private var holdsFirst: Bool
         private var held: CheckedContinuation<Void, Never>?
-        private let approved: PaykitApprovedPeriod?
+        private let acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod>
         private let acceptError: Error?
         private let away = OSAllocatedUnfairLock(initialState: false)
         private var failure: Error?
@@ -29,14 +29,14 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             sent: [PaykitSentRequest] = [],
             subscriptions answers: [[PaykitSubscription]] = [[]],
             holdsFirst: Bool = false,
-            approved: PaykitApprovedPeriod? = nil,
+            acceptance: PaykitSubscriptionAcceptance<PaykitApprovedPeriod> = .sent(nil),
             acceptError: Error? = nil
         ) {
             self.incoming = incoming
             self.sent = sent
             self.answers = answers
             self.holdsFirst = holdsFirst
-            self.approved = approved
+            self.acceptance = acceptance
             self.acceptError = acceptError
         }
 
@@ -71,12 +71,12 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
             return answer
         }
 
-        func acceptSubscription(_ id: RequestId, isHoldShown _: Bool) async throws -> PaykitApprovedPeriod? {
+        func acceptSubscription(_ id: RequestId, isHoldShown _: Bool) async throws -> PaykitSubscriptionAcceptance<PaykitApprovedPeriod> {
             accepted.append(id)
             if let acceptError {
                 throw acceptError
             }
-            return approved
+            return acceptance
         }
 
         func decline(_ id: RequestId) async throws {
@@ -216,12 +216,24 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         let due = payments(1)
         let host = try FakeHost(incoming: payments(2) + due, subscriptions: [[subscription(1)]])
 
-        let payment = try await SubscriptionsModel(host: host).accept(subscription(1, status: .open))
+        let acceptance = try await SubscriptionsModel(host: host).accept(subscription(1, status: .open))
 
         let accepted = await host.accepted
         XCTAssertEqual(accepted, [recurring(1).id])
+        guard case let .sent(payment) = acceptance else { return XCTFail("It went out") }
         XCTAssertEqual(payment?.request.id, due.first?.id)
         XCTAssertNil(payment?.destinations, "Where it goes wasn't known, so it gets its own review")
+    }
+
+    func testAnAcceptanceThatWaitsForTheServerIsNoErrorAndNoSubscriptionYet() async throws {
+        let proposal = try subscription(1, status: .open)
+        let host = FakeHost(subscriptions: [[proposal]], acceptance: .kept)
+
+        guard case .kept = try await SubscriptionsModel(host: host).accept(proposal) else { return XCTFail("It isn't out yet") }
+
+        let (accepted, reads) = await (host.accepted, host.reads)
+        XCTAssertEqual(accepted, [recurring(1).id])
+        XCTAssertEqual(reads, 0, "The list has nothing new to tell, and can keep the sheet waiting")
     }
 
     private func destination(_ amount: Amount, endpoint: String = PaykitBitcoin.lightningBolt11) -> PaykitDestination {
@@ -242,10 +254,11 @@ final class PaykitSubscriptionsModelTests: XCTestCase {
         for (index, (period, destinations, isApproved)) in cases.enumerated() {
             let host = try FakeHost(
                 incoming: [due], subscriptions: [[subscription(1)]],
-                approved: PaykitApprovedPeriod(period: period, destinations: destinations)
+                acceptance: .sent(PaykitApprovedPeriod(period: period, destinations: destinations))
             )
 
-            let payment = try await SubscriptionsModel(host: host).accept(subscription(1, status: .open))
+            guard case let .sent(payment) = try await SubscriptionsModel(host: host).accept(subscription(1, status: .open))
+            else { return XCTFail("Case \(index) went out") }
 
             XCTAssertEqual(payment?.request.id, due.id)
             XCTAssertEqual(payment?.destinations, isApproved ? destinations : nil, "Case \(index)")
