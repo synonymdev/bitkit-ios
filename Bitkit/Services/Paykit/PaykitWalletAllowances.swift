@@ -322,8 +322,6 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         let identity = identity()
         let sent: SentAllowance
         do {
-            automaticPayments.noteProposal()
-            defer { automaticPayments.noteProposal() }
             sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
         } catch let error as WalletError {
             guard case .OutcomeUnknown = error else { throw error }

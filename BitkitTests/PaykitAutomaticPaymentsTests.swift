@@ -399,8 +399,9 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
     }
 
     private func read(_ requests: [OneTimeRequest], by service: PaykitAutomaticPayments, isReconciled: Bool = true) async {
+        let gone = service.goneAtMs
         await wallet.set(requests: requests)
-        await service.afterReceive(wallet, isReconciled: isReconciled).value
+        await service.afterReceive(wallet, isReconciled: isReconciled, gone: gone).value
     }
 
     private func peer(_ seed: UInt8 = 3) throws -> (publicKey: String, bytes: Data) {
@@ -634,7 +635,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let request = try request()
         await wallet.set(requests: [request])
         let service = service()
-        await service.afterReceive(wallet, isReconciled: true, isDeferred: true).value
+        await service.afterReceive(wallet, isReconciled: true, end: .deferred).value
         await service.payWaiting()?.value
         XCTAssertEqual(payer.payments, [])
 
@@ -1140,34 +1141,91 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         try await assertOnlyNewRequestsArePaid(older, by: service)
     }
 
-    /// The contact had accepted it before they were deleted and saved again.
-    func testAnAllowanceWhoseProposalGotNoAnswerStartsAnewOnceItIsListed() async throws {
+    /// An Allowance the contact accepted before they were deleted and saved again, and that the wallet doesn't list yet, with a
+    /// request from in between.
+    private func acceptUnlisted(by service: PaykitAutomaticPayments) async throws -> (allowance: AllowanceView, older: OneTimeRequest) {
         let contact = try peer()
-        for name in ["still to be sent", "the read began before", "after a restart", "not read since"] {
+        var accepted = try allowance()
+        accepted.acceptanceCreatedAtMs = nowMs
+        pass(minutes: 10)
+        let older = try request()
+        pass(minutes: 10)
+        try await delete(contact, by: service)
+        try await save(contact, by: service)
+        return (accepted, older)
+    }
+
+    private func assertGoneIsKept(_ name: String = "", line: UInt = #line) throws {
+        XCTAssertEqual(try file.load().goneAtMs?.keys.sorted(), try [peer().bytes.hex], name, line: line)
+    }
+
+    /// As one whose proposal got no answer, or that another phone or the contact sent.
+    func testAnAllowanceThatIsListedLateStartsAnewUnlessTheReadsBeforeBroughtAllThereIs() async throws {
+        let ends: [(name: String, end: PaykitFeedReadEnd, keepsBatches: Bool)] = [
+            ("something is still to be sent", .incomplete, true), ("entries are held back", .incomplete, false),
+            ("a message waits for another", .deferred, false),
+        ]
+        for (name, end, keepsBatches) in ends {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            let service = service()
+            let (allowance, older) = try await acceptUnlisted(by: service)
+
+            let gone = service.goneAtMs
+            await service.afterReceive(wallet, isReconciled: true, end: end, keepsBatches: keepsBatches, gone: gone).value
+            await service.payWaiting()?.value
+            try assertGoneIsKept(name)
+
+            await wallet.set(allowances: [allowance])
+            try await assertOnlyNewRequestsArePaid(older, by: service, name)
+        }
+    }
+
+    func testAnAllowanceThatIsListedLateStartsAnewWhenItsContactWasGoneDuringTheReadBefore() async throws {
+        let contact = try peer()
+        for wasGoneBefore in [false, true] {
+            startAfresh()
+            let wallet = try XCTUnwrap(wallet)
+            let service = service()
+            if wasGoneBefore {
+                try await delete(contact, by: service)
+                try await save(contact, by: service)
+                pass(minutes: 1)
+            }
+            let gone = service.goneAtMs
+            let (allowance, older) = try await acceptUnlisted(by: service)
+
+            await service.afterReceive(wallet, isReconciled: true, gone: gone).value
+            try assertGoneIsKept("gone before: \(wasGoneBefore)")
+
+            await wallet.set(allowances: [allowance])
+            try await assertOnlyNewRequestsArePaid(older, by: service, "gone before: \(wasGoneBefore)")
+        }
+    }
+
+    /// Their yes can come before any read, after one that didn't bring all, or before a pass that follows one that did.
+    func testTheUsersYesToAnotherAllowanceForgetsNobodyWhoIsBack() async throws {
+        let ends: [(name: String, end: PaykitFeedReadEnd?)] = [
+            ("not read yet", nil), ("a message waits for another", .deferred), ("read", .complete),
+        ]
+        for (name, end) in ends {
             startAfresh()
             let wallet = try XCTUnwrap(wallet)
             var service = service()
-            await service.afterReceive(wallet, isReconciled: true).value
-            let before = service.proposalsNoted
-            service.noteProposal()
-            var accepted = try allowance()
-            accepted.acceptanceCreatedAtMs = nowMs
-            pass(minutes: 10)
-            let older = try request()
-            pass(minutes: 10)
-            try await delete(contact, by: service)
-            try await save(contact, by: service)
-
-            switch name {
-            case "still to be sent": await service.afterReceive(wallet, isReconciled: true, keepsBatches: true).value
-            case "the read began before": await service.afterReceive(wallet, isReconciled: true, proposals: before).value
-            case "after a restart": service = self.service()
-            default: await service.payWaiting()?.value
+            if end == .complete {
+                await service.afterReceive(wallet, isReconciled: true, gone: service.goneAtMs).value
             }
-            try await service.leaveOpenRequests(resuming: Data([9]))
-            XCTAssertEqual(try file.load().goneAtMs?.keys.sorted(), [contact.bytes.hex], name)
+            let (allowance, older) = try await acceptUnlisted(by: service)
+            if end == nil {
+                service = self.service()
+            } else if end == .deferred {
+                await service.afterReceive(wallet, isReconciled: true, end: .deferred, gone: service.goneAtMs).value
+            }
 
-            await wallet.set(allowances: [accepted])
+            try await service.leaveOpenRequests(resuming: Data([9]))
+            try assertGoneIsKept(name)
+
+            await wallet.set(allowances: [allowance])
             try await assertOnlyNewRequestsArePaid(older, by: service, name)
         }
     }
@@ -1549,7 +1607,7 @@ final class PaykitAutomaticPaymentsTests: XCTestCase {
         let service = service()
         try await contacts(service).saveContact(publicKey: peer().publicKey)
         XCTAssertEqual(try file.load().goneAtMs?.keys.sorted(), try [peer().bytes.hex])
-        await service.afterReceive(wallet, isReconciled: true).value
+        await read([], by: service)
         XCTAssertEqual(try file.load().goneAtMs, [:], "Nothing here pays them yet")
         pass(minutes: 1)
         var allowance = try allowance()
