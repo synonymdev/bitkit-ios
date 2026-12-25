@@ -240,6 +240,8 @@ final class PaykitWalletAllowances: @unchecked Sendable {
     private let callFailed: @Sendable (_ error: Error, _ isRepeated: Bool) -> Void
     /// Has the requests show what a read of the feed brought, which can end a payment being prepared.
     private let showRead: @Sendable (PaykitAllowancesWallet) async -> Void
+    /// Whether a read of the feed got to its end since the wallet opened.
+    private let wasReadWhole: @Sendable (PaykitAllowancesWallet) -> Bool
     private let isAway: @Sendable () -> Bool
     private let reads = PaykitWalletReads.shared
     private let lock = NSLock()
@@ -269,6 +271,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
             guard let wallet = wallet as? NativeWallet else { return }
             await PaykitWalletRequests.shared.showRead(of: wallet)
         },
+        wasReadWhole: @escaping @Sendable (PaykitAllowancesWallet) -> Bool = { PaykitWalletRequests.shared.wasReadWhole($0) },
         isAway: @escaping @Sendable () -> Bool = { PaykitWalletService.isWalletAway }
     ) {
         self.isAway = isAway
@@ -282,6 +285,7 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         self.storeChanged = storeChanged
         self.callFailed = callFailed
         self.showRead = showRead
+        self.wasReadWhole = wasReadWhole
     }
 
     static func tell(_ event: PaykitAllowanceEvent) {
@@ -331,8 +335,16 @@ final class PaykitWalletAllowances: @unchecked Sendable {
 
     private func proposeNow(to publicKey: String, terms: AllowanceTerms, limits: PaykitAllowanceLimits) async throws -> Data? {
         let peer = try PaykitWalletContacts.peer(publicKey)
+        let shown = lock.withLock { lastShown }
         let wallet = try await openWallet()
         let identity = identity()
+        if !wasReadWhole(wallet) {
+            let known = shown.identity == identity ? shown.allowances.map(\.record) : []
+            if let kept = try await keptAllowance(for: publicKey, besides: known, wallet) {
+                notifyChanged()
+                return kept
+            }
+        }
         let sent: SentAllowance
         do {
             sent = try await reads.changing { try await wallet.proposeExecutableAllowance(to: peer, terms: terms, userConfirmed: true) }
@@ -355,6 +367,21 @@ final class PaykitWalletAllowances: @unchecked Sendable {
         }
         notifyChanged()
         return sent.record
+    }
+
+    /// The record of an Allowance for the contact that this wallet pays under or proposed, if the feed or the store has one that the
+    /// user didn't see listed. Paykit can have kept it before the app started again or the user signed in again, and nothing here
+    /// knows of it until the wallet read its feed.
+    private func keptAllowance(for publicKey: String, besides known: [Data], _ wallet: PaykitAllowancesWallet) async throws -> Data? {
+        var end = PaykitFeedReadEnd.more
+        for _ in 0 ..< PaykitWalletRequests.maxFeedReads where end == .more {
+            end = try await wallet.catchUp()
+        }
+        await showRead(wallet)
+        guard wasReadWhole(wallet) else { throw PaykitAllowanceError.unavailable }
+        return try await allowances().first {
+            $0.isAllower && $0.canEnd && PubkyPublicKeyFormat.matches($0.counterparty, publicKey) && !known.contains($0.record)
+        }?.record
     }
 
     /// Whether a proposal that failed can go out all the same. Paykit can't tell of a store that failed whether it kept the proposal

@@ -248,11 +248,30 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             self.viewsAfterCatchUp = viewsAfterCatchUp
         }
 
+        private var catchUpError: Error?
+        /// Where the feed reads end, in turn; the last one repeats.
+        private var readEnds: [PaykitFeedReadEnd] = [.complete]
+
+        func set(readEnds: [PaykitFeedReadEnd], catchUpError: Error? = nil) {
+            self.readEnds = readEnds
+            self.catchUpError = catchUpError
+        }
+
         func catchUp() async throws -> PaykitFeedReadEnd {
             calls.append("catchUp")
+            if let catchUpError {
+                throw catchUpError
+            }
             views = viewsAfterCatchUp ?? views
-            return .complete
+            let end = readEnds.count > 1 ? readEnds.removeFirst() : readEnds[0]
+            if [.complete, .deferred].contains(end) {
+                wasReadWhole.withLock { $0 = true }
+            }
+            return end
         }
+
+        /// Whether one of them got to the end of the feed.
+        nonisolated let wasReadWhole = OSAllocatedUnfairLock(initialState: false)
     }
 
     private var wallet: FakeWallet!
@@ -289,7 +308,7 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         super.tearDown()
     }
 
-    private func host(identity: Data? = nil) -> PaykitWalletAllowances {
+    private func host(identity: Data? = nil, isJustOpened: Bool = false) -> PaykitWalletAllowances {
         let (wallet, told, isEnabled, storeChanges, failedCalls, shownReads) = (wallet, told, isEnabled, storeChanges, failedCalls, shownReads)
         let open = identity ?? self.identity
         let automaticFile = PaykitStateFile<PaykitAutomaticPaymentState>(
@@ -302,7 +321,8 @@ final class PaykitWalletAllowancesTests: XCTestCase {
             tell: { event in told.withLock { $0.append(event) } },
             storeChanged: { storeChanges.withLock { $0 += 1 } },
             callFailed: { _, isRepeated in failedCalls.withLock { $0.append(isRepeated) } },
-            showRead: { _ in shownReads.withLock { $0 += 1 } }
+            showRead: { _ in shownReads.withLock { $0 += 1 } },
+            wasReadWhole: { !isJustOpened || ($0 as? FakeWallet)?.wasReadWhole.withLock { $0 } == true }
         )
     }
 
@@ -743,6 +763,97 @@ final class PaykitWalletAllowancesTests: XCTestCase {
         try await wallet.set(views: [view(1, status: .proposed)])
         try await PaykitAllowancesModel(host: host, underWay: underWay).propose(to: contact, terms: Self.terms, limits: Self.limits)
         XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed")
+    }
+
+    /// After a restart, or a sign-out and back in, nothing here knows of the first one, which Paykit may still keep.
+    @MainActor
+    func testAnAllowanceKeptFromBeforeTheWalletOpenedShowsInsteadOfASecondOne() async throws {
+        let (contact, listed) = try (counterparty().publicKey, view(1, status: .ended))
+        var checked = try view(2, status: .awaitingConflictCheck)
+        checked.acceptanceCreatedAtMs = 1
+        for first in try [view(2, status: .proposed), view(2), checked] {
+            wallet = FakeWallet()
+            shownReads.withLock { $0 = 0 }
+            await wallet.set(views: [listed])
+            await wallet.set(viewsAfterCatchUp: [listed, first])
+            let underWay = PaykitActionsUnderWay()
+            let model = PaykitAllowancesModel(host: host(isJustOpened: true), underWay: underWay)
+            await model.load()
+            var told: [PaykitActionsUnderWay.Subject] = []
+            let telling = underWay.wentThrough.sink { told.append($0.subject) }
+            defer { telling.cancel() }
+
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+
+            let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
+            XCTAssertEqual(proposals, 0, "Two would pay up to twice the limits: \(first.status)")
+            XCTAssertEqual(calls, ["catchUp"])
+            XCTAssertEqual(shownReads.withLock { $0 }, 1)
+            XCTAssertEqual(told.first, .contact(contact), "The sheet closes")
+            XCTAssertEqual(model.entries.map(\.record), [Data([1]), Data([2])])
+            XCTAssertNil(underWay.action(on: .contact(contact)), "It is listed")
+        }
+    }
+
+    @MainActor
+    func testAnAllowanceIsSetWhereTheFirstReadBringsNoOtherOfThisWalletsForTheContact() async throws {
+        let contact = try counterparty().publicKey
+        var others = try view(2)
+        others.counterparty = try BitkitCore.pubkyPublicKeyToBytes(
+            value: BitkitCore.pubkyPublicKeyFromSecret(secretKeyHex: String(repeating: "05", count: 32))
+        )
+        let brought: [(String, AllowanceView?)] = try [
+            ("nothing", nil), ("another contact's", others), ("one they ask for", view(2, status: .proposed, proposedHere: false)),
+            ("one they pay under", view(2, role: .allowee)), ("a declined one", view(2, status: .rejected)),
+            ("an ended one", view(2, status: .ended)),
+        ]
+        for (name, second) in brought {
+            wallet = FakeWallet()
+            let listed = try view(1, status: .proposed)
+            await wallet.set(views: [listed])
+            await wallet.set(viewsAfterCatchUp: [listed] + (second.map { [$0] } ?? []))
+            await wallet.set(readEnds: [.more, .deferred])
+            let model = PaykitAllowancesModel(host: host(isJustOpened: true), underWay: PaykitActionsUnderWay())
+            await model.load()
+
+            try await model.propose(to: contact, terms: Self.terms, limits: Self.limits)
+
+            let (proposals, calls) = await (wallet.proposals.count, wallet.calls)
+            XCTAssertEqual(proposals, 1, "\(name): the user set it beside the one they saw")
+            XCTAssertEqual(calls, ["catchUp", "catchUp"], name)
+        }
+    }
+
+    /// What Paykit may still keep could go out beside it.
+    @MainActor
+    func testNoAllowanceIsSetWhileTheFeedCantBeReadToItsEnd() async throws {
+        let contact = try counterparty().publicKey
+        let offline = WalletError.RetryLater(failure: PaykitFakeFailure(code: "transport"))
+        let cases: [(ends: [PaykitFeedReadEnd], error: Error?)] = [
+            ([.complete], offline), ([.stopped], nil), ([.incomplete], nil), ([.more], nil), ([.accountGone], nil),
+        ]
+        for (ends, error) in cases {
+            wallet = FakeWallet()
+            await wallet.set(readEnds: ends, catchUpError: error)
+            let underWay = PaykitActionsUnderWay()
+            var told = 0
+            let telling = underWay.wentThrough.sink { _ in told += 1 }
+            defer { telling.cancel() }
+            do {
+                try await PaykitAllowancesModel(host: host(isJustOpened: true), underWay: underWay)
+                    .propose(to: contact, terms: Self.terms, limits: Self.limits)
+                XCTFail("\(ends)")
+            } catch WalletError.RetryLater {
+                XCTAssertNotNil(error)
+            } catch PaykitAllowanceError.unavailable {
+                XCTAssertNil(error)
+            }
+
+            let proposals = await wallet.proposals.count
+            XCTAssertEqual(proposals, 0, "\(ends)")
+            XCTAssertNil(underWay.action(on: .contact(contact)), "It can be set again")
+            XCTAssertEqual(told, 0, "The sheet stays")
+        }
     }
 
     /// As when the wallet tells of the change while the list loads for it.

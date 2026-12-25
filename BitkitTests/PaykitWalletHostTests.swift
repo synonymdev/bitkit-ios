@@ -3885,7 +3885,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     /// automatic payment waits for the read of the wallet that makes it, as the rest of the feed can cancel its request.
     func testAStartWhoseReadIsCutOffSettlesAndPaysOnlyOnceTheOpenWalletReadItsFeedToTheEnd() async throws {
         try isolateLoss()
-        let automaticPayments = PaykitAutomaticPayments.shared
+        let (automaticPayments, requests) = (PaykitAutomaticPayments.shared, PaykitWalletRequests.shared)
         for wasReadBefore in [false, true] {
             PaykitAccountLoss.shared.reset()
             let resumes = PaykitPaymentResumes()
@@ -3910,11 +3910,13 @@ final class PaykitWalletServiceTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(200))
                 XCTAssertEqual(wallet.paymentResumes, 0)
                 XCTAssertFalse(automaticPayments.isReconciled(wallet), "Nothing is paid automatically")
+                XCTAssertFalse(requests.wasReadWhole(wallet))
             }
 
             try await open(hasMore: !wasReadBefore) { first in
                 if wasReadBefore {
                     try await waitUntil { first.paymentResumes == 1 && automaticPayments.isReconciled(first) }
+                    XCTAssertTrue(requests.wasReadWhole(first))
                 } else {
                     try await assertWaits(first)
                 }
@@ -3927,6 +3929,7 @@ final class PaykitWalletServiceTests: XCTestCase {
                 try await comeInFront(second)
                 second.loss = nil
                 try await waitUntil { second.paymentResumes == 1 && automaticPayments.isReconciled(second) }
+                XCTAssertTrue(requests.wasReadWhole(second))
 
                 resumes.returned()
                 try await Task.sleep(for: .milliseconds(200))

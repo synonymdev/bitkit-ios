@@ -90,6 +90,12 @@ extension WalletReceiveReport {
         }
     }
 
+    /// Whether it got to the end of the feed with every record listed and all that Paykit kept sent, so what this wallet did before
+    /// shows. That needs none of the keys it may await, which can take days.
+    var showsWhatWasDone: Bool {
+        !more && !stopped && !accountGone && recordsUnlisted == nil && certificateRefused == nil && !keepsBatches
+    }
+
     /// Whether the server refused for good something that Paykit had kept. What it only dropped may have gone through.
     var hasRefusedKept: Bool {
         events.contains {
@@ -251,8 +257,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// How old the last read of the feed may be when a payment starts.
     static let freshRead: TimeInterval = 5
-    /// How many reads in a row look for a request, so a feed that keeps growing doesn't hold its screen.
-    private static let maxFeedReads = 20
+    /// How many reads in a row go for the end of the feed, so one that keeps growing doesn't hold a screen.
+    static let maxFeedReads = 20
 
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
@@ -333,6 +339,8 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
     private var reconciliations = 0
     /// The last read of the feed, by the feed itself or right before a payment.
     private var lastRead: FeedRead?
+    /// The wallet whose feed was read to its end since it opened.
+    private weak var readWallet: AnyObject?
     /// How many reads of a wallet's feed are under way.
     private var readsUnderWay: [ObjectIdentifier: Int] = [:]
 
@@ -1854,6 +1862,9 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         if end == .complete {
             lock.withLock { keptCancels.subtract(cancelled) }
         }
+        if report.showsWhatWasDone {
+            lock.withLock { readWallet = wallet as AnyObject }
+        }
         await stopEndedPayments(wallet)
         // Also in a read that leaves more of the feed, as what was kept goes out before it.
         if report.hasRefusedKept {
@@ -1872,6 +1883,11 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             guard let lastRead, lastRead.wallet === wallet as AnyObject else { return false }
             return [.more, .stopped, .accountGone].contains(lastRead.end)
         }
+    }
+
+    /// Whether a read of the feed got to its end since `wallet` opened.
+    func wasReadWhole(_ wallet: Any) -> Bool {
+        lock.withLock { readWallet === wallet as AnyObject }
     }
 
     /// Whether the last read got to the end of the feed. The caller holds `lock`.

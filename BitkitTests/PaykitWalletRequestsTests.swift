@@ -1595,11 +1595,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    private func report(more: Bool = false, events: [WalletEvent] = []) -> WalletReceiveReport {
+    private func report(
+        more: Bool = false, events: [WalletEvent] = [], unlisted: String? = nil, scopeKeysAwaited: Bool = false
+    ) -> WalletReceiveReport {
         WalletReceiveReport(
             generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, sendersAwaited: 0, events: events, applied: [],
             heldMessages: WalletHeldMessages(released: 0, withdrawn: 0, stillHeld: nil), resends: 0, resendRefused: nil,
-            certificateRefused: nil, recordsUnlisted: nil, scopeKeysAwaited: false, keyEpochsAwaited: [], accountGone: false,
+            certificateRefused: nil, recordsUnlisted: unlisted, scopeKeysAwaited: scopeKeysAwaited, keyEpochsAwaited: [], accountGone: false,
             divergent: [], appRecordOwed: nil
         )
     }
@@ -1622,6 +1624,27 @@ final class PaykitWalletRequestsTests: XCTestCase {
 
         let started = try XCTUnwrap(ends.withLock { $0.first })
         XCTAssertTrue(before <= started && started <= during)
+    }
+
+    func testAWalletWasReadWholeOnceAReadSinceItOpenedGotToTheEndOfTheFeed() async throws {
+        let wallet = try XCTUnwrap(wallet)
+        let host = host()
+        XCTAssertFalse(host.wasReadWhole(wallet))
+        let waiting = WalletEvent(id: nil, owners: [], data: .delivery(event: .keptBatchesWaiting(kept: 1, code: nil)))
+        _ = await host.reading(wallet) { report(more: true) }
+        _ = await host.reading(wallet) { report(events: [waiting]) }
+        _ = await host.reading(wallet) { report(unlisted: "busy") }
+        XCTAssertFalse(host.wasReadWhole(wallet))
+
+        _ = await host.reading(wallet) { report() }
+        XCTAssertTrue(host.wasReadWhole(wallet))
+        _ = await host.reading(wallet) { report(more: true) }
+        XCTAssertTrue(host.wasReadWhole(wallet), "That the next one stops takes nothing back")
+
+        let later = FakeWallet(plans: plans, orders: orders)
+        XCTAssertFalse(host.wasReadWhole(later))
+        _ = await host.reading(later) { report(scopeKeysAwaited: true) }
+        XCTAssertTrue(host.wasReadWhole(later), "Keys can be awaited for days, and what this wallet did needs none of them")
     }
 
     /// A batch that Paykit drops may have gone out all the same. What it kept goes out before the feed is read.
