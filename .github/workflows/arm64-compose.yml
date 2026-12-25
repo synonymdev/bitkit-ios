@@ -217,6 +217,7 @@ jobs:
         timeout-minutes: 65
         uses: actions/github-script@v9
         with:
+          retries: 3
           script: |
             const builds = ['build-local', 'native-trezor']
             for (;;) {
