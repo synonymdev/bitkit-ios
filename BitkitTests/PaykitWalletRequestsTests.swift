@@ -1507,6 +1507,56 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
+    func testARequestOrSubscriptionThatEndedBeforeCantBeEndedAnyMoreAndTheListsShowIt() async throws {
+        let host = host()
+        for (name, codes, end) in [
+            (
+                "decline", ["cancelled", "rejected", "already_paid", "deadline_passed", "not_found"],
+                { try await host.decline(self.requestId) }
+            ),
+            ("end", ["cancelled", "rejected", "not_found"], { try await host.endSubscription(self.requestId) }),
+        ] as [(String, [String], () async throws -> Void)] {
+            for code in codes {
+                let refused = WalletError.Permanent(failure: PaykitFakeFailure(code: code))
+                await wallet.set(rejectError: refused)
+                await wallet.set(cancelError: refused)
+                let changed = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
+                changed.assertForOverFulfill = false
+                let reminders = scheduled.withLock { $0.count }
+
+                do {
+                    try await end()
+                    XCTFail("\(name), \(code): nothing was ended")
+                } catch {
+                    XCTAssertEqual(error as? PaykitRequestsError, .requestUnavailable, "\(name), \(code)")
+                }
+                await fulfillment(of: [changed], timeout: 1)
+                try await waitUntil { self.scheduled.withLock { $0.count } > reminders }
+            }
+        }
+    }
+
+    func testASentSubscriptionItsPayerCanceledBeforeCantBeCanceledAnyMoreAndReadsCanceled() async throws {
+        for (code, expected, status) in [
+            ("cancelled", .requestUnavailable, .cancelled),
+            // The payer can still have one whose record isn't found here.
+            ("not_found", nil, .requested),
+        ] as [(String, PaykitRequestsError?, PaykitSentRequest.Status)] {
+            let sent = sentOrder()
+            await start(sent, .requested)
+            await wallet.set(cancelSentError: .Permanent(failure: PaykitFakeFailure(code: code)))
+
+            do {
+                try await host().cancelSentRequest(sent.id)
+                XCTFail("\(code): nothing was canceled")
+            } catch {
+                XCTAssertEqual(error as? PaykitRequestsError, expected, code)
+            }
+
+            XCTAssertEqual(orders.saved.map(\.status), [status], code)
+        }
+    }
+
     private func report(more: Bool = false, events: [WalletEvent] = []) -> WalletReceiveReport {
         WalletReceiveReport(
             generation: 1, sequence: 1, stopped: false, more: more, heldCursor: nil, events: events, applied: [],
@@ -6373,10 +6423,10 @@ final class PaykitWalletRequestsTests: XCTestCase {
         }
     }
 
-    func testAProposalThatWasCanceledOrDeclinedElsewhereCantBeSubscribedToAnyMore() async throws {
+    func testAProposalThatEndedAsAtItsPayeeOrOnAnotherDeviceCantBeSubscribedToAnyMore() async throws {
         let payee = try key(3).bytes
         await wallet.set(recurring: [recurring(status: .open, payee: payee)])
-        for code in ["cancelled", "rejected"] {
+        for code in ["cancelled", "rejected", "deadline_passed", "not_found"] {
             await wallet.set(acceptError: WalletError.Permanent(failure: PaykitFakeFailure(code: code)))
             // The screens read their lists again, so none shows it open any more.
             let changed = expectation(forNotification: PaykitWalletRequests.changedNotification, object: nil)
@@ -6386,7 +6436,7 @@ final class PaykitWalletRequestsTests: XCTestCase {
                 try await host().acceptSubscription(RequestId(payee: payee, requestHash: requestId.requestHash), isHoldShown: false)
                 XCTFail("\(code): a proposal that ended is never subscribed to")
             } catch {
-                XCTAssertEqual(error as? PaykitRequestsError, .requestUnavailable, code)
+                XCTAssertEqual(error as? PaykitRequestsError, code == "deadline_passed" ? .requestExpired : .requestUnavailable, code)
             }
             await fulfillment(of: [changed], timeout: 1)
         }

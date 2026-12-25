@@ -222,6 +222,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
 
     /// The payer's Dispatch takes nothing from this wallet.
     static let notAdmittedCode = "dispatch_not_admitted"
+    private static let cancelledCode = "cancelled"
+    private static let expiredCode = "deadline_passed"
+    /// Refusals of a request that has ended, as on another device or at its payee, or that Paykit has no more.
+    private static let endedCodes: Set = [cancelledCode, "rejected", "already_paid", expiredCode, "not_found"]
 
     private static let context = "PaykitWalletRequests"
 
@@ -659,10 +663,10 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
                 case "subscribed":
                     // An acceptance that landed earlier.
                     break
-                case "cancelled", "rejected":
-                    // The payee canceled it, or the user declined it on another device. The screens can still show it open.
+                case let code? where Self.endedCodes.contains(code):
+                    // The screens can still show it open.
                     notifyChanged()
-                    throw PaykitRequestsError.requestUnavailable
+                    throw code == Self.expiredCode ? PaykitRequestsError.requestExpired : .requestUnavailable
                 default: throw error
                 }
             }
@@ -1340,16 +1344,21 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         // Before Paykit hears of it, so a payment being prepared stops. A subscription that ends takes the payments of its
         // periods with it.
         lock.withLock { reviewedRequests.filter { $0.key.request == id }.compactMap { $0.value() } }.forEach { $0.close() }
-        try await orderWork {
+        let end = try await orderWork {
             let wallet = try await openWallet()
-            if try await ending({ try await answer(wallet) }) {
+            let end = try await ending { try await answer(wallet) }
+            if end == .kept {
                 lock.withLock { _ = keptEnds.insert(id) }
                 automaticPayments().leaveToUser(id)
             }
+            return end
         }
         notifyChanged()
         // As after an acceptance.
         Task { await refreshReminders() }
+        if end == .before {
+            throw PaykitRequestsError.requestUnavailable
+        }
     }
 
     /// Makes a call that can leave a message for a contact, and has that sent.
@@ -1364,15 +1373,26 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
         }
     }
 
-    /// Ends a request, and tells whether Paykit kept that to send it later. The request counts as ended then too, as the user would
-    /// else end it a second time.
-    private func ending(_ call: () async throws -> String) async throws -> Bool {
+    private enum RequestEnd {
+        case sent
+        /// Paykit sends it later. The request counts as ended all the same, as the user would else end it a second time.
+        case kept
+        /// The request had ended before the call.
+        case before
+    }
+
+    /// Ends a request, which one of `endedCodes` refuses for a request that had ended before.
+    private func ending(
+        endedCodes: Set<String> = PaykitWalletRequests.endedCodes, _ call: () async throws -> String
+    ) async throws -> RequestEnd {
         do {
             _ = try await sending(call)
-            return false
+            return .sent
         } catch where PaykitWalletService.isKept(error) {
             Logger.warn("Paykit ends a request at its next read of the feed: \(PaykitWalletService.describe(error))", context: Self.context)
-            return true
+            return .kept
+        } catch let WalletError.Permanent(failure) where endedCodes.contains(failure.code()) {
+            return .before
         }
     }
 
@@ -1651,15 +1671,19 @@ final class PaykitWalletRequests: PaykitRequestsHost, @unchecked Sendable {
             undecided = try await decideUnclearSends(wallet)
             try await followOrders(wallet)
         }
-        var isKept = false
+        var end = RequestEnd.sent
         if let record = try order(id)?.record {
-            isKept = try await ending { try await wallet.cancelSentRequest(record: record, reason: nil) }
+            // A record that isn't found doesn't say that it had ended: the payer can still have the request.
+            end = try await ending(endedCodes: [Self.cancelledCode]) { try await wallet.cancelSentRequest(record: record, reason: nil) }
         } else if !undecided.contains(id) {
             // A record that may still come is what cancels the request at the payer, so it isn't shown cancelled yet.
             throw PaykitRequestsError.unknownRequest
         }
-        try setCancelled(id, isKept: isKept)
+        try setCancelled(id, isKept: end == .kept)
         notifyChanged()
+        if end == .before {
+            throw PaykitRequestsError.requestUnavailable
+        }
     }
 
     /// Ends the open requests of an app that was removed from its identity, as nobody can pay them any more. Paykit's record of

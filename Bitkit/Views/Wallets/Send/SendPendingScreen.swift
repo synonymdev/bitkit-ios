@@ -622,8 +622,8 @@ struct SendPendingScreen: View {
         app.showedPaymentEnd(isPaid: true)
         // A payment the user's retry sent ends like any other; "restored, nothing new sent" is for one only found again.
         let isSentByRetry = retrySubmission.withLock { $0 } && !resolution.isSparkFunding
-        if isSentByRetry || onchainAttempt.flatMap(paykitRetry.paysFor) != nil {
-            let paysFor = onchainAttempt.flatMap(paykitRetry.paysFor)
+        let paysFor = onchainAttempt.flatMap(paykitRetry.paysFor)
+        if isSentByRetry || paysFor != nil {
             navigationPath.append(.recoveredSuccess(paymentId: resolution.txid, walletId: WalletScope.default, paysFor: paysFor))
             return
         }

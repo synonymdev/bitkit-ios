@@ -675,10 +675,13 @@ final class PaykitSendTests: XCTestCase {
         XCTAssertNil(SendPendingScreen.hardwareRoute(for: attempt, payment: payment, context: request))
 
         attempt.state = .paid
-        XCTAssertEqual(
-            SendPendingScreen.hardwareRoute(for: attempt, payment: payment, context: request),
-            .recoveredSuccess(paymentId: txid, walletId: "trezor:1")
-        )
+        for paysFor in [nil, "period"] {
+            attempt.paysFor = paysFor
+            XCTAssertEqual(
+                SendPendingScreen.hardwareRoute(for: attempt, payment: payment, context: request),
+                .recoveredSuccess(paymentId: txid, walletId: "trezor:1", paysFor: paysFor)
+            )
+        }
         attempt.state = .failed
         guard case let .failure(failure) = SendPendingScreen.hardwareRoute(for: attempt, payment: payment, context: request) else {
             return XCTFail("A payment that never went out can be tried again")
@@ -758,24 +761,30 @@ final class PaykitSendTests: XCTestCase {
             acceptanceCreatedAtMs: nil, status: .open,
             recurrence: Recurrence(every: 1, unit: .month, anchor: startMs, startsAt: startMs, endsAt: nil), periods: []
         ), payee: "payee"))
-        let approved = PaykitIncomingRequest.ID(request: id)
+        let approved = PaykitIncomingRequest.ID(request: id, periodStart: startMs)
         let firstPayment = SubscriptionFirstPayment(subscription, request: approved)
 
         XCTAssertTrue(firstPayment.isPaid(by: approved.journalKey))
         XCTAssertFalse(firstPayment.isPaid(by: nil), "An ordinary Savings payment")
-        XCTAssertFalse(firstPayment.isPaid(by: "another request"))
+        XCTAssertFalse(firstPayment.isPaid(by: PaykitIncomingRequest.ID(request: id, periodStart: startMs - 1).journalKey), "Another period")
     }
 
-    func testOnlyARetryMadeOnThePendingScreenEndsOnTheSentScreen() async throws {
-        let cases: [(name: String, isRetried: Bool, isSparkFunding: Bool, opensSent: Bool)] = [
-            ("retried here", true, false, true),
-            ("found again without a retry", false, false, false),
-            ("a Spark funding retried here", true, true, false),
+    func testOnlyARetryMadeOnThePendingScreenOrAPaymentOfARequestEndsOnTheSentScreen() async throws {
+        try isolatePaykitStorage()
+        var paykitAttempt = attempt(.onchain)
+        paykitAttempt.paysFor = "period"
+        try PaykitMethodJournalFile.live.save([paykitAttempt])
+        let cases: [(name: String, isRetried: Bool, isSparkFunding: Bool, paysFor: String?, opensSent: Bool)] = [
+            ("retried here", true, false, nil, true),
+            ("found again without a retry", false, false, nil, false),
+            ("a Spark funding retried here", true, true, nil, false),
+            ("a subscription's period, found again without a retry", false, false, "period", true),
         ]
-        for (name, isRetried, isSparkFunding, opensSent) in cases {
+        for (name, isRetried, isSparkFunding, paysFor, opensSent) in cases {
             let walletId = OnchainSendAttemptService.walletId(index: LightningService.shared.currentWalletIndex)
             var original = OnchainSendAttempt(
-                id: UUID(), walletId: walletId, requestId: nil, orderId: nil, address: "bcrt1qoriginal", amountSats: 1000,
+                id: UUID(), walletId: walletId, requestId: paysFor.map { _ in PaykitLivePaymentRails.requestId("a1") }, orderId: nil,
+                address: "bcrt1qoriginal", amountSats: 1000,
                 isMaxAmount: false, status: .accepted, txid: txid
             )
             original.sparkFunding = isSparkFunding ? true : nil
@@ -806,7 +815,9 @@ final class PaykitSendTests: XCTestCase {
             await eventually("\(name): the payment is found accepted") { store.snapshot().first?.localFollowupComplete == true }
             try await Task.sleep(for: .seconds(1))
 
-            XCTAssertEqual(path, opensSent ? [.recoveredSuccess(paymentId: txid, walletId: WalletScope.default)] : [], name)
+            XCTAssertEqual(
+                path, opensSent ? [.recoveredSuccess(paymentId: txid, walletId: WalletScope.default, paysFor: paysFor)] : [], name
+            )
         }
     }
 
