@@ -1,7 +1,6 @@
 import BitkitCore
 import CryptoKit
 import Foundation
-import LDKNode
 
 /// The default address type funds are sourced from when transferring from a hardware wallet to
 /// spending. v1 funds from the native-segwit account only; multi-address-type spend is out of scope.

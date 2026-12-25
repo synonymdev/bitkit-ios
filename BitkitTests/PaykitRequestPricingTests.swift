@@ -62,7 +62,7 @@ final class PaykitRequestPricingTests: XCTestCase {
     }
 
     func testSubscriptionMethodsRespectSelectionAndAvailability() {
-        let savings = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh).rawValue
+        let savings = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh).rawValue
         let spending = PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue
         let usdt = PublicPaykitService.MethodId.usdtArbitrum.rawValue
         let available = [savings, spending, usdt]
@@ -74,7 +74,7 @@ final class PaykitRequestPricingTests: XCTestCase {
     }
 
     func testSubscriptionsKeepOnePaymentCurrencyAcrossBillingPeriods() throws {
-        let bitcoin = PublicPaykitService.MethodId.onchainMethodId(network: Env.network, scriptType: .p2wpkh).rawValue
+        let bitcoin = PublicPaykitService.MethodId.onchainMethodId(network: Bitkit.Env.network, scriptType: .p2wpkh).rawValue
         let lightning = PublicPaykitService.MethodId.bitcoinLightningBolt11.rawValue
         let usdt = PublicPaykitService.MethodId.usdtArbitrum.rawValue
         let available = [bitcoin, lightning, usdt]

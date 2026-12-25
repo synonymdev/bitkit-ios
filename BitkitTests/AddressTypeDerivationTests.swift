@@ -63,7 +63,7 @@ final class AddressTypeDerivationTests: XCTestCase {
     // MARK: - matchesAddressFormat(_:network:)
 
     func testMatchesAddressFormat_Mainnet_AcceptsCorrectPrefixes() {
-        let network: LDKNode.Network = .bitcoin
+        let network: Bitkit.Network = .bitcoin
         XCTAssertTrue(Bitkit.AddressType.legacy.matchesAddressFormat("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", network: network))
         XCTAssertTrue(Bitkit.AddressType.nestedSegwit.matchesAddressFormat("3J98t1WpEZ73CNmYviecrnyiWrnqRhWNLy", network: network))
         XCTAssertTrue(Bitkit.AddressType.nativeSegwit.matchesAddressFormat("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", network: network))
@@ -74,7 +74,7 @@ final class AddressTypeDerivationTests: XCTestCase {
     }
 
     func testMatchesAddressFormat_NonMainnet_AcceptsTestnetRegtestPrefixes() {
-        let network: LDKNode.Network = .regtest
+        let network: Bitkit.Network = .regtest
         XCTAssertTrue(Bitkit.AddressType.legacy.matchesAddressFormat("n1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", network: network))
         XCTAssertTrue(Bitkit.AddressType.legacy.matchesAddressFormat("mipcBbFg9gMi2EuSb4p2xS1jG7xJsK9Np2", network: network))
         XCTAssertTrue(Bitkit.AddressType.nestedSegwit.matchesAddressFormat("2N1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", network: network))
@@ -86,7 +86,7 @@ final class AddressTypeDerivationTests: XCTestCase {
     }
 
     func testMatchesAddressFormat_RejectsWrongType() {
-        let network: LDKNode.Network = .bitcoin
+        let network: Bitkit.Network = .bitcoin
         XCTAssertFalse(Bitkit.AddressType.legacy.matchesAddressFormat("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", network: network))
         XCTAssertFalse(Bitkit.AddressType.nativeSegwit.matchesAddressFormat("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", network: network))
         XCTAssertFalse(Bitkit.AddressType.taproot.matchesAddressFormat("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", network: network))

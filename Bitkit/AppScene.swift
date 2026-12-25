@@ -1,5 +1,4 @@
 import Combine
-import LDKNode
 import SwiftUI
 import UserNotifications
 
@@ -1209,8 +1208,8 @@ struct AppScene: View {
             return
         }
 
-        wallet.addOnEvent(id: "toasts-and-sheets") { [weak app] lightningEvent in
-            app?.handleLdkNodeEvent(lightningEvent)
+        wallet.addOnEvent(id: "toasts-and-sheets") { [weak app] event in
+            app?.handleNodeEvent(event)
         }
 
         let shouldRestoreWalletBackup = wallet.isRestoringWallet || BackupService.shared.hasPendingWalletRestore()

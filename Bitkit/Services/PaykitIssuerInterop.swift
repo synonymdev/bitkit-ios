@@ -1,5 +1,4 @@
 import Foundation
-import LDKNode
 
 enum PaykitIssuerInterop {
     static let bitcoinAsset = "btc"
@@ -10,7 +9,7 @@ enum PaykitIssuerInterop {
         let max: String?
     }
 
-    static func supportedEndpointIdentifiers(_ identifiers: [String], network: LDKNode.Network) -> [String] {
+    static func supportedEndpointIdentifiers(_ identifiers: [String], network: Network) -> [String] {
         var seen = Set<String>()
         return identifiers.filter { identifier in
             guard seen.insert(identifier).inserted,

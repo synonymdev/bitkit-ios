@@ -1,6 +1,5 @@
 @testable import Bitkit
 import Foundation
-import LDKNode
 import Paykit
 import XCTest
 
@@ -20,12 +19,12 @@ final class PaykitIssuerInteropTests: XCTestCase {
                 asset: fixture.asset,
                 endpointIdentifiers: fixture.acceptedPaymentEndpointIdentifiers
             )
-            let request = PaykitPaymentRequest(record: record, now: Date(), network: fixture.network.ldkNetwork)
+            let request = PaykitPaymentRequest(record: record, now: Date(), network: fixture.network.appNetwork)
 
             XCTAssertEqual(request != nil, fixture.accepted, fixture.name)
             XCTAssertEqual(request?.acceptedPaymentEndpointIdentifiers ?? [], fixture.expectedIdentifiers, fixture.name)
             record.terms?.paymentDeadline = .at(timestamp: "2099-01-01T00:00:00.123456789Z")
-            let deadlineRequest = PaykitPaymentRequest(record: record, now: Date(), network: fixture.network.ldkNetwork)
+            let deadlineRequest = PaykitPaymentRequest(record: record, now: Date(), network: fixture.network.appNetwork)
             XCTAssertEqual(deadlineRequest != nil, fixture.accepted, fixture.name)
             XCTAssertEqual(deadlineRequest?.acceptedPaymentEndpointIdentifiers ?? [], fixture.expectedIdentifiers, fixture.name)
         }
@@ -170,7 +169,7 @@ private enum FixtureNetwork: String, CaseIterable, Decodable {
     case signet
     case regtest
 
-    var ldkNetwork: LDKNode.Network {
+    var appNetwork: Bitkit.Network {
         switch self {
         case .bitcoin: .bitcoin
         case .testnet: .testnet

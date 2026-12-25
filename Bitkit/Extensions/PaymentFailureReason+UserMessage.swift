@@ -1,4 +1,3 @@
-import LDKNode
 
 extension PaymentFailureReason {
     /// User-facing message for a failed payment, mirroring Android's

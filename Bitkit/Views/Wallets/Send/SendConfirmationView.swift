@@ -1,5 +1,4 @@
 import BitkitCore
-import LDKNode
 import SwiftUI
 
 struct SendConfirmationView: View {
@@ -1838,7 +1837,7 @@ struct SendConfirmationView: View {
         let claim = Task { try await PubkySwapsRouteService.awaitClaim(swapId: payment.swapId) }
         // A failed hold payment ends the wait at once instead of polling the swap until the claim timeout.
         wallet.addOnEvent(id: eventId) { event in
-            guard case let .paymentFailed(_, failedHash, _) = event, failedHash == paymentHash else { return }
+            guard case let .payment(.failed(_, failedHash, _)) = event, failedHash == paymentHash else { return }
             claim.cancel()
         }
         Task { @MainActor in
@@ -2665,8 +2664,8 @@ struct SendConfirmationView: View {
         guard let invoice = app.scannedLightningInvoice else {
             throw PaykitPaymentRequestError.amountMismatch
         }
-        let parsedInvoice = try Bolt11Invoice.fromStr(invoiceStr: invoice.bolt11)
-        guard request.acceptsLightningInvoiceAmount(milliSatoshis: parsedInvoice.amountMilliSatoshis(), paymentTerms: app.paykitPaymentTerms)
+        let parsedInvoice = try Bolt11.parse(invoice.bolt11)
+        guard request.acceptsLightningInvoiceAmount(milliSatoshis: parsedInvoice.amountMsat, paymentTerms: app.paykitPaymentTerms)
         else {
             throw PaykitPaymentRequestError.amountMismatch
         }

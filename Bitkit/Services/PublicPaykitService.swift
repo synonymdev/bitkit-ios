@@ -1,6 +1,5 @@
 import BitkitCore
 import Foundation
-import LDKNode
 import Paykit
 
 enum PublicPaykitError: LocalizedError {
@@ -233,7 +232,7 @@ enum PublicPaykitService {
             .regtestOnchainP2pkh,
         ]
 
-        var onchainNetwork: LDKNode.Network? {
+        var onchainNetwork: Network? {
             switch self {
             case .bitcoinOnchainP2tr, .bitcoinOnchainP2wpkh, .bitcoinOnchainP2sh, .bitcoinOnchainP2pkh:
                 .bitcoin
@@ -248,7 +247,7 @@ enum PublicPaykitService {
             }
         }
 
-        static func onchainMethodId(network: LDKNode.Network, scriptType: OnchainScriptType) -> MethodId {
+        static func onchainMethodId(network: Network, scriptType: OnchainScriptType) -> MethodId {
             switch (network, scriptType) {
             case (.bitcoin, .p2tr): .bitcoinOnchainP2tr
             case (.bitcoin, .p2wpkh): .bitcoinOnchainP2wpkh
@@ -308,7 +307,7 @@ enum PublicPaykitService {
     static func parseEndpoint(
         methodId rawMethodId: String,
         endpointData: String,
-        network: LDKNode.Network = Env.network
+        network: Network = Env.network
     ) -> Endpoint? {
         guard let methodId = MethodId(rawValue: rawMethodId) else {
             return nil
@@ -693,7 +692,7 @@ enum PublicPaykitService {
         return "bitcoin:\(onchainEndpoint.paymentRequest)?lightning=\(encodedLightning)"
     }
 
-    static func onchainMethodId(for address: String, network: LDKNode.Network = Env.network) -> MethodId {
+    static func onchainMethodId(for address: String, network: Network = Env.network) -> MethodId {
         let normalizedAddress = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let scriptType: OnchainScriptType = if normalizedAddress.hasPrefix("bc1p") || normalizedAddress.hasPrefix("tb1p") || normalizedAddress
             .hasPrefix("bcrt1p")
@@ -723,11 +722,7 @@ enum PublicPaykitService {
     }
 
     static func hasLightningRouteHints(bolt11: String) -> Bool {
-        guard let invoice = try? Bolt11Invoice.fromStr(invoiceStr: bolt11) else {
-            return false
-        }
-
-        return invoice.routeHints().contains { !$0.isEmpty }
+        (try? Bolt11.parse(bolt11))?.hasRouteHints ?? false
     }
 
     /// Runs `operation` under the lock that publishing and removing public endpoints share. Sign-out changes the current

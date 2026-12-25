@@ -418,7 +418,7 @@ final class PrivatePaymentReceiptTests: XCTestCase {
 
     private func nativeAddresses(directory: URL) throws -> [UInt32: String] {
         let builder = Builder()
-        builder.setNetwork(network: Env.network)
+        builder.setNetwork(network: Env.network.ldk)
         builder.setChainSourceEsplora(serverUrl: "http://127.0.0.1:1", config: nil)
         builder.setStorageDirPath(storageDirPath: directory.path)
         try builder.setEntropySeedBytes(seedBytes: [UInt8](repeating: 42, count: 64))

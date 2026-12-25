@@ -1336,7 +1336,7 @@ final class QuickPayPaymentCoordinatorTests: XCTestCase {
 
     private static var invoiceHash: String {
         get throws {
-            try String(Bolt11Invoice.fromStr(invoiceStr: regtestBolt11).paymentHash())
+            try Bolt11.parse(regtestBolt11).paymentHash
         }
     }
 

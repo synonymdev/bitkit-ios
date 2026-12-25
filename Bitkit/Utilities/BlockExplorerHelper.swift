@@ -1,5 +1,4 @@
 import Foundation
-import LDKNode
 import UIKit
 
 enum BlockExplorerService: String, CaseIterable {
@@ -23,7 +22,7 @@ enum BlockExplorerHelper {
     static func getBlockExplorerLink(
         id: String,
         type: BlockExplorerType = .tx,
-        network: LDKNode.Network = Env.network,
+        network: Network = Env.network,
         service: BlockExplorerService = .mempool
     ) -> String {
         let isTestnet = network != .bitcoin
@@ -52,7 +51,7 @@ enum BlockExplorerHelper {
     static func openBlockExplorer(
         id: String,
         type: BlockExplorerType = .tx,
-        network: LDKNode.Network = Env.network,
+        network: Network = Env.network,
         service: BlockExplorerService = .mempool
     ) {
         let urlString = getBlockExplorerLink(id: id, type: type, network: network, service: service)

@@ -2,7 +2,6 @@ import BitkitCore
 import BreezSdkSpark
 import CryptoKit
 import Foundation
-import LDKNode
 
 /// The key that pays a Spark exit's CPFP fees. It derives from the wallet seed on an account no wallet of Bitkit's
 /// derives, so ldk-node never spends the funding UTXO or the CPFP change chained back to it.
@@ -292,7 +291,7 @@ enum SparkExitMath {
     /// grace; a step ready to publish gets one after the grace; needing fee funding or a step rejected repeatedly
     /// reminds at once. While a rebuild is pending, one reminder past its due time replaces the steps' own. A step
     /// published or confirmed needs none, so a background run that publishes a step drops its reminder before it fires.
-    static func reminders(_ record: SparkExitRecord, tip: UInt32?, now: Date, network: LDKNode.Network) -> [SparkExitReminder] {
+    static func reminders(_ record: SparkExitRecord, tip: UInt32?, now: Date, network: Network) -> [SparkExitReminder] {
         let lost = record.lostLeaves ?? []
         var lostReminder = lost.isEmpty ? [] : [SparkExitReminder(id: "lost-\(lost.count)", fireAt: now, isLostLeaves: true)]
         // An exit stopped because every leaf was lost is told by the lost reminder alone.
@@ -744,14 +743,14 @@ enum SparkExitMath {
     }
 
     /// About how long until `height`: 10-minute blocks, and Spark's regtest mines one every ~30 seconds.
-    static func secondsUntil(height: UInt32, tip: UInt32, network: LDKNode.Network) -> TimeInterval {
+    static func secondsUntil(height: UInt32, tip: UInt32, network: Network) -> TimeInterval {
         let blockSeconds: TimeInterval = network == .regtest ? 30 : 600
         return TimeInterval(BlockTimeHelpers.blocksRemaining(until: height, currentHeight: tip)) * blockSeconds
     }
 
     /// How far out to remind about a timelocked step when the tip could not be read, and about an exit whose steps
     /// wait for parents with no progress.
-    static func reminderSeconds(network: LDKNode.Network) -> TimeInterval {
+    static func reminderSeconds(network: Network) -> TimeInterval {
         network == .regtest ? 10 * 60 : 4 * 60 * 60
     }
 

@@ -1,4 +1,3 @@
-import LDKNode
 import SwiftUI
 
 /// Another invoice with the same payment hash was already paid, so paying this one would send nothing to its payee.

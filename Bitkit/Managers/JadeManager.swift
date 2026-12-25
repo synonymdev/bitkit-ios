@@ -1,7 +1,6 @@
 import BitkitCore
 import Combine
 import Foundation
-import LDKNode
 import UIKit
 
 /// Device sessions for Blockstream Jade wallets: discovery, connect and unlock, the paired entries,
@@ -75,7 +74,7 @@ final class JadeManager {
     private let backgroundTasks: BackgroundTaskScheduling
     private let timing: Timing
     private let now: () -> Date
-    private let network: () -> LDKNode.Network
+    private let network: () -> Network
 
     @ObservationIgnored private var isSetup = false
     @ObservationIgnored private var connectingPath: String?
@@ -105,7 +104,7 @@ final class JadeManager {
         backgroundTasks: BackgroundTaskScheduling? = nil,
         timing: Timing = Timing(),
         now: @escaping () -> Date = Date.init,
-        network: @escaping () -> LDKNode.Network = { Env.network },
+        network: @escaping () -> Network = { Env.network },
         keptTagMoves: SnapshotPersistQueue? = nil
     ) {
         self.keptTagMoves = keptTagMoves ?? .keptTagMoves

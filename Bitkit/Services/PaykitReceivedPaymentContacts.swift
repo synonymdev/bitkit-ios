@@ -1,7 +1,6 @@
 import BitkitCore
 import Combine
 import Foundation
-import LDKNode
 import os
 import Paykit
 
@@ -9,7 +8,7 @@ struct PaykitReceivedPaymentContacts: Equatable {
     private var onchain: [String: Set<String>] = [:]
     private var paymentHashes: [String: Set<String>] = [:]
 
-    init(records: [PaymentRequestRecord] = [], network: LDKNode.Network = Env.network) {
+    init(records: [PaymentRequestRecord] = [], network: Network = Env.network) {
         for record in records {
             guard record.localRole == .payee,
                   record.state != .invalidConflict,
@@ -38,10 +37,10 @@ struct PaykitReceivedPaymentContacts: Equatable {
                     guard addressNetwork == network || (addressNetwork == .testnet && (network == .signet || network == .regtest)) else { continue }
                     onchain[address.address, default: []].insert(counterparty)
                 } else if method == .bitcoinLightningBolt11,
-                          let invoice = try? Bolt11Invoice.fromStr(invoiceStr: payload.value),
-                          invoice.currency() == Self.currency(for: network)
+                          let invoice = try? Bolt11.parse(payload.value),
+                          invoice.network == network
                 {
-                    paymentHashes[invoice.paymentHash().lowercased(), default: []].insert(counterparty)
+                    paymentHashes[invoice.paymentHash.lowercased(), default: []].insert(counterparty)
                 }
             }
         }
@@ -99,15 +98,6 @@ struct PaykitReceivedPaymentContacts: Equatable {
             payment.contact = contact
             payment.updatedAt = UInt64(Date().timeIntervalSince1970)
             return .lightning(payment)
-        }
-    }
-
-    private static func currency(for network: LDKNode.Network) -> LDKNode.Currency {
-        switch network {
-        case .bitcoin: .bitcoin
-        case .testnet: .bitcoinTestnet
-        case .signet: .signet
-        case .regtest: .regtest
         }
     }
 }

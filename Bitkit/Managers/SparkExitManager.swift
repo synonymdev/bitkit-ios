@@ -2,7 +2,6 @@ import BackgroundTasks
 import BitkitCore
 import BreezSdkSpark
 import Foundation
-import LDKNode
 import Observation
 import UserNotifications
 
