@@ -1641,6 +1641,13 @@ final class PaykitWalletRequestsTests: XCTestCase {
         _ = await host.reading(wallet) { report(more: true) }
         XCTAssertTrue(host.wasReadWhole(wallet), "That the next one stops takes nothing back")
 
+        let sent = ContinuousClock.now
+        XCTAssertFalse(host.wasReadWhole(wallet, since: sent))
+        _ = await host.reading(wallet) { report(more: true) }
+        XCTAssertFalse(host.wasReadWhole(wallet, since: sent))
+        _ = await host.reading(wallet) { report() }
+        XCTAssertTrue(host.wasReadWhole(wallet, since: sent))
+
         let later = FakeWallet(plans: plans, orders: orders)
         XCTAssertFalse(host.wasReadWhole(later))
         _ = await host.reading(later) { report(scopeKeysAwaited: true) }
