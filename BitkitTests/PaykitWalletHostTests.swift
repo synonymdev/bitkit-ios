@@ -4126,6 +4126,8 @@ final class PaykitWalletServiceTests: XCTestCase {
         let (wallet, automatic) = (FeedWallet(), PaykitAutomaticPayments.shared)
         wallet.holdsOutcomes = true
         try await whileTheFeedRuns(wallet) {
+            // The feed ends only then, also after a check that failed.
+            defer { wallet.releaseOutcomes() }
             func followed(_ name: String, by follow: () -> Void) async throws {
                 let reads = wallet.allowanceReads
                 follow()
@@ -4286,6 +4288,7 @@ final class PaykitWalletServiceTests: XCTestCase {
     func testTheReconciliationSinceTheLossWaitsNoLongerThanAPaymentScreenIsOpen() async throws {
         try isolateLoss()
         PaykitStoreBackups.shared.isPayScreenOpen = true
+        defer { PaykitStoreBackups.shared.isPayScreenOpen = false }
         let wallet = walletSinceLoss()
         wallet.holdsReconcile = false
         try await whileTheFeedRuns(wallet, isNodeRunning: { true }) {
